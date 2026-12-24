@@ -1,0 +1,7 @@
+# Native game build on owner hardware
+
+The pinned Liberty Pro Max upstream compiles Rockstar's original 1.0.8.0 executable into a native ARM64 game. Its Builder packaging also needs a reference build from that executable. An unmodified hosted runner cannot build the complete game. Do not upload GTA IV executables, generated game code, assets or personal saves to GitHub.
+
+For a private repository, a dedicated, trusted Apple Silicon Mac with a legitimate game installation can execute the manual **LibertyLink native game build (owner Mac only)** workflow. Use a standard user account, install the upstream dependencies and register a self-hosted GitHub Actions runner labelled `llmp-native-mac` (macOS, ARM64). Store the local GTA IV folder as a single line in `~/.config/libertylink/game-dir`. Only the supported SHA-256 is accepted. See the upstream instructions: https://github.com/Awis13/liberty-pro-max/blob/9bc800e54577fe1d6b11d122e1e016a362473b6e/README.md.
+
+The workflow keeps the built game on the owner Mac under Library/Application Support/LibertyLink/builds and stores its executable path locally. It intentionally does not distribute game binaries. This is developer integration tooling, not the finished end-user installer. Actual two-player gameplay must still be verified with authorized copies on real Windows and Mac hardware. Do not expose a self-hosted runner to untrusted pull requests or public workflows.
