@@ -1,0 +1,144 @@
+// SPDX-License-Identifier: GPL-3.0-only
+using System.Diagnostics;
+using System.Security.Cryptography;
+using System.Text.Json;
+using Microsoft.Win32;
+
+namespace LibertyLink;
+
+internal static class GameInstall
+{
+    internal record Entry(string RelativePath, string Hash);
+    internal record Receipt(string GameSha, List<Entry> Files);
+    internal const string ReceiptPath = "plugins/libertylink-install.json";
+    internal const string ConfigPath = "plugins/llmp-native-host.txt";
+    internal static string Hash(string path) { using var f=File.OpenRead(path); return Convert.ToHexString(SHA256.HashData(f)).ToLowerInvariant(); }
+    internal static string Normalize(string folder) {
+        string p=Path.GetFullPath(folder);
+        if (!File.Exists(Path.Combine(p,"GTAIV.exe")) && File.Exists(Path.Combine(p,"GTAIV","GTAIV.exe"))) p=Path.Combine(p,"GTAIV");
+        return p;
+    }
+    internal static string Check(string folder) {
+        string exe=Path.Combine(Normalize(folder),"GTAIV.exe");
+        if (!File.Exists(exe)) throw new IOException("GTAIV.exe not found.");
+        var v=FileVersionInfo.GetVersionInfo(exe);
+        if (v.FileMajorPart!=1 || v.FileMinorPart!=2 || v.FileBuildPart!=0 || v.FilePrivatePart!=59)
+            throw new InvalidOperationException($"Unsupported executable version {v.FileVersion}. Current Windows adapter targets 1.2.0.59 only.");
+        return Hash(exe);
+    }
+    internal static string? Detect() {
+        var roots=new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        foreach (var (hive,key,value) in new[]{
+            (Registry.LocalMachine,@"SOFTWARE\WOW6432Node\Valve\Steam","InstallPath"),
+            (Registry.LocalMachine,@"SOFTWARE\Valve\Steam","InstallPath"),
+            (Registry.CurrentUser,@"Software\Valve\Steam","SteamPath")}) {
+            try { using var k=hive.OpenSubKey(key); if(k?.GetValue(value) is string s) roots.Add(s); } catch { }
+        }
+        foreach(var root in roots.ToArray()) {
+            try {
+                string vdf=File.ReadAllText(Path.Combine(root,"steamapps","libraryfolders.vdf"));
+                foreach(System.Text.RegularExpressions.Match m in System.Text.RegularExpressions.Regex.Matches(vdf,"\"path\"\\s*\"([^\"]+)\""))
+                    roots.Add(m.Groups[1].Value.Replace(@"\\",@"\"));
+            } catch { }
+        }
+        foreach(string root in roots) {
+            var p=Normalize(Path.Combine(root,"steamapps","common","Grand Theft Auto IV"));
+            if(File.Exists(Path.Combine(p,"GTAIV.exe"))) return p;
+        }
+        foreach(var p in new[]{Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ProgramFiles),"Rockstar Games","Grand Theft Auto IV"),
+                Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ProgramFilesX86),"Rockstar Games","Grand Theft Auto IV")}) {
+            var q=Normalize(p); if(File.Exists(Path.Combine(q,"GTAIV.exe"))) return q;
+        }
+        return null;
+    }
+    internal static void EnsureClosed() {
+        foreach(var p in Process.GetProcessesByName("GTAIV")) {
+            p.Dispose(); throw new InvalidOperationException("Close GTA IV before changing its files.");
+        }
+    }
+    private static void AtomicWrite(string path, byte[] bytes, bool overwrite=false) {
+        string tmp=path+"."+Guid.NewGuid().ToString("N")+".tmp";
+        Directory.CreateDirectory(Path.GetDirectoryName(path)!);
+        try { File.WriteAllBytes(tmp,bytes); File.Move(tmp,path,overwrite); }
+        finally { if(File.Exists(tmp)) File.Delete(tmp); }
+    }
+    internal static Receipt? Read(string folder) {
+        string f=Path.Combine(folder,ReceiptPath);
+        if(!File.Exists(f)) return null;
+        var r=JsonSerializer.Deserialize<Receipt>(File.ReadAllText(f)) ?? throw new IOException("Invalid installation receipt.");
+        var allowed=new HashSet<string>(StringComparer.OrdinalIgnoreCase) {"plugins/iv-coop.asi","dinput8.dll"};
+        if(r.Files==null || r.Files.Count==0 || r.Files.Any(e=>!allowed.Contains(e.RelativePath)) ||
+            r.Files.Select(e=>e.RelativePath).Distinct(StringComparer.OrdinalIgnoreCase).Count()!=r.Files.Count)
+            throw new IOException("Invalid installation receipt entries.");
+        return r;
+    }
+    internal static bool Installed(string folder) {
+        try {
+            var r=Read(Normalize(folder));
+            return r!=null && r.GameSha==Check(folder) && r.Files.Any(x=>x.RelativePath=="plugins/iv-coop.asi") &&
+                r.Files.All(e=>File.Exists(Path.Combine(folder,e.RelativePath)) && Hash(Path.Combine(folder,e.RelativePath))==e.Hash)
+                && File.Exists(Path.Combine(folder,"dinput8.dll"));
+        } catch { return false; }
+    }
+    internal static void Install(string folder, string payload) {
+        EnsureClosed();
+        folder=Normalize(folder);
+        string sha=Check(folder);
+        if(Read(folder)!=null) {
+            if(Installed(folder)) return;
+            throw new IOException("Existing installation is changed. Remove it safely before reinstalling.");
+        }
+        string source=Path.Combine(payload,"iv-coop.asi");
+        var expected=File.ReadAllText(Path.Combine(payload,"SHA256SUMS.txt")).Split((char[]?)null,StringSplitOptions.RemoveEmptyEntries)[0];
+        if(!Hash(source).Equals(expected,StringComparison.OrdinalIgnoreCase)) throw new IOException("ASI checksum mismatch.");
+        var pending=new List<(string Source,string Relative)>{(source,"plugins/iv-coop.asi")};
+        if(!File.Exists(Path.Combine(folder,"dinput8.dll"))) pending.Add((Path.Combine(payload,"dinput8.dll"),"dinput8.dll"));
+        if(pending.Any(e=>File.Exists(Path.Combine(folder,e.Relative)))) throw new IOException("Existing ASI belongs to another installation. No files replaced.");
+        if(File.Exists(Path.Combine(folder,ConfigPath))) throw new IOException("Existing native configuration found. No files replaced.");
+        var receipt=new Receipt(sha,new List<Entry>());
+        try {
+            foreach(var e in pending) {
+                var bytes=File.ReadAllBytes(e.Source);
+                var hash=Convert.ToHexString(SHA256.HashData(bytes)).ToLowerInvariant();
+                if(e.Relative=="dinput8.dll") {
+                    string loaderHash=File.ReadAllText(Path.Combine(payload,"LOADER-SHA256.txt")).Split((char[]?)null,StringSplitOptions.RemoveEmptyEntries)[0];
+                    if(!hash.Equals(loaderHash,StringComparison.OrdinalIgnoreCase)) throw new IOException("Loader checksum mismatch.");
+                }
+                AtomicWrite(Path.Combine(folder,e.Relative),bytes);
+                receipt.Files.Add(new Entry(e.Relative,hash));
+            }
+            AtomicWrite(Path.Combine(folder,ReceiptPath),JsonSerializer.SerializeToUtf8Bytes(receipt));
+        } catch {
+            foreach(var e in receipt.Files) {
+                string p=Path.Combine(folder,e.RelativePath);
+                if(File.Exists(p)&&Hash(p)==e.Hash) File.Delete(p);
+            }
+            throw;
+        }
+    }
+    internal static void Remove(string folder) {
+        EnsureClosed();
+        folder=Normalize(folder);
+        var r=Read(folder) ?? throw new IOException("No LibertyLink installation receipt.");
+        foreach(var e in r.Files) {
+            string p=Path.Combine(folder,e.RelativePath);
+            if(File.Exists(p)&&Hash(p)!=e.Hash) throw new IOException($"Changed file {e.RelativePath}; refusing to remove it.");
+        }
+        // Leave the general ASI loader available to other mods, if any exist.
+        bool others=Directory.Exists(Path.Combine(folder,"plugins")) &&
+            Directory.EnumerateFiles(Path.Combine(folder,"plugins"),"*.asi").Any(f=>!Path.GetFileName(f).Equals("iv-coop.asi",StringComparison.OrdinalIgnoreCase));
+        foreach(var e in r.Files) {
+            string p=Path.Combine(folder,e.RelativePath);
+            if(e.RelativePath=="dinput8.dll"&&others) continue;
+            if(File.Exists(p)) File.Delete(p);
+        }
+        string config=Path.Combine(folder,ConfigPath);
+        if(File.Exists(config)) File.Delete(config);
+        File.Delete(Path.Combine(folder,ReceiptPath));
+    }
+    internal static void Configure(string folder,string ip,int port) {
+        folder=Normalize(folder);
+        if(!Installed(folder)) throw new IOException("Install a verified ASI payload first.");
+        AtomicWrite(Path.Combine(folder,ConfigPath),System.Text.Encoding.ASCII.GetBytes($"{ip} {port} 1\n"),true);
+    }
+}
