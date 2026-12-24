@@ -1,0 +1,31 @@
+name: LibertyLink native Mac source checks
+on: [push, workflow_dispatch]
+permissions:
+  contents: read
+jobs:
+  native-adapter:
+    runs-on: macos-15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Require actual ARM64 runner
+        run: test "$(uname -m)" = arm64
+      - name: Apply patch to pinned real upstream source
+        run: |
+          git init "$RUNNER_TEMP/lpm"
+          git -C "$RUNNER_TEMP/lpm" remote add origin https://github.com/Awis13/liberty-pro-max.git
+          git -C "$RUNNER_TEMP/lpm" fetch --depth 1 origin 9bc800e54577fe1d6b11d122e1e016a362473b6e
+          git -C "$RUNNER_TEMP/lpm" checkout --detach FETCH_HEAD
+          python3 tools/patch_liberty_pro_max.py "$RUNNER_TEMP/lpm" 9bc800e54577fe1d6b11d122e1e016a362473b6e
+          git -C "$RUNNER_TEMP/lpm" diff --check
+      - name: Compile ARM64 adapter fixture (not game)
+        run: |
+          clang++ -std=c++20 -Wall -Wextra -Werror tests/native_frame_compile.cpp -o "$RUNNER_TEMP/native_frame"
+          file "$RUNNER_TEMP/native_frame"
+          "$RUNNER_TEMP/native_frame"
+      - name: Validate local build script
+        run: bash -n tools/build-native-mac.sh
+      - name: Record actual scope
+        run: echo 'Verified source patch and ARM64 fixture only. Full native GTA build and gameplay require user-owned executable and data.' >> "$GITHUB_STEP_SUMMARY"

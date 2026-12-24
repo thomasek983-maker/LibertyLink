@@ -1,0 +1,18 @@
+// Compile-only fixture for our source inclusion; not the actual LPM engine or a gameplay test.
+#include "../game-adapters/liberty-pro-max/llmp_native_net.h"
+#include <initializer_list>
+#include <cstdarg>
+#include <cstdio>
+struct Ctx{};
+Ctx ctx;Ctx* g_c=&ctx;
+struct {uint32_t ped=0;} g;
+namespace natives {uint32_t Find(Ctx&,uint32_t){return 0;}}
+uint32_t N(uint32_t,std::initializer_list<uint32_t>){return 0;}
+bool B(uint32_t,std::initializer_list<uint32_t>){return false;}
+uint32_t Out(int){return 0;}uint32_t OutVal(int){return 0;}void Wr32(uint32_t,uint32_t){}
+uint32_t Bits(float f){return llmp_native::fbits(f);}float Float(uint32_t x){return llmp_native::unbits(x);}
+uint32_t ModelHash(const char* x){return llmp_native::model_hash(x);}uint32_t CurrentCar(){return 0;}
+void WarnF(const char*,...){}
+enum:uint32_t {GET_CHAR_HEADING=1,IS_MODEL_IN_CDIMAGE,REQUEST_MODEL,HAS_MODEL_LOADED,MARK_MODEL_AS_NO_LONGER_NEEDED,SET_CHAR_INVINCIBLE,CREATE_CAR,SET_CAR_HEADING,WARP_CHAR_INTO_CAR,SET_CAR_CAN_BE_DAMAGED,IS_CHAR_IN_ANY_CAR,GET_CAR_CHAR_IS_USING};
+#include "../game-adapters/liberty-pro-max/llmp_native_frame.inc"
+int main(){LLMPNativeFrame();}

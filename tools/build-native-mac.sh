@@ -1,0 +1,24 @@
+#!/usr/bin/env bash
+# Build only from user's legitimate game and selected clean upstream checkout.
+set -euo pipefail
+ROOT=$(cd "$(dirname "$0")/.." && pwd)
+[[ $(uname -s) == Darwin && $(uname -m) == arm64 ]] || { echo 'Requires Apple Silicon macOS'; exit 1; }
+[[ $# == 3 ]] || { echo 'Usage: build-native-mac.sh <clean LPM checkout> <audited commit SHA> <legitimate GTA IV folder>'; exit 2; }
+repo=$(cd "$1" && pwd); export GTAIV_GAME_DIR=$(cd "$3" && pwd)
+[[ -f "$GTAIV_GAME_DIR/GTAIV.exe" ]] || { echo 'GTAIV.exe missing'; exit 1; }
+for cmd in git cmake ninja python3; do command -v "$cmd" >/dev/null || { echo "Missing $cmd; install upstream prerequisites first"; exit 1; }; done
+python3 "$ROOT/tools/verify_upstream.py" game "$GTAIV_GAME_DIR/GTAIV.exe"
+python3 "$ROOT/tools/verify_upstream.py" macos "$repo"
+cd "$repo"
+[[ ! -e vendor/x86recomp ]] || { echo 'Existing x86recomp checkout: inspect before continuing manually'; exit 1; }
+python3 "$ROOT/tools/patch_liberty_pro_max.py" "$repo" "$2"
+git clone --branch liberty https://github.com/Awis13/x86recomp vendor/x86recomp
+git -C vendor/x86recomp checkout "$(cut -d' ' -f2 X86RECOMP)"
+cmake --preset release
+cmake --build --preset release
+tools/lift.sh
+cmake --preset release
+cmake --build --preset release
+[[ -x out/build/release/gtaiv ]] || { echo 'Game binary not built'; exit 1; }
+shasum -a 256 out/build/release/gtaiv
+printf 'Build finished, NOT verified in game. Keep local; no recompiled game code may be redistributed.\n'
