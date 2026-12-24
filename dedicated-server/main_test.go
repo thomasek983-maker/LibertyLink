@@ -36,3 +36,25 @@ func TestNativeDiscovery(t *testing.T){
  if nativeDiscoveryReply(q[:23],net.IPv4(127,0,0,1),27890,2)!=nil{t.Fatal("truncated discovery accepted")}
  if !localIP("100.64.0.1")||localIP("100.128.0.1"){t.Fatal("CGNAT validation")}
 }
+
+func TestPassengerAuthority(t *testing.T){
+ frame:=func(id,owner uint64,seat uint32)nativePeer{
+  p:=nativePeer{id:id}
+  copy(p.data[:],sampleNative(id,1,123))
+  binary.BigEndian.PutUint32(p.data[36:40],2)
+  binary.BigEndian.PutUint64(p.data[40:48],owner)
+  binary.BigEndian.PutUint32(p.data[48:52],seat)
+  return p
+ }
+ d:=frame(1,1,0);a:=frame(2,1,1);b:=frame(3,1,1)
+ if !validNativePacket(d.data[:],nativeUp)||!validNativePacket(a.data[:],nativeUp){t.Fatal("valid driver/passenger rejected")}
+ peers:=map[string]nativePeer{"driver":d}
+ acceptPassenger(&a,peers)
+ if _,_,seat:=vehicle(a.data[:]);seat!=1{t.Fatal("valid seat denied")}
+ peers["a"]=a;acceptPassenger(&b,peers)
+ if car,owner,seat:=vehicle(b.data[:]);car!=0||owner!=0||seat!=0{t.Fatal("duplicate seat accepted")}
+ delete(peers,"driver");acceptPassenger(&a,peers)
+ if car,_,_:=vehicle(a.data[:]);car!=0{t.Fatal("missing driver accepted")}
+ bad:=frame(3,1,0)
+ if validNativePacket(bad.data[:],nativeUp){t.Fatal("invalid owner accepted")}
+}

@@ -43,8 +43,8 @@ internal sealed class Launcher:Form {
         browse=Btn("Browse",()=>{using var f=new FolderBrowserDialog();if(f.ShowDialog()==DialogResult.OK){game.Text=GameInstall.Normalize(f.SelectedPath);RefreshState();}});
         detect=Btn("Detect",()=>{game.Text=GameInstall.Detect()??"";RefreshState();});
         root.Controls.Add(Row(game,browse,detect));
-        install=Btn("Install / Repair",()=>Run(()=>GameInstall.Install(game.Text,payload)));
-        remove=Btn("Uninstall mod",()=>{if(MessageBox.Show("Remove only files recorded as installed by LibertyLink?","Uninstall",MessageBoxButtons.YesNo)==DialogResult.Yes)Run(()=>GameInstall.Remove(game.Text));});
+        install=Btn("Install / Repair",()=>{var folder=game.Text;Run(()=>GameInstall.Install(folder,payload));});
+        remove=Btn("Uninstall mod",()=>{if(MessageBox.Show("Remove only files recorded as installed by LibertyLink?","Uninstall",MessageBoxButtons.YesNo)==DialogResult.Yes){var folder=game.Text;Run(()=>GameInstall.Remove(folder));}});
         state.Dock=DockStyle.Fill; state.TextAlign=ContentAlignment.MiddleLeft;
         root.Controls.Add(Row(state,install,remove));
         host.Text="127.0.0.1"; host.Dock=DockStyle.Fill; host.BackColor=Surface; host.ForeColor=Ink;
@@ -125,7 +125,7 @@ internal sealed class Launcher:Form {
         scan.Enabled=false;
         try {
             using var udp=new UdpClient(AddressFamily.InterNetwork){EnableBroadcast=true};
-            byte[] q=new byte[24];Encoding.ASCII.GetBytes("LLN2FIND").CopyTo(q,0);RandomNumberGenerator.Fill(q.AsSpan(8));
+            byte[] q=new byte[24];Encoding.ASCII.GetBytes("LLN3FIND").CopyTo(q,0);RandomNumberGenerator.Fill(q.AsSpan(8));
             await udp.SendAsync(q,q.Length,new IPEndPoint(IPAddress.Broadcast,27891));
             await udp.SendAsync(q,q.Length,new IPEndPoint(IPAddress.Loopback,27891));
             using var timeout=new CancellationTokenSource(2000);servers.Items.Clear();
@@ -134,7 +134,7 @@ internal sealed class Launcher:Form {
                 UdpReceiveResult r;
                 try{r=await udp.ReceiveAsync(timeout.Token);}catch(OperationCanceledException){break;}
                 var b=r.Buffer;
-                if(b.Length!=32||Encoding.ASCII.GetString(b,0,8)!="LLN2HERE"||!b.AsSpan(8,16).SequenceEqual(q.AsSpan(8,16)))continue;
+                if(b.Length!=32||Encoding.ASCII.GetString(b,0,8)!="LLN3HERE"||!b.AsSpan(8,16).SequenceEqual(q.AsSpan(8,16)))continue;
                 int n=BinaryPrimitives.ReadUInt16BigEndian(b.AsSpan(28,2));
                 if(n<1024||b[30]>b[31]||b[31]!=4)continue;
                 var ip=new IPAddress(b.AsSpan(24,4)).ToString();

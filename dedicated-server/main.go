@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: GPL-3.0-only
-// LLN2 native LAN relay extracted from the LibertyLink 0.3.0 launcher.
+// LLN3 native LAN relay extracted from the LibertyLink 0.3.0 launcher.
 package main
 import (
  "encoding/binary"
@@ -14,13 +14,13 @@ import (
 )
 const nativePort = 27890
 const nativeDiscoveryPort = 27891
-const nativePacket = 40
+const nativePacket = 52
 const nativeCap = 4
 const nativeTTL = 3*time.Second
-const nativeUp = "LLN2UP00"
-const nativeDown = "LLN2DN00"
-const ndQuery = "LLN2FIND"
-const ndReply = "LLN2HERE"
+const nativeUp = "LLN3UP00"
+const nativeDown = "LLN3DN00"
+const ndQuery = "LLN3FIND"
+const ndReply = "LLN3HERE"
 type nativePeer struct {
  address *net.UDPAddr
  id uint64
@@ -39,7 +39,30 @@ func validNativePacket(b []byte,magic string) bool {
   limit:=10000.0; if i==32 {limit=360}
   if math.IsNaN(v)||math.IsInf(v,0)||math.Abs(v)>limit {return false}
  }
- return binary.BigEndian.Uint32(b[36:40])<=12
+ car, owner, seat := vehicle(b)
+ id:=binary.BigEndian.Uint64(b[8:16])
+ if car==0{return owner==0&&seat==0}
+ if car>12||seat>8||owner==0{return false}
+ if seat==0{return owner==id}
+ return owner!=id
+}
+func vehicle(b []byte)(uint32,uint64,uint32){
+ return binary.BigEndian.Uint32(b[36:40]),binary.BigEndian.Uint64(b[40:48]),binary.BigEndian.Uint32(b[48:52])
+}
+// A passenger can only claim a seat of an active driver using the same model.
+// Preserve the first claim until that peer changes seat or expires.
+func acceptPassenger(p *nativePeer, peers map[string]nativePeer){
+ car,owner,seat:=vehicle(p.data[:])
+ if car==0||seat==0{return}
+ driver:=false
+ conflict:=false
+ for _,q:=range peers{
+  if q.id==p.id{continue}
+  qc,qo,qs:=vehicle(q.data[:])
+  if q.id==owner&&qo==owner&&qc==car&&qs==0{driver=true}
+  if qo==owner&&qs==seat&&qc==car{conflict=true}
+ }
+ if !driver||conflict{clear(p.data[36:52])}
 }
 func nativeNewer(a,b uint32)bool{return int32(a-b)>0}
 func nativeServe(c *net.UDPConn)error{return nativeServeCount(c,nil)}
@@ -67,7 +90,7 @@ func nativeServeCount(c *net.UDPConn,count *atomic.Int32)error{
    fmt.Printf("Native peer joined: %s (%d/%d)\n",a,len(peers)+1,nativeCap)
   }
   p:=nativePeer{address:a,id:id,seq:seq,seen:now}
-  copy(p.data[:],buf[:n]);copy(p.data[:8],nativeDown);peers[key]=p
+  copy(p.data[:],buf[:n]);copy(p.data[:8],nativeDown);acceptPassenger(&p,peers);peers[key]=p
   if count!=nil{count.Store(int32(len(peers)))}
   for _,q:=range peers{_,_=c.WriteToUDP(q.data[:],a)}
  }
@@ -98,7 +121,7 @@ func run(args []string)error{
  if *dp!=0&&(*dp<1024||*dp>65535||*dp==*port){return errors.New("invalid discovery port")}
  a:=&net.UDPAddr{IP:net.ParseIP(*bind).To4(),Port:*port}
  c,e:=net.ListenUDP("udp4",a);if e!=nil{return e};defer c.Close()
- fmt.Printf("LLMP LLN2 native server listening %s (trusted LAN only; no authentication)\n",c.LocalAddr())
+ fmt.Printf("LLMP LLN3 native server listening %s (trusted LAN only; no authentication)\n",c.LocalAddr())
  var count atomic.Int32
  if *dp!=0{
   d,e:=net.ListenUDP("udp4",&net.UDPAddr{IP:net.IPv4zero,Port:*dp});if e!=nil{return fmt.Errorf("discovery port: %w (use --discovery-port 0 to disable)",e)}

@@ -1,0 +1,3 @@
+# LLN3 seat replication
+
+Wire version LLN3 uses 52-byte UDP snapshots. Bytes 36–39 are canonical vehicle model, 40–47 are driver/owner peer ID, and 48–51 are seat (0 driver, 1–8 passenger, zero model for on foot). All fields are big-endian. The server validates a driver's identity, rejects conflicting passenger seat claims and echoes accepted state. One driver-owned replica per remote driver; passenger avatars attach to that replica. F12 attempts to enter a nearby network car as passenger, or exit it. Cars remain kinematic replicas; vehicle migration and full physics are not implemented. LLN2 clients cannot join LLN3. Gameplay and native behavior must be validated on actual games; compiled adapters are not evidence of working gameplay.
