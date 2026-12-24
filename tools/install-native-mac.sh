@@ -1,0 +1,45 @@
+#!/bin/bash
+# SPDX-License-Identifier: GPL-3.0-only
+# Local installation from user-owned GTA IV, never redistributes translated code.
+set -euo pipefail
+export PATH="/opt/homebrew/bin:/opt/homebrew/sbin:/usr/bin:/bin:/usr/sbin:/sbin:$PATH"
+ROOT=$(cd "$(dirname "$0")/.." && pwd)
+[[ $(uname -s) == Darwin && $(uname -m) == arm64 ]] || { echo "Apple Silicon macOS required"; exit 1; }
+[[ $# == 1 ]] || { echo "Select the folder containing GTAIV.exe."; exit 2; }
+game=$(cd "$1" && pwd)
+[[ -f "$game/GTAIV.exe" && -d "$game/pc" && -d "$game/common" ]] || { echo "Incomplete game directory."; exit 1; }
+actual=$(shasum -a 256 "$game/GTAIV.exe" | cut -d' ' -f1)
+[[ "$actual" == 3d90e7c516fa450ca002e5031e62c0f66b404590f33e6cc9793b0da4fffbfd0f ]] || { echo "This build requires the original GTA IV 1.0.8.0 executable (upstream Liberty Pro Max requirement)."; exit 1; }
+if ! xcode-select -p >/dev/null 2>&1; then
+  xcode-select --install || true
+  echo "Finish Apple's Command Line Tools installation and click Install again."
+  exit 3
+fi
+if ! command -v brew >/dev/null; then
+  echo "Homebrew is required for this local build. Install from https://brew.sh/ and click Install again."
+  exit 4
+fi
+# Explicitly invoked by the install button. Homebrew is run as the user, never sudo.
+brew install cmake ninja sdl3 ffmpeg llvm@22 glslang spirv-cross python
+python3 "$ROOT/tools/verify_upstream.py" game "$game/GTAIV.exe"
+base="$HOME/Library/Application Support/LibertyLink"
+mkdir -p "$base/builds"
+lock="$base/install.lock"
+mkdir "$lock" || { echo "Another install is active, or previous install was interrupted. Check $lock."; exit 1; }
+trap 'rmdir "$lock"' EXIT
+repo=$(mktemp -d "$base/builds/native.XXXXXXXX")
+pin=9bc800e54577fe1d6b11d122e1e016a362473b6e
+git init "$repo"
+git -C "$repo" remote add origin https://github.com/Awis13/liberty-pro-max.git
+git -C "$repo" fetch --depth 1 origin "$pin"
+git -C "$repo" checkout --detach FETCH_HEAD
+bash "$ROOT/tools/build-native-mac.sh" "$repo" "$pin" "$game"
+app="$repo/out/build/release/Liberty Pro Max.app"
+test -x "$app/Contents/MacOS/gtaiv"
+codesign --verify --strict "$app"
+file "$app/Contents/MacOS/gtaiv" | grep -i arm64
+# Transactional pointer update: retain older build and never overwrite original LPM app.
+tmp=$(mktemp "$base/native-app.XXXXXXXX")
+printf '%s\n' "$app" > "$tmp"
+mv -f "$tmp" "$base/native-app"
+echo "Local application ready: $app"
