@@ -1,0 +1,28 @@
+{
+  "windows": {
+    "repository": "https://github.com/DanOSG/iv-coop.git",
+    "commit": "c81bc1e01d70d6a92242d4b91237d253c4058317",
+    "files": {
+      "src/sync/remote_players.cpp": "6e5a24be50f38a83d7e8bed179ae5e782e92ca36",
+      "src/dllmain.cpp": "f38c793baf7f72f80e51f46619c67ecdcbdc57df",
+      "src/net/protocol.h": "f9d63044fabbb9279d833b013888b9fd7b7de974",
+      "src/game/natives.h": "3aed0d0d5901f44195b6e9b5db5c641216ef9930",
+      "CMakeLists.txt": "99983ad52eaf2254d1b9c117f352f7d44cfe88e1",
+      "LICENSE": "304cb161815aef81cdd9094cd6350b57e5afe2fb",
+      "src/render/assets/OFL.txt": "afdfd1412be934fe7cc40a5a2c5e06e354c44dcf",
+      "src/sync/remote_players.h": "daa950bed74647f694301cfcb6c55492a502ad01",
+      "src/game/script.cpp": "8835953ced0a5241178921dab2a8bd08f8fc2585",
+      "src/game/natives.cpp": "3ea242c8a438c2f4b8e08122c4e710fb8630bb0d"
+    }
+  },
+  "macos": {
+    "repository": "https://github.com/Awis13/liberty-pro-max.git",
+    "commit": "9bc800e54577fe1d6b11d122e1e016a362473b6e",
+    "files": {
+      "src/trainer.cpp": "20e7a66c27950484a5f501330f3a125041c13df7",
+      "CMakeLists.txt": "93fcec11a636dd3613df75639c96141831dcc1b1",
+      "LICENSE": "f288702d2fa16d3cdf0035b15a9fcbc552cd88e7"
+    },
+    "game_sha256": "3d90e7c516fa450ca002e5031e62c0f66b404590f33e6cc9793b0da4fffbfd0f"
+  }
+}
