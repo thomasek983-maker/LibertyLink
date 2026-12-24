@@ -1,0 +1,110 @@
+// SPDX-License-Identifier: GPL-3.0-only
+// LLN2 native LAN relay extracted from the LibertyLink 0.3.0 launcher.
+package main
+import (
+ "encoding/binary"
+ "errors"
+ "flag"
+ "fmt"
+ "math"
+ "net"
+ "os"
+ "sync/atomic"
+ "time"
+)
+const nativePort = 27890
+const nativeDiscoveryPort = 27891
+const nativePacket = 40
+const nativeCap = 4
+const nativeTTL = 3*time.Second
+const nativeUp = "LLN2UP00"
+const nativeDown = "LLN2DN00"
+const ndQuery = "LLN2FIND"
+const ndReply = "LLN2HERE"
+type nativePeer struct {
+ address *net.UDPAddr
+ id uint64
+ seq uint32
+ data [nativePacket]byte
+ seen time.Time
+}
+func localIP(s string) bool {
+ ip:=net.ParseIP(s)
+ return ip!=nil && ip.To4()!=nil && (ip.IsPrivate() || ip.IsLoopback() || ip.IsLinkLocalUnicast() || (ip.To4()[0]==100 && ip.To4()[1]>=64 && ip.To4()[1]<=127))
+}
+func validNativePacket(b []byte,magic string) bool {
+ if len(b)!=nativePacket || string(b[:8])!=magic || binary.BigEndian.Uint64(b[8:16])==0 {return false}
+ for i:=20;i<36;i+=4 {
+  v:=float64(math.Float32frombits(binary.BigEndian.Uint32(b[i:i+4])))
+  limit:=10000.0; if i==32 {limit=360}
+  if math.IsNaN(v)||math.IsInf(v,0)||math.Abs(v)>limit {return false}
+ }
+ return binary.BigEndian.Uint32(b[36:40])<=12
+}
+func nativeNewer(a,b uint32)bool{return int32(a-b)>0}
+func nativeServe(c *net.UDPConn)error{return nativeServeCount(c,nil)}
+func nativeServeCount(c *net.UDPConn,count *atomic.Int32)error{
+ peers:=map[string]nativePeer{}
+ var buf [512]byte
+ for {
+  _=c.SetReadDeadline(time.Now().Add(time.Second))
+  n,a,e:=c.ReadFromUDP(buf[:])
+  now:=time.Now()
+  for k,p:=range peers{if now.Sub(p.seen)>nativeTTL{delete(peers,k)}}
+  if count!=nil{count.Store(int32(len(peers)))}
+  if e!=nil{if ne,ok:=e.(net.Error);ok&&ne.Timeout(){continue};return e}
+  if !localIP(a.IP.String())||!validNativePacket(buf[:n],nativeUp){continue}
+  key:=a.String()
+  id:=binary.BigEndian.Uint64(buf[8:16])
+  seq:=binary.BigEndian.Uint32(buf[16:20])
+  old,found:=peers[key]
+  if found&&(id!=old.id||!nativeNewer(seq,old.seq)||now.Sub(old.seen)<15*time.Millisecond){continue}
+  if !found{
+   if len(peers)>=nativeCap{continue}
+   duplicate:=false
+   for _,p:=range peers{if p.id==id{duplicate=true;break}}
+   if duplicate{continue}
+   fmt.Printf("Native peer joined: %s (%d/%d)\n",a,len(peers)+1,nativeCap)
+  }
+  p:=nativePeer{address:a,id:id,seq:seq,seen:now}
+  copy(p.data[:],buf[:n]);copy(p.data[:8],nativeDown);peers[key]=p
+  if count!=nil{count.Store(int32(len(peers)))}
+  for _,q:=range peers{_,_=c.WriteToUDP(q.data[:],a)}
+ }
+}
+func nativeDiscoveryReply(q []byte,host net.IP,port,count int)[]byte{
+ if len(q)!=24||string(q[:8])!=ndQuery||host.To4()==nil||!localIP(host.String())||port<1024||port>65535||count<0||count>nativeCap{return nil}
+ b:=make([]byte,32);copy(b,ndReply);copy(b[8:24],q[8:]);copy(b[24:28],host.To4());binary.BigEndian.PutUint16(b[28:30],uint16(port));b[30]=byte(count);b[31]=nativeCap
+ return b
+}
+func nativeDiscoveryServe(c *net.UDPConn,host net.IP,port int,count *atomic.Int32){
+ var buf [128]byte
+ var last time.Time
+ for{
+  n,a,e:=c.ReadFromUDP(buf[:]);if e!=nil{return}
+  now:=time.Now()
+  if !localIP(a.IP.String())||now.Sub(last)<20*time.Millisecond{continue}
+  b:=nativeDiscoveryReply(buf[:n],host,port,int(count.Load()));if b==nil{continue}
+  last=now;_,_=c.WriteToUDP(b,a)
+ }
+}
+func run(args []string)error{
+ fs:=flag.NewFlagSet("native-server",flag.ContinueOnError)
+ bind:=fs.String("bind","127.0.0.1","explicit private IPv4 address")
+ port:=fs.Int("port",nativePort,"native position UDP port")
+ dp:=fs.Int("discovery-port",nativeDiscoveryPort,"LAN discovery port; 0 disables discovery")
+ if e:=fs.Parse(args);e!=nil{return e}
+ if !localIP(*bind)||*port<1024||*port>65535{return errors.New("use explicit local IPv4 and port 1024-65535")}
+ if *dp!=0&&(*dp<1024||*dp>65535||*dp==*port){return errors.New("invalid discovery port")}
+ a:=&net.UDPAddr{IP:net.ParseIP(*bind).To4(),Port:*port}
+ c,e:=net.ListenUDP("udp4",a);if e!=nil{return e};defer c.Close()
+ fmt.Printf("LLMP LLN2 native server listening %s (trusted LAN only; no authentication)\n",c.LocalAddr())
+ var count atomic.Int32
+ if *dp!=0{
+  d,e:=net.ListenUDP("udp4",&net.UDPAddr{IP:net.IPv4zero,Port:*dp});if e!=nil{return fmt.Errorf("discovery port: %w (use --discovery-port 0 to disable)",e)}
+  defer d.Close();go nativeDiscoveryServe(d,a.IP,*port,&count)
+  fmt.Printf("Discovery UDP %d\n",*dp)
+ }
+ return nativeServeCount(c,&count)
+}
+func main(){if e:=run(os.Args[1:]);e!=nil{if errors.Is(e,flag.ErrHelp){return};fmt.Fprintln(os.Stderr,e);os.Exit(1)}}
