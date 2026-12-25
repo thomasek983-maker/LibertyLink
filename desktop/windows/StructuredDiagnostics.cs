@@ -10,7 +10,7 @@ namespace LibertyLink;
 
 // Only these typed, finite vocabularies can cross the diagnostic upload boundary.
 // No exception text, process command lines, log lines, IDs, IPs, file names or paths.
-internal enum ReportBuild { Rc6 = 1 }
+internal enum ReportBuild { Development1 = 2 }
 internal enum ReportPlatform { Windows = 1 }
 internal enum ReportPhase { ModuleMaintenance = 1, Preflight = 2, SaveSnapshot = 3, GameLaunch = 4, NetworkDiscovery = 5, RelayVerification = 6, NativeRuntime = 7 }
 internal enum ReportCode { OperationFailed = 1, NativeAccessViolationObserved = 2, NativeIllegalInstructionObserved = 3, NativeStackOverflowObserved = 4, NativeDivideByZeroObserved = 5, NativePrivilegedInstructionObserved = 6, NativeFailFastObserved = 7, NativeWatchdogHangObserved = 8 }
@@ -20,7 +20,7 @@ internal sealed record ReportEvent(ReportBuild Build, ReportPlatform Platform, R
     ReportCode Code, ReportModule Module, uint Offset)
 {
     internal static ReportEvent WindowsFailure(ReportPhase phase) =>
-        new(ReportBuild.Rc6, ReportPlatform.Windows, phase, ReportCode.OperationFailed, ReportModule.None, 0);
+        new(ReportBuild.Development1, ReportPlatform.Windows, phase, ReportCode.OperationFailed, ReportModule.None, 0);
 
     internal bool IsValid =>
         Enum.IsDefined(Build) && Enum.IsDefined(Platform) && Enum.IsDefined(Phase) &&
@@ -39,7 +39,7 @@ internal sealed record ReportEvent(ReportBuild Build, ReportPlatform Platform, R
         if (!IsValid) throw new InvalidOperationException("Invalid diagnostic event.");
         string module = Module switch { ReportModule.GtaIv => "GTAIV", ReportModule.LibertyLinkNative => "LibertyLinkNative", _ => "None" };
         return "Automatic structured diagnostic (schema 1). Native exceptions are observations, not proof of a fatal crash.\n\n" +
-            "Build: 0.4.0-rc.6\nPlatform: " + Platform + "\nPhase: " + Phase + "\nCode: " + Code + "\nModule: " + module +
+            "Build: 1.0-dev.1\nPlatform: " + Platform + "\nPhase: " + Phase + "\nCode: " + Code + "\nModule: " + module +
             "\nModule-relative offset: " + (Module == ReportModule.None ? "n/a" : "0x" + Offset.ToString("X", CultureInfo.InvariantCulture));
     }
 }
@@ -59,7 +59,7 @@ internal static class NativeReportParser
     internal static ReportEvent? Parse(string line)
     {
         if (line.Length > 256) return null;
-        if (HangLine.IsMatch(line)) return new(ReportBuild.Rc6, ReportPlatform.Windows,
+        if (HangLine.IsMatch(line)) return new(ReportBuild.Development1, ReportPlatform.Windows,
             ReportPhase.NativeRuntime, ReportCode.NativeWatchdogHangObserved, ReportModule.None, 0);
         Match m = ExceptionLine.Match(line);
         if (!m.Success) return null;
@@ -82,7 +82,7 @@ internal static class NativeReportParser
         if (module == ReportModule.GtaIv &&
             (!uint.TryParse(m.Groups["static"].Value, hex, CultureInfo.InvariantCulture, out uint va) || (ulong)va != 0x400000UL + offset)) return null;
         if (module == ReportModule.LibertyLinkNative && m.Groups["static"].Success) return null;
-        var report = new ReportEvent(ReportBuild.Rc6, ReportPlatform.Windows, ReportPhase.NativeRuntime, code.Value, module, offset);
+        var report = new ReportEvent(ReportBuild.Development1, ReportPlatform.Windows, ReportPhase.NativeRuntime, code.Value, module, offset);
         return report.IsValid ? report : null;
     }
 }

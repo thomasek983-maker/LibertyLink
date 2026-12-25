@@ -81,6 +81,22 @@ def transform(s):
   if(blip)llmp_native::mission_actor_observation().forget(blip);
 }
 void f_00625750(Ctx& c) {''')
+    # CAN_PLAYER_START_MISSION is the actual game eligibility check. The
+    # audited 1.0.8.0 wrapper stores its boolean into ctx->result (32 bits).
+    s=once(s,'void f_00625750_lifted(Ctx& c);','void f_00B37220_lifted(Ctx& c);\nvoid f_00625750_lifted(Ctx& c);')
+    s=once(s,'void f_00625750(Ctx& c) {','''void f_00B37220(Ctx& c) {
+  uint32_t result=0;
+  if(llmp_native::enabled()&&llmp_native::host_story_guard_enabled()&&!g_c){
+    const uint32_t thread=Rd32(kCurrentThread),ctx=Rd32(c.esp+4);
+    if(thread&&ctx&&Rd32(ctx+4)>=1){
+      const char* name=reinterpret_cast<const char*>(GPtr(thread+0x70));
+      if(llmp_native::guest_mission_gate().block(std::string_view(name,strnlen(name,24))))result=Rd32(ctx);
+    }
+  }
+  f_00B37220_lifted(c);
+  if(result)Wr32(result,0);
+}
+void f_00625750(Ctx& c) {''')
     s=once(s,'void f_00625750(Ctx& c) {','''void f_00B57FC0(Ctx& c) {
   // 1.0.8.0 SET_ROUTE handler: context+8 points to [blip, enabled].
   uint32_t handle=0;bool enabled=false;std::string script;
@@ -200,6 +216,8 @@ def patch(repo,commit):
     for address,label in [('B59CC0','Ped'),('B59CA0','Car'),('B58850','Remove')]:
         if re.search(r'^replace\s+0*'+address+r'\b',data,re.M|re.I):raise ValueError('Mission actor native already replaced')
         data=once(data,'replace 00625750 Native_Wait',f'replace 00{address} Native_MissionActor{label}\nreplace 00625750 Native_Wait')
+    if re.search(r'^replace\s+0*B37220\b',data,re.M|re.I):raise ValueError('Mission start gate already replaced')
+    data=once(data,'replace 00625750 Native_Wait','replace 00B37220 Native_GuestMissionGate\nreplace 00625750 Native_Wait')
     manifest.write_text(data)
     (repo/'src/llmp_draw_guard.h').write_text((ADAPTER/'llmp_draw_guard.h').read_text())
     crt.write_text(crt_source)

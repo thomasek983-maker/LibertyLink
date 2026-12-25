@@ -30,13 +30,19 @@ func TestOnlineModuleWireStrict(t *testing.T) {
 	if r, ok := parseModRequest(good); !ok || len(r.points) != 2 {
 		t.Fatal("valid start")
 	}
+	if r, ok := parseModRequest(modSample(1, 1, 1, modStartTrial, 0, 1, modPoint{}, modPoint{100, 0, 0})); !ok || r.action != modStartTrial {
+		t.Fatal("valid solo trial")
+	}
+	if _, ok := parseModRequest(modSample(1, 1, 1, modStartTrial, 0, 1, modPoint{}, modPoint{1, 0, 0})); ok {
+		t.Fatal("bad trial course")
+	}
 	for _, bad := range [][]byte{good[:127], modSample(1, 1, 1, modStart, 0, 4, modPoint{}, modPoint{100, 0, 0}), modSample(1, 1, 1, modStart, 0, 1, modPoint{}, modPoint{1, 1, 0}), modSample(1, 1, 1, modStart, 0, 1, modPoint{}, modPoint{float32(math.NaN()), 0, 0}), modSample(1, 1, 1, modConfigure, 0x8000, 0), modSample(1, 0, 1, modPoll, 0, 0)} {
 		if _, ok := parseModRequest(bad); ok {
 			t.Fatal("invalid request accepted")
 		}
 	}
 	bad := append([]byte(nil), good...)
-	bad[8] = 2
+	bad[8] = 1
 	if _, ok := parseModRequest(bad); ok {
 		t.Fatal("incompatible version")
 	}
@@ -246,5 +252,137 @@ func TestOnlineModuleExpiredMembershipClearsProgress(t *testing.T) {
 	}
 	if m.apply(h, peers, key, modRequest{id: 1, seq: 7, action: modPoll}, now) {
 		t.Fatal("expired membership accepted replay")
+	}
+}
+
+func TestOnlineTimeTrialAuthorityAndCleanup(t *testing.T) {
+	now := time.Now()
+	addr := func(port int) *net.UDPAddr { return &net.UDPAddr{IP: net.IPv4(127, 0, 0, 1), Port: port} }
+	a, b := addr(18001).String(), addr(18002).String()
+	peers := map[string]nativePeer{a: {id: 1, address: addr(18001), seen: now}, b: {id: 2, address: addr(18002), seen: now}}
+	h := storyHost{id: 1, endpoint: a, epoch: 1, seen: now}
+	var m onlineModules
+	sa, sb := uint32(0), uint32(0)
+	advance := func(d time.Duration) {
+		now = now.Add(d)
+		h.seen = now
+		for k, p := range peers {
+			p.seen = now
+			peers[k] = p
+		}
+	}
+	run := func(key string, action byte, mask uint16, laps byte, points ...modPoint) {
+		t.Helper()
+		advance(100 * time.Millisecond)
+		id := uint64(1)
+		seq := &sa
+		if key == b {
+			id = 2
+			seq = &sb
+		}
+		*seq++
+		q, ok := parseModRequest(modSample(id, *seq, h.epoch, action, mask, laps, points...))
+		if !ok || !m.apply(h, peers, key, q, now) {
+			t.Fatal("request denied")
+		}
+	}
+	points := []modPoint{{0, 0, 0}, {100, 0, 0}}
+	run(a, modStartTrial, 0, 1, points...)
+	if !m.start.IsZero() {
+		t.Fatal("trial must be enabled")
+	}
+	run(a, modConfigure, modTrial, 0)
+	run(a, modStartTrial, 0, 1, points...)
+	if !m.start.IsZero() {
+		t.Fatal("trial started without accepted driver pose")
+	}
+	q := peers[a]
+	driver := sampleNative(q.id, 1, 0)
+	binary.BigEndian.PutUint32(driver[36:40], 1)
+	binary.BigEndian.PutUint64(driver[40:48], q.id)
+	copy(q.data[:], driver)
+	peers[a] = q
+	run(b, modStartTrial, 0, 1, points...)
+	if !m.start.IsZero() {
+		t.Fatal("guest started trial")
+	}
+	run(a, modStartTrial, 0, 1, points...)
+	if m.start.IsZero() || m.trialKey != a || m.clients[a].joined {
+		t.Fatal("solo host trial requires no party")
+	}
+	hostPacket, guestPacket := m.packet(a, now, hostWaypoint{}), m.packet(b, now, hostWaypoint{})
+	if hostPacket[8] != 2 || hostPacket[9] != 2 || hostPacket[32] != 1 || hostPacket[44] != 1 || hostPacket[45] != 1 || guestPacket[9] != 2 || guestPacket[32] != 0 || guestPacket[44] != 0 || guestPacket[45] != 1 || binary.BigEndian.Uint64(guestPacket[64:72]) != 1 {
+		t.Fatal("recipient isolation")
+	}
+	pose := func(key string, x float32, driver bool) {
+		t.Helper()
+		advance(100 * time.Millisecond)
+		q := peers[key]
+		d := sampleNative(q.id, 1, x)
+		if driver {
+			binary.BigEndian.PutUint32(d[36:40], 1)
+			binary.BigEndian.PutUint64(d[40:48], q.id)
+		}
+		copy(q.data[:], d)
+		m.pose(key, q, now)
+	}
+	pose(b, 0, true)
+	pose(b, 100, true)
+	if m.clients[b].checkpoint != 0 || m.clients[b].finish != 0 {
+		t.Fatal("spectator progress")
+	}
+	pose(a, 0, false)
+	pose(a, 100, true)
+	if m.clients[a].checkpoint != 0 {
+		t.Fatal("on foot or wrong checkpoint accepted")
+	}
+	pose(a, 0, true)
+	pose(a, 100, true)
+	if m.clients[a].finish <= 0 || m.trialFinished.IsZero() {
+		t.Fatal("host trial finish")
+	}
+	hostPacket = m.packet(a, now, hostWaypoint{})
+	if hostPacket[44] != 0 || binary.BigEndian.Uint32(hostPacket[36:40]) == 0 {
+		t.Fatal("finish result and marker cleanup")
+	}
+	// Keep the host fresh while holding the result for eight seconds.
+	for i := 0; i < 7; i++ {
+		advance(900 * time.Millisecond)
+		run(a, modPoll, 0, 0)
+		if m.start.IsZero() {
+			t.Fatal("result hold ended early")
+		}
+	}
+	advance(900 * time.Millisecond)
+	run(a, modPoll, 0, 0)
+	if !m.start.IsZero() || m.trialKey != "" || m.clients[a].finish != 0 {
+		t.Fatal("result hold not cleared")
+	}
+	// Existing party membership is not trial enrollment and is restored after stop.
+	run(a, modConfigure, modSupported, 0)
+	run(a, modJoin, 0, 0)
+	run(b, modJoin, 0, 0)
+	run(a, modStartTrial, 0, 1, points...)
+	if !m.clients[b].joined || m.packet(b, now, hostWaypoint{})[32] != 0 {
+		t.Fatal("party guest became trial racer")
+	}
+	run(a, modStop, 0, 0)
+	if !m.start.IsZero() || m.packet(b, now, hostWaypoint{})[32] != 1 {
+		t.Fatal("party membership lost")
+	}
+	// Missing module poll stops solo event even when host LLN3/story remains fresh.
+	run(a, modStartTrial, 0, 1, points...)
+	advance(nativeTTL + time.Millisecond)
+	m.sync(h, peers, now)
+	if !m.start.IsZero() {
+		t.Fatal("stale trial host not cleared")
+	}
+	run(a, modStartTrial, 0, 1, points...)
+	h.active = true
+	h.epoch++
+	advance(time.Millisecond)
+	m.sync(h, peers, now)
+	if !m.start.IsZero() || m.mask != 0 || m.trialKey != "" {
+		t.Fatal("mission did not reset trial")
 	}
 }

@@ -43,7 +43,7 @@ private func safeIssue(_ data: Data) throws {
     }
     let decoded = try JSONSerialization.jsonObject(with: data) as? [String: String]
     check(decoded.map { Set($0.keys) == Set(["title","body"]) } == true, "Issue must contain only type-generated title and body")
-    check(decoded?["body"]?.contains("Build: 0.4.0-rc.6") == true && decoded?["body"]?.contains("Module-relative offset: n/a") == true,
+    check(decoded?["body"]?.contains("Build: 1.0-dev.1") == true && decoded?["body"]?.contains("Module-relative offset: n/a") == true,
         "Expected launcher build and missing offset")
 }
 

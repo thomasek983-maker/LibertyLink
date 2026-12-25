@@ -31,10 +31,27 @@ int main(int argc,char** argv){
  send(host,ACLCommand::SetPlayer,aclHeal|aclVehicle,guest.identity());
  until([&](){return guest.trainer_rights(Clock::now())==(aclHeal|aclVehicle);});
  assert(host.trainer_rights(Clock::now())==0);
+ // Version 2 solo Time Trial shares the server active-event lock with races.
+ // Other enrolled/connected players are spectators, not trial participants.
+ until([&](){return host.modules(Clock::now()).supported==module_supported&&guest.modules(Clock::now()).supported==module_supported;});
+ auto send_mod=[&](ModuleCommand cmd,uint16_t mask=0,uint8_t laps=0,std::vector<ModulePoint> pts={}){until([&](){return host.send_module(cmd,Clock::now(),mask,laps,pts);});};
+ send_mod(ModuleCommand::Configure,module_trial);
+ until([&](){return guest.modules(Clock::now()).enabled==module_trial;});
+ h={500,500,20,90,1};g=h;
+ send_mod(ModuleCommand::StartTrial,0,1,{{500,500,20},{600,500,20}});
+ until([&](){auto x=host.modules(Clock::now());auto y=guest.modules(Clock::now());return x.trial_active&&x.joined&&x.checkpoint==1&&y.trial_active&&!y.joined&&y.count==1&&guest.trainer_rights(Clock::now())==0&&guest.host_permissions(Clock::now()).suspended;});
+ assert(!guest.send_module(ModuleCommand::StartTrial,Clock::now(),0,1,{{500,500,20},{600,500,20}}));
+ g.x=600;for(int i=0;i<20;++i)pump();
+ assert(guest.modules(Clock::now()).trial_active&&!guest.modules(Clock::now()).finish_ms);
+ h.x=600;until([&](){auto x=host.modules(Clock::now());return x.trial_active&&x.finish_ms>0&&x.point_kind!=1;});
+ assert(guest.trainer_rights(Clock::now())==0);
+ auto hold=Clock::now()+std::chrono::seconds(12);
+ while(Clock::now()<hold){pump();if(!guest.modules(Clock::now()).race_active&&guest.trainer_rights(Clock::now())==(aclHeal|aclVehicle))break;}
+ assert(!guest.modules(Clock::now()).race_active&&guest.trainer_rights(Clock::now())==(aclHeal|aclVehicle));
  mission=true;until([&](){return guest.story(Clock::now()).active&&guest.trainer_rights(Clock::now())==0;});
  mission=false;until([&](){return !guest.story(Clock::now()).active&&guest.trainer_rights(Clock::now())==(aclHeal|aclVehicle);});
  send(host,ACLCommand::SetPlayer,0,guest.identity());
  until([&](){return guest.trainer_rights(Clock::now())==0;});
  guest.disconnect();assert(guest.trainer_rights(Clock::now())==0);
- std::puts("native LLA1 per-player authority, mission suspension, revocation and disconnect passed");
+ std::puts("native LLA1 per-player authority, solo trial suspension/result cleanup, mission suspension and revocation passed");
 }

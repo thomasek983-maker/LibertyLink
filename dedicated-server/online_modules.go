@@ -7,24 +7,27 @@ import (
 	"time"
 )
 
-// LLM1 v1 is a closed, typed module API; it never loads arbitrary guest code.
+// LLM1 v2 is a closed, typed module API; it never loads arbitrary guest code.
 // Legacy clients keep LLN3/LLS2 unchanged. Module clients explicitly poll.
 const (
 	modPacket                  = 128
-	modVersion                 = 1
+	modVersion                 = 2
 	modGPS              uint16 = 1
 	modParty            uint16 = 2
 	modRace             uint16 = 4
-	modSupported               = modGPS | modParty | modRace
+	modTrial            uint16 = 8
+	modSupported               = modGPS | modParty | modRace | modTrial
 	modPoll             byte   = 0
 	modConfigure        byte   = 1
 	modStart            byte   = 2
 	modStop             byte   = 3
 	modJoin             byte   = 4
+	modStartTrial       byte   = 5
 	modMaxPoints               = 8
 	modMaxLaps                 = 3
 	modCheckpointRadius        = 12.0
 	modTimeout                 = 10 * time.Minute
+	modTrialResultHold         = 8 * time.Second
 )
 
 type modPoint struct{ x, y, z float32 }
@@ -45,19 +48,21 @@ type modClient struct {
 	finish          time.Duration
 }
 type onlineModules struct {
-	host     uint64
-	epoch    uint32
-	revision uint32
-	mask     uint16
-	clients  map[string]modClient
-	points   []modPoint
-	laps     byte
-	start    time.Time
+	host          uint64
+	epoch         uint32
+	revision      uint32
+	mask          uint16
+	clients       map[string]modClient
+	points        []modPoint
+	laps          byte
+	start         time.Time
+	trialKey      string // exact host endpoint; empty for multiplayer races
+	trialFinished time.Time
 }
 
 func parseModRequest(b []byte) (modRequest, bool) {
 	var r modRequest
-	if len(b) != modPacket || string(b[:8]) != "LLM1UP00" || b[8] != modVersion || b[9] > modJoin {
+	if len(b) != modPacket || string(b[:8]) != "LLM1UP00" || b[8] != modVersion || b[9] > modStartTrial {
 		return r, false
 	}
 	r.action = b[9]
@@ -70,7 +75,7 @@ func parseModRequest(b []byte) (modRequest, bool) {
 	if r.id == 0 || r.seq == 0 || r.mask & ^modSupported != 0 || n > modMaxPoints || b[30] != 0 || b[31] != 0 {
 		return r, false
 	}
-	if r.action == modStart {
+	if r.action == modStart || r.action == modStartTrial {
 		if r.mask != 0 || r.laps < 1 || r.laps > modMaxLaps || n < 2 {
 			return r, false
 		}
@@ -114,6 +119,8 @@ func (m *onlineModules) stop() {
 		m.bump()
 	}
 	m.start = time.Time{}
+	m.trialKey = ""
+	m.trialFinished = time.Time{}
 	m.points = nil
 	m.laps = 0
 	for k, c := range m.clients {
@@ -157,6 +164,22 @@ func (m *onlineModules) sync(h storyHost, peers map[string]nativePeer, now time.
 	if h.id == 0 || h.active || now.Sub(h.seen) > nativeTTL || !m.start.IsZero() && now.Sub(m.start) > modTimeout {
 		m.stop()
 	}
+	if m.trialKey != "" {
+		c, ok := m.clients[m.trialKey]
+		// No abandoned result can retain the active trainer lock forever.
+		if !ok || c.id != h.id || m.trialKey != h.endpoint || now.Sub(c.seen) > nativeTTL || !m.trialFinished.IsZero() && now.Sub(m.trialFinished) >= modTrialResultHold {
+			m.stop()
+		}
+	}
+}
+
+// A trial is solo even when LAN Party had enrolled other players beforehand.
+// Preserve party membership across a trial; only its exact host endpoint is a racer.
+func (m *onlineModules) participating(key string, c modClient) bool {
+	if m.trialKey != "" {
+		return key == m.trialKey && c.id == m.host
+	}
+	return c.joined
 }
 func (m *onlineModules) apply(h storyHost, peers map[string]nativePeer, key string, r modRequest, now time.Time) bool {
 	m.sync(h, peers, now)
@@ -221,6 +244,20 @@ func (m *onlineModules) apply(h storyHost, peers map[string]nativePeer, key stri
 		m.laps = r.laps
 		m.start = now
 		m.bump()
+	case modStartTrial:
+		car, owner, seat := vehicle(p.data[:])
+		if !m.start.IsZero() || m.mask&modTrial == 0 || car == 0 || owner != p.id || seat != 0 {
+			return true
+		}
+		// Host authorization, a valid parsed course and the latest accepted
+		// local-driver pose are required.
+		// Solo trials do not require another player or party enrollment.
+		m.points = append([]modPoint(nil), r.points...)
+		m.laps = r.laps
+		m.trialKey = key
+		m.trialFinished = time.Time{}
+		m.start = now
+		m.bump()
 	case modStop:
 		m.stop()
 	}
@@ -234,7 +271,7 @@ func (m *onlineModules) pose(key string, p nativePeer, now time.Time) {
 		return
 	}
 	c, ok := m.clients[key]
-	if !ok || !c.joined || c.id != p.id || c.finish > 0 || now.Sub(c.seen) > nativeTTL {
+	if !ok || !m.participating(key, c) || c.id != p.id || c.finish > 0 || now.Sub(c.seen) > nativeTTL || int(c.checkpoint) >= len(m.points) {
 		return
 	}
 	car, owner, seat := vehicle(p.data[:])
@@ -254,6 +291,9 @@ func (m *onlineModules) pose(key string, p nativePeer, now time.Time) {
 			if c.finish <= 0 {
 				c.finish = time.Millisecond
 			}
+			if m.trialKey != "" {
+				m.trialFinished = now
+			}
 		}
 	}
 	m.clients[key] = c
@@ -265,6 +305,9 @@ func (m *onlineModules) packet(key string, now time.Time, waypoint hostWaypoint)
 	b[8] = modVersion
 	if !m.start.IsZero() {
 		b[9] = 1
+		if m.trialKey != "" {
+			b[9] = 2
+		}
 	}
 	binary.BigEndian.PutUint16(b[10:12], modSupported)
 	binary.BigEndian.PutUint16(b[12:14], m.mask)
@@ -272,17 +315,18 @@ func (m *onlineModules) packet(key string, now time.Time, waypoint hostWaypoint)
 	binary.BigEndian.PutUint32(b[24:28], m.epoch)
 	binary.BigEndian.PutUint32(b[28:32], m.revision)
 	c := m.clients[key]
-	if c.joined {
+	participant := m.participating(key, c)
+	if participant {
 		b[32] = 1
+		b[33] = c.checkpoint
+		b[34] = c.lap
+		binary.BigEndian.PutUint32(b[36:40], uint32(c.finish/time.Millisecond))
 	}
-	b[33] = c.checkpoint
-	b[34] = c.lap
 	b[35] = m.laps
-	binary.BigEndian.PutUint32(b[36:40], uint32(c.finish/time.Millisecond))
 	if !m.start.IsZero() {
 		binary.BigEndian.PutUint32(b[40:44], uint32(now.Sub(m.start)/time.Millisecond))
 	}
-	if !m.start.IsZero() && c.joined && c.finish == 0 && int(c.checkpoint) < len(m.points) {
+	if !m.start.IsZero() && participant && c.finish == 0 && int(c.checkpoint) < len(m.points) {
 		b[44] = 1
 		p := m.points[c.checkpoint]
 		for i, v := range []float32{p.x, p.y, p.z} {
@@ -302,8 +346,8 @@ func (m *onlineModules) packet(key string, now time.Time, waypoint hostWaypoint)
 		finish          time.Duration
 	}
 	rows := make([]row, 0, nativeCap)
-	for _, q := range m.clients {
-		if q.joined {
+	for k, q := range m.clients {
+		if m.participating(k, q) {
 			rows = append(rows, row{q.id, q.lap, q.checkpoint, q.finish})
 		}
 	}

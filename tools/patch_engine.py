@@ -53,6 +53,12 @@ def transform(r,m,p,h):
   coop::native_activate(direct);
   static unsigned long long frame=0, ran=0;
   static bool installed=false, reported=false;
+  if(coop::native_host_story_guard_enabled()){
+    native_hooks::on(0x02A235D0,"LLMP_GUEST_MISSION_GATE",[](const native_hooks::Call& call){
+      if(call.ctx&&call.ctx->result&&call.arg_count>=1&&coop::native_block_mission_start(call.script))
+        *reinterpret_cast<uint32_t*>(call.ctx->result)=0;
+    });
+  }
   if(coop::native_mission_actor_hooks_enabled()){
     native_hooks::on(0x19A64C5D,"LLMP_MISSION_ACTOR_PED",[](const native_hooks::Call& call){
       if(call.arg_count>=2&&call.arg<uint32_t>(0)&&call.arg<uint32_t*>(1))
@@ -80,6 +86,11 @@ def transform(r,m,p,h):
     if(!installed&&natives::handler(0x266716AC)){
       installed=true;
       if(!native_hooks::install())log::error("LLMP: WAIT hook installation failed");
+      if(coop::native_host_story_guard_enabled()){
+        const bool gate=native_hooks::installed(0x02A235D0u);
+        coop::native_set_story_guard_available(gate);
+        if(!gate)log::error("LLMP: guest mission gate unavailable; objective combat guest disabled");
+      }
     }
     if(frame%1800==0&&!reported)log::warn("LLMP: still waiting for main script WAIT; no multiplayer natives called");
   });
@@ -99,8 +110,8 @@ def transform(r,m,p,h):
     if(worker)CloseHandle(worker);else log::error("LLMP: could not start activation worker");
     return;
   }''')
-    h=once(h,'void native_tick();','void native_tick();\nvoid native_activate(bool direct);\nvoid native_observe_script(const std::string& name);\nbool native_mission_actor_hooks_enabled();\nvoid native_observe_mission_actor(uint8_t kind,uint32_t entity,uint32_t blip,const std::string& script);\nvoid native_forget_mission_actor(uint32_t blip);')
-    r=once(r,'void native_tick() { llmp_native_tick(); }','void native_tick() { llmp_native_tick(); }\nvoid native_activate(bool direct) { llmp_activation = direct ? 2 : 1; }\nvoid native_observe_script(const std::string& name) { llmp_native::mission_observation().observe(name,llmp_native::Clock::now()); }\nbool native_mission_actor_hooks_enabled(){ return llmp_native::mission_actors_enabled(); }\nvoid native_observe_mission_actor(uint8_t kind,uint32_t entity,uint32_t blip,const std::string& script){ llmp_native::mission_actor_observation().observe(script,kind,entity,blip); }\nvoid native_forget_mission_actor(uint32_t blip){ llmp_native::mission_actor_observation().forget(blip); }')
+    h=once(h,'void native_tick();','void native_tick();\nvoid native_activate(bool direct);\nvoid native_observe_script(const std::string& name);\nbool native_mission_actor_hooks_enabled();\nvoid native_observe_mission_actor(uint8_t kind,uint32_t entity,uint32_t blip,const std::string& script);\nvoid native_forget_mission_actor(uint32_t blip);\nbool native_host_story_guard_enabled();\nbool native_block_mission_start(const std::string& script);\nvoid native_set_story_guard_available(bool available);')
+    r=once(r,'void native_tick() { llmp_native_tick(); }','void native_tick() { llmp_native_tick(); }\nvoid native_activate(bool direct) { llmp_activation = direct ? 2 : 1; }\nvoid native_observe_script(const std::string& name) { llmp_native::mission_observation().observe(name,llmp_native::Clock::now()); }\nbool native_mission_actor_hooks_enabled(){ return llmp_native::mission_actors_enabled(); }\nvoid native_observe_mission_actor(uint8_t kind,uint32_t entity,uint32_t blip,const std::string& script){ llmp_native::mission_actor_observation().observe(script,kind,entity,blip); }\nvoid native_forget_mission_actor(uint32_t blip){ llmp_native::mission_actor_observation().forget(blip); }\nbool native_host_story_guard_enabled(){ return llmp_native::host_story_guard_enabled(); }\nbool native_block_mission_start(const std::string& script){ return llmp_native::guest_mission_gate().block(script); }\nvoid native_set_story_guard_available(bool available){ llmp_native::guest_mission_gate().set_available(available); }')
     p=once(p,'kProtocolVersion = 6;','kProtocolVersion = 0x4c01;')
     return r,m,p,h
 
@@ -170,6 +181,15 @@ namespace {
 // What the player carries, kept across a model change:''')
     return source,header
 
+def transform_native_hook_status(source,header):
+    # Existing install() intentionally permits partial success. Expose status
+    # of this particular hook without changing legacy installation behavior.
+    source=once(source,'  Handler orig = nullptr;','  Handler orig = nullptr;\n  bool enabled = false;')
+    source=once(source,'    ++ok;','    s.enabled = true;\n    ++ok;')
+    source=once(source,'bool install() {','bool installed(std::uint32_t hash) {\n  for(int i=0;i<g_count;++i)if(g_slots[i].hash==hash)return g_slots[i].enabled;\n  return false;\n}\n\nbool install() {')
+    header=once(header,'bool install();','bool install();\n// True only if this exact native detour was successfully enabled.\nbool installed(std::uint32_t hash);')
+    return source,header
+
 def patch(repo):
     head=verify(repo, 'windows')['commit']
     if not (repo/'LICENSE').read_text(encoding='utf-8').startswith('MIT License'):
@@ -178,7 +198,9 @@ def patch(repo):
     r,m,p,h=transform(*(path.read_text(encoding='utf-8') for path in (remote,main,proto,header)))
     model=repo/'src/game/model_swap.cpp'; model_header=repo/'src/game/model_swap.h'
     mc,mh=transform_draw_copy_guard(model.read_text(encoding='utf-8'),model_header.read_text(encoding='utf-8'))
-    for path,content in [(model,mc),(model_header,mh),(remote,r),(main,m),(proto,p),(header,h),(repo/'src/llmp_discovery_wire.h',(ROOT/'game-client/discovery_wire.h').read_text()),(repo/'src/llmp_native_net.h',(ROOT/'game-adapters/liberty-pro-max/llmp_native_net.h').read_text()),(repo/'src/llmp_menu.h',(ROOT/'game-adapters/liberty-pro-max/llmp_menu.h').read_text()),(repo/'src/llmp_zombie.h',(ROOT/'game-adapters/liberty-pro-max/llmp_zombie.h').read_text()),(repo/'src/llmp_online_menu.h',(ROOT/'game-adapters/liberty-pro-max/llmp_online_menu.h').read_text()),(repo/'src/llmp_minigames.h',(ROOT/'game-adapters/liberty-pro-max/llmp_minigames.h').read_text()),(repo/'src/llmp_local_driver.h',(ROOT/'game-adapters/liberty-pro-max/llmp_local_driver.h').read_text()),(repo/'src/llmp_trainer_policy.h',(ROOT/'game-adapters/liberty-pro-max/llmp_trainer_policy.h').read_text())]:
+    hooks=repo/'src/game/native_hooks.cpp'; hooks_header=repo/'src/game/native_hooks.h'
+    hc,hh=transform_native_hook_status(hooks.read_text(encoding='utf-8'),hooks_header.read_text(encoding='utf-8'))
+    for path,content in [(hooks,hc),(hooks_header,hh),(model,mc),(model_header,mh),(remote,r),(main,m),(proto,p),(header,h),(repo/'src/llmp_discovery_wire.h',(ROOT/'game-client/discovery_wire.h').read_text()),(repo/'src/llmp_native_net.h',(ROOT/'game-adapters/liberty-pro-max/llmp_native_net.h').read_text()),(repo/'src/llmp_menu.h',(ROOT/'game-adapters/liberty-pro-max/llmp_menu.h').read_text()),(repo/'src/llmp_zombie.h',(ROOT/'game-adapters/liberty-pro-max/llmp_zombie.h').read_text()),(repo/'src/llmp_online_menu.h',(ROOT/'game-adapters/liberty-pro-max/llmp_online_menu.h').read_text()),(repo/'src/llmp_minigames.h',(ROOT/'game-adapters/liberty-pro-max/llmp_minigames.h').read_text()),(repo/'src/llmp_local_driver.h',(ROOT/'game-adapters/liberty-pro-max/llmp_local_driver.h').read_text()),(repo/'src/llmp_trainer_policy.h',(ROOT/'game-adapters/liberty-pro-max/llmp_trainer_policy.h').read_text())]:
         path.write_text(content,encoding='utf-8')
     print('LibertyLink patch applied to',head)
 if __name__=='__main__':

@@ -327,6 +327,7 @@ func nativeServeCount(c *net.UDPConn,count *atomic.Int32)error{
  var hostStory storyHost
  var missionCandidate hostMissionCandidate
  var missionCue hostMissionCue
+ var hits missionHitState
  var actors hostMissionActors
  var result hostMissionResult
  var route hostMissionRoute
@@ -353,6 +354,7 @@ func nativeServeCount(c *net.UDPConn,count *atomic.Int32)error{
   syncMissionRoute(&route,hostStory,now)
   syncMissionResult(&result,hostStory)
   syncMissionActors(&actors,hostStory,now)
+  syncMissionHits(&hits,hostStory,now)
   syncEnvironment(&environment,hostStory,now)
   if waypoint.id!=hostStory.id||!waypoint.seen.IsZero()&&now.Sub(waypoint.seen)>nativeTTL{waypoint=hostWaypoint{}}
   if count!=nil{count.Store(int32(len(peers)))}
@@ -402,6 +404,23 @@ func nativeServeCount(c *net.UDPConn,count *atomic.Int32)error{
     fmt.Printf("Host mission candidate observed: %d (epoch %d)\n",missionCandidate.candidate,missionCandidate.epoch)
    }
    _,_=c.WriteToUDP(missionCandidatePacket(missionCandidate),a)
+   continue
+  }
+  if n==missionHitSize&&(string(buf[:8])=="LLS9HIT0"||string(buf[:8])=="LLS9POLL"||string(buf[:8])=="LLS9ACK0"){
+   magic:=string(buf[:8]);event,valid:=parseMissionHit(buf[:n],magic);p,registered:=peers[a.String()]
+   if !valid||!registered||now.Sub(p.seen)>nativeTTL{continue}
+   switch magic{
+   case "LLS9HIT0":
+    if p.id!=event.sender{continue}
+    _=applyMissionHit(&hits,hostStory,actors,world,p,event,now)
+    _,_=c.WriteToUDP(missionHitPacket("LLS9RCPT",event),a)
+   case "LLS9POLL":
+    if p.id!=event.host||!hitHostAuthorized(hostStory,p,event,now){continue}
+    if pending,ok:=nextMissionHit(&hits,hostStory,actors,world,peers,now);ok{_,_=c.WriteToUDP(missionHitPacket("LLS9EVT0",pending),a)}
+   case "LLS9ACK0":
+    if p.id!=event.host||!hitHostAuthorized(hostStory,p,event,now){continue}
+    acknowledgeMissionHit(&hits,event)
+   }
    continue
   }
   if n>=missionActorHeader&&string(buf[:8])=="LLS8UP00"{

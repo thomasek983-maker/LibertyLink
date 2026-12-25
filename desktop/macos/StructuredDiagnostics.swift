@@ -4,7 +4,7 @@ import Darwin
 
 // Same schema-1 finite vocabulary as the Windows reporter. macOS observes the
 // actual native process termination reason/status; never infer a stack offset.
-enum MacReportBuild: String, Codable { case rc6 = "0.4.0-rc.6" }
+enum MacReportBuild: String, Codable { case development1 = "1.0-dev.1" }
 enum MacReportPlatform: String, Codable { case macOS }
 enum MacReportPhase: String, Codable {
     case moduleMaintenance = "ModuleMaintenance", preflight = "Preflight", saveSnapshot = "SaveSnapshot",
@@ -29,7 +29,7 @@ struct MacReportEvent: Codable, Equatable, Sendable {
     let offset: UInt32
 
     init(phase: MacReportPhase, code: MacReportCode) {
-        build = .rc6; platform = .macOS; self.phase = phase; self.code = code; module = .none; offset = 0
+        build = .development1; platform = .macOS; self.phase = phase; self.code = code; module = .none; offset = 0
     }
 
     var valid: Bool {

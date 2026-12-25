@@ -116,7 +116,7 @@ class OnlineRaceMarker {
  }
  template<class Create,class Move,class Remove,class Exists>
  void tick(bool allowed,const ModuleState& s,Clock::time_point now,Create create,Move move,Remove remove,Exists exists){
-  const bool active=allowed&&fresh_online_modules(s,now)&&s.race_active&&s.joined&&!s.finish_ms&&s.point_kind==1&&valid_module_point(s.point)&&(s.enabled&module_race);
+  const bool active=allowed&&fresh_online_modules(s,now)&&s.race_active&&s.joined&&!s.finish_ms&&s.point_kind==1&&valid_module_point(s.point)&&(s.enabled&(s.trial_active?module_trial:module_race));
   if(!active){clear(remove,exists);return;}
   if(handle&&(host!=s.host||epoch!=s.epoch||!exists(handle)))clear(remove,exists);
   if(!handle){handle=create(s.point);if(handle){host=s.host;epoch=s.epoch;target=s.point;}return;}
@@ -199,14 +199,14 @@ class MiniGamesMenu {
   const float dt=last_frame==Clock::time_point{}?.016f:std::clamp(std::chrono::duration<float>(now-last_frame).count(),0.f,.10f);
   last_frame=now;animation+=((shown?1.f:0.f)-animation)*(1.f-std::exp(-dt*14.f));
   if(!shown&&animation<.004f){animation=0;return;}
-  enum {Gps,Party,JoinParty,AddCheckpoint,ClearCheckpoints,LapCount,StartRace,StopRace,Close,Rows};
+  enum {Gps,Party,TrialToggle,JoinParty,AddCheckpoint,ClearCheckpoints,LapCount,StartRace,StartTrial,StopRace,Close,Rows};
   if(shown&&!toggled){
    if(input.pressed(0x26))cursor=(cursor+Rows-1)%Rows;
    if(input.pressed(0x28))cursor=(cursor+1)%Rows;
    if(input.pressed(0x08)|| (input.pressed(0x0d)&&cursor==Close)){shown=false;minigame_menu_open=false;}
    else if(input.pressed(0x0d)){
-    static constexpr OnlineMiniAction actions[]={OnlineMiniAction::GToggle,OnlineMiniAction::PartyToggle,OnlineMiniAction::Join,OnlineMiniAction::AddPoint,OnlineMiniAction::ClearCourse,OnlineMiniAction::Laps,OnlineMiniAction::Start,OnlineMiniAction::Stop};
-    const bool requires_driver=cursor==AddCheckpoint||cursor==StartRace;
+    static constexpr OnlineMiniAction actions[]={OnlineMiniAction::GToggle,OnlineMiniAction::PartyToggle,OnlineMiniAction::TrialToggle,OnlineMiniAction::Join,OnlineMiniAction::AddPoint,OnlineMiniAction::ClearCourse,OnlineMiniAction::Laps,OnlineMiniAction::Start,OnlineMiniAction::StartTrial,OnlineMiniAction::Stop};
+    const bool requires_driver=cursor==AddCheckpoint||cursor==StartRace||cursor==StartTrial;
     if(local_free&&compatible&&state.host==self&&requires_driver&&(!vehicle_supported||!driver_pose))
      notice=mini_label("Use a supported driver vehicle","Pouzij podporovane vozidlo jako ridic");
     else if(cursor<Rows-1){
@@ -226,8 +226,14 @@ class MiniGamesMenu {
   const auto onoff=[&](uint16_t option){return (state.enabled&option)==option?mini_label("ON","ZAP"):mini_label("OFF","VYP");};
   const auto host_detail=[&](std::string value){return compatible&&state.host==self?value:mini_label("Host only","Pouze hostitel");};
   const auto vehicle_detail=vehicle_supported?driver_pose?mini_label("Driver pose ready","Ridic pripraven"):mini_label("Enter supported car as driver","Nastup do podporovaneho vozu jako ridic"):mini_label("Vehicle replication unavailable","Synchronizace vozidel nedostupna");
-  const std::string titles[]={mini_label("Shared GPS","Sdilena GPS"),mini_label("Party and racing","Party a zavody"),mini_label("Join party","Pripojit do party"),mini_label("Add checkpoint here","Pridat checkpoint zde"),mini_label("Clear course","Smazat trasu"),mini_label("Number of laps","Pocet kol"),mini_label("Start race","Spustit zavod"),mini_label("Stop race","Ukoncit zavod"),mini_label("Close menu","Zavrit menu")};
-  const std::string details[]={host_detail(onoff(module_gps)),host_detail(onoff(module_party|module_race)),(state.joined?mini_label("Joined / players: ","Pripojeno / hraci: "):mini_label("Players: ","Hraci: "))+std::to_string(state.count)+"/4",host_detail(vehicle_detail),host_detail(std::to_string(online.course.size())+"/8  "+mini_label("checkpoints","checkpointu")),host_detail(std::to_string(online.laps)+"/3"),host_detail(state.race_active?mini_label("Race in progress","Zavod probiha"):mini_label("2+ joined players / 2+ points","2+ hraci / 2+ checkpointy")),host_detail(state.race_active?mini_label("Race in progress","Zavod probiha"):mini_label("No race active","Zavod neprobiha")),mini_label("Return to game","Zpet do hry")};
+  const std::string titles[]={mini_label("Shared GPS","Sdilena GPS"),mini_label("Party and racing","Party a zavody"),mini_label("Solo Time Trial","Solo casovka"),mini_label("Join party","Pripojit do party"),mini_label("Add checkpoint here","Pridat checkpoint zde"),mini_label("Clear course","Smazat trasu"),mini_label("Number of laps","Pocet kol"),mini_label("Start race","Spustit zavod"),mini_label("Start Time Trial","Spustit casovku"),mini_label("Stop current event","Ukoncit zavod / casovku"),mini_label("Close menu","Zavrit menu")};
+  const auto event_status=state.trial_active?mini_label("Time Trial in progress","Casovka probiha"):mini_label("Race in progress","Zavod probiha");
+  const std::string details[]={host_detail(onoff(module_gps)),host_detail(onoff(module_party|module_race)),host_detail(onoff(module_trial)),
+   (state.trial_active?mini_label("Solo event; party locked","Solo minihra; party uzamcena"):((state.joined?mini_label("Joined / players: ","Pripojeno / hraci: "):mini_label("Players: ","Hraci: "))+std::to_string(state.count)+"/4")),
+   host_detail(vehicle_detail),host_detail(std::to_string(online.course.size())+"/8  "+mini_label("checkpoints","checkpointu")),host_detail(std::to_string(online.laps)+"/3"),
+   host_detail(state.race_active?event_status:mini_label("2+ joined players / 2+ points","2+ hraci / 2+ checkpointy")),
+   host_detail(state.race_active?event_status:mini_label("Host only / 2+ points","Pouze hostitel / 2+ checkpointy")),
+   host_detail(state.race_active?event_status:mini_label("No event active","Minihra neprobiha")),mini_label("Return to game","Zpet do hry")};
   constexpr size_t visible=7;
   const size_t first=cursor>=visible?cursor-visible+1:0;
   for(size_t i=first;i<Rows&&i<first+visible;++i){
@@ -264,16 +270,16 @@ template<class Rect,class Text> void draw_minigame_hud(Clock::time_point now,Rec
 }
 template<class Nickname,class Rect,class Text>
 void draw_online_minigame_hud(const ModuleState& state,uint64_t self,bool vehicle_supported,bool driver_pose,Clock::time_point now,Nickname nickname,Rect rect,Text text){
- if(minigame_menu_open||!fresh_online_modules(state,now)||!state.race_active||!state.joined)return;
+ if(minigame_menu_open||!fresh_online_modules(state,now)||!state.race_active||(!state.joined&&!state.trial_active))return;
  const auto rows=online_standings(state);
  const float height=.12f+.028f*float(rows.size());
  rect(.67f,.14f,.295f,height,21,21,21,230);
  rect(.67f,.14f,.295f,.003f,232,141,58,255);
- text(.683f,.153f,mini_label("LAN RACE","LAN ZAVOD"),.26f,245,245,241);
- const auto progress=state.finish_ms?mini_label("Finished: ","Dokonceno: ")+online_elapsed(state.finish_ms):
+ text(.683f,.153f,state.trial_active?mini_label("TIME TRIAL","CASOVKA"):mini_label("LAN RACE","LAN ZAVOD"),.26f,245,245,241);
+ const auto progress=state.trial_active&&!state.joined?mini_label("Watching host | ","Sledujes hostitele | ")+online_elapsed(state.elapsed_ms):state.finish_ms?mini_label("Finished: ","Dokonceno: ")+online_elapsed(state.finish_ms):
   mini_label("Lap ","Kolo ")+std::to_string(std::min<unsigned>(state.lap+1,state.laps))+"/"+std::to_string(state.laps)+" | "+mini_label("CP ","CP ")+std::to_string(unsigned(state.checkpoint)+1)+" | "+online_elapsed(state.elapsed_ms);
  text(.683f,.181f,progress,.225f,232,141,58);
- if(!state.finish_ms&&(!vehicle_supported||!driver_pose))text(.683f,.206f,mini_label("Supported driver pose required","Vyzadovano podporovane vozidlo / ridic"),.18f,242,160,91);
+ if(state.joined&&!state.finish_ms&&(!vehicle_supported||!driver_pose))text(.683f,.206f,mini_label("Supported driver pose required","Vyzadovano podporovane vozidlo / ridic"),.18f,242,160,91);
  else text(.683f,.206f,mini_label("RELAY STANDINGS","PORADI ZE SERVERU"),.20f,245,245,241);
  for(size_t i=0;i<rows.size();++i){
   auto r=rows[i];auto name=r.id==self?mini_label("You","Ty"):nickname(r.id);

@@ -116,7 +116,10 @@ struct NetworkDiagnostic: Decodable {
     var installed: Bool { nativeApp != nil }
     var currentNativeRevision: Bool {
         guard let app = nativeApp, let marker = try? String(contentsOf: app.appendingPathComponent("Contents/Resources/LibertyLink-Version.txt"), encoding: .utf8) else { return false }
-        return marker.split(whereSeparator: { $0.isNewline }).contains("AdapterRevision=rc5.1")
+        guard let expected = try? String(contentsOf: root.appendingPathComponent("VERSION"), encoding: .utf8),
+              let revision = expected.split(whereSeparator: { $0.isNewline }).first(where: { $0.hasPrefix("AdapterRevision=") }),
+              revision.count > "AdapterRevision=".count else { return false }
+        return marker.split(whereSeparator: { $0.isNewline }).contains(revision)
     }
     var gameRunning: Bool { gameProcess?.isRunning == true }
     var serverRunning: Bool { server?.isRunning == true }
@@ -141,7 +144,7 @@ struct NetworkDiagnostic: Decodable {
         log += text
         if log.count > 80000 { log = String(log.suffix(60000)) }
     }
-    func refresh() { status = installed ? (currentNativeRevision ? "Local RC5.1 native build present" : "Older native build: rebuild for RC5.1 features") : "Not installed" }
+    func refresh() { status = installed ? (currentNativeRevision ? "Matching local native build present" : "Older native build: rebuild before LAN play") : "Not installed" }
     func install() {
         guard !busy && !gameRunning && !game.isEmpty else { return }
         save()
@@ -342,7 +345,7 @@ struct NetworkDiagnostic: Decodable {
                     }
                     let manifest = app.appendingPathComponent("Contents/Resources/LibertyLink-Version.txt")
                     let version = (try? String(contentsOf: manifest, encoding: .utf8)) ?? ""
-                    guard version.contains("LibertyLink=0.4.0") && version.contains("Protocol=LLN3") else {
+                    guard version.split(whereSeparator: { $0.isNewline }).contains("LibertyLink=0.4.0"), version.split(whereSeparator: { $0.isNewline }).contains("Protocol=LLN3"), self.currentNativeRevision else {
                         throw NSError(domain: "LibertyLink.Install", code: 3, userInfo: [NSLocalizedDescriptionKey: "The installed native build is outdated. Rebuild Liberty Pro Max from Game setup before joining."])
                     }
                     let report = try await self.runDiagnostics(self.host, self.port)
@@ -356,7 +359,7 @@ struct NetworkDiagnostic: Decodable {
                     }
                     self.networkMessage = "Preflight passed — launching and waiting for the playable story world…"
                 }
-                if !self.currentNativeRevision { self.append("Older native build: RC5.1 trainer, avatars, zombie mode and mission-result hooks require Game setup → Rebuild native game. Existing LLN3 compatibility remains available.\n") }
+                if !self.currentNativeRevision { self.append("Older native build: use Game setup → Rebuild native game before LAN play. Offline play remains available.\n") }
                 reportPhase = .gameLaunch
                 self.save()
                 let p = Process(), pipe = Pipe()
@@ -633,7 +636,7 @@ struct ContentView: View {
             Text(cz ? "Hostitel spuštěný z launcheru používá běžné savy po vytvoření zálohy. Hosté hrají v oddělené místní kopii. Společný postup misí zatím není synchronizován." : "A host started from this launcher uses the normal saves after backup. Guests use a separate local copy. Shared mission progress is not synchronized yet.")
                 .font(.caption).foregroundStyle(.secondary)
             if model.installed && !model.currentNativeRevision {
-                Text(cz ? "Je nainstalovaný starší engine. Pro nové funkce RC5.1 zvol Znovu sestavit hru; předchozí instalace zůstane zachována." : "An older engine is installed. Rebuild the native game for RC5.1 features; the previous installation is retained.").font(.caption).foregroundStyle(.orange)
+                Text(cz ? "Je nainstalovaný starší engine. Před hraním v LAN zvol Znovu sestavit hru; předchozí instalace zůstane zachována." : "An older engine is installed. Rebuild the native game before LAN play; the previous installation is retained.").font(.caption).foregroundStyle(.orange)
             }
             Text(model.status).foregroundStyle(.secondary)
             Spacer()

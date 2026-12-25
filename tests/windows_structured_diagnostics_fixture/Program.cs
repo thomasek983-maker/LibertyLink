@@ -20,7 +20,7 @@ internal static class Fixture
             Check(!payload.Contains(secret, StringComparison.OrdinalIgnoreCase), "Unsafe detail in exported payload: " + secret);
         using var doc = JsonDocument.Parse(payload);
         Check(doc.RootElement.EnumerateObject().Select(x => x.Name).Order().SequenceEqual(new[] { "body", "title" }), "Unexpected GitHub payload fields");
-        Check(doc.RootElement.GetProperty("body").GetString()!.Contains("Build: 0.4.0-rc.6"), "Missing build");
+        Check(doc.RootElement.GetProperty("body").GetString()!.Contains("Build: 1.0-dev.1"), "Missing build");
     }
 
     sealed class FakeTransport : IPrivateGitHubTransport
@@ -130,7 +130,7 @@ internal static class Fixture
             string capFolder = Path.Combine(root, "cap");
             using (var queue = new StructuredReportQueue(capFolder, new PrivateGitHubSink(new FakeTransport()), () => now)) {
                 Check(queue.SetEnabled(true), "Cap fixture opt-in failed");
-                for(uint i = 0; i < 40; ++i) queue.Enqueue(new ReportEvent(ReportBuild.Rc6, ReportPlatform.Windows, ReportPhase.NativeRuntime,
+                for(uint i = 0; i < 40; ++i) queue.Enqueue(new ReportEvent(ReportBuild.Development1, ReportPlatform.Windows, ReportPhase.NativeRuntime,
                     ReportCode.NativeAccessViolationObserved, ReportModule.GtaIv, i));
                 Check(queue.Count == StructuredReportQueue.MaximumPending, "Queue cap failed");
             }

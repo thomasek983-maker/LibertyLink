@@ -2,7 +2,7 @@
 
 The Diagnostics page has a new **Automatically send structured error reports** switch. It is off by default on each installation, including Tomáš's PC: consent is local and is not copied automatically from another person or computer. Enabling the switch permits automatic submission of only the structured diagnostics listed below to the specific private LibertyLink repository using an existing GitHub CLI login. No real submission has been exercised during development.
 
-- Schema 1 / build 0.4.0-rc.6 / platform Windows.
+- Schema 1 / build 1.0-dev.1 / platform Windows.
 - Enumerated phase (module maintenance, preflight, save snapshot, launch, discovery, relay verification, native runtime).
 - Enumerated error code (operation failed, one of six pinned native exception classes observed, or native watchdog hang observed).
 - For a recognized native module only, a bounded module-relative offset.

@@ -28,7 +28,7 @@ type hostMissionActors struct {
 }
 
 func validMissionActorRecord(d []byte) bool {
-	if len(d) != missionActorRecord || binary.BigEndian.Uint32(d[:4]) == 0 || d[4] < 1 || d[4] > 2 || d[5]&^byte(3) != 0 || d[5]&2 != 0 && d[5]&1 == 0 ||
+	if len(d) != missionActorRecord || binary.BigEndian.Uint32(d[:4]) == 0 || d[4] < 1 || d[4] > 2 || d[5]&^byte(7) != 0 || d[5]&2 != 0 && d[5]&1 == 0 || d[5]&4 != 0 && (d[4] != 1 || d[5]&3 != 3) ||
 		d[6] == 0 || d[6] > maxMissionCandidate || d[7] != 0 || binary.BigEndian.Uint32(d[8:12]) == 0 || d[14] != 0 || d[15] != 0 {
 		return false
 	}

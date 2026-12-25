@@ -50,10 +50,10 @@ int main(int argc,char** argv){
  };
  auto pump=[&](){auto now=Clock::now();host.tick(pose(host_ops),now,"127.0.0.1",port);guest.tick(pose(guest_ops),now,"127.0.0.1",port);host.send_story_sample(false,now);if(host.story(now).id==host.identity())guest.send_story_sample(false,now);std::this_thread::sleep_for(std::chrono::milliseconds(25));};
  auto until=[&](auto condition){auto end=Clock::now()+std::chrono::seconds(5);while(Clock::now()<end){pump();if(condition())return;}assert(false&&"timed out");};
- until([&](){return host.modules(Clock::now()).supported==7&&guest.modules(Clock::now()).supported==7;});
+ until([&](){return host.modules(Clock::now()).supported==module_supported&&guest.modules(Clock::now()).supported==module_supported;});
  assert(host.story(Clock::now()).id==host.identity());
  auto send=[&](Client& c,ModuleCommand cmd,uint16_t mask=0,uint8_t laps=0,std::vector<ModulePoint> pts={}){until([&](){return c.send_module(cmd,Clock::now(),mask,laps,pts);});};
- send(host,ModuleCommand::Configure,7);until([&](){return guest.modules(Clock::now()).enabled==7;});
+ send(host,ModuleCommand::Configure,module_supported);until([&](){return guest.modules(Clock::now()).enabled==module_supported;});
  send(host,ModuleCommand::JoinParty);send(guest,ModuleCommand::JoinParty);
  until([&](){return host.modules(Clock::now()).joined&&guest.modules(Clock::now()).joined&&host.modules(Clock::now()).count==2;});
  send(host,ModuleCommand::StartRace,0,1,{{500,500,20},{600,500,20}});
