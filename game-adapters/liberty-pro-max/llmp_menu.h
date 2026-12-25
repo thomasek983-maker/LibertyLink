@@ -78,12 +78,15 @@ class Browser {
   if(now-started>=std::chrono::milliseconds(1400))stop();
  }
 };
+inline constexpr bool menu_toggle_key(int vk) { return vk==0x79; } // F10; F4 belongs to the trainer
 class Menu {
  enum Page {Home,Servers,Players,Settings,Friends};
  Page page=Home;
  size_t cursor=0;
  bool initialized=false,shown=false;
  bool active_=false,vehicles_=false;
+ float open_amount_=0.f;
+ Clock::time_point last_frame_{};
  Endpoint target_,host_endpoint_;
  std::filesystem::path request_path_;
  std::string token_,notice_;
@@ -117,17 +120,25 @@ class Menu {
  // Key is a rising-edge predicate for virtual-key codes; Rect/Text use normalized screen coordinates.
  template<class Key,class Rect,class Text>
  void frame(Client& client,Clock::time_point now,Key key,Rect rect,Text text){
-  const bool toggle_key=key(0x79),up=key(0x26),down=key(0x28),enter=key(0x0d),back=key(0x08);
+  const bool toggle_key=menu_toggle_key(0x79)&&key(0x79);
+  const bool up=shown&&key(0x26),down=shown&&key(0x28),enter=shown&&key(0x0d),back=shown&&key(0x08);
   if(toggle_key)toggle();
-  if(!shown)return;
-  browser.poll(now);
-  if(back){if(page==Home)toggle();else{page=Home;cursor=0;}return;}
+
+  float dt=.016f;
+  if(last_frame_!=Clock::time_point{})dt=std::clamp(std::chrono::duration<float>(now-last_frame_).count(),0.f,.10f);
+  last_frame_=now;
+  const float target_open=shown?1.f:0.f;
+  open_amount_+=(target_open-open_amount_)*(1.f-std::exp(-dt*14.f));
+  if(!shown&&open_amount_<.004f){open_amount_=0.f;return;}
+  if(shown)browser.poll(now);
+
+  if(back){if(page==Home)toggle();else{page=Home;cursor=0;}}
   const bool connected=client.connected(now);
   std::vector<Row> rows;
   std::string subtitle;
   if(page==Home){
    subtitle=connected?"CONNECTED":active_?"CONNECTING":"OFFLINE";
-   rows={{active_?"Reconnect":"Join configured server",target_.label(),Join},{"Server browser","Find LAN sessions",Scan},{"Host Game",request_path_.empty()?"Open desktop launcher":host_endpoint_.label(),Host},{"Players","Session roster",PlayerList},{"Friends","Share your session address",Invite},{"Settings","Crossplay options",Options},{"Disconnect","Leave multiplayer",Leave},{"Stop hosting","Stop your local relay",StopHost},{"Close menu","Return to game",Close}};
+   rows={{active_?"Reconnect":"Join configured server",target_.label(),Join},{"Server browser","Find LAN sessions",Scan},{"Host Game",request_path_.empty()?"Open desktop launcher":host_endpoint_.label(),Host},{"Players","Live session roster",PlayerList},{"Friends","Share your session address",Invite},{"Settings","Crossplay options",Options},{"Disconnect","Leave multiplayer",Leave},{"Stop hosting","Stop your local relay",StopHost},{"Close menu","Return to game",Close}};
   }else if(page==Servers){
    subtitle=browser.scanning()?"SCANNING LOCAL NETWORK":"LAN / VIRTUAL LAN";
    rows.push_back({"Refresh","Search local broadcast and configured IP",Scan});
@@ -136,7 +147,7 @@ class Menu {
    rows.push_back({"Back","Main menu",Back});
   }else if(page==Players){
    subtitle=connected?"LIVE SESSION":"NOT CONNECTED";
-   if(connected){rows.push_back({"You","Local player",0});for(const auto& p:client.peers)if(p.id&&now-p.seen<std::chrono::seconds(3)){char id[24]{};std::snprintf(id,sizeof id,"Player %08X",unsigned(p.id&0xffffffffu));rows.push_back({id,p.goal.car?(p.goal.seat?"Passenger":"Driving"):"On foot",0});}}
+   if(connected){rows.push_back({"You","Local player",0});for(const auto& p:client.peers)if(p.id&&now-p.seen<std::chrono::seconds(3)){char id[24]{};std::snprintf(id,sizeof id,"Player %04X",unsigned(p.id&0xffffu));rows.push_back({id,p.goal.car?(p.goal.seat?"Passenger":"Driving"):"On foot",0});}}
    rows.push_back({"Back","Main menu",Back});
   }else if(page==Settings){
    subtitle="SESSION SETTINGS";
@@ -147,41 +158,70 @@ class Menu {
   }
   if(rows.empty())return;
   cursor=std::min(cursor,rows.size()-1);
-  if(up)cursor=(cursor+rows.size()-1)%rows.size();
-  if(down)cursor=(cursor+1)%rows.size();
-  if(enter){
+  if(shown&&up)cursor=(cursor+rows.size()-1)%rows.size();
+  if(shown&&down)cursor=(cursor+1)%rows.size();
+  if(shown&&enter){
    int a=rows[cursor].action;
-   if(a==Close){shown=false;browser.stop();return;}
-   if(a==Back){page=Home;cursor=0;return;}
-   if(a==Scan){page=Servers;cursor=0;browser.start(target_);return;}
-   if(a==PlayerList){page=Players;cursor=0;return;}
-   if(a==Options){page=Settings;cursor=0;return;}
-   if(a==Invite){page=Friends;cursor=0;return;}
-   if(a==Leave){active_=false;client.disconnect();page=Home;cursor=0;return;}
-   if(a==Host){if(request("host")){target_=host_endpoint_;a=Join;}else return;}
-   if(a==StopHost){if(request("stop")){if(target_.same(host_endpoint_)){active_=false;client.disconnect();}}return;}
-   if(a==CopyInvite){request("copy",target_.label());return;}
-   if(a==ToggleCars){if(!active_)vehicles_=!vehicles_;else notice_="Disconnect before changing vehicle settings";return;}
-   if(a>=Choose&&size_t(a-Choose)<browser.results.size()){target_=browser.results[size_t(a-Choose)];a=Join;}
-   if(a==Join){client.disconnect();active_=true;shown=false;browser.stop();return;}
+   if(a==Close){shown=false;browser.stop();}
+   else if(a==Back){page=Home;cursor=0;}
+   else if(a==Scan){page=Servers;cursor=0;browser.start(target_);}
+   else if(a==PlayerList){page=Players;cursor=0;}
+   else if(a==Options){page=Settings;cursor=0;}
+   else if(a==Invite){page=Friends;cursor=0;}
+   else if(a==Leave){active_=false;client.disconnect();page=Home;cursor=0;}
+   else if(a==Host){if(request("host")){target_=host_endpoint_;a=Join;}else a=0;}
+   else if(a==StopHost){if(request("stop")&&target_.same(host_endpoint_)){active_=false;client.disconnect();}}
+   else if(a==CopyInvite){request("copy",target_.label());}
+   else if(a==ToggleCars){if(!active_)vehicles_=!vehicles_;else notice_="Disconnect before changing vehicle settings";}
+   else if(a>=Choose&&size_t(a-Choose)<browser.results.size()){target_=browser.results[size_t(a-Choose)];a=Join;}
+   if(a==Join){client.disconnect();active_=true;shown=false;browser.stop();}
   }
-  constexpr size_t visible=8;
-  const size_t first=cursor>=visible?cursor-visible+1:0;
-  rect(.035f,.09f,.39f,.54f,13,19,29,235);
-  rect(.035f,.09f,.39f,.075f,28,101,151,255);
-  text(.052f,.10f,"LIBERTYLINK  /  MULTIPLAYER",.49f,245,249,255);
-  text(.052f,.143f,subtitle,.29f,220,239,250);
+
+  const float e=std::clamp(open_amount_,0.f,1.f);
+  const float slide=(1.f-e)*.065f;
+  const float x=.052f-slide,y=.075f+(1.f-e)*.018f,w=.525f,h=.735f;
+  const auto alpha=[&](float value){return unsigned(std::clamp(value*e,0.f,255.f));};
+  rect(x-.004f,y-.004f,w+.008f,h+.008f,2,6,12,alpha(125));
+  rect(x,y,w,h,11,17,27,alpha(247));
+  rect(x,y,w,.112f,19,36,52,alpha(255));
+  rect(x,y,.006f,h,38,190,225,alpha(255));
+  rect(x,y+.109f,w,.003f,38,190,225,alpha(190));
+  text(x+.026f,y+.018f,"LIBERTYLINK",.53f,247,251,255);
+  text(x+.027f,y+.067f,"ORIGINAL LIBERTY CITY  /  CO-OP",.25f,156,194,218);
+
+  const std::string status=connected?"SESSION ONLINE":active_?"CONNECTING TO HOST":"NOT CONNECTED";
+  const unsigned sr=connected?72u:active_?242u:154u,sg=connected?218u:active_?181u:169u,sb=connected?157u:active_?82u:184u;
+  rect(x+.365f,y+.025f,.012f,.012f,sr,sg,sb,alpha(255));
+  text(x+.385f,y+.022f,status,.245f,sr,sg,sb);
   const std::string ping=connected&&client.ping_ms()>=0?std::to_string(client.ping_ms())+" ms":"--";
   unsigned count=connected?1u:0u;if(connected)for(const auto& p:client.peers)if(p.id&&now-p.seen<std::chrono::seconds(3))++count;
-  text(.052f,.177f,"Players "+std::to_string(count)+"/4    RTT "+ping,.32f,141,203,244);
+  text(x+.027f,y+.135f,"PLAYERS  "+std::to_string(count)+" / 4",.30f,220,232,242);
+  text(x+.335f,y+.135f,"RTT  "+ping,.28f,139,205,232);
+  rect(x+.027f,y+.173f,w-.054f,.002f,56,76,94,alpha(150));
+
+  const char* page_name=page==Home?"OVERVIEW":page==Servers?"SERVER BROWSER":page==Players?"PLAYERS":page==Settings?"SETTINGS":"INVITES";
+  text(x+.027f,y+.190f,page_name,.30f,91,207,235);
+  text(x+.027f,y+.219f,subtitle,.235f,155,177,194);
+  constexpr size_t visible=7;
+  const size_t first=cursor>=visible?cursor-visible+1:0;
+  const float row_top=y+.258f,row_height=.054f;
+  const float pulse=.5f+.5f*std::sin(std::chrono::duration<float>(now.time_since_epoch()).count()*3.8f);
   for(size_t i=first;i<rows.size()&&i<first+visible;++i){
-   float y=.214f+float(i-first)*.041f;
-   if(i==cursor)rect(.045f,y-.002f,.37f,.039f,39,103,143,225);
-   text(.054f,y,rows[i].title,.34f,245,248,255);
-   text(.054f,y+.019f,rows[i].detail,.25f,183,203,218);
+   const float ry=row_top+float(i-first)*row_height;
+   if(i==cursor){
+    rect(x+.018f,ry-.003f,w-.036f,.049f,27,70,91,alpha(215));
+    rect(x+.018f,ry-.003f,.004f,.049f,45,190,226,alpha(255));
+    rect(x+.023f,ry+.044f,(w-.046f)*(.18f+.12f*pulse),.002f,45,190,226,alpha(210));
+   }else{
+    rect(x+.026f,ry+.047f,w-.052f,.001f,48,62,76,alpha(90));
+   }
+   text(x+.035f,ry+.002f,rows[i].title,.315f,246,249,253);
+   text(x+.035f,ry+.025f,rows[i].detail,.225f,i==cursor?178u:130u,i==cursor?207u:151u,i==cursor?224u:171u);
   }
-  text(.052f,.556f,"UP/DOWN  Select    ENTER  Confirm    F10  Close",.26f,180,210,228);
-  if(!notice_.empty())text(.052f,.589f,notice_,.26f,141,203,244);
+  rect(x+.027f,y+.672f,w-.054f,.002f,56,76,94,alpha(150));
+  text(x+.027f,y+.688f,"UP/DOWN  NAVIGATE    ENTER  SELECT    BACKSPACE  BACK",.205f,170,191,207);
+  text(x+.027f,y+.713f,"F10  MULTIPLAYER MENU   /   F4  TRAINER",.205f,105,194,220);
+  if(!notice_.empty())text(x+.027f,y+.644f,notice_,.22f,244,190,106);
  }
 };
 }

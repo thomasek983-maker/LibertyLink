@@ -39,7 +39,7 @@ void LLMPNativeFrame() {
       }else playable_frames=0;
     }
     static bool ever_joined=false;if(menu.active())ever_joined=true;if(!ever_joined)return;
-    struct Avatar {uint64_t id=0;uint32_t ped=0,car=0,car_kind=0;Pose current{};Clock::time_point applied{};uint32_t model=0,weapon=0;Clock::time_point last_task{};};
+    struct Avatar {uint64_t id=0;uint32_t ped=0,car=0,car_kind=0;Pose current{};Clock::time_point applied{};uint32_t model=0,weapon=0;Clock::time_point last_task{};uint32_t blip=0;};
     struct AmbientPed {uint32_t ped=0,model=0;bool adopted=false;Clock::time_point seen{},last_task{};};
     static std::array<Avatar,3> avatars{};
     static std::unordered_map<uint64_t,AmbientPed> ambient_peds;
@@ -73,6 +73,16 @@ void LLMPNativeFrame() {
       if(!replica&&OutVal(5)==g.ped){uint32_t kind=car_id(get_car_model(local_car));if(kind){for(int i=0;i<4;i++)Wr32(Out(i),0);N(car_coords,{local_car,Out(0),Out(1),Out(2)});N(car_heading,{local_car,Out(3)});own={Float(OutVal(0)),Float(OutVal(1)),Float(OutVal(2)),Float(OutVal(3)),kind};}}
     }
     auto now=Clock::now();
+    static bool radar_native=false,blip_natives=false,tag_native=false;
+    static auto last_hud_probe=Clock::time_point{};
+    if((!radar_native||!blip_natives||!tag_native)&&(last_hud_probe==Clock::time_point{}||now-last_hud_probe>=std::chrono::seconds(2))){
+      last_hud_probe=now;
+      radar_native=bool(natives::Find(*g_c,0x17920FA7u));
+      blip_natives=bool(natives::Find(*g_c,0x19A64C5Du))&&bool(natives::Find(*g_c,0x0580462Au))&&bool(natives::Find(*g_c,0x7BBF3625u));
+      tag_native=bool(natives::Find(*g_c,0x287A49A5u))&&bool(natives::Find(*g_c,0x25271044u));
+      if(!radar_native||!blip_natives||!tag_native)WarnF("LLMP: some player HUD natives are unavailable; retrying\n");
+    }
+    if(menu.active()&&radar_native)N(0x17920FA7,{1});
     if(!valid(own)){static auto warned=Clock::time_point{};if(warned==Clock::time_point{}||now-warned>std::chrono::seconds(5)){warned=now;WarnF("LLMP: waiting for valid player position\n");}return;}
     auto max_seats=[&](uint32_t car){Wr32(Out(6),0);N(0x554014F1,{car,Out(6)});return std::min(OutVal(6),8u);};
     auto seat_free=[&](uint32_t car,uint32_t seat){return B(0x1BDA0DA5,{car,seat});};
@@ -158,7 +168,8 @@ void LLMPNativeFrame() {
       if(ped_car(g.ped)!=a.car){Wr32(Out(4),a.car);N(delete_car,{Out(4)});}
       else{N(car_freeze,{a.car,0});N(car_collision,{a.car,1});N(SET_CAR_CAN_BE_DAMAGED,{a.car,1});}
     }a.car=0;a.car_kind=0;};
-    auto remove=[&](Avatar& a){if(ours(a)){Wr32(Out(4),a.ped);N(erase,{Out(4)});}release_car(a);a={};};
+    auto remove_blip=[&](Avatar& a){if(a.blip){if(blip_natives)N(0x7BBF3625,{a.blip});a.blip=0;}};
+    auto remove=[&](Avatar& a){remove_blip(a);if(ours(a)){Wr32(Out(4),a.ped);N(erase,{Out(4)});}release_car(a);a={};};
     bool needs_model=false;std::array<bool,12> car_needed{};
     for(size_t i=0;i<avatars.size();++i){auto& a=avatars[i];const auto& r=client.peers[i];
       const auto* meta=client.world_entity(r.id);
@@ -168,16 +179,18 @@ void LLMPNativeFrame() {
       if(!connected||!r.id||!valid(own)||dx*dx+dy*dy+dz*dz>120.f*120.f){remove(a);continue;}
       if(a.id!=r.id)remove(a);
       if(a.ped&&a.model!=remote_model)remove(a);
-      if(a.ped&&!ours(a)){release_car(a);a={};}
+      if(a.ped&&!ours(a)){remove_blip(a);release_car(a);a={};}
       if(a.car&&(!driving(r.goal)||a.car_kind!=r.goal.car||!car_ours(a)))remove(a);
       if(!a.ped){needs_model=true;if(!B(IS_MODEL_IN_CDIMAGE,{remote_model})||!B(is_ped,{remote_model}))continue;N(REQUEST_MODEL,{remote_model});model_requested=true;if(!B(HAS_MODEL_LOADED,{remote_model}))continue;
         Wr32(Out(4),0);N(create,{4,remote_model,Bits(r.goal.x),Bits(r.goal.y),Bits(r.goal.z),Out(4),1});uint32_t ped=OutVal(4);
         if(!ped||ped==g.ped||!B(exists,{ped}))continue;
         Wr32(Out(5),0);N(get_model,{ped,Out(5)});if(OutVal(5)!=remote_model)continue;
         a={r.id,ped,0,0,r.goal,now,remote_model,0,{}};
+        if(blip_natives){Wr32(Out(0),0);N(0x19A64C5D,{ped,Out(0)});a.blip=OutVal(0);if(a.blip)N(0x0580462A,{a.blip,1});}
         N(block,{ped,1});N(freeze,{ped,0});N(collision,{ped,1});N(SET_CHAR_INVINCIBLE,{ped,1});
         WarnF("LLMP: remote player ped created with replicated model\n");
       }
+      if(a.ped&&blip_natives&&!a.blip){Wr32(Out(0),0);N(0x19A64C5D,{a.ped,Out(0)});a.blip=OutVal(0);if(a.blip)N(0x0580462A,{a.blip,1});}
       float dt=std::chrono::duration<float>(now-a.applied).count();a.applied=now;
       a.current=approach(a.current,r.goal,1.f-std::exp(-std::clamp(dt,0.f,.25f)*12.f));
       if(!r.goal.car){
@@ -216,6 +229,23 @@ void LLMPNativeFrame() {
         for(int j=0;j<3;j++)Wr32(Out(j),0);N(coords,{a.ped,Out(0),Out(1),Out(2)});
         const float ex=a.current.x-Float(OutVal(0)),ey=a.current.y-Float(OutVal(1)),ez=a.current.z-Float(OutVal(2));
         if(ex*ex+ey*ey+ez*ez>36.f)N(move,{a.ped,Bits(a.current.x),Bits(a.current.y),Bits(a.current.z)});
+      }
+    }
+    if(menu.active()&&tag_native&&draw_ready){
+      Wr32(Out(2),0);N(0x25271044,{Out(2)});const uint32_t viewport=OutVal(2);
+      for(const auto& a:avatars)if(ours(a)&&a.id){
+        for(int j=0;j<3;++j)Wr32(Out(j),0);
+        N(coords,{a.ped,Out(0),Out(1),Out(2)});
+        const float px=Float(OutVal(0)),py=Float(OutVal(1)),pz=Float(OutVal(2));
+        Wr32(Out(3),0);Wr32(Out(4),0);
+        if(!B(0x287A49A5,{Bits(px),Bits(py),Bits(pz+1.35f),viewport,Out(3),Out(4)}))continue;
+        const float sx=Float(OutVal(3)),sy=Float(OutVal(4));
+        if(!std::isfinite(sx)||!std::isfinite(sy)||sx<.015f||sx>.985f||sy<.025f||sy>.94f)continue;
+        char label[32]{};std::snprintf(label,sizeof label,"PLAYER %04X",unsigned(a.id&0xffffu));
+        const float left=std::clamp(sx-.045f,.01f,.89f),top=std::clamp(sy-.064f,.02f,.91f);
+        Rect(left,top,.09f,.027f,8,15,24,210);
+        Rect(left,top,.003f,.027f,45,190,226,255);
+        Text(left+.008f,top+.004f,label,.235f,245,249,255);
       }
     }
     auto ambient_used=[&](uint32_t ped,uint64_t except){for(const auto& kv:ambient_peds)if(kv.first!=except&&kv.second.ped==ped)return true;for(const auto& a:avatars)if(a.ped==ped)return true;return ped==g.ped;};

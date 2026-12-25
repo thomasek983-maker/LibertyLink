@@ -10,6 +10,8 @@
 - The Mac patch keeps Liberty Pro Max's existing trainer frame running during native crossplay. F4 remains the upstream trainer menu shortcut.
 - Added the LLW1 world-entity overlay codec to the relay and both native adapters: bounded entity records, stable session IDs, owner validation, spawn/update/despawn lifecycle, 220 m interest filtering and three-second stale-entity expiry.
 - Player metadata is now sent separately from the LLN3 pose: each remote avatar uses the sender's actual GTA IV ped model, movement/aim/shoot/ragdoll flags, current weapon and health. Remote peds are no longer hard-coded to one civilian model or frozen in place; movement uses GTA IV tasks on the original game thread.
+- The multiplayer menu now has a native-HUD animated panel and uses F10 on both platforms. F4 remains dedicated to the trainer (Windows trainer is being ported separately; macOS keeps the original Liberty Pro Max trainer). The active multiplayer session requests the original radar to remain visible, creates friendly radar blips for remote player peds, and draws projected `PLAYER xxxx` overhead labels. The label uses the peer-ID suffix because LLN3 has no display-name field. Blip removal is tied to remote-avatar cleanup.
+- These player-HUD and menu changes have source-level compile/test coverage only; they are not yet verified in a live GTA IV session.
 
 ## Build and verification scope
 

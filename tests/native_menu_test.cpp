@@ -5,6 +5,8 @@
 #include <limits>
 using namespace llmp_native;
 int main(){
+ assert(menu_toggle_key(0x79));
+ assert(!menu_toggle_key(0x73)); // F4 belongs to the trainer, not the multiplayer menu
  Menu m;Client c;m.init("192.168.1.73",27890,true);
  int pressed=0;std::vector<std::string> labels;
  auto key=[&](int k){return k==pressed;};
