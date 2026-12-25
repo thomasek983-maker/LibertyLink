@@ -1,4 +1,5 @@
 name: LibertyLink runner smoke check
+# Temporary diagnostic: this file is now on the default branch.
 
 on:
   push:
