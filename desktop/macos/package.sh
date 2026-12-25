@@ -21,9 +21,7 @@ cp LICENSE VERSION "$app/Contents/Resources/project/"
 codesign --force --sign - "$app/Contents/Resources/project/bin/LibertyLink-Server"
 codesign --force --sign - "$app"
 codesign --verify --strict "$app"
-stage=$(mktemp -d)
-trap 'rm -rf "$stage"' EXIT
-ditto "$app" "$stage/LibertyLink.app"
-ln -s /Applications "$stage/Applications"
-hdiutil create -volname LibertyLink -srcfolder "$stage" -ov -format UDZO "$ROOT/dist-mac/LibertyLink-arm64.dmg"
-(cd dist-mac && shasum -a 256 LibertyLink-arm64.dmg > SHA256SUMS.txt)
+# The isolated self-hosted runner cannot mount disk images under /Volumes.
+# Preserve the complete .app bundle (resource forks, metadata and symlinks) in a ZIP instead.
+ditto -c -k --sequesterRsrc --keepParent "$app" "$ROOT/dist-mac/LibertyLink-macOS-arm64.zip"
+(cd dist-mac && shasum -a 256 LibertyLink-macOS-arm64.zip > SHA256SUMS.txt)
