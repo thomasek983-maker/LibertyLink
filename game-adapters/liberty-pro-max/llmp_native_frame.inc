@@ -122,6 +122,18 @@ void LLMPNativeFrame(bool trainer_toggle) {
     }
     if(menu.active())client.send_mission_cue(mission_diagnostics_enabled()?trace.current():MissionCue::NoChange,now);
     if(menu.active()&&natives::Find(*g_c,0x2BC64736u)){const bool active=B(0x2BC64736u,{});client.send_story_sample(active,now);client.send_mission_candidate(mission_observation().candidate(active,now),now);}
+    if(mission_results_enabled()){
+      const bool local_active=natives::Find(*g_c,0x2BC64736u)&&B(0x2BC64736u,{});
+      const auto story=client.story(now);
+      auto& observation=mission_result_observation();
+      observation.frame(client.identity(),story,menu.active()&&client.connected(now),local_active,now);
+      if(menu.active())client.send_mission_result(observation.current(story,now),now);
+      const auto result=client.mission_result(now);
+      if(draw_ready&&result.status&&result.id!=client.identity()&&!menu.open()&&!g.menu){
+        rect(.29f,.08f,.42f,.035f,22,23,25,220);
+        text(.30f,.088f,mission_result_label(result,czech_ui()),.26f,result.status==1?130:240,result.status==1?220:180,90);
+      }
+    }
     if(route_hints_enabled()){
       const bool local_active=natives::Find(*g_c,0x2BC64736u)&&B(0x2BC64736u,{});
       const auto candidate=mission_observation().candidate(local_active,now);

@@ -447,6 +447,14 @@ void llmp_native_tick() {
   }
   if(menu.active())client.send_mission_cue(mission_diagnostics_enabled()?trace.current():MissionCue::NoChange,now);
   if(menu.active()&&n::handler(0x2BC64736u)){const bool active=n::invoke<bool>(0x2BC64736u);client.send_story_sample(active,now);client.send_mission_candidate(mission_observation().candidate(active,now),now);}
+  if(mission_results_enabled()&&menu.active()){
+    client.send_mission_result({},now);
+    const auto result=client.mission_result(now);
+    if(draw_ready&&result.status&&result.id!=client.identity()&&!menu.open()&&!trainer.shown){
+      draw_rect(.29f,.08f,.42f,.035f,22,23,25,220);
+      draw_text(.30f,.088f,mission_result_label(result,czech_ui()),.26f,result.status==1?130:240,result.status==1?220:180,90);
+    }
+  }
   // Windows can receive a Mac host's observed route; does not yet capture one.
   if(route_hints_enabled()&&menu.active())client.send_mission_route(false,{},now);
   static EnvironmentFollower environment_follower;

@@ -29,6 +29,25 @@ def transform(s):
   }
 ''')
     s=once(s,'void f_00625750_lifted(Ctx& c);','void f_00B57FC0_lifted(Ctx& c);\nvoid f_00625750_lifted(Ctx& c);')
+    # Mission result handlers are verified in the pinned 1.0.8.0 registration.
+    # Preserve the original native exactly; read only the calling script name.
+    for address,status in [('00B1ACE0',1),('00B1ADC0',2),('00B1ADE0',3)]:
+        decl='void f_00625750_lifted(Ctx& c);'
+        s=once(s,decl,f'void f_{address}_lifted(Ctx& c);\n'+decl)
+        hook=f'''void f_{address}(Ctx& c) {{
+  std::string script;
+  if(llmp_native::enabled()&&llmp_native::mission_results_enabled()&&!g_c){{
+    const uint32_t thread=Rd32(kCurrentThread);
+    if(thread) {{
+      const char* name=reinterpret_cast<const char*>(GPtr(thread+0x70));
+      script.assign(name,strnlen(name,24));
+    }}
+  }}
+  f_{address}_lifted(c);
+  if(!script.empty())llmp_native::mission_result_observation().observe(script,{status},llmp_native::Clock::now());
+}}
+'''
+        s=once(s,'void f_00625750(Ctx& c) {',hook+'void f_00625750(Ctx& c) {')
     s=once(s,'void f_00625750(Ctx& c) {','''void f_00B57FC0(Ctx& c) {
   // 1.0.8.0 SET_ROUTE handler: context+8 points to [blip, enabled].
   uint32_t handle=0;bool enabled=false;std::string script;
@@ -81,6 +100,9 @@ def patch(repo,commit):
     data=manifest.read_text()
     if re.search(r'^replace\s+0*B57FC0\b',data,re.M|re.I):raise ValueError('SET_ROUTE already replaced')
     data=once(data,'replace 00625750 Native_Wait','replace 00B57FC0 Native_SetRouteObservation\nreplace 00625750 Native_Wait')
+    for address, label in [('B1ACE0','Pass'),('B1ADC0','Fail'),('B1ADE0','Cancel')]:
+        if re.search(r'^replace\s+0*'+address+r'\b',data,re.M|re.I):raise ValueError('Mission result native already replaced')
+        data=once(data,'replace 00625750 Native_Wait',f'replace 00{address} Native_MissionResult{label}\nreplace 00625750 Native_Wait')
     manifest.write_text(data)
     path.write_text(source)
     print('Applied native adapter to',commit,'; not gameplay verified')
