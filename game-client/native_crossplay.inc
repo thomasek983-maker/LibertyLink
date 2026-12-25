@@ -517,6 +517,10 @@ void llmp_native_tick() {
         [](uint32_t h,bool restore){if(restore)n::invoke(0x3EBE11B9u,false,false);n::invoke(0x43E42686u,h,false);n::invoke(0x14334EEEu,h);});
     }
   }
+  if(save_event_audit_enabled()){
+    const auto event=save_event_observation().frame(true,menu.active()&&client.connected(now),client.identity(),client.story(now),now);
+    if(event.stage!=SaveAuditStage::None)log::info("LLMP save-audit event: role={} stage={}",save_audit_role(event.role),save_audit_stage(event.stage));
+  }
   static MissionCueTrace trace;
   if (mission_diagnostics_enabled()) {
     const auto event=trace.sample(client.identity(),client.story(now).id,menu.active()&&client.connected(now),[] {

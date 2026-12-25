@@ -838,6 +838,46 @@ public:
 };
 inline SceneCameraSpectator& scene_camera_spectator(){static SceneCameraSpectator state;return state;}
 
+// Observation only: the actual game's own autosave natives, never invoked by LLMP.
+// No file path or progression assertion is produced by these events.
+inline bool save_event_audit_enabled(){const char* v=std::getenv("LLMP_SAVE_AUDIT");return v&&std::strcmp(v,"1")==0;}
+enum class SaveAuditRole { Unknown, Host, Guest };
+enum class SaveAuditStage { None, Requested, Busy, EngineSuccess, EngineFailure, Incomplete };
+struct SaveAuditEvent {SaveAuditRole role=SaveAuditRole::Unknown;SaveAuditStage stage=SaveAuditStage::None;};
+inline const char* save_audit_role(SaveAuditRole role){return role==SaveAuditRole::Host?"host":role==SaveAuditRole::Guest?"guest":"unknown";}
+inline const char* save_audit_stage(SaveAuditStage stage){
+ switch(stage){case SaveAuditStage::Requested:return "native-requested";case SaveAuditStage::Busy:return "native-busy";case SaveAuditStage::EngineSuccess:return "engine-reported-success";case SaveAuditStage::EngineFailure:return "engine-reported-failure";case SaveAuditStage::Incomplete:return "unverified-incomplete";default:return "none";}
+}
+class SaveEventObservation {
+ enum class Phase {Idle,Requested,Busy,AwaitResult};
+ uint64_t host_=0,own_=0;SaveAuditRole role_=SaveAuditRole::Unknown;Phase phase_=Phase::Idle;
+ Clock::time_point started_{};bool available_=false;
+ SaveAuditEvent emit(SaveAuditStage s)const{return {role_,s};}
+ void reset(){phase_=Phase::Idle;started_={};}
+ bool expired(Clock::time_point now)const{return started_!=Clock::time_point{}&&(now<started_||now-started_>=std::chrono::seconds(30));}
+public:
+ void available(bool a){available_=a;if(!a)reset();}
+ SaveAuditEvent frame(bool enabled,bool joined,uint64_t own,const HostStoryState& h,Clock::time_point now){
+  const auto role=enabled&&available_&&joined&&own&&h.id?(h.id==own?SaveAuditRole::Host:SaveAuditRole::Guest):SaveAuditRole::Unknown;
+  if(role!=role_||host_!=h.id||own_!=own){role_=role;host_=h.id;own_=own;reset();}
+  if(phase_!=Phase::Idle&&expired(now)){reset();return emit(SaveAuditStage::Incomplete);}return {};
+ }
+ SaveAuditEvent request(std::string_view script,Clock::time_point now){
+  if(!available_||role_==SaveAuditRole::Unknown||phase_!=Phase::Idle||(!script_name_equal(script,"main")&&!mission_script_id(script)))return {};
+  phase_=Phase::Requested;started_=now;return emit(SaveAuditStage::Requested);
+ }
+ SaveAuditEvent progress(bool busy,Clock::time_point now){
+  if(!available_||role_==SaveAuditRole::Unknown||expired(now))return {};
+  if(busy&&phase_==Phase::Requested){phase_=Phase::Busy;return emit(SaveAuditStage::Busy);}
+  if(!busy&&phase_==Phase::Busy)phase_=Phase::AwaitResult;return {};
+ }
+ SaveAuditEvent result(bool success,Clock::time_point now){
+  if(!available_||role_==SaveAuditRole::Unknown||phase_!=Phase::AwaitResult||expired(now))return {};
+  reset();return emit(success?SaveAuditStage::EngineSuccess:SaveAuditStage::EngineFailure);
+ }
+};
+inline SaveEventObservation& save_event_observation(){static SaveEventObservation s;return s;}
+
 class Client {
  Socket fd=invalid;uint64_t own=0;
 #ifdef _WIN32

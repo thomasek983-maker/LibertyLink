@@ -103,6 +103,29 @@ void f_00625750(Ctx& c) {''')
 }}
 '''
         s=once(s,'void f_00625750(Ctx& c) {',hook+'void f_00625750(Ctx& c) {')
+    # Actual registered autosave request and query natives: no forced save,
+    # no modified result, only local redacted diagnostic state.
+    for address,op in [('00B4FCA0','request'),('00B51040','progress'),('00B51430','result')]:
+        decl='void f_00625750_lifted(Ctx& c);'
+        s=once(s,decl,f'void f_{address}_lifted(Ctx& c);\n'+decl)
+        hook=f'''void f_{address}(Ctx& c) {{
+  uint32_t result=0;std::string script;bool observed=false;
+  if(llmp_native::enabled()&&llmp_native::save_event_audit_enabled()&&!g_c){{
+    const uint32_t thread=Rd32(kCurrentThread),ctx=Rd32(c.esp+4);
+    if(thread&&ctx){{
+      const char* name=reinterpret_cast<const char*>(GPtr(thread+0x70));script.assign(name,strnlen(name,24));
+      result=Rd32(ctx);observed=true;
+    }}
+  }}
+  f_{address}_lifted(c);
+  if(observed){{
+    const auto now=llmp_native::Clock::now();
+    const auto event={'llmp_native::save_event_observation().request(script,now)' if op=='request' else 'result?llmp_native::save_event_observation().'+op+'(Rd32(result)!=0,now):llmp_native::SaveAuditEvent{}'};
+    if(event.stage!=llmp_native::SaveAuditStage::None)WarnF("LLMP save-audit event: role=%s stage=%s\\n",llmp_native::save_audit_role(event.role),llmp_native::save_audit_stage(event.stage));
+  }}
+}}
+'''
+        s=once(s,'void f_00625750(Ctx& c) {',hook+'void f_00625750(Ctx& c) {')
     # Actual script start wrappers preserve the engine's original launch
     # and its failure/yield semantics. Never skip or manufacture a thread.
     for address,argc in [('00625880',2),('00625900',4)]:
@@ -270,6 +293,9 @@ def patch(repo,commit):
     for address,label in [('625880','NoArgs'),('625900','WithArgs')]:
         if re.search(r'^replace\s+0*'+address+r'\b',data,re.M|re.I):raise ValueError('Script launch native already replaced')
         data=once(data,'replace 00625750 Native_Wait',f'replace 00{address} Native_MissionLaunch{label}\nreplace 00625750 Native_Wait')
+    for address,label in [('B4FCA0','Request'),('B51040','Busy'),('B51430','Result')]:
+        if re.search(r'^replace\s+0*'+address+r'\b',data,re.M|re.I):raise ValueError('Save audit native already replaced')
+        data=once(data,'replace 00625750 Native_Wait',f'replace 00{address} Native_SaveAudit{label}\nreplace 00625750 Native_Wait')
     manifest.write_text(data)
     path.write_text(source)
     print('Applied native adapter to',commit,'; not gameplay verified')

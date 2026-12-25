@@ -183,6 +183,11 @@ void LLMPNativeFrame(bool trainer_toggle) {
           [&](uint32_t h,bool restore){if(restore)N(0x3EBE11B9u,{0,0});N(0x43E42686u,{h,0});N(0x14334EEEu,{h});});
       }
     }
+    if(save_event_audit_enabled()){
+      auto& audit=save_event_observation();audit.available(true);
+      const auto event=audit.frame(true,menu.active()&&client.connected(now),client.identity(),client.story(now),now);
+      if(event.stage!=SaveAuditStage::None)WarnF("LLMP save-audit event: role=%s stage=%s\n",save_audit_role(event.role),save_audit_stage(event.stage));
+    }
     static MissionCueTrace trace;
     if (mission_diagnostics_enabled()) {
       const auto event=trace.sample(client.identity(),client.story(now).id,menu.active()&&client.connected(now),[&] {
