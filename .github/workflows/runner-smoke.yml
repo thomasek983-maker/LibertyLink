@@ -14,10 +14,14 @@ jobs:
   windows-runner:
     name: Windows self-hosted runner availability
     runs-on: [self-hosted, Windows, X64]
-    env:
-      RUNNER_TOOL_CACHE: ${{ runner.temp }}\\toolcache
     steps:
       - uses: actions/checkout@v4
+      - name: Prepare writable tool cache
+        shell: powershell
+        run: |
+          $toolCache = Join-Path $env:RUNNER_TEMP 'toolcache'
+          New-Item -ItemType Directory -Force $toolCache | Out-Null
+          Add-Content -Path $env:GITHUB_ENV -Value "RUNNER_TOOL_CACHE=$toolCache"
       - uses: actions/setup-python@v5
         with:
           python-version: '3.12'
