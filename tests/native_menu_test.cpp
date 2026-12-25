@@ -30,6 +30,22 @@ int main(){
  assert(m.active()&&m.target().ip=="127.0.0.1"&&std::filesystem::exists(path));
  std::ifstream req(path);std::string token,action;std::getline(req,token);std::getline(req,action);
  assert(token=="0123456789abcdef0123456789abcdef"&&action=="host");req.close();std::filesystem::remove(path);
+ // LLW1 world-entity record codec and stable local entity lifecycle.
+ WorldEntity world{};world.id=0x100000001ull;world.owner=world.id;world.kind=WorldPlayer;world.op=WorldSpawn;
+ world.model=0x12345678;world.x=12.5f;world.y=-4.25f;world.z=7.f;world.heading=90.f;
+ world.vx=1.5f;world.vy=-.25f;world.health=100;world.state=3;world.animation=0xabcdef01;
+ std::array<uint8_t,world_record_size> wire{};encode_world_record(wire.data(),world);
+ WorldEntity decoded{};assert(decode_world_record(wire.data(),decoded));
+ assert(decoded.id==world.id&&decoded.owner==world.owner&&decoded.model==world.model);
+ assert(decoded.x==world.x&&decoded.vx==world.vx&&decoded.state==world.state&&decoded.animation==world.animation);
+ world.x=std::numeric_limits<float>::quiet_NaN();assert(!valid_world(world));
+ Client tracker;assert(tracker.open("127.0.0.1",27890));tracker.begin_world_scan();
+ const auto stable=tracker.track_local_entity(WorldPed,1234);assert(stable!=0);tracker.end_world_scan();
+ tracker.begin_world_scan();assert(tracker.track_local_entity(WorldPed,1234)==stable);tracker.end_world_scan();
+ tracker.begin_world_scan();assert(tracker.end_world_scan().empty());
+ tracker.begin_world_scan();assert(tracker.end_world_scan().empty());
+ tracker.begin_world_scan();auto gone=tracker.end_world_scan();assert(gone.size()==1&&gone[0].id==stable&&gone[0].op==WorldDespawn);
+ tracker.disconnect();
  c.disconnect();assert(!c.connected(Clock::now())&&c.identity()==0&&c.ping_ms()==-1);
  std::cout<<"Native menu state and discovery parser checks passed\n";
 }

@@ -19,4 +19,4 @@ Each player retains their own standard story save and story progress. Joining a 
 
 LLW1 transport and server ownership/lifecycle/interest management are implemented. The native clients currently send the local player's model, movement flags, weapon and health, and use that metadata to create a model-correct remote ped with task-driven movement.
 
-Ambient NPC and traffic enumeration/adoption, vehicle state/physics, police/wanted, weather/time, combat effects and mission compatibility still require implementation and actual in-game validation. No such feature is marked complete by this document.
+A first bounded ambient-pedestrian sampling/adoption/replica path is now wired on both native adapters, including stable local IDs, lifecycle messages and task-driven state application. It remains unverified in a live two-machine game session. Ambient vehicle/traffic enumeration, shared vehicle physics and seats, police/wanted, weather/time, combat effects and mission compatibility still require implementation and actual in-game validation. No such feature is marked gameplay-complete by this document.

@@ -96,6 +96,9 @@ class Client {
 #endif
  uint32_t seq=0,ack_seq=0,world_seq=0;Clock::time_point sent{},attempt{},ack{},world_sent{};
  std::unordered_map<uint64_t,WorldEntity> world_map;
+ struct LocalTrack {uint64_t id=0;uint8_t kind=0,missed=0;uint32_t handle=0;bool seen=false;WorldEntity last{};};
+ std::unordered_map<uint64_t,LocalTrack> local_tracks;
+ uint32_t local_entity_sequence=1;
  struct Sent {uint32_t seq=0;Clock::time_point at{};};
  std::array<Sent,64> history{};
  int rtt=-1;
@@ -107,7 +110,7 @@ class Client {
  int ping_ms()const{return rtt;}
  void disconnect(){
   if(fd!=invalid){close_socket(fd);fd=invalid;}
-  own=0;seq=ack_seq=world_seq=0;sent=attempt=ack=world_sent={};peers={};world_map.clear();world_entities.clear();acknowledged={};acknowledged_at={};history={};rtt=-1;
+  own=0;seq=ack_seq=world_seq=0;sent=attempt=ack=world_sent={};peers={};world_map.clear();world_entities.clear();local_tracks.clear();local_entity_sequence=1;acknowledged={};acknowledged_at={};history={};rtt=-1;
  }
  Client()=default;Client(const Client&)=delete;Client& operator=(const Client&)=delete;
  ~Client(){if(fd!=invalid)close_socket(fd);
@@ -131,6 +134,38 @@ class Client {
  const WorldEntity* world_entity(uint64_t entity)const{
   for(const auto& e:world_entities)if(e.id==entity)return &e;
   return nullptr;
+ }
+ void begin_world_scan(){for(auto& kv:local_tracks)kv.second.seen=false;}
+ uint64_t track_local_entity(uint8_t kind,uint32_t handle){
+  if(!own||!handle||kind<WorldPed||kind>WorldObject)return 0;
+  const uint64_t key=(uint64_t(kind)<<32)|handle;
+  auto& track=local_tracks[key];
+  if(!track.id){
+   uint32_t serial=local_entity_sequence++;
+   if(!serial)serial=local_entity_sequence++;
+   track.id=(own&0xffffffff00000000ull)|serial;
+   if(track.id==own){serial=local_entity_sequence++;track.id=(own&0xffffffff00000000ull)|serial;}
+   track.kind=kind;track.handle=handle;
+  }
+  track.seen=true;track.missed=0;
+  return track.id;
+ }
+ void remember_local_entity(uint8_t kind,uint32_t handle,const WorldEntity& snapshot){
+  const uint64_t key=(uint64_t(kind)<<32)|handle;
+  auto it=local_tracks.find(key);if(it==local_tracks.end())return;
+  it->second.last=snapshot;it->second.last.id=it->second.id;it->second.last.owner=own;
+  it->second.last.kind=kind;it->second.last.op=WorldSpawn;
+ }
+ std::vector<WorldEntity> end_world_scan(){
+  std::vector<WorldEntity> gone;
+  for(auto it=local_tracks.begin();it!=local_tracks.end();){
+   auto& track=it->second;
+   if(track.seen){++it;continue;}
+   if(++track.missed<3){++it;continue;}
+   WorldEntity e=track.last;e.id=track.id;e.owner=own;e.kind=track.kind;e.op=WorldDespawn;gone.push_back(e);
+   it=local_tracks.erase(it);
+  }
+  return gone;
  }
  void send_world(const std::vector<WorldEntity>& records,Clock::time_point now=Clock::now()){
   if(fd==invalid||!own||!connected(now)||records.empty()||(world_sent!=Clock::time_point{}&&now-world_sent<std::chrono::milliseconds(100)))return;

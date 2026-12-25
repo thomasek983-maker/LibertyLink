@@ -20,7 +20,7 @@ LLW1 carries bounded entity records alongside LLN3. It does not replace GTA IV's
 
 ### Current integration boundary
 
-The LLW1 codec, ownership checks, lifecycle validation and interest-filtered snapshots are implemented and covered by source-level tests. The native adapters currently publish the local player's model/movement metadata and consume remote player metadata. Ambient pedestrian/vehicle scanning and applying their entity records to native GTA entities are still work in progress. Vehicle ownership/physics, occupant links, police, wanted level, weather/time, explosions, mission entities and full animation replication are not claimed as working.
+The LLW1 codec, ownership checks, lifecycle validation and interest-filtered snapshots are implemented and covered by source-level tests. The native adapters publish local player model/movement metadata and consume remote player metadata. A first nearby ambient-ped path now scans non-mission random peds, assigns stable IDs, publishes state, adopts matching local ambient peds or creates normal GTA peds, and applies task/health/weapon updates. This path is not yet gameplay-verified. Ambient traffic/vehicle enumeration, vehicle physics and seat/driver links remain work in progress. Vehicle ownership/physics, occupant links, police, wanted level, weather/time, explosions, mission entities and full animation replication are not claimed as working.
 
 All GTA native calls must execute on the original game/script thread. Socket packet parsing and relay validation do not call game natives. Original game saves remain local and are not changed by LLW1.
 

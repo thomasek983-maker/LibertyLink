@@ -129,6 +129,16 @@ func applyWorldEntity(world map[uint64]WorldEntity,e WorldEntity,peer uint64,now
    if len(world)>=worldEntityCap{return false}
    owned:=0;for _,v:=range world{if v.Owner==peer&&v.Op!=worldDespawn{owned++}}
    if owned>=worldPeerEntityCap{return false}
+   // Two clients may independently discover the same ambient pedestrian.
+   // Keep the first owner for near-identical model/position candidates so
+   // the shared world does not accumulate duplicate copies.
+   if e.Kind==worldPed{
+    for _,v:=range world{
+     if v.Op==worldDespawn||v.Owner==peer||v.Kind!=worldPed||v.Model!=e.Model{continue}
+     dx,dy,dz:=float64(v.X-e.X),float64(v.Y-e.Y),float64(v.Z-e.Z)
+     if dx*dx+dy*dy+dz*dz<1.5625{return false}
+    }
+   }
   }
  case worldUpdate:
   if !exists||old.Owner!=peer||old.Op==worldDespawn{return false}

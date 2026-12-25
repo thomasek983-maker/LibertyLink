@@ -7,7 +7,8 @@
 - Added LLW1 encode/decode and lifecycle tests.
 - Added player metadata replication: actual remote ped model, velocity-derived movement, aim/shoot/ragdoll flags, weapon and health.
 - Remote player peds now use the sender's model and GTA IV movement/aim/fire tasks instead of a hard-coded frozen civilian ped.
-- Ambient NPC/traffic capture and apply, shared vehicle physics, police/wanted, weather/time and mission entity synchronization remain incomplete and are not gameplay-verified.
+- Added a first bounded ambient-ped path: sample non-mission peds near each player, assign stable local IDs, publish lifecycle/state, adopt a nearby matching ambient ped or create a normal GTA ped, and apply movement/health/weapon updates on the game thread.
+- Ambient vehicle/traffic capture and apply, shared vehicle physics, police/wanted, weather/time and mission entity synchronization remain incomplete and are not gameplay-verified.
 
 ## 0.4.0 — automatic preflight and story-world join
 

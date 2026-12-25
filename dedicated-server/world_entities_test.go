@@ -77,3 +77,13 @@ func TestWorldSnapshotsAreChunkedAndTargeted(t *testing.T){
  }
  if seen!=worldMaxRecords+1{t.Fatalf("expected chunked 15-entity snapshot, got %d",seen)}
 }
+
+func TestDuplicateAmbientPedIsOwnedOnlyOnce(t *testing.T){
+ now:=time.Now();world:=map[uint64]WorldEntity{}
+ first:=WorldEntity{ID:101,Owner:1,Kind:worldPed,Op:worldSpawn,Model:0x1234,X:20,Y:30}
+ if !applyWorldEntity(world,first,1,now){t.Fatal("first ambient ped spawn rejected")}
+ duplicate:=WorldEntity{ID:202,Owner:2,Kind:worldPed,Op:worldSpawn,Model:0x1234,X:20.5,Y:30.2}
+ if applyWorldEntity(world,duplicate,2,now){t.Fatal("near-identical ambient ped accepted from second owner")}
+ distinct:=duplicate;distinct.ID=203;distinct.X=24
+ if !applyWorldEntity(world,distinct,2,now){t.Fatal("distinct pedestrian should have independent ownership")}
+}
