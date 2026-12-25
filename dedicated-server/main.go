@@ -266,13 +266,17 @@ func nativeServeCount(c *net.UDPConn,count *atomic.Int32)error{
  peers:=map[string]nativePeer{}
  world:=map[uint64]WorldEntity{}
  var worldSnapshotSequence uint32
+ var snapshotClock worldSnapshotClock
+ flushWorld:=func(now time.Time){
+  if snapshotClock.take(now){sendWorldSnapshots(c,peers,world,&worldSnapshotSequence)}
+ }
  var hostStory storyHost
  var missionCandidate hostMissionCandidate
  var environment environmentState
  var waypoint hostWaypoint
  var buf [1200]byte
  for {
-  _=c.SetReadDeadline(time.Now().Add(time.Second))
+  _=c.SetReadDeadline(snapshotClock.deadline(time.Now()))
   n,a,e:=c.ReadFromUDP(buf[:])
   now:=time.Now()
   for k,p:=range peers{if now.Sub(p.seen)>nativeTTL{delete(peers,k);removeWorldOwner(world,p.id,now)}}
@@ -282,7 +286,11 @@ func nativeServeCount(c *net.UDPConn,count *atomic.Int32)error{
   syncEnvironment(&environment,hostStory,now)
   if waypoint.id!=hostStory.id||!waypoint.seen.IsZero()&&now.Sub(waypoint.seen)>nativeTTL{waypoint=hostWaypoint{}}
   if count!=nil{count.Store(int32(len(peers)))}
-  if e!=nil{if ne,ok:=e.(net.Error);ok&&ne.Timeout(){continue};return e}
+  if e!=nil{if ne,ok:=e.(net.Error);ok&&ne.Timeout(){flushWorld(now);continue};return e}
+  // Flush any pending generation before another datagram is processed
+  // (including optional control traffic). Valid world/pose updates below
+  // may then schedule the following generation.
+  flushWorld(now)
   if !localIP(a.IP.String()){continue}
   if n==nicknamePacketSize&&string(buf[:8])=="LLP1NAMU"{
    if !applyNickname(peers,a.String(),buf[:n],now){continue}
@@ -339,7 +347,8 @@ func nativeServeCount(c *net.UDPConn,count *atomic.Int32)error{
     if !hostAmbientAllowed(entity,hostStory.id){continue}
     _ = applyWorldEntity(world,entity,p.id,now)
    }
-   sendWorldSnapshots(c,peers,world,&worldSnapshotSequence)
+   snapshotClock.request()
+   flushWorld(now)
    continue
   }
   // A nonce-based round trip proves that UDP 27890 reaches the actual relay.
@@ -367,7 +376,8 @@ func nativeServeCount(c *net.UDPConn,count *atomic.Int32)error{
   copy(p.data[:],buf[:n]);copy(p.data[:8],nativeDown);acceptPassenger(&p,peers);peers[key]=p
   if count!=nil{count.Store(int32(len(peers)))}
   for _,q:=range peers{_,_=c.WriteToUDP(q.data[:],a)}
-  sendWorldSnapshots(c,peers,world,&worldSnapshotSequence)
+  snapshotClock.request()
+  flushWorld(now)
  }
 }
 func nativeDiscoveryReply(q []byte,host net.IP,port,count int)[]byte{

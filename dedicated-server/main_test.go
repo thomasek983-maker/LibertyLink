@@ -55,14 +55,14 @@ func TestNativeServerRelay(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	receive := func(conn *net.UDPConn, recipient uint64, wantPoses map[uint64]uint32, wantSnapshots int) map[uint64]WorldEntity {
+	receive := func(conn *net.UDPConn, recipient uint64, wantPoses map[uint64]uint32, wantRecords map[uint64]float32) map[uint64]WorldEntity {
 		t.Helper()
 		deadline(conn)
 		seenPoses := make(map[uint64]uint32)
 		newest := make(map[uint64]WorldEntity)
 		var newestSeq uint32
 		snapshots := 0
-		for i := 0; i < len(wantPoses)+wantSnapshots; i++ {
+		for {
 			packet := read(conn)
 			if validNativePacket(packet, nativeDown) {
 				id := binary.BigEndian.Uint64(packet[8:16])
@@ -72,36 +72,32 @@ func TestNativeServerRelay(t *testing.T) {
 					t.Fatalf("unexpected pose for peer %d at sequence %d", id, seq)
 				}
 				seenPoses[id] = seq
-				continue
-			}
-			if len(packet) < worldHeaderSize || string(packet[:8]) != worldSnapshotMagic ||
-				binary.BigEndian.Uint64(packet[8:16]) != recipient {
-				t.Fatalf("unexpected relay datagram (%d bytes)", len(packet))
-			}
-			count := int(binary.BigEndian.Uint16(packet[20:22]))
-			if count > worldMaxRecords || len(packet) != worldHeaderSize+count*worldRecordSize ||
-				binary.BigEndian.Uint16(packet[22:24]) != 0 || binary.BigEndian.Uint16(packet[24:26]) != 1 {
-				t.Fatal("invalid single-chunk snapshot")
-			}
-			records := make(map[uint64]WorldEntity, count)
-			for j := 0; j < count; j++ {
-				offset := worldHeaderSize + j*worldRecordSize
-				rec, ok := decodeWorldRecord(packet[offset : offset+worldRecordSize])
-				if !ok {
-					t.Fatal("invalid snapshot record")
+			} else {
+				if len(packet) < worldHeaderSize || string(packet[:8]) != worldSnapshotMagic || binary.BigEndian.Uint64(packet[8:16]) != recipient {
+					t.Fatalf("unexpected relay datagram (%d bytes)", len(packet))
 				}
-				records[rec.ID] = rec
+				count := int(binary.BigEndian.Uint16(packet[20:22]))
+				if count > worldMaxRecords || len(packet) != worldHeaderSize+count*worldRecordSize ||
+					binary.BigEndian.Uint16(packet[22:24]) != 0 || binary.BigEndian.Uint16(packet[24:26]) != 1 {
+					t.Fatal("invalid single-chunk snapshot")
+				}
+				records := make(map[uint64]WorldEntity, count)
+				for j := 0; j < count; j++ {
+					offset := worldHeaderSize + j*worldRecordSize
+					rec, ok := decodeWorldRecord(packet[offset : offset+worldRecordSize])
+					if !ok { t.Fatal("invalid snapshot record") }
+					records[rec.ID] = rec
+				}
+				seq := binary.BigEndian.Uint32(packet[16:20])
+				if snapshots == 0 || nativeNewer(seq, newestSeq) { newest, newestSeq = records, seq }
+				snapshots++
 			}
-			seq := binary.BigEndian.Uint32(packet[16:20])
-			if snapshots == 0 || nativeNewer(seq, newestSeq) {
-				newest, newestSeq = records, seq
+			if snapshots > 0 && len(seenPoses) == len(wantPoses) {
+				matches := true
+				for id, x := range wantRecords { if e, ok := newest[id]; !ok || e.X != x { matches = false; break } }
+				if matches { return newest }
 			}
-			snapshots++
 		}
-		if snapshots != wantSnapshots || len(seenPoses) != len(wantPoses) {
-			t.Fatalf("got %d poses and %d snapshots", len(seenPoses), snapshots)
-		}
-		return newest
 	}
 	checkPosition := func(records map[uint64]WorldEntity, id uint64, want float32) {
 		t.Helper()
@@ -111,16 +107,16 @@ func TestNativeServerRelay(t *testing.T) {
 	}
 
 	send(a, sampleNative(aID, 1, 10))
-	receive(a, aID, map[uint64]uint32{aID: 1}, 1)
+	receive(a, aID, map[uint64]uint32{aID: 1}, nil)
 	send(b, sampleNative(bID, 1, 15))
-	receive(b, bID, map[uint64]uint32{aID: 1, bID: 1}, 1)
-	receive(a, aID, nil, 1)
+	receive(b, bID, map[uint64]uint32{aID: 1, bID: 1}, nil)
+	receive(a, aID, nil, nil)
 
 	entityA := WorldEntity{ID: aID, Owner: aID, Kind: worldPlayer, Op: worldSpawn, Model: 1, X: 10}
 	entityB := WorldEntity{ID: bID, Owner: bID, Kind: worldPlayer, Op: worldSpawn, Model: 2, X: 15}
 	send(a, sampleWorldUp(aID, 10, 0, 1, entityA))
-	checkPosition(receive(a, aID, nil, 1), aID, 10)
-	checkPosition(receive(b, bID, nil, 1), aID, 10)
+	checkPosition(receive(a, aID, nil, map[uint64]float32{aID:10}), aID, 10)
+	checkPosition(receive(b, bID, nil, map[uint64]float32{aID:10}), aID, 10)
 
 	// The relay limits pose updates from each peer to one per 15 ms.
 	time.Sleep(25 * time.Millisecond)
@@ -134,7 +130,7 @@ func TestNativeServerRelay(t *testing.T) {
 		t.Fatal(err)
 	}
 	poses := map[uint64]uint32{aID: 2, bID: 1}
-	for _, state := range []map[uint64]WorldEntity{receive(a, aID, poses, 2), receive(b, bID, nil, 2)} {
+	for _, state := range []map[uint64]WorldEntity{receive(a, aID, poses, map[uint64]float32{aID:10,bID:15}), receive(b, bID, nil, map[uint64]float32{aID:10,bID:15})} {
 		checkPosition(state, aID, 10)
 		checkPosition(state, bID, 15)
 	}
@@ -150,14 +146,22 @@ func TestNativeServerRelay(t *testing.T) {
 	ping := append([]byte("LLN3PING"), []byte("0123456789abcdef")...)
 	send(a, ping)
 	deadline(a)
-	if reply := read(a); !bytes.Equal(reply, append([]byte("LLN3PONG"), ping[8:]...)) {
-		t.Fatalf("relay replied to malformed or stale data (%d bytes)", len(reply))
+	for {
+		reply := read(a)
+		if bytes.Equal(reply, append([]byte("LLN3PONG"), ping[8:]...)) { break }
+		if len(reply) < worldHeaderSize || string(reply[:8]) != worldSnapshotMagic {
+			t.Fatalf("relay replied to malformed or stale data (%d bytes)", len(reply))
+		}
+		for offset:=worldHeaderSize; offset+worldRecordSize<=len(reply); offset+=worldRecordSize {
+			record,ok:=decodeWorldRecord(reply[offset:offset+worldRecordSize])
+			if !ok || (record.ID==aID && record.X!=10) { t.Fatal("malformed world update changed state") }
+		}
 	}
 
 	entityA.X = 12
 	send(a, sampleWorldUp(aID, 11, 0, 1, entityA))
-	checkPosition(receive(a, aID, nil, 1), aID, 12)
-	checkPosition(receive(b, bID, nil, 1), aID, 12)
+	checkPosition(receive(a, aID, nil, map[uint64]float32{aID:12}), aID, 12)
+	checkPosition(receive(b, bID, nil, map[uint64]float32{aID:12}), aID, 12)
 }
 
 func TestNativeDiscovery(t *testing.T){

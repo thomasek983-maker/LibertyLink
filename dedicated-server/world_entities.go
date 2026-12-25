@@ -18,6 +18,9 @@ const (
  worldMaxChunks = 40 // ceil(512 / 14), with a small compatibility margin
  worldInterestRadius = 220.0
  worldEntityTTL = 3*time.Second
+ // Coalesce world pose/metadata changes into a bounded 20 Hz snapshot stream.
+ // LLN3 player poses remain independent and are never delayed by this timer.
+ worldSnapshotInterval = 50*time.Millisecond
  worldEntityCap = 512
  worldPeerEntityCap = 128
 )
@@ -186,6 +189,31 @@ func worldSnapshotForPeer(world map[uint64]WorldEntity,p nativePeer,peerID uint6
  }
  sort.Slice(out,func(i,j int)bool{return out[i].ID<out[j].ID})
  return out
+}
+
+// worldSnapshotClock is owned by the relay's single read loop. A valid
+// update marks the world dirty; the latest complete state is sent no more
+// than once per interval, even when several peers upload overlapping chunks.
+// A pending batch has a read deadline so a quiet LAN still receives the
+// last update. There is no queue of obsolete snapshots to drain.
+type worldSnapshotClock struct {
+ pending bool
+ next time.Time
+}
+func (s *worldSnapshotClock) request() { s.pending=true }
+func (s *worldSnapshotClock) take(now time.Time) bool {
+ if !s.pending||now.Before(s.next){return false}
+ s.pending=false
+ s.next=now.Add(worldSnapshotInterval)
+ return true
+}
+func (s *worldSnapshotClock) deadline(now time.Time) time.Time {
+ deadline:=now.Add(time.Second)
+ if s.pending&&s.next.Before(deadline){
+  if s.next.Before(now){return now}
+  return s.next
+ }
+ return deadline
 }
 
 func sendWorldSnapshots(c *net.UDPConn,peers map[string]nativePeer,world map[uint64]WorldEntity,sequence *uint32) {

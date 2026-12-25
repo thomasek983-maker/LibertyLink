@@ -139,3 +139,58 @@ func TestHostOwnsAmbientPedestrians(t *testing.T){
  restrictAmbientToHost(world,host,now)
  if world[11].Op!=worldSpawn||world[12].Op!=worldDespawn||world[2].Op!=worldSpawn{t.Fatal("nonhost cleanup affected wrong records")}
 }
+
+func TestWorldSnapshotClockCoalescesAndFlushesPending(t *testing.T) {
+ now:=time.Unix(100,0)
+ var clock worldSnapshotClock
+ if clock.take(now){t.Fatal("idle clock emitted a batch")}
+ clock.request()
+ if !clock.take(now){t.Fatal("first update not emitted")}
+ for i:=1;i<50;i++ {
+  clock.request()
+  if clock.take(now.Add(time.Duration(i)*time.Millisecond)){t.Fatal("burst exceeded 20 Hz")}
+ }
+ if got:=clock.deadline(now.Add(49*time.Millisecond));!got.Equal(now.Add(worldSnapshotInterval)){t.Fatalf("quiet-peer deadline: %v",got)}
+ if !clock.take(now.Add(worldSnapshotInterval)){t.Fatal("pending quiet-peer update not flushed")}
+ if clock.take(now.Add(2*worldSnapshotInterval)){t.Fatal("idle clock generated another snapshot")}
+ clock.request()
+ if !clock.take(now.Add(2*worldSnapshotInterval)){t.Fatal("new generation not delivered")}
+}
+
+func TestWorldSnapshotBurstCoalescesOnRealUDP(t *testing.T) {
+ relay,err:=net.ListenUDP("udp4",&net.UDPAddr{IP:net.IPv4(127,0,0,1)})
+ if err!=nil{t.Fatal(err)}
+ done:=make(chan error,1)
+ go func(){done<-nativeServe(relay)}()
+ defer func(){relay.Close();<-done}()
+ peer,err:=net.DialUDP("udp4",nil,relay.LocalAddr().(*net.UDPAddr))
+ if err!=nil{t.Fatal(err)}
+ defer peer.Close()
+ const id=uint64(12345)
+ if _,err=peer.Write(sampleNative(id,1,1));err!=nil{t.Fatal(err)}
+ if err=peer.SetReadDeadline(time.Now().Add(2*time.Second));err!=nil{t.Fatal(err)}
+ var buf [1200]byte
+ for {
+  n,err:=peer.Read(buf[:]);if err!=nil{t.Fatal(err)}
+  if n>=worldHeaderSize&&string(buf[:8])==worldSnapshotMagic{break}
+ }
+ // No later pose traffic is sent. The timer must flush the last dirty world.
+ for i:=uint32(1);i<=40;i++ {
+  operation:=worldUpdate;if i==1{operation=worldSpawn}
+  e:=WorldEntity{ID:id,Owner:id,Kind:worldPlayer,Op:operation,Model:1,X:float32(i)}
+  if _,err=peer.Write(sampleWorldUp(id,i,0,1,e));err!=nil{t.Fatal(err)}
+ }
+ snapshots:=0
+ for {
+  n,err:=peer.Read(buf[:]);if err!=nil{t.Fatalf("final quiet-LAN update not delivered: %v",err)}
+  if n<worldHeaderSize||string(buf[:8])!=worldSnapshotMagic{continue}
+  snapshots++
+  for offset:=worldHeaderSize;offset+worldRecordSize<=n;offset+=worldRecordSize {
+   e,ok:=decodeWorldRecord(buf[offset:offset+worldRecordSize])
+   if ok&&e.ID==id&&e.X==40{
+    if snapshots>5{t.Fatalf("40-record burst replicated in %d snapshot generations; expected coalescing",snapshots)}
+    return
+   }
+  }
+ }
+}
