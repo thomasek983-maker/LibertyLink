@@ -334,14 +334,21 @@ func nativeServeCount(c *net.UDPConn,count *atomic.Int32)error{
  var waypoint hostWaypoint
  var modules onlineModules
  var permissions hostPermissions
+ chat:=NewChatRelay(ChatConfig{DisableSelfRegistration:true,AllowKnownCapability:true,PlayerTTL:nativeTTL})
+ chat.SetTransport(c)
+ defer chat.Close()
  var buf [1200]byte
  for {
-  _=c.SetReadDeadline(snapshotClock.deadline(time.Now()))
+  deadline:=snapshotClock.deadline(time.Now())
+  chatDeadline:=time.Now().Add(100*time.Millisecond)
+  if deadline.IsZero()||deadline.After(chatDeadline){deadline=chatDeadline}
+  _=c.SetReadDeadline(deadline)
   n,a,e:=c.ReadFromUDP(buf[:])
   now:=time.Now()
   expiredPeer:=false
-  for k,p:=range peers{if now.Sub(p.seen)>nativeTTL{delete(peers,k);removeWorldOwner(world,p.id,now);expiredPeer=true}}
+  for k,p:=range peers{if now.Sub(p.seen)>nativeTTL{delete(peers,k);chat.UnregisterPlayer(p.id);removeWorldOwner(world,p.id,now);expiredPeer=true}}
   if expiredPeer{clearOrphanPassengerClaims(peers)}
+  chat.Tick()
   expireWorldEntities(world,now)
   priorStoryHost:=hostStory.id
   expireStoryHost(&hostStory,peers,now)
@@ -362,6 +369,12 @@ func nativeServeCount(c *net.UDPConn,count *atomic.Int32)error{
   // may then schedule the following generation.
   flushWorld(now)
   if !localIP(a.IP.String()){continue}
+  if n>=4&&string(buf[:4])=="LLC1"{
+   if n>ChatHeaderSize+ChatMaxMessageBytes{continue}
+   hdr,valid:=llc1Parse(buf[:n]);p,registered:=peers[a.String()]
+   if valid&&registered&&p.id==hdr.id&&now.Sub(p.seen)<=nativeTTL{chat.HandlePacket(buf[:n],a)}
+   continue
+  }
   if n==aclSize && string(buf[:8])=="LLA1UP00"{
    request,valid:=parseACL(buf[:n]); if !valid||!permissions.apply(hostStory,peers,a.String(),request,!modules.start.IsZero(),now){continue}
    _,_=c.WriteToUDP(permissions.packet(request.id,peers,now),a);continue
@@ -485,6 +498,7 @@ func nativeServeCount(c *net.UDPConn,count *atomic.Int32)error{
   p:=old
   p.address,p.id,p.seq,p.seen=a,id,seq,now
   copy(p.data[:],buf[:n]);copy(p.data[:8],nativeDown);rejectReservedPassenger(&p,peers,world,now);acceptPassenger(&p,peers);peers[key]=p
+  if !chat.TouchPlayer(id){_ = chat.RegisterPlayer(id,a,false)}
   clearOrphanPassengerClaims(peers)
   clearReservedPassengerClaims(peers,world,now)
   modules.pose(key,peers[key],now)
@@ -533,3 +547,4 @@ func run(args []string)error{
  return nativeServeCount(c,&count)
 }
 func main(){if e:=run(os.Args[1:]);e!=nil{if errors.Is(e,flag.ErrHelp){return};fmt.Fprintln(os.Stderr,e);os.Exit(1)}}
+
