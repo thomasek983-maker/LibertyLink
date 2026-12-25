@@ -23,26 +23,181 @@ jobs:
       - uses: actions/checkout@v4
         with:
           persist-credentials: false
-      - uses: actions/setup-python@v5
-        with:
-          python-version: '3.12'
+      - name: Install verified portable Python 3.12.10
+        shell: powershell
+        run: |
+          $zip = Join-Path $env:RUNNER_TEMP 'python-3.12.10-embed-amd64.zip'
+          $pythonDir = Join-Path $env:RUNNER_TEMP ('python-3.12.10-' + $env:GITHUB_RUN_ID + '-' + $env:GITHUB_RUN_ATTEMPT)
+          Invoke-WebRequest 'https://www.python.org/ftp/python/3.12.10/python-3.12.10-embed-amd64.zip' -OutFile $zip
+          $expected = '4acbed6dd1c744b0376e3b1cf57ce906f9dc9e95e68824584c8099a63025a3c3'
+          if ((Get-FileHash $zip -Algorithm SHA256).Hash.ToLowerInvariant() -ne $expected) { throw 'Python embeddable archive checksum mismatch.' }
+          if (Test-Path $pythonDir) { throw 'Unexpected pre-existing portable Python directory' }
+          New-Item -ItemType Directory -Force $pythonDir | Out-Null
+          Expand-Archive -LiteralPath $zip -DestinationPath $pythonDir -Force
+          $pythonExe = Join-Path $pythonDir 'python.exe'
+          if (!(Test-Path $pythonExe)) { throw 'Verified Python archive did not contain python.exe.' }
+          Add-Content -Path $env:GITHUB_PATH -Value $pythonDir
+          $env:PATH = "$pythonDir;$env:PATH"
+          & $pythonExe --version
+          & $pythonExe -c "import ast, json, pathlib, re, sys; print('Portable Python ready:', sys.version)"
+          if ($LASTEXITCODE -ne 0) { throw 'Portable Python verification failed.' }
       - uses: actions/setup-dotnet@v4
+        env:
+          DOTNET_INSTALL_DIR: ${{ runner.temp }}\dotnet
         with:
           dotnet-version: '8.0.x'
-      - uses: actions/setup-go@v5
-        with:
-          go-version: '1.23.x'
-          cache: false
+      - name: Install verified portable Go 1.27.5
+        timeout-minutes: 8
+        shell: powershell
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $ProgressPreference = 'SilentlyContinue'
+          $zip = Join-Path $env:RUNNER_TEMP 'go1.27.5.windows-amd64.zip'
+          $installDir = Join-Path $env:RUNNER_TEMP ('go1.27.5-' + $env:GITHUB_RUN_ID + '-' + $env:GITHUB_RUN_ATTEMPT)
+          $url = 'https://go.dev/dl/go1.27.5.windows-amd64.zip'
+          $expected = 'd32fac0b088b92c35df5c230fd5e8a71f3b68c5196c5c53dd349cbcb989e1847'
+          $curl = Get-Command curl.exe -ErrorAction SilentlyContinue
+          if (!$curl) { throw 'curl.exe is required on the Windows runner.' }
+          Write-Host 'Downloading official Go 1.27.5 Windows x64 archive (about 76 MB)...'
+          & $curl.Source --fail --location --show-error --retry 3 --retry-all-errors --connect-timeout 20 --max-time 240 --progress-bar --output $zip $url
+          if ($LASTEXITCODE -ne 0) { throw "Go download failed; curl exit code: $LASTEXITCODE" }
+          if (!(Test-Path $zip) -or (Get-Item $zip).Length -lt 70000000) { throw 'Go archive download is missing or unexpectedly small.' }
+          Write-Host "Download complete: $((Get-Item $zip).Length) bytes. Verifying SHA-256..."
+          $actual = (Get-FileHash $zip -Algorithm SHA256).Hash.ToLowerInvariant()
+          if ($actual -ne $expected) { throw "Go archive checksum mismatch: $actual" }
+          Write-Host 'SHA-256 verified. Extracting Go...'
+          if (Test-Path $installDir) { throw 'Unexpected pre-existing portable tool directory' }
+          New-Item -ItemType Directory -Force $installDir | Out-Null
+          Expand-Archive -LiteralPath $zip -DestinationPath $installDir -Force
+          $goRoot = Join-Path $installDir 'go'
+          $goBin = Join-Path $goRoot 'bin'
+          $goExe = Join-Path $goBin 'go.exe'
+          if (!(Test-Path $goExe)) { throw 'Verified Go archive did not contain go.exe.' }
+          Add-Content -Path $env:GITHUB_ENV -Value "GOROOT=$goRoot"
+          Add-Content -Path $env:GITHUB_PATH -Value $goBin
+          $env:GOROOT = $goRoot
+          $env:PATH = "$goBin;$env:PATH"
+          & $goExe version
+          if ($LASTEXITCODE -ne 0) { throw 'Portable Go verification failed.' }
+      - name: Test dedicated server
+        working-directory: dedicated-server
+        shell: powershell
+        run: go test -count=1 ./...
+      - name: Install verified portable CMake 4.2.1 (Visual Studio 18 support)
+        timeout-minutes: 6
+        shell: powershell
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $ProgressPreference = 'SilentlyContinue'
+          $zip = Join-Path $env:RUNNER_TEMP 'cmake-4.2.1-windows-x86_64.zip'
+          $installDir = Join-Path $env:RUNNER_TEMP ('cmake-4.2.1-' + $env:GITHUB_RUN_ID + '-' + $env:GITHUB_RUN_ATTEMPT)
+          $cmakeBin = Join-Path $installDir 'cmake-4.2.1-windows-x86_64\bin'
+          $url = 'https://github.com/Kitware/CMake/releases/download/v4.2.1/cmake-4.2.1-windows-x86_64.zip'
+          $expected = 'dfc2b2afac257555e3b9ce375b12b2883964283a366c17fec96cf4d17e4f1677'
+          $curl = Get-Command curl.exe -ErrorAction SilentlyContinue
+          if (!$curl) { throw 'curl.exe is required to download portable CMake.' }
+          Write-Host 'Downloading official CMake 4.2.1 Windows x64 archive (Visual Studio 18 generator support)...'
+          & $curl.Source --fail --location --show-error --retry 3 --retry-all-errors --connect-timeout 20 --max-time 180 --progress-bar --output $zip $url
+          if ($LASTEXITCODE -ne 0) { throw "CMake download failed; curl exit code: $LASTEXITCODE" }
+          if (!(Test-Path $zip) -or (Get-Item $zip).Length -lt 20000000) { throw 'CMake archive is missing or unexpectedly small.' }
+          $actual = (Get-FileHash $zip -Algorithm SHA256).Hash.ToLowerInvariant()
+          if ($actual -ne $expected) { throw "CMake SHA-256 mismatch: $actual" }
+          if (Test-Path $installDir) { throw 'Unexpected pre-existing portable tool directory' }
+          New-Item -ItemType Directory -Force $installDir | Out-Null
+          Expand-Archive -LiteralPath $zip -DestinationPath $installDir -Force
+          $cmakeExe = Join-Path $cmakeBin 'cmake.exe'
+          if (!(Test-Path $cmakeExe)) { throw "CMake executable not found after extraction: $cmakeExe" }
+          Add-Content -Path $env:GITHUB_PATH -Value $cmakeBin
+          $env:PATH = "$cmakeBin;$env:PATH"
+          & $cmakeExe --version
+          if ($LASTEXITCODE -ne 0) { throw 'Portable CMake verification failed.' }
+      - name: Extract verified portable Inno Setup 7.1.1
+        timeout-minutes: 5
+        shell: powershell
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $ProgressPreference = 'SilentlyContinue'
+          $installer = Join-Path $env:RUNNER_TEMP 'innosetup-7.1.1-x64.exe'
+          $installDir = Join-Path $env:RUNNER_TEMP ('innosetup-7.1.1-' + $env:GITHUB_RUN_ID + '-' + $env:GITHUB_RUN_ATTEMPT)
+          $log = Join-Path $env:RUNNER_TEMP 'innosetup-extract.log'
+          $url = 'https://github.com/jrsoftware/issrc/releases/download/is-7_1_1/innosetup-7.1.1-x64.exe'
+          $expected = '8a5a6711c3766a6e5fb74f280ba0e3551e719ce94538d901fdbd1f8f9920b3f0'
+          $curl = Get-Command curl.exe -ErrorAction SilentlyContinue
+          if (!$curl) { throw 'curl.exe is required to download Inno Setup.' }
+          Write-Host 'Downloading official Inno Setup 7.1.1 x64...'
+          & $curl.Source --fail --location --show-error --retry 3 --retry-all-errors --connect-timeout 20 --max-time 180 --progress-bar --output $installer $url
+          if ($LASTEXITCODE -ne 0) { throw "Inno Setup download failed; curl exit code: $LASTEXITCODE" }
+          if (!(Test-Path $installer) -or (Get-Item $installer).Length -lt 10000000) { throw 'Inno Setup installer is missing or unexpectedly small.' }
+          $actual = (Get-FileHash $installer -Algorithm SHA256).Hash.ToLowerInvariant()
+          if ($actual -ne $expected) { throw "Inno Setup SHA-256 mismatch: $actual" }
+          if (Test-Path $installDir) { throw 'Unexpected pre-existing portable tool directory' }
+          New-Item -ItemType Directory -Force $installDir | Out-Null
+          Write-Host 'SHA-256 verified. Extracting Inno Setup in portable mode (no machine-wide install)...'
+          $arguments = @(
+            '/CURRENTUSER',
+            '/LANG="English"',
+            '/PORTABLE=1',
+            '/NOICONS',
+            '/TASKS=""',
+            ('/DIR="{0}"' -f $installDir),
+            '/SILENT',
+            '/SP-',
+            ('/LOG="{0}"' -f $log)
+          )
+          $process = Start-Process -FilePath $installer -ArgumentList $arguments -Wait -PassThru
+          if ($process.ExitCode -ne 0) {
+            if (Test-Path $log) { Get-Content $log -Tail 80 | Write-Host }
+            throw "Inno Setup portable extraction failed; exit code: $($process.ExitCode)"
+          }
+          $required = @('ISCC.exe','ISCmplr.dll','ISPP.dll','ISPPBuiltins.iss','Default.isl','Setup.e64','SetupLdr.e64','islzma-x64.dll')
+          $missing = @($required | Where-Object { !(Test-Path (Join-Path $installDir $_)) })
+          if ($missing.Count -gt 0) {
+            Write-Host 'Extracted directory contents:'
+            Get-ChildItem -Path $installDir -Force -Recurse | Select-Object -First 100 FullName | Format-Table -AutoSize | Out-String | Write-Host
+            if (Test-Path $log) { Get-Content $log -Tail 80 | Write-Host }
+            throw "Inno Setup portable extraction is incomplete. Missing: $($missing -join ', ')"
+          }
+          Add-Content -Path $env:GITHUB_ENV -Value "INNO_SETUP_DIR=$installDir"
+          Write-Host "Inno Setup portable compiler verified: $(Join-Path $installDir 'ISCC.exe')"
+      - name: Verify Windows build prerequisites
+        shell: powershell
+        run: |
+          $vswhere = "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.exe"
+          if (!(Test-Path $vswhere)) { throw 'Visual Studio Installer (vswhere.exe) is missing.' }
+          $vs = & $vswhere -latest -products * -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath
+          if (!$vs) { throw 'Visual Studio 18 with MSVC x86/x64 C++ build tools is required.' }
+          $cmake = Get-Command cmake -ErrorAction SilentlyContinue
+          if (!$cmake) {
+            $candidates = @(
+              (Join-Path $vs 'Common7\IDE\CommonExtensions\Microsoft\CMake\CMake\bin'),
+              (Join-Path $env:ProgramFiles 'CMake\bin')
+            )
+            $cmakeDir = $candidates | Where-Object { Test-Path (Join-Path $_ 'cmake.exe') } | Select-Object -First 1
+            if (!$cmakeDir) { throw 'CMake 3.24+ is required. Install CMake and add it to the system PATH.' }
+            Add-Content -Path $env:GITHUB_PATH -Value $cmakeDir
+          }
+          $iscc = Join-Path $env:INNO_SETUP_DIR 'ISCC.exe'
+          if (!(Test-Path $iscc)) { throw "Portable Inno Setup compiler is missing: $iscc" }
+          Write-Host "Visual Studio: $vs"
+          $cmakeCommand = Get-Command cmake -ErrorAction Stop
+          & $cmakeCommand.Source --version
+          if ($LASTEXITCODE -ne 0) { throw 'CMake verification failed.' }
+          Write-Host "CMake: $($cmakeCommand.Source)"
       - name: Build patched game integration (once)
-        shell: pwsh
+        shell: powershell
         run: ./tools/build-engine.ps1
       - name: Build standalone Windows desktop and server
-        shell: pwsh
+        shell: powershell
         run: |
           dotnet publish desktop/windows/LibertyLink.csproj -c Release -o dist-windows/portable
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           New-Item -ItemType Directory -Force dist-windows/portable/payload | Out-Null
           Copy-Item dist/game-client/* dist-windows/portable/payload/
+          Copy-Item VERSION dist-windows/portable/payload/LibertyLink-Version.txt
+          $manifest = Get-Content dist-windows/portable/payload/LibertyLink-Version.txt
+          if ($manifest -notcontains 'LibertyLink=0.4.0' -or $manifest -notcontains 'Protocol=LLN3') {
+            throw 'Windows payload version/protocol manifest is missing or incorrect.'
+          }
           Push-Location dedicated-server
           go build -trimpath -o ../dist-windows/portable/LibertyLink-Server.exe .
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
@@ -53,7 +208,7 @@ jobs:
           $serverHash = (Get-FileHash dist-windows/server/LibertyLink-Server.exe -Algorithm SHA256).Hash.ToLowerInvariant()
           Set-Content -Encoding ascii dist-windows/server/SHA256SUMS.txt "$serverHash  LibertyLink-Server.exe"
       - name: Fetch pinned MIT ASI loader and verify archive
-        shell: pwsh
+        shell: powershell
         run: |
           $zip = "$env:RUNNER_TEMP/loader.zip"
           Invoke-WebRequest 'https://github.com/ThirteenAG/Ultimate-ASI-Loader/releases/download/v10.1.4/Ultimate-ASI-Loader-NoPDB.zip' -OutFile $zip
@@ -68,10 +223,10 @@ jobs:
           Set-Content -Encoding ascii dist-windows/portable/payload/LOADER-SHA256.txt "$h  dinput8.dll"
           Copy-Item desktop/windows/ASI-LOADER-LICENSE.txt dist-windows/portable/payload/
       - name: Build installer and checksums
-        shell: pwsh
+        shell: powershell
         run: |
-          $iscc = "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe"
-          if (!(Test-Path $iscc)) { throw 'Inno Setup not available' }
+          $iscc = Join-Path $env:INNO_SETUP_DIR 'ISCC.exe'
+          if (!(Test-Path $iscc)) { throw "Portable Inno Setup compiler is missing: $iscc" }
           & $iscc desktop/windows/setup.iss
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           Compress-Archive dist-windows/portable/* dist-windows/LibertyLink-portable.zip
