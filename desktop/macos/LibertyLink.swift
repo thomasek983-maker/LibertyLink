@@ -484,8 +484,7 @@ struct ContentView: View {
                 Divider()
                 ForEach(["Servers", "Game setup", "Diagnostics"], id: \.self) { item in
                     Button { page = item } label: {
-                        HStack { Image(systemName: item == "Servers" ? "network" : item == "Game setup" ? "gamecontroller" : "terminal"); Text(cz ? (["Servers":"Servery","Game setup":"Nastavení hry","Diagnostics":"Diagnostika"][item] ?? item) : item); Spacer(); if page == item { Rectangle().fill(accent).frame(width: 3,height: 16) } }
-                            .padding(12).background(page == item ? accent.opacity(0.18) : Color.clear).clipShape(RoundedRectangle(cornerRadius: 3))
+                        sidebarButton(item)
                     }.buttonStyle(.plain)
                 }
                 Spacer()
@@ -509,6 +508,38 @@ struct ContentView: View {
             Button((cz ? "Zrušit" : "Cancel"), role: .cancel) {}
         } message: { Text((cz ? "Stáhne ověřenou verzi zdrojového kódu a sestaví hru na tomto Macu z vlastní kopie GTA IV. Herní soubory se neodesílají." : "Downloads pinned open-source code and builds from your own GTA IV locally. Does not upload game files.")) }
     }
+    private func sidebarButton(_ item: String) -> some View {
+        HStack(spacing: 8) {
+            Image(systemName: sidebarIcon(for: item))
+            Text(sidebarTitle(for: item))
+            Spacer()
+            if page == item {
+                Rectangle().fill(accent).frame(width: 3, height: 16)
+            }
+        }
+        .padding(12)
+        .background(page == item ? accent.opacity(0.18) : Color.clear)
+        .clipShape(RoundedRectangle(cornerRadius: 3))
+    }
+
+    private func sidebarIcon(for item: String) -> String {
+        switch item {
+        case "Servers": return "network"
+        case "Game setup": return "gamecontroller"
+        default: return "terminal"
+        }
+    }
+
+    private func sidebarTitle(for item: String) -> String {
+        guard cz else { return item }
+        switch item {
+        case "Servers": return "Servery"
+        case "Game setup": return "Nastavení hry"
+        case "Diagnostics": return "Diagnostika"
+        default: return item
+        }
+    }
+
     var serverPage: some View {
         VStack(alignment: .leading, spacing: 16) {
             HStack {
