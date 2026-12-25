@@ -327,6 +327,7 @@ func nativeServeCount(c *net.UDPConn,count *atomic.Int32)error{
  var hostStory storyHost
  var missionCandidate hostMissionCandidate
  var missionCue hostMissionCue
+ var actors hostMissionActors
  var result hostMissionResult
  var route hostMissionRoute
  var environment environmentState
@@ -347,6 +348,7 @@ func nativeServeCount(c *net.UDPConn,count *atomic.Int32)error{
   syncMissionCue(&missionCue,hostStory,now)
   syncMissionRoute(&route,hostStory,now)
   syncMissionResult(&result,hostStory)
+  syncMissionActors(&actors,hostStory,now)
   syncEnvironment(&environment,hostStory,now)
   if waypoint.id!=hostStory.id||!waypoint.seen.IsZero()&&now.Sub(waypoint.seen)>nativeTTL{waypoint=hostWaypoint{}}
   if count!=nil{count.Store(int32(len(peers)))}
@@ -386,6 +388,13 @@ func nativeServeCount(c *net.UDPConn,count *atomic.Int32)error{
     fmt.Printf("Host mission candidate observed: %d (epoch %d)\n",missionCandidate.candidate,missionCandidate.epoch)
    }
    _,_=c.WriteToUDP(missionCandidatePacket(missionCandidate),a)
+   continue
+  }
+  if n>=missionActorHeader&&string(buf[:8])=="LLS8UP00"{
+   sample,valid:=parseMissionActors(buf[:n]);p,registered:=peers[a.String()]
+   if !valid||!registered||p.id!=sample.id||now.Sub(p.seen)>nativeTTL{continue}
+   _=applyMissionActors(&actors,hostStory,p,sample,now)
+   _,_=c.WriteToUDP(missionActorsPacket(actors),a)
    continue
   }
   if n==missionResultSize&&string(buf[:8])=="LLS7UP00"{

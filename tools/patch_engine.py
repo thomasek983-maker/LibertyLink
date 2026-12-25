@@ -53,6 +53,19 @@ def transform(r,m,p,h):
   coop::native_activate(direct);
   static unsigned long long frame=0, ran=0;
   static bool installed=false, reported=false;
+  if(coop::native_mission_actor_hooks_enabled()){
+    native_hooks::on(0x19A64C5D,"LLMP_MISSION_ACTOR_PED",[](const native_hooks::Call& call){
+      if(call.arg_count>=2&&call.arg<uint32_t>(0)&&call.arg<uint32_t*>(1))
+        coop::native_observe_mission_actor(1,call.arg<uint32_t>(0),call.out<uint32_t>(1),call.script);
+    });
+    native_hooks::on(0x6D21564D,"LLMP_MISSION_ACTOR_CAR",[](const native_hooks::Call& call){
+      if(call.arg_count>=2&&call.arg<uint32_t>(0)&&call.arg<uint32_t*>(1))
+        coop::native_observe_mission_actor(2,call.arg<uint32_t>(0),call.out<uint32_t>(1),call.script);
+    });
+    native_hooks::on(0x7BBF3625,"LLMP_MISSION_ACTOR_REMOVE",[](const native_hooks::Call& call){
+      if(call.arg_count>=1)coop::native_forget_mission_actor(call.arg<uint32_t>(0));
+    });
+  }
   native_hooks::on(0x266716AC,"LLMP_WAIT",[](const native_hooks::Call& call){
     coop::native_observe_script(call.script);
     if(call.script!="main"||ran==frame)return;
@@ -86,8 +99,8 @@ def transform(r,m,p,h):
     if(worker)CloseHandle(worker);else log::error("LLMP: could not start activation worker");
     return;
   }''')
-    h=once(h,'void native_tick();','void native_tick();\nvoid native_activate(bool direct);\nvoid native_observe_script(const std::string& name);')
-    r=once(r,'void native_tick() { llmp_native_tick(); }','void native_tick() { llmp_native_tick(); }\nvoid native_activate(bool direct) { llmp_activation = direct ? 2 : 1; }\nvoid native_observe_script(const std::string& name) { llmp_native::mission_observation().observe(name,llmp_native::Clock::now()); }')
+    h=once(h,'void native_tick();','void native_tick();\nvoid native_activate(bool direct);\nvoid native_observe_script(const std::string& name);\nbool native_mission_actor_hooks_enabled();\nvoid native_observe_mission_actor(uint8_t kind,uint32_t entity,uint32_t blip,const std::string& script);\nvoid native_forget_mission_actor(uint32_t blip);')
+    r=once(r,'void native_tick() { llmp_native_tick(); }','void native_tick() { llmp_native_tick(); }\nvoid native_activate(bool direct) { llmp_activation = direct ? 2 : 1; }\nvoid native_observe_script(const std::string& name) { llmp_native::mission_observation().observe(name,llmp_native::Clock::now()); }\nbool native_mission_actor_hooks_enabled(){ return llmp_native::mission_actors_enabled(); }\nvoid native_observe_mission_actor(uint8_t kind,uint32_t entity,uint32_t blip,const std::string& script){ llmp_native::mission_actor_observation().observe(script,kind,entity,blip); }\nvoid native_forget_mission_actor(uint32_t blip){ llmp_native::mission_actor_observation().forget(blip); }')
     p=once(p,'kProtocolVersion = 6;','kProtocolVersion = 0x4c01;')
     return r,m,p,h
 

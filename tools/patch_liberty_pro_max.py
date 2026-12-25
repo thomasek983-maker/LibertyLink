@@ -48,6 +48,37 @@ def transform(s):
 }}
 '''
         s=once(s,'void f_00625750(Ctx& c) {',hook+'void f_00625750(Ctx& c) {')
+    # Script-issued entity blips identify actual objective actors. Read the
+    # native's output pointer only after the exact original handler returns.
+    for address,kind in [('00B59CC0',1),('00B59CA0',2)]:
+        decl='void f_00625750_lifted(Ctx& c);'
+        s=once(s,decl,f'void f_{address}_lifted(Ctx& c);\n'+decl)
+        hook=f'''void f_{address}(Ctx& c) {{
+  uint32_t entity=0,out=0;std::string script;
+  if(llmp_native::enabled()&&llmp_native::mission_actors_enabled()&&!g_c){{
+    const uint32_t thread=Rd32(kCurrentThread),ctx=Rd32(c.esp+4);
+    if(thread&&ctx&&Rd32(ctx+4)>=2){{
+      const uint32_t args=Rd32(ctx+8);
+      if(args){{entity=Rd32(args);out=Rd32(args+4);
+        const char* name=reinterpret_cast<const char*>(GPtr(thread+0x70));script.assign(name,strnlen(name,24));}}
+    }}
+  }}
+  f_{address}_lifted(c);
+  if(entity&&out&&!script.empty())llmp_native::mission_actor_observation().observe(script,{kind},entity,Rd32(out));
+}}
+'''
+        s=once(s,'void f_00625750(Ctx& c) {',hook+'void f_00625750(Ctx& c) {')
+    s=once(s,'void f_00625750_lifted(Ctx& c);','void f_00B58850_lifted(Ctx& c);\nvoid f_00625750_lifted(Ctx& c);')
+    s=once(s,'void f_00625750(Ctx& c) {','''void f_00B58850(Ctx& c) {
+  uint32_t blip=0;
+  if(llmp_native::enabled()&&llmp_native::mission_actors_enabled()&&!g_c){
+    const uint32_t ctx=Rd32(c.esp+4);
+    if(ctx&&Rd32(ctx+4)>=1){const uint32_t args=Rd32(ctx+8);if(args)blip=Rd32(args);}
+  }
+  f_00B58850_lifted(c);
+  if(blip)llmp_native::mission_actor_observation().forget(blip);
+}
+void f_00625750(Ctx& c) {''')
     s=once(s,'void f_00625750(Ctx& c) {','''void f_00B57FC0(Ctx& c) {
   // 1.0.8.0 SET_ROUTE handler: context+8 points to [blip, enabled].
   uint32_t handle=0;bool enabled=false;std::string script;
@@ -162,6 +193,9 @@ def patch(repo,commit):
     for address, label in [('B1ACE0','Pass'),('B1ADC0','Fail'),('B1ADE0','Cancel')]:
         if re.search(r'^replace\s+0*'+address+r'\b',data,re.M|re.I):raise ValueError('Mission result native already replaced')
         data=once(data,'replace 00625750 Native_Wait',f'replace 00{address} Native_MissionResult{label}\nreplace 00625750 Native_Wait')
+    for address,label in [('B59CC0','Ped'),('B59CA0','Car'),('B58850','Remove')]:
+        if re.search(r'^replace\s+0*'+address+r'\b',data,re.M|re.I):raise ValueError('Mission actor native already replaced')
+        data=once(data,'replace 00625750 Native_Wait',f'replace 00{address} Native_MissionActor{label}\nreplace 00625750 Native_Wait')
     manifest.write_text(data)
     path.write_text(source)
     print('Applied native adapter to',commit,'; not gameplay verified')
