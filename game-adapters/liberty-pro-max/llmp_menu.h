@@ -9,6 +9,7 @@
 #include <fstream>
 #include <utility>
 namespace llmp_native {
+inline bool multiplayer_menu_open=false;
 struct Endpoint {
  std::string ip; unsigned port=27890; unsigned count=0; int ping=-1;
  std::string label()const{return ip+":"+std::to_string(port);}

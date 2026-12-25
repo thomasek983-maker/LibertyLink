@@ -17,14 +17,27 @@ void LLMPNativeFrame() {
     auto rect=[](float x,float y,float w,float h,unsigned r,unsigned gr,unsigned b,unsigned a){Rect(x,y,w,h,r,gr,b,a);};
     auto text=[](float x,float y,const std::string& value,float s,unsigned r,unsigned gr,unsigned b){Text(x,y,value,s,r,gr,b);};
     static bool draw_ready=false;
-    // Query only when F10 is first used, after the upstream playable-world gate.
-    if(!draw_ready){if(!Pressed(0x79))return;
-      for(uint32_t h:{0x3B2526E3u,0x75363BB5u,0x15585A65u,0x02C069E5u,0x19C967B5u,0x58F5023Fu,0x661B239Au})if(!natives::Find(*g_c,h)){WarnF("LLMP: missing menu native %08X\n",h);return;}
-      draw_ready=true;menu.toggle();
+    if(!draw_ready){
+      draw_ready=true;
+      for(uint32_t h:{0x3B2526E3u,0x75363BB5u,0x15585A65u,0x02C069E5u,0x19C967B5u,0x58F5023Fu,0x661B239Au})
+        if(!natives::Find(*g_c,h)){draw_ready=false;break;}
     }
-    g_bank^=1;g_line=0;
-    menu.frame(client,Clock::now(),key,rect,text);
-    g.menu=menu.open();
+    if(draw_ready){
+      g_bank^=1;g_line=0;
+      menu.frame(client,Clock::now(),key,rect,text);
+    }
+    multiplayer_menu_open=menu.open();
+    static bool auto_joined=false;
+    static unsigned playable_frames=0;
+    const char* auto_join=std::getenv("LLMP_AUTO_JOIN");
+    if(!auto_joined&&auto_join&&std::strcmp(auto_join,"1")==0){
+      if(g.ped){
+        if(++playable_frames>=120){
+          menu.join_configured(client);auto_joined=true;
+          WarnF("LLMP: playable story world stable; automatic join started\n");
+        }
+      }else playable_frames=0;
+    }
     static bool ever_joined=false;if(menu.active())ever_joined=true;if(!ever_joined)return;
     struct Avatar {uint64_t id=0;uint32_t ped=0,car=0,car_kind=0;Pose current{};Clock::time_point applied{};};
     static std::array<Avatar,3> avatars{};

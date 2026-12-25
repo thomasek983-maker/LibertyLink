@@ -25,23 +25,29 @@ void llmp_native_tick() {
   using namespace llmp_native;
   if(llmp_native_host().empty()){static bool logged=false;if(!logged){logged=true;log::error("LLMP: native mode selected but configuration is invalid");}return;}
   static bool entered=false;if(!entered){entered=true;log::info("LLMP: native crossplay frame active (LLN3), server {}",llmp_native_host());}
-  // Do not touch the game natives or join the relay during story initialization.
-  // The user explicitly arms crossplay after the playable world has loaded.
-  static bool armed=false, activate_key=true, direct_key=true;
+  // The launcher has already passed the LLN3 port preflight. Install the hook
+  // early, but do not call gameplay natives or join until a live player ped has
+  // existed for two seconds on the main script WAIT thread.
+  static bool armed=false, direct_key=true;
+  static unsigned playable_frames=0;
   static Menu menu;
   static Client client;
   menu.init(llmp_native_host(),llmp_native_config().port,llmp_native_config().cars);
   const auto& config=llmp_native_config();menu.controls(config.bind,menu.target().port,config.request,config.token);
   static bool told=false;
-  if(!told){told=true;log::info("LLMP: waiting for F10 after loading into the playable world; no multiplayer natives called yet");}
-  if(!armed){
-    bool direct=llmp_activation==2;
-    if(!llmp_activation&&!input::pressed(VK_F10,activate_key))return;
-    armed=true;
-    if(direct)menu.join_configured(client);else menu.toggle();
-    log::info("LLMP: activation accepted: {}",direct?"direct join":"open menu");
-  }
+  if(!told){told=true;log::info("LLMP: automatic join armed; waiting for the playable story world");}
   if(!n::available())return;
+  if(!armed){
+    const auto player=n::GetPlayerId();
+    if(!n::IsPlayerPlaying(player)){playable_frames=0;return;}
+    const auto ped=n::GetPlayerChar(player);
+    if(!ped||!n::DoesCharExist(ped)){playable_frames=0;return;}
+    if(++playable_frames<120)return;
+    armed=true;
+    const bool direct=llmp_activation==2;
+    if(direct)menu.join_configured(client);else menu.toggle();
+    log::info("LLMP: playable world stable; {}",direct?"joining configured server":"opening multiplayer menu");
+  }
   // Stable text buffers: native draw commands may consume text later in the frame.
   static std::array<std::array<std::array<char,128>,40>,2> lines{};
   static size_t bank=0,line=0;bank^=1;line=0;
@@ -49,7 +55,6 @@ void llmp_native_tick() {
   static bool first_menu_frame=true;if(first_menu_frame){first_menu_frame=false;keys[VK_F10]=true;direct_key=true;}
   if(input::pressed(VK_F11,direct_key)&&!menu.active()){menu.join_configured(client);log::info("LLMP: F11 direct join requested");}
   auto key=[&](int vk){return input::pressed(vk,keys[vk]);};
-  // First F10 has already been consumed by the startup gate.
   auto draw_rect=[](float x,float y,float w,float h,unsigned r,unsigned g,unsigned b,unsigned a){
     n::invoke(0x3B2526E3,x+w/2,y+h/2,w,h,r,g,b,a);
   };

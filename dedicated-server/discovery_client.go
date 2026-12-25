@@ -32,7 +32,7 @@ func interfaceAddresses()([]InterfaceAddress,[]net.IP){
   addrs,_:=i.Addrs()
   for _,a:=range addrs{
    n,ok:=a.(*net.IPNet);if !ok{continue}
-   ip:=n.IP.To4();if ip==nil||!localIP(ip.String()) {continue}
+   ip:=n.IP.To4();if ip==nil||!localIP(ip.String())||ip.IsLoopback()||ip.IsLinkLocalUnicast(){continue}
    addresses=append(addresses,InterfaceAddress{i.Name,ip.String()})
    ones,bits:=n.Mask.Size()
    if i.Flags&net.FlagBroadcast!=0&&bits==32&&ones>0&&ones<31{
@@ -47,7 +47,7 @@ func interfaceAddresses()([]InterfaceAddress,[]net.IP){
   rank:=func(ip net.IP)int{if ip[0]==192&&ip[1]==168{return 0};if ip[0]==10||ip[0]==172{return 1};if ip[0]==100{return 2};return 3}
   return rank(a)<rank(b)
  })
- addresses=append(addresses,InterfaceAddress{"Loopback (this computer only)","127.0.0.1"})
+ // Keep loopback as a discovery target, never as a selectable Host LAN interface.
  return addresses,targets
 }
 func parseDiscovered(b,q []byte,peer net.IP,elapsed time.Duration)(DiscoveredServer,bool){

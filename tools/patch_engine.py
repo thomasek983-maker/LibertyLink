@@ -26,23 +26,12 @@ def transform(r,m,p,h):
     m=once(m,'  script::set_host_scripts(cfg.host_scripts);','  if (coop::native_mode_requested()) {\n    log::info("LibertyLink: native crossplay only; story and phone hooks disabled");\n    script::on_tick([] { if (script::current_script_name() == "main") coop::native_tick(); });\n    return;\n  }\n  script::set_host_scripts(cfg.host_scripts);')
     m=once(m,'  d3d9_hook::install();','  if (!coop::native_mode_requested()) d3d9_hook::install();')
     m=once(m,'  instance::install_named_object_hooks(cfg.isolate_named_objects);','  if (!coop::native_mode_requested()) instance::install_named_object_hooks(cfg.isolate_named_objects);')
-    # Native crossplay must not detour the game's initialization. Use a worker
-    # only to latch the user's activation after the playable world has loaded.
-    # All actual game natives run on the script thread inside WAIT.
+    # Start script hooks on a worker after process attach. The game-thread WAIT
+    # callback waits for a stable playable player before touching gameplay.
     m=once(m,'// Runs inside DllMain, before the game\'s own startup:', '''DWORD WINAPI llmp_deferred_start(void*) {
   using namespace ivc;
-  log::info("LLMP: deferred activation ready. F10 opens menu; F11 joins configured server. Press only in the playable world.");
-  bool f10=true, f11=true;
-  bool direct=false;
-  for (;;) {
-    const bool menu=input::pressed(VK_F10,f10);
-    const bool join=input::pressed(VK_F11,f11);
-    if(menu||join){direct=join;break;}
-    Sleep(20);
-  }
-  log::info("LLMP: activation key detected; installing game hooks now");
-  // Let the activation key go before handing over to game-thread hotkeys.
-  while((GetAsyncKeyState(VK_F10)&0x8000)||(GetAsyncKeyState(VK_F11)&0x8000))Sleep(20);
+  log::info("LLMP: automatic startup; gameplay natives remain gated until the story world is stable");
+  const bool direct=true;
   crash::install();
   if(MH_Initialize()!=MH_OK||!game::resolve_addresses()){
     log::error("LLMP: deferred initialization failed");return 0;

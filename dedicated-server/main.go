@@ -77,7 +77,14 @@ func nativeServeCount(c *net.UDPConn,count *atomic.Int32)error{
   for k,p:=range peers{if now.Sub(p.seen)>nativeTTL{delete(peers,k)}}
   if count!=nil{count.Store(int32(len(peers)))}
   if e!=nil{if ne,ok:=e.(net.Error);ok&&ne.Timeout(){continue};return e}
-  if !localIP(a.IP.String())||!validNativePacket(buf[:n],nativeUp){continue}
+  if !localIP(a.IP.String()){continue}
+  // A nonce-based round trip proves that UDP 27890 reaches the actual relay.
+  // This packet is deliberately not registered as a multiplayer peer.
+  if n==24&&string(buf[:8])=="LLN3PING"{
+   reply:=make([]byte,24);copy(reply,"LLN3PONG");copy(reply[8:24],buf[8:24])
+   _,_=c.WriteToUDP(reply,a);continue
+  }
+  if !validNativePacket(buf[:n],nativeUp){continue}
   key:=a.String()
   id:=binary.BigEndian.Uint64(buf[8:16])
   seq:=binary.BigEndian.Uint32(buf[16:20])
@@ -114,6 +121,7 @@ func nativeDiscoveryServe(c *net.UDPConn,host net.IP,port int,count *atomic.Int3
 }
 func run(args []string)error{
  if len(args)>0&&args[0]=="discover"{return discover(args[1:])}
+ if len(args)>0&&args[0]=="diagnose"{return diagnose(args[1:])}
  if len(args)==1&&args[0]=="interfaces"{a,_:=interfaceAddresses();return json.NewEncoder(os.Stdout).Encode(a)}
  fs:=flag.NewFlagSet("native-server",flag.ContinueOnError)
  bind:=fs.String("bind","127.0.0.1","explicit private IPv4 address")
