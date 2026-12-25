@@ -236,6 +236,11 @@ internal sealed class Launcher:Form {
                 throw new IOException("No eligible local IPv4 interface is selected. Refresh the interface list and retry.");
             string localBind=local.Ip;
             Append("Preflight passed. Preparing automatic join after the story world is stable.");
+            GameInstall.EnsureClosed();
+            var snapshot=await Task.Run(WindowsSaveBackup.CreateForCurrentUser,cancellationToken);
+            cancellationToken.ThrowIfCancellationRequested();
+            GameInstall.EnsureClosed();
+            Append(snapshot.Count>0?$"Local story-save snapshot verified ({snapshot.Count} slots).":"No existing Complete Edition story save slots to back up.");
             ClearGameRequest();
             string token=Guid.NewGuid().ToString("N");
             GameInstall.Configure(folder,ip,n,localBind,token,nickname.Text);

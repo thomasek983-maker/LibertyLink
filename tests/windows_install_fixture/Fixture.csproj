@@ -8,5 +8,6 @@
   </PropertyGroup>
   <ItemGroup>
     <Compile Include="../../desktop/windows/GameInstall.cs" Link="GameInstall.cs" />
+    <Compile Include="../../desktop/windows/WindowsSaveBackup.cs" Link="WindowsSaveBackup.cs" />
   </ItemGroup>
 </Project>

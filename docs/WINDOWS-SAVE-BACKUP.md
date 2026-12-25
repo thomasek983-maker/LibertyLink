@@ -1,0 +1,7 @@
+# Windows story-save protection
+
+Before the launcher starts a verified session, take a local SHA-256 verified snapshot of **supported Complete Edition story slots** in the Windows Documents/Rockstar Games/GTA IV/Profiles folder. The original files stay untouched. Only standard SGTA4xx slot names under recognized profile directories are copied into a uniquely named local LibertyLink/save-backups snapshot; no settings, credentials or save contents are transmitted. Refuse linked files/directories, reject oversized or changing files, fail closed before PLAY if a verified backup cannot be created. No automatic restore.
+
+This is a backup, not automatic guest profile redirection or shared mission persistence. It cannot stop GTA IV or Rockstar Cloud Saves from subsequently writing a local save. Actual guest isolation remains to be verified before an unrestricted co-op release.
+
+Verification: synthetic install/rollback/upgrade/uninstall and snapshot hash/unchanged-source/unique-name/non-save exclusion tests passed on macOS and as a self-contained .NET fixture in actual Windows 11 Parallels. Symlink rejection passed on Mac. A local Windows launcher package compiled against the cached official .NET SDK dependencies. No real user save content was read or modified for the fixture; read-only metadata confirmed the Windows test installation uses a matching Complete Edition profile layout. Feature branch kept separate from the queued integrated native Windows build.

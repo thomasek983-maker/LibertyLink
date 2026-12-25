@@ -52,7 +52,28 @@ try {
     GameInstall.Remove(game);
     Require(!GameInstall.Installed(game) && !File.Exists(Path.Combine(game,"dinput8.dll")), "Mod removal failed.");
     Require(GameInstall.Hash(save)==saveHash,"Fixture save changed.");
-    Console.WriteLine("Steam discovery, failed-install rollback, install, upgrade, uninstall and save isolation passed.");
+    var docs=Directory.CreateDirectory(Path.Combine(workspace,"Documents")).FullName;
+    var appData=Directory.CreateDirectory(Path.Combine(workspace,"LocalAppData")).FullName;
+    var profiles=Path.Combine(docs,"Rockstar Games","GTA IV","Profiles");
+    var profile=Directory.CreateDirectory(Path.Combine(profiles,"0123abcd")).FullName;
+    var slot=Path.Combine(profile,"SGTA412");
+    File.WriteAllText(slot,"synthetic profile save");
+    var originalHash=GameInstall.Hash(slot);
+    File.WriteAllText(Path.Combine(profile,"settings.dat"),"not a save");
+    var backup=WindowsSaveBackup.Create(docs,appData);
+    Require(backup.Count==1 && backup.Directory is not null,"Expected one save snapshot.");
+    Require(GameInstall.Hash(Path.Combine(backup.Directory!,"0123abcd","SGTA412"))==originalHash,"Snapshot hash mismatch.");
+    Require(!File.Exists(Path.Combine(backup.Directory!,"0123abcd","settings.dat")),"Non-save copied.");
+    Require(GameInstall.Hash(slot)==originalHash,"Original profile save changed.");
+    var second=WindowsSaveBackup.Create(docs,appData);
+    Require(second.Directory!=backup.Directory && second.Count==1,"Backup collision.");
+    if (!OperatingSystem.IsWindows()) {
+        string linked=Path.Combine(profile,"SGTA413");
+        File.CreateSymbolicLink(linked,slot);
+        ExpectFailure(()=>WindowsSaveBackup.Create(docs,appData),"Linked save file was not rejected.");
+        Require(GameInstall.Hash(slot)==originalHash,"Source save changed on backup rejection.");
+    }
+    Console.WriteLine("Steam discovery, install/rollback/upgrade/uninstall and verified Windows save snapshot passed.");
 } finally {
     Directory.Delete(workspace, true);
 }
