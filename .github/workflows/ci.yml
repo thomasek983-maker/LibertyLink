@@ -69,7 +69,6 @@ jobs:
             if ($LASTEXITCODE -ne 0) { throw 'Unable to calculate changed paths for this push.' }
             foreach ($path in $paths) {
               if ($path -eq 'VERSION' -or $path -eq 'LICENSE' -or
-                  $path.StartsWith('.github/workflows/') -or
                   $path.StartsWith('dedicated-server/') -or
                   $path.StartsWith('desktop/') -or
                   $path.StartsWith('game-adapters/') -or
