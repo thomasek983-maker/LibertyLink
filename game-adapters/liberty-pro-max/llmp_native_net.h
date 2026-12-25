@@ -77,6 +77,43 @@ struct WorldEntity {
  uint32_t animation=0,target=0;
  Clock::time_point seen{};
 };
+
+ // LLW1 WorldPlayer extension: state bit 15 advertises actual driver's
+ // passenger availability. Flags: kind 12..15, count 8..11, reserved 0..7.
+ // Target is a nonzero local vehicle instance generation, never a game handle.
+ inline constexpr uint16_t world_driver_seat_map=0x8000;
+ struct DriverSeatMap {uint32_t kind=0,serial=0;uint8_t count=0,blocked=0;};
+ inline uint32_t seat_count_mask(unsigned n){return n<=8?(1u<<n)-1u:0;}
+ inline bool valid_driver_seat_map(DriverSeatMap m){
+  return m.kind&&m.kind<=car_models.size()&&m.serial&&m.count<=8&&!(m.blocked&~seat_count_mask(m.count));
+ }
+ inline void add_driver_seat_map(WorldEntity& self,DriverSeatMap m){
+  if(self.kind!=WorldPlayer||self.id!=self.owner||!valid_driver_seat_map(m))return;
+  self.state|=world_driver_seat_map;self.flags=uint16_t((m.kind<<12)|(m.count<<8)|m.blocked);self.target=m.serial;
+ }
+ inline DriverSeatMap driver_seat_map(const WorldEntity* meta,Pose goal,Clock::time_point now){
+  if(!meta||meta->kind!=WorldPlayer||meta->op==WorldDespawn||meta->id!=meta->owner||!(meta->state&world_driver_seat_map)||
+    meta->seen==Clock::time_point{}||now<meta->seen||now-meta->seen>std::chrono::seconds(1)||!driving(goal))return {};
+  DriverSeatMap m{uint32_t(meta->flags>>12),meta->target,uint8_t((meta->flags>>8)&15),uint8_t(meta->flags&255)};
+  return valid_driver_seat_map(m)&&m.kind==goal.car?m:DriverSeatMap{};
+ }
+ inline bool driver_seat_available(DriverSeatMap map,uint32_t seat,bool require_known){
+  if(!valid_driver_seat_map(map))return !require_known&&seat<8;
+  return seat<map.count&&!(map.blocked&(1u<<seat));
+ }
+ class DriverSeatPublisher {
+  uint32_t handle_=0,kind_=0,serial_=0;
+ public:
+  template<class Blocked>
+  DriverSeatMap observe(uint32_t handle,uint32_t kind,unsigned count,Blocked blocked){
+   if(!handle||!kind||kind>car_models.size()||count>8){handle_=kind_=0;return {};}
+   if(handle_!=handle||kind_!=kind){handle_=handle;kind_=kind;if(++serial_==0)++serial_;}
+   DriverSeatMap m{kind,serial_,uint8_t(count),0};
+   for(unsigned seat=0;seat<count;++seat)if(blocked(seat))m.blocked|=uint8_t(1u<<seat);
+   return m;
+  }
+ };
+
 // A short, bounded lead avoids continually tasking a replica toward a point
 // already behind it. Never extrapolate height, a car, or an expired sample.
 enum class RemoteMotion : uint8_t {Idle=0,Walk=2,Run=3,Sprint=4,Aim=5};

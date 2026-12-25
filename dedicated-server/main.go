@@ -37,6 +37,9 @@ type nativePeer struct {
  storySeq uint32
  storySeqSeen bool
  storySeqReceived time.Time
+ seatOwner uint64
+ seatGeneration uint32
+ seatResetRequired bool
 }
 func localIP(s string) bool {
  ip:=net.ParseIP(s)
@@ -431,6 +434,7 @@ func nativeServeCount(c *net.UDPConn,count *atomic.Int32)error{
     if isHostVisual(entity)&&entity.Op!=worldDespawn&&hostStory.active{continue}
     _ = applyWorldEntity(world,entity,p.id,now)
    }
+   clearReservedPassengerClaims(peers,world,now)
    snapshotClock.request()
    flushWorld(now)
    continue
@@ -457,8 +461,9 @@ func nativeServeCount(c *net.UDPConn,count *atomic.Int32)error{
   // Pose updates and world updates have separate sequence counters.
   p:=old
   p.address,p.id,p.seq,p.seen=a,id,seq,now
-  copy(p.data[:],buf[:n]);copy(p.data[:8],nativeDown);acceptPassenger(&p,peers);peers[key]=p
+  copy(p.data[:],buf[:n]);copy(p.data[:8],nativeDown);rejectReservedPassenger(&p,peers,world,now);acceptPassenger(&p,peers);peers[key]=p
   clearOrphanPassengerClaims(peers)
+  clearReservedPassengerClaims(peers,world,now)
   if count!=nil{count.Store(int32(len(peers)))}
   for _,q:=range peers{_,_=c.WriteToUDP(q.data[:],a)}
   snapshotClock.request()

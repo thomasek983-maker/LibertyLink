@@ -94,8 +94,9 @@ void LLMPNativeFrame(bool trainer_toggle) {
     trainer_network_active=menu.active();
     LLMPZombieFrame(menu.active()||client.connected(Clock::now()));
     static bool ever_joined=false;if(menu.active())ever_joined=true;if(!ever_joined)return;
-    struct Avatar {uint64_t id=0;uint32_t ped=0,car=0,car_kind=0;Pose current{};Clock::time_point applied{};uint32_t model=0,weapon=0;Clock::time_point last_task{};uint32_t blip=0; RemotePassengerHold seat_hold;RemoteTaskCadence motion;};
+    struct Avatar {uint64_t id=0;uint32_t ped=0,car=0,car_kind=0;Pose current{};Clock::time_point applied{};uint32_t model=0,weapon=0;Clock::time_point last_task{};uint32_t blip=0; RemotePassengerHold seat_hold;RemoteTaskCadence motion;uint32_t car_serial=0;};
     static std::array<Avatar,3> avatars{};
+    static DriverSeatPublisher driver_seats;
     static AmbientVehicleVisuals parked_visuals;
     static AmbientPedVisuals ambient_peds;
     static std::vector<WorldEntity> ambient_out;
@@ -249,6 +250,15 @@ void LLMPNativeFrame(bool trainer_toggle) {
       WorldEntity self{};self.id=self.owner=client.identity();self.kind=WorldPlayer;self.op=WorldSpawn;self.model=avatar_preference.advertised(player_model,[&](uint32_t h){return B(IS_MODEL_IN_CDIMAGE,{h})&&B(is_ped,{h});});
       self.x=own.x;self.y=own.y;self.z=own.z;self.heading=own.h;self.vx=vx;self.vy=vy;self.vz=vz;
       self.health=health;self.state=state;self.animation=OutVal(5);
+      const auto seats=driver_seats.observe(cars_ready&&driving(own)?local_car:0,own.car,
+        cars_ready&&driving(own)?max_seats(local_car):0,[&](uint32_t seat){
+        if(seat_free(local_car,seat))return false;
+        Wr32(Out(6),0);N(0x5E756B51,{local_car,seat,Out(6)});const uint32_t occupant=OutVal(6);
+        for(size_t i=0;i<avatars.size();++i){const auto& a=avatars[i];const auto& r=client.peers[i];
+          if(occupant&&a.ped==occupant&&a.id&&a.id==r.id&&r.goal.owner==client.identity()&&r.goal.car==own.car&&r.goal.seat==seat+1)return false;}
+        return true; // scripted/ambient occupants must never be displaced
+      });
+      add_driver_seat_map(self,seats);
       const bool ambient_authorized=scan_peds||scan_parked;
       if(!ambient_authorized){ambient_out.clear();client.forget_local_entities(WorldPed);last_ambient_scan={};}
       if(ambient_scan_due(ambient_authorized,last_ambient_scan,now)){
@@ -338,7 +348,7 @@ void LLMPNativeFrame(bool trainer_toggle) {
       for(auto& q:avatars)if(ours(q)&&ped_car(q.ped)==a.car)exit_car(q.ped,p);
       if(ped_car(g.ped)!=a.car){Wr32(Out(4),a.car);N(delete_car,{Out(4)});}
       else{N(car_freeze,{a.car,0});N(car_collision,{a.car,1});N(SET_CAR_CAN_BE_DAMAGED,{a.car,1});}
-    }a.car=0;a.car_kind=0;};
+    }a.car=0;a.car_kind=0;a.car_serial=0;};
     auto remove_blip=[&](Avatar& a){if(a.blip){if(blip_natives)N(0x7BBF3625,{a.blip});a.blip=0;}};
     auto remove=[&](Avatar& a){remove_blip(a);release_car(a);if(ours(a)){Wr32(Out(4),a.ped);N(erase,{Out(4)});}a={};};
     bool needs_model=false;std::array<bool,12> car_needed{};
@@ -351,7 +361,10 @@ void LLMPNativeFrame(bool trainer_toggle) {
       if(a.id!=r.id)remove(a);
       if(a.ped&&a.model!=remote_model)remove(a);
       if(a.ped&&!ours(a)){remove_blip(a);release_car(a);a={};}
-      if(a.car&&retire_vehicle_replica(cars_ready,r.goal,a.car_kind,car_ours(a)))release_car(a);
+      const auto remote_seats=driver_seat_map(meta,r.goal,now);
+      if(a.car&&(retire_vehicle_replica(cars_ready,r.goal,a.car_kind,car_ours(a))||
+        (a.car_serial&&remote_seats.serial&&a.car_serial!=remote_seats.serial)))release_car(a);
+      if(a.car&&remote_seats.serial)a.car_serial=remote_seats.serial;
       if(!a.ped){needs_model=true;if(!B(IS_MODEL_IN_CDIMAGE,{remote_model})||!B(is_ped,{remote_model}))continue;N(REQUEST_MODEL,{remote_model});model_requested=true;if(!B(HAS_MODEL_LOADED,{remote_model}))continue;
         Wr32(Out(4),0);N(create,{4,remote_model,Bits(r.goal.x),Bits(r.goal.y),Bits(r.goal.z),Out(4),replica_register_with_gta_network});uint32_t ped=OutVal(4);
         if(!ped||ped==g.ped||!B(exists,{ped}))continue;
@@ -398,8 +411,8 @@ void LLMPNativeFrame(bool trainer_toggle) {
       if(r.goal.car)a.motion.reset();
       if(cars_ready&&driving(r.goal)){uint32_t hash=car_hash(r.goal.car);
         if(!a.car&&B(IS_MODEL_IN_CDIMAGE,{hash})){car_needed[r.goal.car-1]=true;car_requested[r.goal.car-1]=true;N(REQUEST_MODEL,{hash});if(B(HAS_MODEL_LOADED,{hash})){
-          Wr32(Out(4),0);N(CREATE_CAR,{hash,Bits(a.current.x),Bits(a.current.y),Bits(a.current.z),Out(4),replica_register_with_gta_network});a.car=OutVal(4);a.car_kind=r.goal.car;
-          if(car_ours(a)){N(car_freeze,{a.car,1});N(car_collision,{a.car,0});N(SET_CAR_CAN_BE_DAMAGED,{a.car,0});N(freeze,{a.ped,0});N(WARP_CHAR_INTO_CAR,{a.ped,a.car});WarnF("LLMP: remote driver replica created\n");}else{a.car=0;a.car_kind=0;}
+          Wr32(Out(4),0);N(CREATE_CAR,{hash,Bits(a.current.x),Bits(a.current.y),Bits(a.current.z),Out(4),replica_register_with_gta_network});a.car=OutVal(4);a.car_kind=r.goal.car;a.car_serial=remote_seats.serial;
+          if(car_ours(a)){N(car_freeze,{a.car,1});N(car_collision,{a.car,0});N(SET_CAR_CAN_BE_DAMAGED,{a.car,0});N(freeze,{a.ped,0});N(WARP_CHAR_INTO_CAR,{a.ped,a.car});WarnF("LLMP: remote driver replica created\n");}else{a.car=0;a.car_kind=0;a.car_serial=0;}
         }}
         if(car_ours(a)){N(car_move,{a.car,Bits(a.current.x),Bits(a.current.y),Bits(a.current.z)});N(SET_CAR_HEADING,{a.car,Bits(a.current.h)});continue;}
       }
@@ -479,7 +492,11 @@ void LLMPNativeFrame(bool trainer_toggle) {
         else if(!local_car)for(const auto& d:avatars)if(car_ours(d)){
           Pose p=car_position(d.car);float dx=p.x-own.x,dy=p.y-own.y,dz=p.z-own.z;
           if(dx*dx+dy*dy+dz*dz>25.f)continue;
-          bool entered=false;for(uint32_t seat=0;seat<max_seats(d.car);++seat)if(seat_free(d.car,seat)){N(0x172376FE,{g.ped,d.car,seat});entered=true;break;}
+          const auto* meta=client.world_entity(d.id);Pose remote_car{};remote_car.car=d.car_kind;
+          const auto map=driver_seat_map(meta,remote_car,now);const auto story=client.story(now);
+          const bool require_known=story.active&&story.id==d.id;
+          bool entered=false;for(uint32_t seat=0;seat<max_seats(d.car);++seat)if(driver_seat_available(map,seat,require_known)&&seat_free(d.car,seat)){N(0x172376FE,{g.ped,d.car,seat});entered=true;break;}
+          if(!entered&&require_known)WarnF("LLMP: host mission vehicle has no confirmed free passenger seat\n");
           if(entered)break;
         }
       }

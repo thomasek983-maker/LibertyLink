@@ -82,6 +82,7 @@ func validWorldEntity(e WorldEntity) bool {
  if math.Abs(float64(e.X))>10000||math.Abs(float64(e.Y))>10000||math.Abs(float64(e.Z))>10000||math.Abs(float64(e.Heading))>360{return false}
  if math.Abs(float64(e.VX))>150||math.Abs(float64(e.VY))>150||math.Abs(float64(e.VZ))>150{return false}
  if e.Kind==worldPlayer && e.ID!=e.Owner{return false}
+ if e.Kind==worldPlayer&&e.State&worldDriverSeatMap!=0{if _,ok:=parseDriverSeatMap(e);!ok{return false}}
  return true
 }
 
@@ -192,6 +193,10 @@ func worldSnapshotForPeer(world map[uint64]WorldEntity,p nativePeer,peerID uint6
  for _,e:=range world{
   dx,dy,dz:=float64(e.X)-px,float64(e.Y)-py,float64(e.Z)-pz
   if dx*dx+dy*dy+dz*dz>worldInterestRadius*worldInterestRadius{continue}
+  // Do not turn expired owner observations into fresh-looking seat grants.
+  if e.Kind==worldPlayer&&e.State&worldDriverSeatMap!=0&&!freshDriverSeatMap(e,time.Now()){
+   e.State &^=worldDriverSeatMap;e.Flags=0;e.Target=0
+  }
   out=append(out,e)
  }
  sort.Slice(out,func(i,j int)bool{return out[i].ID<out[j].ID})
