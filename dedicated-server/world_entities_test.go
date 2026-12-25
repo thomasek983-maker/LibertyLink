@@ -72,7 +72,7 @@ func TestWorldSnapshotsAreChunkedAndTargeted(t *testing.T){
  _=receiver.SetReadDeadline(time.Now().Add(time.Second))
  seen:=0
  for i:=0;i<2;i++{b:=make([]byte,1200);n,_,e:=receiver.ReadFromUDP(b);if e!=nil{t.Fatal(e)}
-  if string(b[:8])!=worldSnapshotMagic||binary.BigEndian.Uint64(b[8:16])!=peer{t.Fatal("snapshot magic or recipient mismatch")}
+  if n<worldHeaderSize||string(b[:8])!=worldSnapshotMagic||binary.BigEndian.Uint64(b[8:16])!=peer{t.Fatal("snapshot magic or recipient mismatch")}
   seen+=int(binary.BigEndian.Uint16(b[20:22]))
  }
  if seen!=worldMaxRecords+1{t.Fatalf("expected chunked 15-entity snapshot, got %d",seen)}
