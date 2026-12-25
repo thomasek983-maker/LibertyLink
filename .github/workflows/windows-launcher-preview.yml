@@ -1,0 +1,67 @@
+name: Windows Tauri launcher preview
+
+on:
+  push:
+    branches: [feature/windows-modrinth-launcher-ui]
+    paths:
+      - 'desktop/launcher/**'
+      - '.github/workflows/windows-launcher-preview.yml'
+  pull_request:
+    branches: [main]
+    paths:
+      - 'desktop/launcher/**'
+      - '.github/workflows/windows-launcher-preview.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  windows-launcher:
+    name: Windows x64 launcher build
+    runs-on: [self-hosted, Windows, X64]
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: x86_64-pc-windows-msvc
+      - uses: actions/setup-go@v5
+        with:
+          go-version: '1.23.x'
+          cache: false
+      - name: Install launcher dependencies
+        working-directory: desktop/launcher
+        shell: powershell
+        run: npm install --no-audit --no-fund
+      - name: Build Windows relay sidecar
+        working-directory: dedicated-server
+        shell: powershell
+        run: |
+          New-Item -ItemType Directory -Force ../desktop/launcher/src-tauri/resources | Out-Null
+          go build -trimpath -o ../desktop/launcher/src-tauri/resources/LibertyLink-Server.exe .
+      - name: Build and type-check launcher frontend
+        working-directory: desktop/launcher
+        shell: powershell
+        run: npm run build
+      - name: Package Windows Tauri preview
+        working-directory: desktop/launcher
+        shell: powershell
+        run: npm run tauri:build
+      - name: Verify installer output
+        shell: powershell
+        run: |
+          $bundle = 'desktop/launcher/src-tauri/target/release/bundle'
+          if (!(Test-Path $bundle)) { throw "Tauri bundle directory missing: $bundle" }
+          $packages = @(Get-ChildItem $bundle -Recurse -File | Where-Object { $_.Extension -in @('.exe','.msi') })
+          if ($packages.Count -eq 0) { throw 'No Windows installer package was produced.' }
+          $packages | ForEach-Object { Write-Host "$($_.FullName) $($_.Length) bytes" }
+      - uses: actions/upload-artifact@v4
+        with:
+          name: LibertyLink-Windows-Tauri-UI-Preview
+          path: desktop/launcher/src-tauri/target/release/bundle/**
+          if-no-files-found: error
+          retention-days: 14

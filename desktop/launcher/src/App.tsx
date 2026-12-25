@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import { AnimatePresence, motion } from "framer-motion";
+import WindowsModrinthShell from "./WindowsModrinthShell";
 import {
   Activity, AlertTriangle, ArrowDownToLine, ArrowRight, Bell, Car, Check, CheckCircle2,
   ChevronDown, ChevronRight, CircleHelp, Clipboard, CloudSun, Command, Cpu, Crosshair,
@@ -11,23 +12,23 @@ import {
   X, XCircle, Zap
 } from "lucide-react";
 
-type Page = "home" | "multiplayer" | "servers" | "players" | "gameSetup" | "mods" | "diagnostics" | "keybinds" | "settings";
-type ServerInfo = { ip: string; port: number; players: number; cap: number; pingMs: number };
-type InterfaceInfo = { name: string; ip: string };
-type PortDiagnostic = { ok: boolean; latencyMs: number; error?: string | null };
-type Diagnostic = { protocol: string; gamePort: PortDiagnostic; discoveryPort: PortDiagnostic; success: boolean; recommendations?: string[] };
-type ServerRules = {
+export type Page = "home" | "multiplayer" | "servers" | "players" | "gameSetup" | "mods" | "diagnostics" | "keybinds" | "settings";
+export type ServerInfo = { ip: string; port: number; players: number; cap: number; pingMs: number };
+export type InterfaceInfo = { name: string; ip: string };
+export type PortDiagnostic = { ok: boolean; latencyMs: number; error?: string | null };
+export type Diagnostic = { protocol: string; gamePort: PortDiagnostic; discoveryPort: PortDiagnostic; success: boolean; recommendations?: string[] };
+export type ServerRules = {
   serverName: string; maxPlayers: number; public: boolean; allowCheats: boolean; cheatPermission: string;
   friendlyFire: boolean; pvp: boolean; sharedWantedLevel: boolean; npcDensity: number; trafficDensity: number;
 };
-type Settings = {
+export type Settings = {
   gamePath: string; nickname: string; host: string; port: number; bindIp: string; language: string;
   reducedMotion: boolean; keybinds: Record<string, string>; serverRules: ServerRules;
 };
-type GameStatus = { gameDetected: boolean; executableExists: boolean; multiplayerInstalled: boolean; details: string };
-type RuntimeInfo = { os: string; arch: string; version: string; protocol: string };
-type HostResult = { endpoint: string; pid: number; rulesEnforced: boolean };
-type ServerStatus = { running: boolean; pid: number | null };
+export type GameStatus = { gameDetected: boolean; executableExists: boolean; multiplayerInstalled: boolean; details: string };
+export type RuntimeInfo = { os: string; arch: string; version: string; protocol: string };
+export type HostResult = { endpoint: string; pid: number; rulesEnforced: boolean };
+export type ServerStatus = { running: boolean; pid: number | null };
 
 const defaults: Settings = {
   gamePath: "", nickname: "Player", host: "127.0.0.1", port: 27890, bindIp: "", language: "cs",
@@ -72,6 +73,7 @@ function App() {
   const [page, setPage] = useState<Page>("home");
   const [settings, setSettings] = useState<Settings>(defaults);
   const [runtime, setRuntime] = useState<RuntimeInfo | null>(null);
+  const [runtimeResolved, setRuntimeResolved] = useState(false);
   const [servers, setServers] = useState<ServerInfo[]>([]);
   const [interfaces, setInterfaces] = useState<InterfaceInfo[]>([]);
   const [gameStatus, setGameStatus] = useState<GameStatus | null>(null);
@@ -102,7 +104,7 @@ function App() {
       const loaded = await invoke<Settings>("load_settings");
       setSettings({ ...defaults, ...loaded, serverRules: { ...defaults.serverRules, ...(loaded.serverRules || {}) }, keybinds: { ...defaults.keybinds, ...(loaded.keybinds || {}) } });
     } catch (error) { log("Settings: " + String(error)); }
-    try { setRuntime(await invoke<RuntimeInfo>("runtime_info")); } catch (error) { log("Runtime: " + String(error)); }
+    try { setRuntime(await invoke<RuntimeInfo>("runtime_info")); } catch (error) { log("Runtime: " + String(error)); } finally { setRuntimeResolved(true); }
     await refreshNetwork();
     await refreshGame();
   }
@@ -200,6 +202,16 @@ function App() {
     finally { setBusy(""); }
   }
 
+  async function checkServer(host = settings.host, port = settings.port) {
+    const next = { ...settings, host, port };
+    setSettings(next);
+    try { await invoke("save_settings", { settings: next }); }
+    catch (error) { log("Could not save selected server: " + String(error)); }
+    const result = await runDiagnostics(host, port);
+    if (result?.success) notify("Server is reachable. Game launch stays locked until Windows save-safety integration is complete.");
+    return result;
+  }
+
   async function hostServer() {
     setBusy("host");
     try {
@@ -243,6 +255,24 @@ function App() {
 
   const reduced = settings.reducedMotion;
   const motionProps = reduced ? { initial: false, animate: { opacity: 1 } } : { initial: { opacity: 0, y: 10 }, animate: { opacity: 1, y: 0 }, transition: { duration: 0.22, ease: "easeOut" as const } };
+
+  if (!runtimeResolved) return <div style={{height:"100%",display:"grid",placeItems:"center",background:"#1c1e22",color:"#f1f3f5",fontFamily:"Segoe UI,sans-serif"}}>Starting LibertyLink…</div>;
+  if (!runtime) return <div style={{height:"100%",display:"grid",placeItems:"center",background:"#1c1e22",color:"#f1f3f5",fontFamily:"Segoe UI,sans-serif"}}>Platform detection failed. Restart LibertyLink and check diagnostics.</div>;
+
+  if (runtime.os === "windows") {
+    return <WindowsModrinthShell
+      page={page} setPage={setPage}
+      settings={settings} patch={patch} patchRules={patchRules} save={save}
+      runtime={runtime} servers={servers} interfaces={interfaces}
+      gameStatus={gameStatus} serverStatus={serverStatus} diagnostic={diagnostic}
+      busy={busy} toast={toast} logs={logs} hostOpen={hostOpen}
+      setHostOpen={setHostOpen} capture={capture} setCapture={setCapture}
+      onScan={() => void scan()} onRefreshNetwork={() => void refreshNetwork()}
+      onRefreshGame={() => void refreshGame()} onChooseGameFolder={() => void chooseGameFolder()}
+      onCheckServer={checkServer} onHost={() => void hostServer()} onStop={() => void stopServer()}
+      onClearLogs={() => setLogs([])}
+    />;
+  }
 
   return (
     <div className="app-shell">

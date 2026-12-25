@@ -15,6 +15,12 @@ Build:
 
 The CI job builds the Go relay for the current platform and places it in \`src-tauri/resources\` before bundling the desktop app.
 
+## Windows UI preview
+
+The Windows Tauri view is a separate Modrinth-inspired shell rendered only when the runtime platform is Windows. It uses the existing React/Tauri backend and does not replace the legacy WinForms launcher or the macOS SwiftUI application.
+
+Game launch stays disabled in this preview until the Tauri Windows path is connected to the verified save-snapshot and guest-safety flow. The host wizard starts a LAN relay only; LLN3 does not enforce the saved gameplay rule presets yet. A focused workflow builds only the Windows Tauri package on the self-hosted Windows runner.
+
 ## Current implementation boundary
 
 Implemented in this milestone:
