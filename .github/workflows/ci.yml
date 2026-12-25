@@ -156,10 +156,21 @@ jobs:
           if ($actual -ne $expected) { throw "Inno Setup SHA-256 mismatch: $actual" }
           if (Test-Path $installDir) { Remove-Item $installDir -Recurse -Force }
           Write-Host 'SHA-256 verified. Installing Inno Setup into the runner temp directory...'
-          & $installer /VERYSILENT /SUPPRESSMSGBOXES /NORESTART /SP- /CURRENTUSER "/DIR=$installDir"
-          if ($LASTEXITCODE -ne 0) { throw "Inno Setup installation failed; exit code: $LASTEXITCODE" }
+          $installLog = Join-Path $env:RUNNER_TEMP 'inno-install-7.1.1.log'
+          # GUI installers may return immediately when invoked with & from Windows
+          # PowerShell. Wait for the process before testing its output files.
+          $args = @('/VERYSILENT','/SUPPRESSMSGBOXES','/NORESTART','/SP-','/CURRENTUSER',
+                    ('/DIR="{0}"' -f $installDir),('/LOG="{0}"' -f $installLog))
+          $proc = Start-Process -FilePath $installer -ArgumentList $args -Wait -PassThru
+          if ($proc.ExitCode -ne 0) {
+            if (Test-Path $installLog) { Get-Content $installLog -Tail 30 }
+            throw "Inno Setup installation failed; exit code: $($proc.ExitCode)"
+          }
           $iscc = Join-Path $installDir 'ISCC.exe'
-          if (!(Test-Path $iscc)) { throw "ISCC.exe was not installed at $iscc" }
+          if (!(Test-Path $iscc)) {
+            if (Test-Path $installLog) { Get-Content $installLog -Tail 30 }
+            throw "ISCC.exe was not installed at $iscc"
+          }
           Add-Content -Path $env:GITHUB_ENV -Value "INNO_SETUP_DIR=$installDir"
           Write-Host "Inno Setup compiler ready: $iscc"
           & $iscc /?
