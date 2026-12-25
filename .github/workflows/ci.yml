@@ -94,8 +94,9 @@ jobs:
 
   windows:
     needs: changes
-    # Build on this PR directly on the connected Windows machine.
-    if: github.event_name == 'pull_request' || (github.event_name == 'push' && needs.changes.outputs.windows == 'true') || (github.event_name == 'workflow_dispatch' && inputs.build_windows)
+    # Reuse the already-built Windows installer on PRs. Rebuild only for
+    # actual Windows source changes on main, explicit opt-in, or a labeled PR.
+    if: (github.event_name == 'push' && needs.changes.outputs.windows == 'true') || (github.event_name == 'workflow_dispatch' && inputs.build_windows) || (github.event_name == 'pull_request' && contains(github.event.pull_request.labels.*.name, 'build-windows'))
     name: Windows client, installer and server
     runs-on: [self-hosted, Windows, X64]
     timeout-minutes: 90
