@@ -268,7 +268,8 @@ class Browser {
 };
 inline constexpr bool menu_toggle_key(int vk) { return vk==0x79; } // F10; F4 belongs to the trainer
 class Menu {
- enum Page {Home,Servers,Players,Settings,Friends,HostSettings,PlayerPermissions};
+ enum Page {Home,Servers,Players,Settings,Friends,HostSettings,PlayerPermissions,Chat};
+ llmp_chat::Editor chat_editor_;
  uint64_t selected_acl_player_=0;
  Page page=Home;
  size_t cursor=0;
@@ -291,7 +292,7 @@ class Menu {
   notice_="Request sent to launcher";return true;
  }
  struct Row{std::string title,detail;int action;};
- enum {Join=1,Scan,PlayerList,Options,Invite,Leave,Close,Back,ToggleCars,Host,StopHost,CopyInvite,HostOptions,ACLDefaultHeal,ACLDefaultVehicle,ACLDefaultUnarmed,ACLPlayerHeal,ACLPlayerVehicle,ACLPlayerUnarmed,ACLPlayerInherit,Choose=100,ACLChoose=200};
+ enum {Join=1,Scan,PlayerList,Options,Invite,Leave,Close,Back,ToggleCars,Host,StopHost,CopyInvite,HostOptions,ACLDefaultHeal,ACLDefaultVehicle,ACLDefaultUnarmed,ACLPlayerHeal,ACLPlayerVehicle,ACLPlayerUnarmed,ACLPlayerInherit,ChatOpen,Choose=100,ACLChoose=200};
  public:
  void init(std::string host,unsigned port,bool cars){if(initialized)return;initialized=true;target_={std::move(host),port?port:27890,0,-1};vehicles_=cars;}
  void controls(std::string host,unsigned port,std::filesystem::path path,std::string token){
@@ -300,19 +301,19 @@ class Menu {
   if(!std::all_of(token.begin(),token.end(),[](char c){return (c>='0'&&c<='9')||(c>='a'&&c<='f')||(c>='A'&&c<='F');}))return;
   host_endpoint_={std::move(host),port,0,-1};request_path_=std::move(path);token_=std::move(token);
  }
- void join_configured(Client& client){client.disconnect();active_=true;shown=false;browser.stop();}
+ void join_configured(Client& client){client.disconnect();chat_editor_.clear();active_=true;shown=false;browser.stop();}
  bool open()const{return shown;}
  bool active()const{return active_;}
  bool vehicles()const{return vehicles_;}
  const Endpoint& target()const{return target_;}
- void toggle(){shown=!shown;page=Home;cursor=0;if(!shown)browser.stop();}
+ void toggle(){shown=!shown;page=Home;cursor=0;chat_editor_.clear();if(!shown)browser.stop();}
  // Key is a rising-edge predicate for virtual-key codes; Rect/Text use normalized screen coordinates.
  template<class Key,class Rect,class Text>
  void frame(Client& client,Clock::time_point now,Key key,Rect rect,Text render){
   auto text=[&](float x,float y,const std::string& value,float scale,unsigned r,unsigned g,unsigned b){render(x,y,ui_text(value),scale,r,g,b);};
   trainer_session_rights=active_?client.trainer_rights(now):0;
   const bool toggle_key=menu_toggle_key(0x79)&&key(0x79);
-  const bool up_hit=key(0x26),down_hit=key(0x28),enter_hit=key(0x0d),back_hit=key(0x08);
+  const bool up_hit=key(0x26),down_hit=key(0x28),left_hit=key(0x25),right_hit=key(0x27),enter_hit=key(0x0d),back_hit=key(0x08);
   const bool up=shown&&!toggle_key&&up_hit,down=shown&&!toggle_key&&down_hit,
     enter=shown&&!toggle_key&&enter_hit,back=shown&&!toggle_key&&back_hit;
   if(toggle_key)toggle();
@@ -325,11 +326,60 @@ class Menu {
   if(!shown&&open_amount_<.004f){open_amount_=0.f;return;}
   if(shown)browser.poll(now);
 
-  if(back){if(page==Home)toggle();else{page=page==PlayerPermissions?HostSettings:Home;cursor=0;}}
+  if(back&&page!=Chat){if(page==Home)toggle();else{page=page==PlayerPermissions?HostSettings:Home;cursor=0;}}
   const bool connected=client.connected(now);
   const auto acl=client.host_permissions(now);
   const bool own_acl=connected&&acl.host&&acl.host==client.identity()&&acl.supported;
   const auto label=[](const char* en,const char* cs){return czech_ui()?std::string(cs):std::string(en);};
+  if(page==Chat){
+   // Chat input is an explicit character palette in the existing F10 modal
+   // menu (arrows/Enter/backspace only). It never captures movement/letter
+   // keys or auto-sends a draft when the user opens a menu.
+   chat_editor_.observe(connected?client.identity():0);
+   const bool chat_live=connected&&client.chat_ready(now);
+   if(shown&&!toggle_key){
+    if(!connected&&back){chat_editor_.clear();page=Home;cursor=0;notice_.clear();return;}
+    if(connected){
+     const auto action=chat_editor_.input(up,down,left_hit,right_hit,enter,back);
+     if(action==llmp_chat::EditorAction::Close){page=Home;cursor=0;notice_.clear();return;}
+     if(action==llmp_chat::EditorAction::Send){
+      if(chat_live&&client.send_chat(chat_editor_.draft,now)){chat_editor_.sent();notice_=label("Sent to relay (UDP may lose messages)","Odeslano serveru (UDP bez zaruky)");}
+      else notice_=label("Not sent; wait and retry","Neodeslano; pockej a zkus znovu");
+     }
+    }
+   }
+   const float e=std::clamp(open_amount_,0.f,1.f);
+   const float x=.052f-(1.f-e)*.06f,y=.055f+(1.f-e)*.015f,w=.82f,h=.88f;
+   HudTheme::panel_frame(rect,x,y,w,h,e);
+   if(!shown)return;
+   text(x+.025f,y+.014f,"LIBERTYLINK",.43f,245,245,241);
+   text(x+.025f,y+.060f,label("LAN CHAT","LAN CHAT"),.32f,250,189,64);
+   text(x+.265f,y+.065f,chat_live?label("READY / LOCAL SESSION","PRIPRAVEN / MISTNI RELACE"):connected?label("Waiting for chat-compatible server","Cekam na kompatibilni chat server"):label("Join a LAN session first","Nejdrive se pripoj k LAN"),.24f,chat_live?100u:245u,chat_live?218u:179u,chat_live?150u:96u);
+   rect(x+.022f,y+.105f,w-.044f,.19f,18,20,23,215);
+   auto name=[&](const llmp_chat::Record& r){
+    if(r.local)return label("You (sent)","Ty (odeslano)");
+    auto nickname=client.peer_nickname(r.id);if(!nickname.empty())return nickname;
+    char fallback[25]{};std::snprintf(fallback,sizeof fallback,czech_ui()?"Hrac #%04X":"Player #%04X",unsigned(r.id&0xffffu));return std::string(fallback);
+   };
+   const auto lines=llmp_chat::preview(client.chat_records(),now,chat_editor_.older,name);
+   if(lines.empty())text(x+.04f,y+.128f,label("No messages yet","Zatim bez zprav"),.23f,171,174,177);
+   // Chat data bypasses the static UI translation table and is sanitized
+   // before its script HUD call. No network input ever enters Warn/Log/Say.
+   for(size_t i=0;i<lines.size();++i)render(x+.04f,y+.118f+float(i)*.034f,lines[i],.24f,225,230,232);
+   const auto display=llmp_chat::display(chat_editor_.draft);
+   const size_t visible=56;
+   const size_t start=display.size()>2*visible?display.size()-2*visible:0;
+   text(x+.025f,y+.312f,label("DRAFT: ","ZPRAVA: ")+std::to_string(chat_editor_.draft.size())+"/256",.25f,250,189,64);
+   render(x+.04f,y+.348f,(start?"...":"")+display.substr(start,visible),.27f,245,245,241);
+   if(display.size()>start+visible)render(x+.04f,y+.380f,display.substr(start+visible),.27f,245,245,241);
+   for(size_t r=0;r<llmp_chat::Editor::letters.size();++r)
+    render(x+.04f,y+.435f+float(r)*.044f,chat_editor_.line(r),.28f,chat_editor_.row==r?250u:210u,chat_editor_.row==r?189u:208u,chat_editor_.row==r?64u:200u);
+   render(x+.04f,y+.704f,chat_editor_.controls(czech_ui()),.24f,chat_editor_.row==llmp_chat::Editor::letters.size()?250u:210u,chat_editor_.row==llmp_chat::Editor::letters.size()?189u:208u,chat_editor_.row==llmp_chat::Editor::letters.size()?64u:200u);
+   if(!notice_.empty())text(x+.025f,y+.747f,notice_,.23f,244,190,106);
+   text(x+.025f,y+.788f,label("ARROWS + ENTER: CHOOSE CHARACTER  /  BACKSPACE: DELETE","SIPKY + ENTER: VYBER ZNAKU  /  BACKSPACE: SMAZE"),.21f,195,192,185);
+   text(x+.025f,y+.822f,label("SEND CELL SENDS  /  ASCII INPUT  /  F10 CLOSE","ODESLAT POSLE ZPRAVU  /  ASCII ZNAKY  /  F10 ZAVRIT"),.21f,232,141,58);
+   return;
+  }
   const auto state_label=[&](uint16_t rights,uint16_t bit){return rights&bit?label("Allowed","Povoleno"):label("Blocked","Zakazano");};
   const auto acl_name=[&](uint64_t id){
    auto name=id==client.identity()?label("You / host","Ty / hostitel"):client.peer_nickname(id);
@@ -341,7 +391,7 @@ class Menu {
   std::string subtitle;
   if(page==Home){
    subtitle=connected?"CONNECTED":active_?"CONNECTING":"OFFLINE";
-   rows={{active_?"Reconnect":"Join configured server",target_.label(),Join},{"Server browser","Find LAN sessions",Scan},{"Host Game",request_path_.empty()?"Open desktop launcher":host_endpoint_.label(),Host},{"Players","Live session roster",PlayerList},{"Friends","Share your session address",Invite},{"Settings","Crossplay options",Options},{"Disconnect","Leave multiplayer",Leave},{"Stop hosting","Stop your local relay",StopHost},{label("Host settings","Nastaveni serveru"),own_acl?label("Manage player permissions","Sprava opravneni hracu"):label("View trainer permissions","Zobrazit opravneni traineru"),HostOptions},{"Close menu","Return to game",Close}};
+   rows={{active_?"Reconnect":"Join configured server",target_.label(),Join},{"Server browser","Find LAN sessions",Scan},{"Host Game",request_path_.empty()?"Open desktop launcher":host_endpoint_.label(),Host},{"Players","Live session roster",PlayerList},{"Friends","Share your session address",Invite},{"Settings","Crossplay options",Options},{"Disconnect","Leave multiplayer",Leave},{"Stop hosting","Stop your local relay",StopHost},{label("Host settings","Nastaveni serveru"),own_acl?label("Manage player permissions","Sprava opravneni hracu"):label("View trainer permissions","Zobrazit opravneni traineru"),HostOptions},{label("LAN chat","LAN chat"),label("Text messages in your session","Textove zpravy v relaci"),ChatOpen},{"Close menu","Return to game",Close}};
   }else if(page==Servers){
    subtitle=browser.scanning()?"SCANNING LOCAL NETWORK":"LAN / VIRTUAL LAN";
    rows.push_back({"Refresh","Search local broadcast and configured IP",Scan});
@@ -393,6 +443,7 @@ class Menu {
    else if(a==PlayerList){page=Players;cursor=0;}
    else if(a==Options){page=Settings;cursor=0;}
    else if(a==HostOptions){page=HostSettings;cursor=0;}
+   else if(a==ChatOpen){page=Chat;cursor=0;chat_editor_.clear();notice_.clear();}
    else if(a>=ACLChoose&&a<ACLChoose+4){if(own_acl&&size_t(a-ACLChoose)<acl.count){selected_acl_player_=acl.rows[size_t(a-ACLChoose)].id;page=PlayerPermissions;cursor=0;}}
    else if(a>=ACLDefaultHeal&&a<=ACLDefaultUnarmed){
     const uint16_t bit=uint16_t(1u<<(a-ACLDefaultHeal));
