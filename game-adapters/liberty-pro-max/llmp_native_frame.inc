@@ -97,9 +97,12 @@ void LLMPNativeFrame(bool trainer_toggle) {
     auto seat_free=[&](uint32_t car,uint32_t seat){return B(0x1BDA0DA5,{car,seat});};
     auto seat_of=[&](uint32_t car,uint32_t ped)->uint32_t{
       if(!car||!B(car_exists,{car}))return 0;
-      for(uint32_t s=0;s<max_seats(car);++s)if(!seat_free(car,s)){
-        Wr32(Out(6),0);N(0x5E756B51,{car,s,Out(6)});if(OutVal(6)==ped)return s+1;
-      }return 0;
+      for(uint32_t s=0;s<max_seats(car);++s){
+        if(!seat_free(car,s)){
+          Wr32(Out(6),0);N(0x5E756B51,{car,s,Out(6)});if(OutVal(6)==ped)return s+1;
+        }
+      }
+      return 0;
     };
     auto ped_car=[&](uint32_t ped){if(!B(IS_CHAR_IN_ANY_CAR,{ped}))return uint32_t(0);Wr32(Out(6),0);N(GET_CAR_CHAR_IS_USING,{ped,Out(6)});return OutVal(6);};
     auto exit_car=[&](uint32_t ped,Pose p){N(0x6A77506A,{ped,Bits(p.x),Bits(p.y),Bits(p.z)});};
@@ -244,7 +247,7 @@ void LLMPNativeFrame(bool trainer_toggle) {
         Wr32(Out(4),0);N(create,{4,remote_model,Bits(r.goal.x),Bits(r.goal.y),Bits(r.goal.z),Out(4),1});uint32_t ped=OutVal(4);
         if(!ped||ped==g.ped||!B(exists,{ped}))continue;
         Wr32(Out(5),0);N(get_model,{ped,Out(5)});if(OutVal(5)!=remote_model)continue;
-        a={r.id,ped,0,0,r.goal,now,remote_model,0,{}};
+        a={r.id,ped,0,0,r.goal,now,remote_model,0,{},0,{}};
         N(block,{ped,1});N(freeze,{ped,0});N(collision,{ped,1});N(SET_CHAR_INVINCIBLE,{ped,1});
         WarnF("LLMP: remote player ped created with replicated model\n");
       }
