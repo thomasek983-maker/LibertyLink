@@ -1,0 +1,150 @@
+name: Windows Tauri launcher preview
+
+on:
+  push:
+    branches: [feature/windows-modrinth-launcher-ui]
+    paths:
+      - 'desktop/launcher/**'
+      - '.github/workflows/windows-launcher-preview.yml'
+  pull_request:
+    branches: [main]
+    paths:
+      - 'desktop/launcher/**'
+      - '.github/workflows/windows-launcher-preview.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency:
+  group: libertylink-windows-launcher-preview
+  cancel-in-progress: true
+
+jobs:
+  windows-launcher:
+    name: Windows x64 launcher build
+    runs-on: [self-hosted, Windows, X64]
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - name: Install verified Rust stable toolchain (PowerShell)
+        timeout-minutes: 20
+        shell: powershell
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $ProgressPreference = 'SilentlyContinue'
+          $rustupHome = Join-Path $env:RUNNER_TEMP 'libertylink-rustup'
+          $cargoHome = Join-Path $env:RUNNER_TEMP 'libertylink-cargo'
+          $installer = Join-Path $env:RUNNER_TEMP 'rustup-init.exe'
+          $checksumFile = Join-Path $env:RUNNER_TEMP 'rustup-init.exe.sha256'
+          $baseUrl = 'https://static.rust-lang.org/rustup/dist/x86_64-pc-windows-msvc'
+          $curl = Get-Command curl.exe -ErrorAction SilentlyContinue
+          if (!$curl) { throw 'curl.exe is required to download the official Rust installer.' }
+          & $curl.Source --fail --location --show-error --retry 3 --retry-all-errors --connect-timeout 20 --max-time 180 --output $installer "$baseUrl/rustup-init.exe"
+          if ($LASTEXITCODE -ne 0) { throw "Rustup download failed: $LASTEXITCODE" }
+          & $curl.Source --fail --location --show-error --retry 3 --retry-all-errors --connect-timeout 20 --max-time 60 --output $checksumFile "$baseUrl/rustup-init.exe.sha256"
+          if ($LASTEXITCODE -ne 0) { throw "Rustup checksum download failed: $LASTEXITCODE" }
+          $checksumText = Get-Content -LiteralPath $checksumFile -Raw
+          $match = [regex]::Match($checksumText, '(?i)\b[0-9a-f]{64}\b')
+          if (!$match.Success) { throw 'Official Rustup SHA-256 file did not contain a valid checksum.' }
+          $expected = $match.Value.ToLowerInvariant()
+          $actual = (Get-FileHash -LiteralPath $installer -Algorithm SHA256).Hash.ToLowerInvariant()
+          if ($actual -ne $expected) { throw "Rustup installer SHA-256 mismatch: $actual" }
+          New-Item -ItemType Directory -Force $rustupHome, $cargoHome | Out-Null
+          $env:RUSTUP_HOME = $rustupHome
+          $env:CARGO_HOME = $cargoHome
+          & $installer -y --no-modify-path --default-host x86_64-pc-windows-msvc --default-toolchain stable --profile minimal
+          if ($LASTEXITCODE -ne 0) { throw "Rustup installation failed: $LASTEXITCODE" }
+          Add-Content -Path $env:GITHUB_ENV -Value "RUSTUP_HOME=$rustupHome"
+          Add-Content -Path $env:GITHUB_ENV -Value "CARGO_HOME=$cargoHome"
+          Add-Content -Path $env:GITHUB_PATH -Value (Join-Path $cargoHome 'bin')
+          $rustup = Join-Path $cargoHome 'bin\rustup.exe'
+          $rustc = Join-Path $cargoHome 'bin\rustc.exe'
+          $cargo = Join-Path $cargoHome 'bin\cargo.exe'
+          & $rustup target add x86_64-pc-windows-msvc
+          if ($LASTEXITCODE -ne 0) { throw 'Could not install the Windows MSVC Rust target.' }
+          & $rustc --version
+          if ($LASTEXITCODE -ne 0) { throw 'rustc verification failed.' }
+          & $cargo --version
+          if ($LASTEXITCODE -ne 0) { throw 'cargo verification failed.' }
+      - uses: actions/setup-go@v5
+        with:
+          go-version: '1.23.x'
+          cache: false
+      - name: Install launcher dependencies
+        working-directory: desktop/launcher
+        shell: powershell
+        run: npm install --no-audit --no-fund
+      - name: Build Windows relay sidecar
+        working-directory: dedicated-server
+        shell: powershell
+        run: |
+          New-Item -ItemType Directory -Force ../desktop/launcher/src-tauri/resources | Out-Null
+          go build -trimpath -o ../desktop/launcher/src-tauri/resources/LibertyLink-Server.exe .
+      - name: Build and type-check launcher frontend
+        working-directory: desktop/launcher
+        shell: powershell
+        run: npm run build
+      - name: Package Windows Tauri preview
+        working-directory: desktop/launcher
+        shell: powershell
+        run: npm run tauri:build
+      - name: Verify and stage the NSIS installer
+        shell: powershell
+        run: |
+          $bundle = 'desktop/launcher/src-tauri/target/release/bundle/nsis'
+          if (!(Test-Path $bundle)) { throw "Tauri NSIS bundle directory missing: $bundle" }
+          $packages = @(Get-ChildItem $bundle -File -Filter '*.exe')
+          if ($packages.Count -ne 1) { throw "Expected exactly one NSIS setup executable, found $($packages.Count)." }
+          if ($packages[0].Length -lt 1000000) { throw "NSIS setup executable is unexpectedly small: $($packages[0].Length) bytes" }
+          New-Item -ItemType Directory -Force 'dist-release' | Out-Null
+          $releaseName = 'LibertyLink-Windows-Launcher-Preview-0.5.0.exe'
+          $releasePath = Join-Path 'dist-release' $releaseName
+          Copy-Item $packages[0].FullName $releasePath -Force
+          $hash = (Get-FileHash $releasePath -Algorithm SHA256).Hash.ToLowerInvariant()
+          Set-Content -Encoding ascii 'dist-release/SHA256SUMS.txt' "$hash  $releaseName"
+          Write-Host "Verified NSIS installer: $releasePath ($((Get-Item $releasePath).Length) bytes)"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: LibertyLink-Windows-Tauri-UI-Preview
+          path: |
+            dist-release/*
+            desktop/launcher/src-tauri/target/release/bundle/nsis/*.exe
+          if-no-files-found: error
+          retention-days: 30
+      - name: Publish Windows-only launcher preview release
+        if: github.event_name == 'push' && github.ref == 'refs/heads/feature/windows-modrinth-launcher-ui'
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: v0.5.0-windows-preview.1
+          target_commitish: ${{ github.sha }}
+          name: LibertyLink 0.5.0 — Windows Launcher Preview 1
+          draft: false
+          prerelease: true
+          fail_on_unmatched_files: true
+          files: |
+            dist-release/LibertyLink-Windows-Launcher-Preview-0.5.0.exe
+            dist-release/SHA256SUMS.txt
+          body: |
+            ## Windows-only launcher preview
+
+            This pre-release packages the new Modrinth-inspired LibertyLink desktop UI for Windows x64.
+
+            Included:
+            - New dark dashboard and nine-section navigation.
+            - LAN server discovery, network diagnostics and relay hosting UI.
+            - Czech / English preferences, nickname and reduced-motion setting.
+            - Launcher keybind preference editor.
+            - Host session rule preset editor.
+
+            Important limitations:
+            - This is a Windows UI preview, not LibertyLink 1.0.0 or a stable cross-platform release.
+            - The existing Windows Forms launcher remains the supported fallback for actual gameplay.
+            - The macOS SwiftUI launcher is unchanged; this release contains no Mac package.
+            - Launch and Join in the Tauri preview remain disabled until verified Windows save-snapshot protection is integrated.
+            - Host starts a private LAN relay only. Gameplay rule presets are stored but are not enforced by LLN3.
+            - No claim is made that live Windows-to-Mac gameplay, story progression, NPCs, police, traffic or full vehicle synchronization are complete.
+            - The original GTA IV Liberty City remains the only world; this preview does not create a second map.
