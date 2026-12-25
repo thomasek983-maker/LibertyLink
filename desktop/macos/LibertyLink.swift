@@ -35,6 +35,11 @@ struct DiagnosticIssuePayload: Encodable {
     @Published var game = UserDefaults.standard.string(forKey: "game") ?? ""
     @Published var host = UserDefaults.standard.string(forKey: "host") ?? "127.0.0.1"
     @Published var port = UserDefaults.standard.string(forKey: "port") ?? "27890"
+    @Published var nickname = UserDefaults.standard.string(forKey: "nickname") ?? ""
+    var nicknameValid: Bool {
+        guard nickname.utf8.count <= 24, nickname.first != " ", nickname.last != " " else { return false }
+        return nickname.utf8.allSatisfy { (65...90).contains($0) || (97...122).contains($0) || (48...57).contains($0) || [32,45,95].contains($0) }
+    }
     @Published var servers: [LANServer] = []
     @Published var interfaces: [LocalAddress] = []
     @Published var scanBusy = false
@@ -86,6 +91,7 @@ struct DiagnosticIssuePayload: Encodable {
         UserDefaults.standard.set(game, forKey: "game")
         UserDefaults.standard.set(host, forKey: "host")
         UserDefaults.standard.set(port, forKey: "port")
+        if nicknameValid { UserDefaults.standard.set(nickname, forKey: "nickname") }
     }
     func append(_ text: String) {
         log += text
@@ -326,6 +332,7 @@ struct DiagnosticIssuePayload: Encodable {
     func play(offline: Bool = false) {
         guard !busy && !gameRunning, let app = nativeApp, !game.isEmpty else { return }
         if !offline && !endpoint() { return }
+        guard nicknameValid else { networkMessage = "Nickname: use up to 24 ASCII letters, digits, spaces, - or _."; return }
         busy = true
         launching = true
         networkMessage = offline ? "Launching offline diagnostic…" : "Checking game, mod and both UDP ports…"
@@ -364,6 +371,7 @@ struct DiagnosticIssuePayload: Encodable {
                 p.executableURL = app.appendingPathComponent("Contents/MacOS/gtaiv")
                 p.arguments = ["--no-launcher", "--game-dir", self.game]
                 var env = ProcessInfo.processInfo.environment
+                env["LLMP_NICKNAME"] = self.nickname
                 // --no-launcher skips Liberty Pro Max's renderer selection.
                 // Its native Metal path preserves destination alpha for the round radar.
                 env["LLMP_UI_LANGUAGE"] = UserDefaults.standard.string(forKey:"LLMP_UI_LANGUAGE") ?? (Locale.current.language.languageCode?.identifier == "cs" ? "cs" : "en")
@@ -519,6 +527,9 @@ struct ContentView: View {
             Text((cz ? "*Odezva při vyhledání serveru. Veřejný seznam není připojen." : "*Discovery response time; not in-game latency. Global public directory is not connected.")).font(.caption2).foregroundStyle(.secondary)
             VStack(alignment:.leading,spacing:10) {
                 Text(cz ? "Přímé připojení" : "Direct connect").font(.headline)
+                TextField(cz ? "Přezdívka (volitelná)" : "Nickname (optional)", text: $model.nickname).textFieldStyle(.roundedBorder)
+                    .onChange(of: model.nickname) { _ in if model.nicknameValid { model.save() } }
+                if !model.nicknameValid { Text(cz ? "Max. 24 znaků: A–Z, číslice, mezera, - a _." : "Max 24 ASCII letters, digits, interior spaces, - and _.").font(.caption).foregroundStyle(.orange) }
                 HStack {
                     TextField((cz ? "IPv4 adresa spoluhráče" : "Friend's IPv4 address"),text:$model.host).textFieldStyle(.roundedBorder)
                     TextField("Port",text:$model.port).frame(width:80).textFieldStyle(.roundedBorder)
@@ -526,7 +537,7 @@ struct ContentView: View {
                         Text(cz ? "PŘIPOJIT" : "JOIN").font(.headline.weight(.bold))
                             .padding(.horizontal, 14).padding(.vertical, 7)
                             .foregroundStyle(Color.black).background(accent, in: RoundedRectangle(cornerRadius: 3))
-                    }.buttonStyle(.plain).disabled(!model.installed || model.busy || model.gameRunning)
+                    }.buttonStyle(.plain).disabled(!model.installed || model.busy || model.gameRunning || !model.nicknameValid)
                     if model.launching { Button((cz ? "Zrušit" : "Cancel")) { model.cancelPlay() } }
                 }
                 Divider()

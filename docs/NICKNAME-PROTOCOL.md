@@ -7,3 +7,6 @@ Packet: 8-byte magic, 8-byte big-endian peer ID, 1-byte length, 24-byte zero-pad
 Native clients read LLMP_NICKNAME initially, and expose set_nickname() and peer_nickname(id) for launcher and HUD integration. The launcher UI/persistence, overhead rendering and real in-game validation are not yet implemented by this protocol milestone. There is deliberately no duplication of the separate HUD/trainer branch. The client ignores unknown peer nicknames and falls back on a later periodic roster update.
 
 Tests cover encoding, validation, name padding, source endpoint authority, rate limiting and expiry. Build and live cross-platform session tests remain required.
+
+## Launcher integration
+The optional nickname is entered in each desktop launcher and persisted locally. Mac passes `LLMP_NICKNAME` in the game environment. Windows writes a validated second line to the existing native config (safe even when Steam is already open); old first-line configuration format is unchanged. Current F10 player roster shows the nickname with ID fallback. Real avatar nameplate and coordinate radar label still require the Tomáš HUD integration. Verify valid/empty/invalid names, restart persistence, joining with an old server (ID fallback), and two-way updates. No account name is automatically exposed.
