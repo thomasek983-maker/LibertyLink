@@ -38,3 +38,7 @@ Not yet complete:
 - A successful launcher build is not proof of live Windows-to-native-Mac gameplay.
 
 Do not publish this development application as LibertyLink 1.0.0 until the project-wide acceptance tests pass.
+
+## Release gate — 0.4.0 RC2
+
+The Tauri launcher is a development preview and is **not included** in the 0.4.0 RC2 Windows/macOS release packages. Its current `connect_server` launch path does not yet call the verified Windows/Mac save-protection flow used by the platform-native launchers. Do not use this preview to launch multiplayer sessions until save-protection parity and platform tests are complete. The RC2 packages use the Windows Forms and SwiftUI launchers instead.
