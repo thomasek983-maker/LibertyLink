@@ -34,6 +34,9 @@ type nativePeer struct {
  worldChunkMask uint64
  nickname string
  nicknameSeen time.Time
+ storySeq uint32
+ storySeqSeen bool
+ storySeqReceived time.Time
 }
 func localIP(s string) bool {
  ip:=net.ParseIP(s)
@@ -119,11 +122,35 @@ func acceptWorldChunk(p *nativePeer,seq uint32,chunk,chunks uint16)bool{
 // address is the only candidate host; joining clients cannot claim authority.
 // This transports an observed mission-active flag, not a save or script state.
 const storyPacketSize=24
-type storyHost struct {id uint64;epoch uint32;active bool;seen time.Time}
+type storyHost struct {
+ id uint64
+ epoch uint32
+ active bool
+ seen time.Time
+ endpoint string
+}
+
+func (h *storyHost) advanceEpoch() {
+ h.epoch++
+ if h.epoch == 0 { h.epoch = 1 }
+}
+
+func expireStoryHost(h *storyHost, peers map[string]nativePeer, now time.Time) {
+ if h.id == 0 { return }
+ peer, present := peers[h.endpoint]
+ if present && peer.id == h.id && now.Sub(h.seen) <= nativeTTL { return }
+ h.advanceEpoch()
+ *h = storyHost{epoch:h.epoch}
+}
 func parseStoryUp(b []byte)(uint64,bool,bool){
  if len(b)!=storyPacketSize||string(b[:8])!="LLS1UP00"||b[16]>1{return 0,false,false}
  for _,v:=range b[17:]{if v!=0{return 0,false,false}}
  id:=binary.BigEndian.Uint64(b[8:16]);return id,b[16]==1,id!=0
+}
+// LLS1UP01 carries a sequence while UP00 remains a legacy fallback.
+func parseStorySequencedUp(b []byte)(uint64,bool,uint32,bool){
+ if len(b)!=storyPacketSize||string(b[:8])!="LLS1UP01"||b[16]>1||b[21]!=0||b[22]!=0||b[23]!=0{return 0,false,0,false}
+ id:=binary.BigEndian.Uint64(b[8:16]);return id,b[16]==1,binary.BigEndian.Uint32(b[17:21]),id!=0
 }
 func storyStatePacket(h storyHost)[]byte{
  b:=make([]byte,storyPacketSize);copy(b,"LLS1DN00");binary.BigEndian.PutUint64(b[8:16],h.id)
@@ -134,8 +161,105 @@ func updateStoryHost(h *storyHost,local net.IP,p nativePeer,id uint64,active boo
  if id==0||p.id!=id||p.address==nil||!p.address.IP.Equal(local)||now.Sub(p.seen)>nativeTTL{return false}
  if h.id!=0&&h.id!=id&&now.Sub(h.seen)<=nativeTTL{return false}
  if h.id==id&&!h.seen.IsZero()&&now.Sub(h.seen)<250*time.Millisecond{return false}
- if h.id!=id||h.active!=active{h.epoch++;if h.epoch==0{h.epoch=1}}
- h.id,h.active,h.seen=id,active,now;return true
+ if h.id!=id||h.active!=active{h.advanceEpoch()}
+ h.id,h.active,h.seen,h.endpoint=id,active,now,p.address.String();return true
+}
+// Keep the sequence watermark on the registered peer, not the ephemeral
+// story state. A stale packet cannot revive an expired host heartbeat.
+func applyStorySample(h *storyHost,local net.IP,p *nativePeer,id uint64,active bool,sequence uint32,sequenced bool,now time.Time)bool{
+ if id==0||p.id!=id||p.address==nil||!p.address.IP.Equal(local)||now.Sub(p.seen)>nativeTTL{return false}
+ if !sequenced{if p.storySeqSeen{return false};return updateStoryHost(h,local,*p,id,active,now)}
+ if h.id!=0&&h.id!=id&&now.Sub(h.seen)<=nativeTTL{return false}
+ if p.storySeqSeen&&(!nativeNewer(sequence,p.storySeq)||now.Sub(p.storySeqReceived)<250*time.Millisecond){return false}
+ // The first sequenced packet may supersede a legacy fallback which raced it.
+ if h.id!=id||h.active!=active{h.advanceEpoch()}
+ h.id,h.active,h.seen,h.endpoint=id,active,now,p.address.String()
+ p.storySeq,p.storySeqSeen,p.storySeqReceived=sequence,true,now
+ return true
+}
+// LLS3 is an optional read-only observation of one audited Roman mission script.
+// It carries numeric candidate IDs only, never raw script data or a game pointer.
+const missionCandidateSize=32
+const maxMissionCandidate=14
+type missionCandidateSample struct {id uint64;epoch,seq uint32;candidate byte}
+type hostMissionCandidate struct {id uint64;epoch,revision,sequence uint32;sequenceSeen bool;candidate byte;seen time.Time}
+func parseMissionCandidate(b []byte)(missionCandidateSample,bool){
+ var m missionCandidateSample
+ if len(b)!=missionCandidateSize||string(b[:8])!="LLS3UP00"||b[24]>maxMissionCandidate{return m,false}
+ for _,v:=range b[25:]{if v!=0{return m,false}}
+ m.id=binary.BigEndian.Uint64(b[8:16]);m.epoch=binary.BigEndian.Uint32(b[16:20]);m.seq=binary.BigEndian.Uint32(b[20:24]);m.candidate=b[24]
+ return m,m.id!=0&&m.epoch!=0
+}
+func (m *hostMissionCandidate) advanceRevision(){m.revision++;if m.revision==0{m.revision=1}}
+func syncMissionCandidate(m *hostMissionCandidate,host storyHost,now time.Time){
+ if !host.active||host.id==0{*m=hostMissionCandidate{};return}
+ if m.id!=host.id||m.epoch!=host.epoch{*m=hostMissionCandidate{id:host.id,epoch:host.epoch};return}
+ if m.candidate!=0&&now.Sub(m.seen)>nativeTTL{m.candidate=0;m.advanceRevision()}
+}
+func applyMissionCandidate(m *hostMissionCandidate,host storyHost,p nativePeer,s missionCandidateSample,now time.Time)bool{
+ syncMissionCandidate(m,host,now)
+ if !host.active||host.id==0||host.id!=p.id||s.id!=p.id||s.epoch!=host.epoch||p.address==nil||p.address.String()!=host.endpoint||now.Sub(host.seen)>nativeTTL||now.Sub(p.seen)>nativeTTL||s.candidate>maxMissionCandidate{return false}
+ if m.sequenceSeen&&(!nativeNewer(s.seq,m.sequence)||now.Sub(m.seen)<250*time.Millisecond){return false}
+ if !m.sequenceSeen||m.candidate!=s.candidate{m.advanceRevision()}
+ m.sequence,m.sequenceSeen,m.candidate,m.seen=s.seq,true,s.candidate,now
+ return true
+}
+func missionCandidatePacket(m hostMissionCandidate)[]byte{
+ b:=make([]byte,missionCandidateSize);copy(b,"LLS3DN00");binary.BigEndian.PutUint64(b[8:16],m.id);binary.BigEndian.PutUint32(b[16:20],m.epoch);binary.BigEndian.PutUint32(b[20:24],m.revision);b[24]=m.candidate;return b
+}
+// Free-roam environment snapshots use the same host epoch as the story state.
+// Only the registered host may publish, with a retained sequence watermark.
+const environmentSize=32
+type environmentState struct {id uint64;epoch,seq uint32;present bool;hour,minute,weather byte;seen time.Time;sequenceSeen bool}
+func parseEnvironment(b []byte,magic string)(environmentState,bool){
+ var v environmentState
+ if len(b)!=environmentSize||string(b[:8])!=magic||b[24]>1{return v,false}
+ for _,x:=range b[28:]{if x!=0{return v,false}}
+ v.id=binary.BigEndian.Uint64(b[8:16]);v.epoch=binary.BigEndian.Uint32(b[16:20]);v.seq=binary.BigEndian.Uint32(b[20:24])
+ v.present=b[24]==1;v.hour,v.minute,v.weather=b[25],b[26],b[27]
+ if v.present&&(v.id==0||v.epoch==0||v.hour>23||v.minute>59||v.weather>9){return v,false}
+ if !v.present&&(v.hour!=0||v.minute!=0||v.weather!=0){return v,false}
+ return v,magic!="LLS4UP00"||(v.id!=0&&v.epoch!=0)
+}
+func environmentPacket(v environmentState,magic string)[]byte{
+ b:=make([]byte,environmentSize);copy(b,magic);binary.BigEndian.PutUint64(b[8:16],v.id)
+ binary.BigEndian.PutUint32(b[16:20],v.epoch);binary.BigEndian.PutUint32(b[20:24],v.seq)
+ if v.present{b[24],b[25],b[26],b[27]=1,v.hour,v.minute,v.weather}
+ return b
+}
+func syncEnvironment(v *environmentState,h storyHost,now time.Time){
+ if h.id==0||h.active||v.id!=h.id||v.epoch!=h.epoch{*v=environmentState{id:h.id,epoch:h.epoch};return}
+ if !v.seen.IsZero()&&now.Sub(v.seen)>nativeTTL{v.present=false;v.hour,v.minute,v.weather=0,0,0}
+}
+func applyEnvironment(v *environmentState,h storyHost,p nativePeer,s environmentState,now time.Time)bool{
+ syncEnvironment(v,h,now)
+ if h.active||h.id==0||h.id!=p.id||s.id!=p.id||s.epoch!=h.epoch||p.address==nil||p.address.String()!=h.endpoint||now.Sub(h.seen)>nativeTTL||now.Sub(p.seen)>nativeTTL{return false}
+ if v.sequenceSeen&&(!nativeNewer(s.seq,v.seq)||now.Sub(v.seen)<250*time.Millisecond){return false}
+ if s.present&&(s.hour>23||s.minute>59||s.weather>9)||!s.present&&(s.hour!=0||s.minute!=0||s.weather!=0){return false}
+ s.seen=now;s.sequenceSeen=true;*v=s;return true
+}
+// Host waypoint snapshots (coordinates only, never remote game handles).
+const waypointSize=36
+type hostWaypoint struct {id uint64;seq uint32;present bool;x,y,z float32;seen time.Time}
+func parseWaypoint(b []byte,magic string)(hostWaypoint,bool){
+ var w hostWaypoint
+ if len(b)!=waypointSize||string(b[:8])!=magic||b[20]>1||b[21]!=0||b[22]!=0||b[23]!=0{return w,false}
+ w.id=binary.BigEndian.Uint64(b[8:16]);w.seq=binary.BigEndian.Uint32(b[16:20]);w.present=b[20]==1
+ w.x=math.Float32frombits(binary.BigEndian.Uint32(b[24:28]));w.y=math.Float32frombits(binary.BigEndian.Uint32(b[28:32]));w.z=math.Float32frombits(binary.BigEndian.Uint32(b[32:36]))
+ if (magic=="LLS2UP00"&&w.id==0)||(w.present&&w.id==0){return w,false}
+ for _,f:=range []float32{w.x,w.y,w.z}{if math.IsNaN(float64(f))||math.IsInf(float64(f),0)||math.Abs(float64(f))>10000||!w.present&&f!=0{return w,false}}
+ return w,true
+}
+func waypointPacket(w hostWaypoint,magic string)[]byte{
+ b:=make([]byte,waypointSize);copy(b,magic);binary.BigEndian.PutUint64(b[8:16],w.id);binary.BigEndian.PutUint32(b[16:20],w.seq)
+ if w.present{b[20]=1}
+ for i,v:=range []float32{w.x,w.y,w.z}{binary.BigEndian.PutUint32(b[24+4*i:28+4*i],math.Float32bits(v))}
+ return b
+}
+func applyHostWaypoint(w *hostWaypoint,in hostWaypoint,host storyHost,p nativePeer,now time.Time)bool{
+ if host.id==0||host.id!=p.id||in.id!=p.id||now.Sub(host.seen)>nativeTTL||now.Sub(p.seen)>nativeTTL{return false}
+ if w.id==in.id&&!w.seen.IsZero()&&(!nativeNewer(in.seq,w.seq)||now.Sub(w.seen)<250*time.Millisecond){return false}
+ in.seen=now;*w=in;return true
 }
 func nativeServe(c *net.UDPConn)error{return nativeServeCount(c,nil)}
 func nativeServeCount(c *net.UDPConn,count *atomic.Int32)error{
@@ -143,6 +267,9 @@ func nativeServeCount(c *net.UDPConn,count *atomic.Int32)error{
  world:=map[uint64]WorldEntity{}
  var worldSnapshotSequence uint32
  var hostStory storyHost
+ var missionCandidate hostMissionCandidate
+ var environment environmentState
+ var waypoint hostWaypoint
  var buf [1200]byte
  for {
   _=c.SetReadDeadline(time.Now().Add(time.Second))
@@ -150,7 +277,10 @@ func nativeServeCount(c *net.UDPConn,count *atomic.Int32)error{
   now:=time.Now()
   for k,p:=range peers{if now.Sub(p.seen)>nativeTTL{delete(peers,k);removeWorldOwner(world,p.id,now)}}
   expireWorldEntities(world,now)
-  if hostStory.id!=0&&now.Sub(hostStory.seen)>nativeTTL{hostStory.id=0;hostStory.active=false}
+  expireStoryHost(&hostStory,peers,now)
+  syncMissionCandidate(&missionCandidate,hostStory,now)
+  syncEnvironment(&environment,hostStory,now)
+  if waypoint.id!=hostStory.id||!waypoint.seen.IsZero()&&now.Sub(waypoint.seen)>nativeTTL{waypoint=hostWaypoint{}}
   if count!=nil{count.Store(int32(len(peers)))}
   if e!=nil{if ne,ok:=e.(net.Error);ok&&ne.Timeout(){continue};return e}
   if !localIP(a.IP.String()){continue}
@@ -163,11 +293,40 @@ func nativeServeCount(c *net.UDPConn,count *atomic.Int32)error{
    }
    continue
   }
-  if n==storyPacketSize&&string(buf[:8])=="LLS1UP00"{
-   id,active,valid:=parseStoryUp(buf[:n]);p,registered:=peers[a.String()]
+  if n==storyPacketSize&&(string(buf[:8])=="LLS1UP00"||string(buf[:8])=="LLS1UP01"){
+   sequenced:=string(buf[:8])=="LLS1UP01"
+   var id uint64;var active,valid bool;var sequence uint32
+   if sequenced{id,active,sequence,valid=parseStorySequencedUp(buf[:n])}else{id,active,valid=parseStoryUp(buf[:n])}
+   key:=a.String();p,registered:=peers[key]
    if !valid||!registered||p.id!=id||now.Sub(p.seen)>nativeTTL{continue}
-   _=updateStoryHost(&hostStory,c.LocalAddr().(*net.UDPAddr).IP,p,id,active,now)
+   priorHost:=hostStory.id
+   if applyStorySample(&hostStory,c.LocalAddr().(*net.UDPAddr).IP,&p,id,active,sequence,sequenced,now){peers[key]=p}
+   if priorHost!=hostStory.id&&hostStory.id!=0{restrictAmbientToHost(world,hostStory.id,now)}
    _,_=c.WriteToUDP(storyStatePacket(hostStory),a)
+   continue
+  }
+  if n==missionCandidateSize&&string(buf[:8])=="LLS3UP00"{
+   sample,valid:=parseMissionCandidate(buf[:n]);p,registered:=peers[a.String()]
+   if !valid||!registered||p.id!=sample.id||now.Sub(p.seen)>nativeTTL{continue}
+   priorRevision:=missionCandidate.revision
+   if applyMissionCandidate(&missionCandidate,hostStory,p,sample,now)&&missionCandidate.revision!=priorRevision{
+    fmt.Printf("Host mission candidate observed: %d (epoch %d)\n",missionCandidate.candidate,missionCandidate.epoch)
+   }
+   _,_=c.WriteToUDP(missionCandidatePacket(missionCandidate),a)
+   continue
+  }
+  if n==environmentSize&&string(buf[:8])=="LLS4UP00"{
+   sample,valid:=parseEnvironment(buf[:n],"LLS4UP00");p,registered:=peers[a.String()]
+   if !valid||!registered||p.id!=sample.id||now.Sub(p.seen)>nativeTTL{continue}
+   _=applyEnvironment(&environment,hostStory,p,sample,now)
+   _,_=c.WriteToUDP(environmentPacket(environment,"LLS4DN00"),a)
+   continue
+  }
+  if n==waypointSize&&string(buf[:8])=="LLS2UP00"{
+   sample,valid:=parseWaypoint(buf[:n],"LLS2UP00");p,registered:=peers[a.String()]
+   if !valid||!registered||p.id!=sample.id||now.Sub(p.seen)>nativeTTL{continue}
+   _=applyHostWaypoint(&waypoint,sample,hostStory,p,now)
+   _,_=c.WriteToUDP(waypointPacket(waypoint,"LLS2DN00"),a)
    continue
   }
   // LLW1 carries bounded, owner-authenticated snapshots of original-world entities.
@@ -176,7 +335,10 @@ func nativeServeCount(c *net.UDPConn,count *atomic.Int32)error{
    seq,chunk,chunks,records,ok:=parseWorldPacket(buf[:n],p.id);if !ok{continue}
    if !acceptWorldChunk(&p,seq,chunk,chunks){continue}
    peers[key]=p
-   for _,entity:=range records{_ = applyWorldEntity(world,entity,p.id,now)}
+   for _,entity:=range records{
+    if !hostAmbientAllowed(entity,hostStory.id){continue}
+    _ = applyWorldEntity(world,entity,p.id,now)
+   }
    sendWorldSnapshots(c,peers,world,&worldSnapshotSequence)
    continue
   }

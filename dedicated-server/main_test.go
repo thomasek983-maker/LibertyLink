@@ -230,3 +230,212 @@ func TestHostStoryAuthority(t *testing.T){
  if id,active,ok:=parseStoryUp(up);!ok||id!=1||!active{t.Fatal("story sample rejected")}
  up[23]=1;if _,_,ok:=parseStoryUp(up);ok{t.Fatal("invalid reserved field accepted")}
 }
+
+func TestHostStoryExpirationAndReplacement(t *testing.T) {
+ now := time.Now()
+ local := net.IPv4(127, 0, 0, 1)
+ first := nativePeer{id:1, address:&net.UDPAddr{IP:local, Port:30001}, seen:now}
+ peers := map[string]nativePeer{first.address.String():first}
+ var host storyHost
+ if !updateStoryHost(&host,local,first,first.id,true,now) {
+  t.Fatal("host sample rejected")
+ }
+ expireStoryHost(&host,peers,now.Add(time.Second))
+ if host.id!=first.id || host.epoch!=1 { t.Fatal("live host was expired") }
+ delete(peers,first.address.String())
+ expireStoryHost(&host,peers,now.Add(2*time.Second))
+ if host.id!=0 || host.active || host.epoch!=2 { t.Fatal("missing versioned host removal") }
+ expireStoryHost(&host,peers,now.Add(3*time.Second))
+ if host.epoch!=2 { t.Fatal("repeated expiration advanced the epoch") }
+
+ replacement := nativePeer{id:2, address:first.address, seen:now.Add(3*time.Second)}
+ peers[first.address.String()] = replacement
+ if !updateStoryHost(&host,local,replacement,replacement.id,false,replacement.seen) ||
+  host.id!=replacement.id || host.active || host.epoch!=3 {
+  t.Fatal("replacement host was not assigned a newer epoch")
+ }
+ expireStoryHost(&host,peers,replacement.seen.Add(nativeTTL+time.Millisecond))
+ if host.id!=0 || host.epoch!=4 { t.Fatal("an expired story heartbeat remained active") }
+}
+
+func TestHostWaypointAuthority(t *testing.T){
+ now:=time.Now();host:=storyHost{id:1,seen:now};p:=nativePeer{id:1,seen:now}
+ var w hostWaypoint;in:=hostWaypoint{id:1,seq:1,present:true,x:10,y:20,z:30}
+ decoded,ok:=parseWaypoint(waypointPacket(in,"LLS2UP00"),"LLS2UP00");if !ok||decoded!=in{t.Fatal("waypoint codec")}
+ if applyHostWaypoint(&w,in,host,nativePeer{id:2,seen:now},now){t.Fatal("guest waypoint accepted")}
+ if !applyHostWaypoint(&w,in,host,p,now)||!w.present{t.Fatal("host waypoint rejected")}
+ if applyHostWaypoint(&w,in,host,p,now.Add(time.Second)){t.Fatal("replay accepted")}
+ clear:=hostWaypoint{id:1,seq:2}
+ if !applyHostWaypoint(&w,clear,host,p,now.Add(time.Second))||w.present{t.Fatal("waypoint removal lost")}
+ invalid:=in;invalid.x=float32(math.NaN());if _,ok:=parseWaypoint(waypointPacket(invalid,"LLS2UP00"),"LLS2UP00");ok{t.Fatal("NaN accepted")}
+ flag:=waypointPacket(in,"LLS2UP00");flag[21]=1;if _,ok:=parseWaypoint(flag,"LLS2UP00");ok{t.Fatal("reserved bytes accepted")}
+}
+
+func TestSequencedStoryUplinkRejectsReorderingAndLegacyDowngrade(t *testing.T) {
+ now:=time.Now()
+ local:=net.IPv4(192,168,1,1)
+ p:=nativePeer{id:1,address:&net.UDPAddr{IP:local,Port:12345},seen:now}
+ var host storyHost
+ if !applyStorySample(&host,local,&p,1,false,0,false,now){t.Fatal("legacy fallback must work")}
+ if !applyStorySample(&host,local,&p,1,true,10,true,now.Add(time.Millisecond)){t.Fatal("first sequenced sample must supersede racing legacy")}
+ if host.epoch!=2||!host.active||p.storySeq!=10||!p.storySeqSeen{t.Fatal("sequenced host state not recorded")}
+ if applyStorySample(&host,local,&p,1,false,9,true,now.Add(time.Second))||applyStorySample(&host,local,&p,1,false,10,true,now.Add(time.Second)){t.Fatal("old/duplicate sample accepted")}
+ if applyStorySample(&host,local,&p,1,false,0,false,now.Add(time.Second)){t.Fatal("legacy downgrade accepted")}
+ if !applyStorySample(&host,local,&p,1,false,11,true,now.Add(time.Second))||host.active||host.epoch!=3{t.Fatal("new mission edge lost")}
+ if applyStorySample(&host,local,&p,1,true,12,true,now.Add(time.Second+time.Millisecond)){t.Fatal("rate limit missing")}
+ p.seen=now.Add(5*time.Second);peers:=map[string]nativePeer{p.address.String():p}
+ expireStoryHost(&host,peers,p.seen)
+ if host.id!=0||host.epoch!=4{t.Fatal("expired state not cleared")}
+ if applyStorySample(&host,local,&p,1,true,10,true,p.seen)||host.id!=0{t.Fatal("expired state revived by stale sequence")}
+ if !applyStorySample(&host,local,&p,1,true,12,true,p.seen)||host.id!=1||host.epoch!=5{t.Fatal("fresh state after expiry rejected")}
+ remote:=nativePeer{id:2,address:&net.UDPAddr{IP:net.IPv4(192,168,1,2),Port:12345},seen:p.seen}
+ if applyStorySample(&host,local,&remote,2,false,99,true,p.seen){t.Fatal("remote elected itself host")}
+ p.storySeq=0xffffffff;p.storySeqReceived=p.seen.Add(-time.Second)
+ if !applyStorySample(&host,local,&p,1,false,0,true,p.seen)||host.active{t.Fatal("sequence wrap rejected")}
+ if applyStorySample(&host,local,&p,1,true,0xffffffff,true,p.seen.Add(time.Second)){t.Fatal("pre-wrap sequence accepted")}
+}
+func TestSequencedStoryUplinkFormat(t *testing.T) {
+ b:=make([]byte,storyPacketSize);copy(b,"LLS1UP01");binary.BigEndian.PutUint64(b[8:16],2);b[16]=1;binary.BigEndian.PutUint32(b[17:21],0x12345678)
+ if id,active,seq,ok:=parseStorySequencedUp(b);!ok||id!=2||!active||seq!=0x12345678{t.Fatal("valid sequenced story rejected")}
+ if _,_,ok:=parseStoryUp(b);ok{t.Fatal("sequenced magic interpreted as legacy")}
+ b[23]=1;if _,_,_,ok:=parseStorySequencedUp(b);ok{t.Fatal("reserved field accepted")}
+ b[23]=0;b[16]=2;if _,_,_,ok:=parseStorySequencedUp(b);ok{t.Fatal("invalid active accepted")}
+ b[16]=1;clear(b[8:16]);if _,_,_,ok:=parseStorySequencedUp(b);ok{t.Fatal("zero ID accepted")}
+}
+
+func TestSequencedStoryRelayRoundTrip(t *testing.T) {
+ relay,err:=net.ListenUDP("udp4",&net.UDPAddr{IP:net.IPv4(127,0,0,1)})
+ if err!=nil{t.Fatal(err)}
+ done:=make(chan error,1);go func(){done<-nativeServe(relay)}()
+ t.Cleanup(func(){relay.Close();if e:=<-done;!errors.Is(e,net.ErrClosed){t.Errorf("relay shutdown: %v",e)}})
+ conn,err:=net.DialUDP("udp4",nil,relay.LocalAddr().(*net.UDPAddr));if err!=nil{t.Fatal(err)}
+ defer conn.Close()
+ const id=101
+ if _,e:=conn.Write(sampleNative(id,1,1));e!=nil{t.Fatal(e)}
+ if e:=conn.SetReadDeadline(time.Now().Add(2*time.Second));e!=nil{t.Fatal(e)}
+ var buf [1200]byte
+ for {
+  n,e:=conn.Read(buf[:]);if e!=nil{t.Fatal(e)}
+  if validNativePacket(buf[:n],nativeDown){break}
+ }
+ transmit:=func(magic string,seq uint32,active bool,wantEpoch uint32,wantActive bool){
+  t.Helper();b:=make([]byte,storyPacketSize);copy(b,magic);binary.BigEndian.PutUint64(b[8:16],id);if active{b[16]=1};binary.BigEndian.PutUint32(b[17:21],seq)
+  if _,e:=conn.Write(b);e!=nil{t.Fatal(e)};if e:=conn.SetReadDeadline(time.Now().Add(2*time.Second));e!=nil{t.Fatal(e)}
+  for {
+   n,e:=conn.Read(buf[:]);if e!=nil{t.Fatal(e)}
+   if n!=storyPacketSize||string(buf[:8])!="LLS1DN00"{continue}
+   if binary.BigEndian.Uint64(buf[8:16])!=id||binary.BigEndian.Uint32(buf[16:20])!=wantEpoch||(buf[20]==1)!=wantActive{t.Fatalf("unexpected host state %x",buf[:n])}
+   return
+  }
+ }
+ transmit("LLS1UP00",0,false,1,false)
+ transmit("LLS1UP01",7,true,2,true)
+ transmit("LLS1UP00",0,false,2,true)
+ transmit("LLS1UP01",6,false,2,true)
+ time.Sleep(260*time.Millisecond)
+ transmit("LLS1UP01",8,false,3,false)
+ transmit("LLS1UP01",7,true,3,false)
+}
+
+func TestObservedMissionCandidateAuthorityAndLifetime(t *testing.T) {
+ now:=time.Now();addr:=&net.UDPAddr{IP:net.IPv4(127,0,0,1),Port:12345}
+ p:=nativePeer{id:1,address:addr,seen:now}
+ h:=storyHost{id:1,epoch:2,active:true,seen:now,endpoint:addr.String()}
+ var m hostMissionCandidate
+ if !applyMissionCandidate(&m,h,p,missionCandidateSample{1,2,7,2},now)||m.candidate!=2||m.revision!=1{t.Fatal("host observation rejected")}
+ guest:=nativePeer{id:2,address:&net.UDPAddr{IP:net.IPv4(127,0,0,1),Port:23456},seen:now}
+ if applyMissionCandidate(&m,h,guest,missionCandidateSample{2,2,8,3},now.Add(time.Second)){t.Fatal("guest overwrote candidate")}
+ if applyMissionCandidate(&m,h,p,missionCandidateSample{1,1,8,3},now.Add(time.Second))||applyMissionCandidate(&m,h,p,missionCandidateSample{1,2,6,3},now.Add(time.Second)){t.Fatal("stale epoch/sequence accepted")}
+ syncMissionCandidate(&m,h,now.Add(nativeTTL+time.Millisecond))
+ if m.candidate!=0||m.revision!=2||!m.sequenceSeen{t.Fatal("candidate expiration must preserve uplink watermark")}
+ p.seen=now.Add(4*time.Second);h.seen=p.seen
+ if applyMissionCandidate(&m,h,p,missionCandidateSample{1,2,6,3},p.seen){t.Fatal("expired candidate replayed")}
+ if !applyMissionCandidate(&m,h,p,missionCandidateSample{1,2,8,3},p.seen)||m.candidate!=3||m.revision!=3{t.Fatal("fresh candidate rejected")}
+ h.active=false;h.epoch++;syncMissionCandidate(&m,h,p.seen)
+ if m.id!=0||m.candidate!=0{t.Fatal("mission candidate survived mission exit")}
+}
+func TestObservedMissionCandidatePacket(t *testing.T) {
+ b:=make([]byte,missionCandidateSize);copy(b,"LLS3UP00");binary.BigEndian.PutUint64(b[8:16],1);binary.BigEndian.PutUint32(b[16:20],2);binary.BigEndian.PutUint32(b[20:24],3);b[24]=14
+ if value,ok:=parseMissionCandidate(b);!ok||value.id!=1||value.epoch!=2||value.seq!=3||value.candidate!=14{t.Fatal("valid candidate rejected")}
+ b[24]=15;if _,ok:=parseMissionCandidate(b);ok{t.Fatal("unknown candidate accepted")}
+ b[24]=14;b[31]=1;if _,ok:=parseMissionCandidate(b);ok{t.Fatal("reserved bytes accepted")}
+ b[31]=0;clear(b[16:20]);if _,ok:=parseMissionCandidate(b);ok{t.Fatal("zero epoch accepted")}
+ down:=missionCandidatePacket(hostMissionCandidate{id:1,epoch:2,revision:4,candidate:2})
+ if string(down[:8])!="LLS3DN00"||binary.BigEndian.Uint32(down[20:24])!=4||down[24]!=2{t.Fatal("downlink invalid")}
+}
+
+func TestObservedMissionCandidateActualRelay(t *testing.T) {
+ relay,err:=net.ListenUDP("udp4",&net.UDPAddr{IP:net.IPv4(127,0,0,1)})
+ if err!=nil{t.Fatal(err)}
+ done:=make(chan error,1);go func(){done<-nativeServe(relay)}()
+ t.Cleanup(func(){relay.Close();if e:=<-done;!errors.Is(e,net.ErrClosed){t.Errorf("relay shutdown: %v",e)}})
+ readMagic:=func(conn *net.UDPConn,magic string)[]byte{
+  t.Helper();if e:=conn.SetReadDeadline(time.Now().Add(2*time.Second));e!=nil{t.Fatal(e)}
+  var buf [1200]byte;for{n,e:=conn.Read(buf[:]);if e!=nil{t.Fatal(e)};if n>=8&&string(buf[:8])==magic{return append([]byte{},buf[:n]...)}}
+ }
+ dial:=func(id uint64)*net.UDPConn{
+  conn,e:=net.DialUDP("udp4",nil,relay.LocalAddr().(*net.UDPAddr));if e!=nil{t.Fatal(e)}
+  t.Cleanup(func(){conn.Close()});if _,e=conn.Write(sampleNative(id,1,1));e!=nil{t.Fatal(e)}
+  readMagic(conn,nativeDown);return conn
+ }
+ host,guest:=dial(1),dial(2)
+ uplink:=make([]byte,storyPacketSize);copy(uplink,"LLS1UP01");binary.BigEndian.PutUint64(uplink[8:16],1);uplink[16]=1;binary.BigEndian.PutUint32(uplink[17:21],1)
+ if _,e:=host.Write(uplink);e!=nil{t.Fatal(e)};state:=readMagic(host,"LLS1DN00");epoch:=binary.BigEndian.Uint32(state[16:20])
+ send:=func(conn *net.UDPConn,id uint64,seq uint32,candidate byte,want byte){
+  t.Helper();b:=make([]byte,missionCandidateSize);copy(b,"LLS3UP00");binary.BigEndian.PutUint64(b[8:16],id);binary.BigEndian.PutUint32(b[16:20],epoch);binary.BigEndian.PutUint32(b[20:24],seq);b[24]=candidate
+  if _,e:=conn.Write(b);e!=nil{t.Fatal(e)};reply:=readMagic(conn,"LLS3DN00");if reply[24]!=want{t.Fatalf("candidate got %d want %d",reply[24],want)}
+ }
+ send(host,1,1,2,2)
+ send(guest,2,1,3,2)
+ send(host,1,0,3,2)
+ time.Sleep(260*time.Millisecond);uplink[16]=0;binary.BigEndian.PutUint32(uplink[17:21],2)
+ if _,e:=host.Write(uplink);e!=nil{t.Fatal(e)};readMagic(host,"LLS1DN00");send(guest,2,2,0,0)
+}
+
+func TestEnvironmentHostAuthorityAndExpiry(t *testing.T){
+ now:=time.Now();addr:=&net.UDPAddr{IP:net.IPv4(127,0,0,1),Port:9931}
+ h:=storyHost{id:7,epoch:3,endpoint:addr.String(),seen:now}
+ p:=nativePeer{id:7,address:addr,seen:now};guest:=nativePeer{id:8,address:&net.UDPAddr{IP:net.IPv4(127,0,0,1),Port:9932},seen:now}
+ v:=environmentState{};sample:=environmentState{id:7,epoch:3,seq:1,present:true,hour:23,minute:59,weather:4}
+ b:=environmentPacket(sample,"LLS4UP00");decoded,ok:=parseEnvironment(b,"LLS4UP00");if !ok||decoded!=sample{t.Fatal("environment codec")}
+ if !applyEnvironment(&v,h,p,sample,now)||!v.present{t.Fatal("host rejected")}
+ guestSample:=sample;guestSample.id=8;if applyEnvironment(&v,h,guest,guestSample,now.Add(time.Second)){t.Fatal("guest accepted")}
+ if applyEnvironment(&v,h,p,sample,now.Add(time.Second)){t.Fatal("duplicate accepted")}
+ stale:=sample;stale.epoch=2;stale.seq=2;if applyEnvironment(&v,h,p,stale,now.Add(time.Second)){t.Fatal("stale epoch accepted")}
+ late:=now.Add(4*time.Second);h.seen=late;p.seen=late;syncEnvironment(&v,h,late);if v.present||!v.sequenceSeen{t.Fatal("expiry watermark")}
+ if applyEnvironment(&v,h,p,sample,late){t.Fatal("expired sample replayed")}
+ sample.seq=2;if !applyEnvironment(&v,h,p,sample,late){t.Fatal("fresh sample rejected")}
+ h.active=true;h.epoch++;syncEnvironment(&v,h,late);if v.present{t.Fatal("mission retained environment")}
+ sample.epoch=h.epoch;sample.seq=3;if applyEnvironment(&v,h,p,sample,late){t.Fatal("mission publish accepted")}
+ b[25]=24;if _,ok:=parseEnvironment(b,"LLS4UP00");ok{t.Fatal("invalid hour accepted")}
+}
+
+func TestEnvironmentActualRelay(t *testing.T) {
+ relay,err:=net.ListenUDP("udp4",&net.UDPAddr{IP:net.IPv4(127,0,0,1)})
+ if err!=nil{t.Fatal(err)}
+ done:=make(chan error,1);go func(){done<-nativeServe(relay)}()
+ t.Cleanup(func(){relay.Close();if e:=<-done;!errors.Is(e,net.ErrClosed){t.Errorf("relay shutdown: %v",e)}})
+ readMagic:=func(conn *net.UDPConn,magic string)[]byte{
+  t.Helper();if e:=conn.SetReadDeadline(time.Now().Add(2*time.Second));e!=nil{t.Fatal(e)}
+  var buf [1200]byte;for{n,e:=conn.Read(buf[:]);if e!=nil{t.Fatal(e)};if n>=8&&string(buf[:8])==magic{return append([]byte{},buf[:n]...)}}
+ }
+ dial:=func(id uint64)*net.UDPConn{
+  conn,e:=net.DialUDP("udp4",nil,relay.LocalAddr().(*net.UDPAddr));if e!=nil{t.Fatal(e)}
+  t.Cleanup(func(){conn.Close()});if _,e=conn.Write(sampleNative(id,1,1));e!=nil{t.Fatal(e)}
+  readMagic(conn,nativeDown);return conn
+ }
+ host,guest:=dial(1),dial(2)
+ uplink:=make([]byte,storyPacketSize);copy(uplink,"LLS1UP01");binary.BigEndian.PutUint64(uplink[8:16],1);binary.BigEndian.PutUint32(uplink[17:21],1)
+ if _,e:=host.Write(uplink);e!=nil{t.Fatal(e)};state:=readMagic(host,"LLS1DN00");epoch:=binary.BigEndian.Uint32(state[16:20])
+ send:=func(conn *net.UDPConn,sample environmentState,want bool,hour byte){
+  t.Helper();if _,e:=conn.Write(environmentPacket(sample,"LLS4UP00"));e!=nil{t.Fatal(e)}
+  reply,ok:=parseEnvironment(readMagic(conn,"LLS4DN00"),"LLS4DN00");if !ok||reply.present!=want||(want&&reply.hour!=hour){t.Fatalf("environment reply %+v",reply)}
+ }
+ v:=environmentState{id:1,epoch:epoch,seq:1,present:true,hour:10,minute:2,weather:4}
+ send(host,v,true,10)
+ poll:=v;poll.id=2;poll.hour=15;send(guest,poll,true,10)
+ stale:=v;stale.seq=0;stale.hour=20;send(host,stale,true,10)
+ time.Sleep(260*time.Millisecond);v.seq=2;v.hour=11;send(host,v,true,11);send(guest,poll,true,11)
+ time.Sleep(260*time.Millisecond);uplink[16]=1;binary.BigEndian.PutUint32(uplink[17:21],2)
+ if _,e:=host.Write(uplink);e!=nil{t.Fatal(e)};state=readMagic(host,"LLS1DN00");poll.epoch=binary.BigEndian.Uint32(state[16:20]);send(guest,poll,false,0)
+}

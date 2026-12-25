@@ -562,6 +562,11 @@ struct LibertyLinkDashboard: View {
                     Text(cz ? "Jazyk se použije v launcheru a předá se hernímu adaptéru." : "The language is used by the launcher and passed to the game adapter.")
                         .font(.system(size: 10)).foregroundStyle(Color.llMuted)
                 }
+                LibertyCard(title: cz ? "PŘÍBĚH A ULOŽENÉ POZICE" : "STORY & SAVES") {
+                    Toggle(cz ? "Automaticky načíst poslední uloženou pozici" : "Automatically resume the latest story save", isOn: $model.autoResumeStory).tint(Color.llGold)
+                    Text(cz ? "Hostitel používá svůj běžný profil a před spuštěním se vytvoří ověřená záloha. Hostující hráč používá oddělenou místní kopii vlastních uložených pozic. Společný postup misí zatím není dokončen." : "The host uses the normal profile with a verified pre-launch backup. A joining player uses a separate local copy of their own saves. Shared mission progression is not complete yet.")
+                        .font(.system(size: 10)).foregroundStyle(Color.llMuted)
+                }
                 LibertyCard(title: cz ? "PŘÍSTUPNOST" : "ACCESSIBILITY") {
                     Toggle(cz ? "Omezit animace" : "Reduce motion", isOn: $reducedMotion).tint(Color.llGold)
                     Text(cz ? "Při zapnutí se přechody stránek omezí na jemné prolínání." : "When enabled, page transitions use a simple fade.")

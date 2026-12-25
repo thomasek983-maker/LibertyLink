@@ -40,6 +40,9 @@ struct DiagnosticIssuePayload: Encodable {
         guard nickname.utf8.count <= 24, nickname.first != " ", nickname.last != " " else { return false }
         return nickname.utf8.allSatisfy { (65...90).contains($0) || (97...122).contains($0) || (48...57).contains($0) || [32,45,95].contains($0) }
     }
+    @Published var autoResumeStory = UserDefaults.standard.object(forKey: "autoResumeStory") as? Bool ?? true {
+        didSet { UserDefaults.standard.set(autoResumeStory, forKey: "autoResumeStory") }
+    }
     @Published var servers: [LANServer] = []
     @Published var interfaces: [LocalAddress] = []
     @Published var scanBusy = false
@@ -382,10 +385,29 @@ struct DiagnosticIssuePayload: Encodable {
                     guard let localBind = self.interfaces.first(where: {$0.ip == self.bind})?.ip else {
                         throw NSError(domain: "LibertyLink.Network", code: 4, userInfo: [NSLocalizedDescriptionKey: "No eligible local IPv4 interface is selected. Refresh interfaces and try again."])
                     }
+                    // Only the relay launched by this app can opt into the primary profile.
+                    // A guest receives an isolated copy of local saves, never the host save.
+                    let role: MacSaveProtection.Role = self.serverRunning && self.serverEndpoint == "\(self.host):\(self.port)" ? .host : .guest
+                    let sourceDataHome = try MacSaveProtection.dataHome(environment: env, home: FileManager.default.homeDirectoryForCurrentUser)
+                    let protectionRoot = self.base
+                    let protected = try await Task.detached {
+                        try MacSaveProtection.prepare(role: role, sourceDataHome: sourceDataHome, protectionRoot: protectionRoot)
+                    }.value
+                    try Task.checkCancellation()
+                    if let isolated = protected.dataHome {
+                        env["XDG_DATA_HOME"] = isolated.path
+                        self.append("Guest session: \(protected.slots) local save slots copied; primary profile stays separate. Hosting from the game menu in this session keeps progress in its isolated copy.\n")
+                    } else if protected.backup != nil {
+                        self.append("Host session: \(protected.slots) save slots backed up and verified locally.\n")
+                    } else { self.append("Host session: no existing save slots to back up.\n") }
                     env["LLMP_NATIVE_HOST"] = self.host
                     env["LLMP_NATIVE_PORT"] = self.port
                     env["LLMP_NATIVE_VEHICLES"] = "1"
                     env["LLMP_AUTO_JOIN"] = "1"
+                    // The native --no-launcher path does not otherwise continue the latest save.
+                    // If there is no save, the game keeps its normal story chooser.
+                    env["GTAIV_CONTINUE"] = self.autoResumeStory ? "1" : "0"
+                    if self.autoResumeStory { env["GTAIV_SKIP_INTRO"] = "1" }
                     self.clearGameRequest()
                     let token = UUID().uuidString.replacingOccurrences(of:"-",with:"").lowercased()
                     let file = self.base.appendingPathComponent("menu-request-\(token).txt")
@@ -534,6 +556,8 @@ struct ContentView: View {
             Text((cz ? "*Odezva při vyhledání serveru. Veřejný seznam není připojen." : "*Discovery response time; not in-game latency. Global public directory is not connected.")).font(.caption2).foregroundStyle(.secondary)
             VStack(alignment:.leading,spacing:10) {
                 Text(cz ? "Přímé připojení" : "Direct connect").font(.headline)
+                Toggle(cz ? "Při připojení pokračovat z poslední místní pozice" : "Resume latest local save on join", isOn: $model.autoResumeStory)
+                    .font(.caption).disabled(model.launching || model.gameRunning)
                 TextField(cz ? "Přezdívka (volitelná)" : "Nickname (optional)", text: $model.nickname).textFieldStyle(.roundedBorder)
                     .onChange(of: model.nickname) { if model.nicknameValid { model.save() } }
                 if !model.nicknameValid { Text(cz ? "Max. 24 znaků: A–Z, číslice, mezera, - a _." : "Max 24 ASCII letters, digits, interior spaces, - and _.").font(.caption).foregroundStyle(.orange) }
@@ -571,6 +595,8 @@ struct ContentView: View {
                 Button((cz ? "Spustit offline (diagnostika)" : "Launch offline (diagnostic)")) {model.play(offline:true)}.disabled(!model.installed || model.busy || model.gameRunning)
                 if model.busy {ProgressView().controlSize(.small)}
             }
+            Text(cz ? "Hostitel spuštěný z launcheru používá běžné savy po vytvoření zálohy. Hosté hrají v oddělené místní kopii. Společný postup misí zatím není synchronizován." : "A host started from this launcher uses the normal saves after backup. Guests use a separate local copy. Shared mission progress is not synchronized yet.")
+                .font(.caption).foregroundStyle(.secondary)
             Text(model.status).foregroundStyle(.secondary)
             Spacer()
         }
