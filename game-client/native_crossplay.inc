@@ -378,6 +378,7 @@ void llmp_native_tick() {
   struct Avatar {uint64_t id=0;n::Ped ped=0;n::Vehicle car=0;uint32_t car_kind=0;Pose current{};Clock::time_point applied{};uint32_t model=0,weapon=0;Clock::time_point last_task{};uint32_t blip=0; RemotePassengerHold seat_hold;};
   struct AmbientPed {n::Ped ped=0;uint32_t model=0;bool adopted=false;Clock::time_point seen{},last_task{};};
   static std::array<Avatar,3> avatars{};
+  static AmbientVehicleVisuals parked_visuals;
   static std::unordered_map<uint64_t,AmbientPed> ambient_peds;
   static std::vector<WorldEntity> ambient_out;
   static Clock::time_point last_ambient_scan{};
@@ -461,6 +462,16 @@ void llmp_native_tick() {
     if(!allowed||due)environment_follower.tick(allowed&&story.id!=client.identity(),client.environment(now),hour,minute,weather,now,
       [&](unsigned h,unsigned m){n::invoke(0x52100540u,h,m);},[&](unsigned w){n::invoke(0x63737D31u,w);},[&](){n::invoke(0x3A115D9Du);});
   }
+  const bool parked_natives=ambient_vehicle_sync_enabled()&&cars_ready&&n::handler(0x0A7E36E5u)&&n::handler(0x7A422E14u)&&n::handler(0x2AAB340Au)&&n::handler(0x2BC64736u);
+  const auto parked_story=client.story(now);
+  const bool parked_allowed=parked_natives&&menu.active()&&!n::invoke<bool>(0x2BC64736u);
+  const bool scan_parked=ambient_vehicle_host_allowed(parked_allowed,client.identity(),parked_story);
+  auto occupied_car=[&](uint32_t car){
+    if(!n::DoesVehicleExist(car)||n::GetDriverOfCar(car))return true;
+    for(uint32_t seat=0;seat<std::min(n::GetMaximumNumberOfPassengers(car),8u);++seat)if(!n::IsCarPassengerSeatFree(car,seat))return true;
+    return false;
+  };
+  if(!scan_parked){client.forget_local_entities(WorldVehicle);ambient_out.erase(std::remove_if(ambient_out.begin(),ambient_out.end(),[](const WorldEntity& e){return e.kind==WorldVehicle;}),ambient_out.end());}
   if(menu.active()&&client.waypoint_due(now)){
     Pose wp{};bool present=false;
     if(client.story(now).id==client.identity()&&n::handler(0x3BD729E9u)&&n::handler(0x590A6FF4u)&&n::handler(0x4C1E75DBu)){
@@ -510,6 +521,22 @@ void llmp_native_tick() {
         const float sp=std::sqrt(v.x*v.x+v.y*v.y+v.z*v.z);if(sp>.25f)e.state|=1;if(sp>2.2f)e.state|=2;if(sp>4.f)e.state|=4;
         if(n::invoke<bool>(0x324D1594,candidate))e.state|=8;if(n::IsPedRagdoll(candidate))e.state|=16;
         e.animation=n::GetCurrentCharWeapon(candidate);client.remember_local_entity(WorldPed,uint32_t(candidate),e);if(e.id)found.push_back(e);
+      }
+      if(scan_parked){
+        std::vector<uint32_t> scanned_cars;
+        for(int gx=-1;gx<=1;++gx)for(int gy=-1;gy<=1;++gy){
+          n::Vehicle candidate=0;n::invoke(0x0A7E36E5,own.x+float(gx)*28.f,own.y+float(gy)*28.f,own.z,22.f,0u,false,&candidate);
+          if(!candidate||candidate==local_car||!n::DoesVehicleExist(candidate)||occupied_car(candidate)||n::invoke<bool>(0x7A422E14,candidate)||n::invoke<bool>(0x2AAB340A,candidate)||parked_visuals.uses(candidate)||std::find(scanned_cars.begin(),scanned_cars.end(),candidate)!=scanned_cars.end())continue;
+          bool replica=false;for(const auto& a:avatars)if(a.car==candidate)replica=true;
+          if(replica)continue;
+          const uint32_t model=n::GetCarModel(candidate);if(!car_id(model))continue;
+          const auto v=n::GetCarCoordinates(candidate);const Pose pos{v.x,v.y,v.z,n::GetCarHeading(candidate)};
+          const float dx=pos.x-own.x,dy=pos.y-own.y,dz=pos.z-own.z;if(!valid(pos)||dx*dx+dy*dy+dz*dz>95.f*95.f)continue;
+          scanned_cars.push_back(candidate);
+          WorldEntity e{};e.id=client.track_local_entity(WorldVehicle,candidate);e.owner=client.identity();e.kind=WorldVehicle;e.op=WorldSpawn;e.model=model;
+          e.x=pos.x;e.y=pos.y;e.z=pos.z;e.heading=pos.h;
+          client.remember_local_entity(WorldVehicle,candidate,e);if(e.id)found.push_back(e);
+        }
       }
       auto gone=client.end_world_scan();found.insert(found.end(),gone.begin(),gone.end());ambient_out=std::move(found);
     }
@@ -680,6 +707,21 @@ void llmp_native_tick() {
     }
   }
   // Passenger replicas use the driver's single network car, never spawn their own car.
+  if(car_natives)parked_visuals.tick(ambient_vehicle_guest_allowed(parked_allowed&&connected,client.identity(),parked_story),parked_story.id,client.world_entities,now,
+    [&](const WorldEntity& e)->uint32_t{
+      if(!n::IsModelInCdimage(e.model))return 0;
+      n::RequestModel(e.model);if(!n::HasModelLoaded(e.model))return 0;
+      const auto h=n::CreateCar(e.model,{e.x,e.y,e.z});n::MarkModelAsNoLongerNeeded(e.model);
+      if(!h||!n::DoesVehicleExist(h)||n::GetCarModel(h)!=e.model)return 0;
+      n::FreezeCarPosition(h,true);n::SetCarCollision(h,false);n::SetCarCanBeDamaged(h,false);return h;
+    },
+    [&](uint32_t h,uint32_t model){return n::DoesVehicleExist(h)&&n::GetCarModel(h)==model&&!occupied_car(h);},
+    [&](uint32_t h,const WorldEntity& e){n::SetCarCoordinatesNoOffset(h,{e.x,e.y,e.z});n::invoke(0x75E40528,h,e.heading);},
+    [&](uint32_t h,uint32_t model){
+      if(!n::DoesVehicleExist(h)||n::GetCarModel(h)!=model)return;
+      if(occupied_car(h)){n::FreezeCarPosition(h,false);n::SetCarCollision(h,true);n::SetCarCanBeDamaged(h,true);return;}
+      n::Vehicle handle=static_cast<n::Vehicle>(h);n::DeleteCar(handle);
+    });
   if(cars_ready){
     for(size_t i=0;i<avatars.size();++i){
       auto& a=avatars[i];const auto& r=client.peers[i];

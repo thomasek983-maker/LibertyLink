@@ -335,7 +335,9 @@ func nativeServeCount(c *net.UDPConn,count *atomic.Int32)error{
   for k,p:=range peers{if now.Sub(p.seen)>nativeTTL{delete(peers,k);removeWorldOwner(world,p.id,now);expiredPeer=true}}
   if expiredPeer{clearOrphanPassengerClaims(peers)}
   expireWorldEntities(world,now)
+  priorStoryHost:=hostStory.id
   expireStoryHost(&hostStory,peers,now)
+  if priorStoryHost!=hostStory.id{restrictParkedVehicles(world,hostStory,now);snapshotClock.request()}
   syncMissionCandidate(&missionCandidate,hostStory,now)
   syncMissionCue(&missionCue,hostStory,now)
   syncEnvironment(&environment,hostStory,now)
@@ -362,9 +364,10 @@ func nativeServeCount(c *net.UDPConn,count *atomic.Int32)error{
    if sequenced{id,active,sequence,valid=parseStorySequencedUp(buf[:n])}else{id,active,valid=parseStoryUp(buf[:n])}
    key:=a.String();p,registered:=peers[key]
    if !valid||!registered||p.id!=id||now.Sub(p.seen)>nativeTTL{continue}
-   priorHost:=hostStory.id
+   priorHost,priorActive:=hostStory.id,hostStory.active
    if applyStorySample(&hostStory,c.LocalAddr().(*net.UDPAddr).IP,&p,id,active,sequence,sequenced,now){peers[key]=p}
    if priorHost!=hostStory.id&&hostStory.id!=0{restrictAmbientToHost(world,hostStory.id,now)}
+   if priorHost!=hostStory.id||priorActive!=hostStory.active{restrictParkedVehicles(world,hostStory,now);snapshotClock.request();flushWorld(now)}
    _,_=c.WriteToUDP(storyStatePacket(hostStory),a)
    continue
   }
@@ -407,6 +410,7 @@ func nativeServeCount(c *net.UDPConn,count *atomic.Int32)error{
    peers[key]=p
    for _,entity:=range records{
     if !hostAmbientAllowed(entity,hostStory.id){continue}
+    if entity.Kind==worldVehicle&&entity.Op!=worldDespawn&&hostStory.active{continue}
     _ = applyWorldEntity(world,entity,p.id,now)
    }
    snapshotClock.request()

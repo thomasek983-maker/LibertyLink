@@ -322,6 +322,50 @@ inline bool accept_host_environment(EnvironmentState& old,EnvironmentState next,
  }
  next.seen=now;old=next;return true;
 }
+// Parked ambient cars are an opt-in free-roam visual milestone. Player
+// vehicles retain their independent LLN3 seat/driver authority.
+inline bool ambient_vehicle_sync_enabled(){const char* v=std::getenv("LLMP_SYNC_AMBIENT_VEHICLES");return v&&std::strcmp(v,"1")==0;}
+inline bool ambient_vehicle_host_allowed(bool enabled,uint64_t own,const HostStoryState& host){return enabled&&own&&host.id==own&&!host.active;}
+inline bool ambient_vehicle_guest_allowed(bool enabled,uint64_t own,const HostStoryState& host){return enabled&&own&&host.id&&host.id!=own&&!host.active;}
+// Handle ownership is explicit: only handles created by this tracker may be
+// moved/released. Never adopt or delete a pre-existing local car.
+class AmbientVehicleVisuals {
+ struct Replica {uint32_t handle=0,model=0;Clock::time_point seen{},attempt{};bool retired=false;};
+ std::unordered_map<uint64_t,Replica> replicas;
+ static constexpr size_t cap=9;
+public:
+ bool uses(uint32_t handle)const{for(const auto& item:replicas)if(item.second.handle==handle&&handle)return true;return false;}
+ template<class Create,class Usable,class Move,class Release>
+ void tick(bool allowed,uint64_t host,const std::vector<WorldEntity>& world,Clock::time_point now,Create create,Usable usable,Move move,Release release){
+  const auto discard=[&](Replica& r){if(r.handle)release(r.handle,r.model);r.handle=0;};
+  if(!allowed||!host){for(auto& item:replicas)discard(item.second);replicas.clear();return;}
+  for(const auto& e:world){
+   if(e.kind!=WorldVehicle||e.owner!=host||!e.id)continue;
+   auto found=replicas.find(e.id);
+   if(e.op==WorldDespawn){if(found!=replicas.end()){discard(found->second);replicas.erase(found);}continue;}
+   if(!valid_world(e)||!car_id(e.model)||e.seen==Clock::time_point{}||now<e.seen||now-e.seen>=std::chrono::seconds(3))continue;
+   if(found==replicas.end()){
+    if(replicas.size()>=cap)continue;
+    found=replicas.emplace(e.id,Replica{}).first;
+   }
+   auto& replica=found->second;replica.seen=e.seen;
+   if(replica.model&&replica.model!=e.model){discard(replica);replica=Replica{};replica.seen=e.seen;}
+   replica.model=e.model;
+   if(replica.retired)continue;
+   if(replica.handle&&!usable(replica.handle,replica.model)){
+    discard(replica);replica.retired=true;continue;
+   }
+   if(!replica.handle&&(replica.attempt==Clock::time_point{}||now-replica.attempt>=std::chrono::milliseconds(300))){
+    replica.attempt=now;replica.handle=create(e);
+    if(replica.handle&&!usable(replica.handle,replica.model)){discard(replica);replica.retired=true;continue;}
+   }
+   if(replica.handle)move(replica.handle,e);
+  }
+  for(auto it=replicas.begin();it!=replicas.end();){
+   if(now>=it->second.seen&&now-it->second.seen>=std::chrono::seconds(3)){discard(it->second);it=replicas.erase(it);}else ++it;
+  }
+ }
+};
 inline bool environment_sync_enabled(){const char* v=std::getenv("LLMP_SYNC_ENVIRONMENT");return v&&std::strcmp(v,"1")==0;}
 inline int environment_clock_diff(unsigned h,unsigned m,unsigned target_h,unsigned target_m){
  int delta=std::abs(int(h*60+m)-int(target_h*60+target_m));return std::min(delta,1440-delta);

@@ -92,6 +92,31 @@ void test_mission_cue_wire(){
  p[24]=2;p[31]=1;assert(!parse_host_mission_cue(p.data(),p.size(),cue));
  assert(cue_wire_value(MissionCue::Playing)==2&&cue_wire_value(MissionCue::Idle)==1&&cue_wire_value(MissionCue::Unavailable)==0);
 }
+void test_ambient_parked_vehicle_visuals(){
+ const auto now=Clock::now();HostStoryState host{42,3,false,now};
+ assert(ambient_vehicle_host_allowed(true,42,host));
+ assert(!ambient_vehicle_host_allowed(true,43,host));
+ assert(ambient_vehicle_guest_allowed(true,43,host));
+ host.active=true;assert(!ambient_vehicle_guest_allowed(true,43,host));host.active=false;
+ AmbientVehicleVisuals visuals;int created=0,moved=0,released=0;bool occupied=false;
+ auto create=[&](const WorldEntity&){++created;return uint32_t(100);};
+ auto usable=[&](uint32_t h,uint32_t model){return h==100&&car_id(model)&&!occupied;};
+ auto move=[&](uint32_t,const WorldEntity&){++moved;};
+ auto release=[&](uint32_t h,uint32_t){assert(h==100);++released;};
+ WorldEntity parked{};parked.id=11;parked.owner=42;parked.kind=WorldVehicle;parked.op=WorldSpawn;parked.model=car_hash(1);parked.x=10;parked.seen=now;
+ auto fake=parked;fake.id=12;fake.owner=99;
+ auto bad=parked;bad.id=13;bad.model=0xdeadbeef;
+ visuals.tick(true,42,{parked,fake,bad},now,create,usable,move,release);
+ assert(created==1&&moved==1&&visuals.uses(100));
+ occupied=true;visuals.tick(true,42,{parked},now+std::chrono::milliseconds(20),create,usable,move,release);
+ assert(released==1&&!visuals.uses(100));
+ occupied=false;visuals.tick(true,42,{parked},now+std::chrono::seconds(1),create,usable,move,release);
+ assert(created==1&&moved==1); // occupied replica retired, not recreated
+ parked.op=WorldDespawn;visuals.tick(true,42,{parked},now+std::chrono::seconds(1),create,usable,move,release);
+ parked.op=WorldSpawn;parked.id=14;parked.seen=now+std::chrono::seconds(1);
+ visuals.tick(true,42,{parked},parked.seen,create,usable,move,release);assert(created==2);
+ visuals.tick(false,42,{parked},parked.seen,create,usable,move,release);assert(released==2);
+}
 void test_trainer_frame_keys(){
  MenuKeyEdges edges;TrainerKeyFrame frame;std::array<bool,256> physical{};
  auto sample=[&](){frame.sample([&](int vk){return edges.pressed(vk,physical[vk]);});};
@@ -107,6 +132,7 @@ int main(){
  test_trainer_frame_keys();
  test_mission_cue_trace();
  test_mission_cue_wire();
+ test_ambient_parked_vehicle_visuals();
  test_remote_passenger_hold();
  test_vehicle_replica_retirement();
  test_environment_sync();

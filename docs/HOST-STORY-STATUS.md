@@ -33,6 +33,12 @@ When `LLMP_MISSION_DIAGNOSTICS=1` is set on the host's game process, the existin
 
 Tests validate host-only ownership, stale/expired sample rejection, epoch matching, malformed fields, real UDP delivery, and two real native C++ clients observing playing→idle from the Go relay with no game process. Both adapter compile fixtures passed. This does not start, complete, restore or synchronize any mission, infer mission outcome, or write a save. Real-game completion timing and a shared mission state transition still need validation.
 
+### Opt-in host-authoritative parked-vehicle visuals
+
+Set `LLMP_SYNC_AMBIENT_VEHICLES=1` on both game processes and enable vehicle replication (Windows also requires the explicit full replica mode). This is an experimental free-roam-only milestone, disabled by default until live gameplay validation. The host samples only nearby unoccupied, non-mission, non-dead cars from the existing supported model allowlist; current player cars and our spawned replicas are excluded. The relay accepts `WorldVehicle` records only from its identified host while free roaming, tombstones records on a mission transition or authority change, and still uses the existing bounded LLW1 packet format. A guest creates at most nine visual-only replicas, frozen with collision disabled. It never adopts or moves a pre-existing local vehicle, and if a spawned replica becomes occupied it releases its own freeze/collision settings rather than deleting the occupied car. The receiver clears its visual replicas on tombstone, expiry, disconnect or entry into a mission. Native calls are checked before the feature is used.
+
+Go tests include actual UDP host versus guest authority and the host mission-transition tombstone, including delivery without another pose packet. C++ fixture tests cover ownership, disallowing unsupported models, retirement of an occupied replica, cleanup and native compilation in both editions. This is not a full traffic simulation, vehicle damage/physics or occupant sync, and is not enabled for ordinary gameplay yet. Real-game cross-platform testing is still required.
+
 ### Windows guest save preparation
 
 RC3 Windows hosting and joining use the ordinary local game profile and the same verified pre-launch snapshot. The remote relay is no longer blocked merely because guest isolation is unverified. The launcher discloses that local saves and cloud saves may change under ordinary GTA IV behavior. A prepared draft is optional; it does not redirect actual game saves.

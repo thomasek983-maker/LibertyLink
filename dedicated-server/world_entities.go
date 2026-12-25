@@ -155,10 +155,15 @@ func applyWorldEntity(world map[uint64]WorldEntity,e WorldEntity,peer uint64,now
  return true
 }
 
-// Current WorldPed records are ambient pedestrians, distinct from WorldPlayer.
-// Legacy sessions retain hybrid ownership until a local story host is known.
+// WorldPed keeps the existing legacy hybrid mode. WorldVehicle is reserved
+// for opt-in host-authored parked cars, separate from LLN3 player vehicles.
 func hostAmbientAllowed(e WorldEntity,host uint64)bool{
- return host==0||e.Kind!=worldPed||e.Owner==host||e.Op==worldDespawn
+ if e.Op==worldDespawn{return true}
+ if e.Kind==worldVehicle{return host!=0&&e.Owner==host}
+ return host==0||e.Kind!=worldPed||e.Owner==host
+}
+func restrictParkedVehicles(world map[uint64]WorldEntity,host storyHost,now time.Time){
+ for id,e:=range world{if e.Kind==worldVehicle&&e.Op!=worldDespawn&&(host.id==0||host.active||e.Owner!=host.id){e.Op=worldDespawn;e.Seen=now;world[id]=e}}
 }
 func restrictAmbientToHost(world map[uint64]WorldEntity,host uint64,now time.Time){
  for id,e:=range world{if !hostAmbientAllowed(e,host){e.Op=worldDespawn;e.Seen=now;world[id]=e}}
