@@ -336,6 +336,7 @@ func nativeServeCount(c *net.UDPConn,count *atomic.Int32)error{
  var waypoint hostWaypoint
  var modules onlineModules
  var permissions hostPermissions
+ var admin sessionAdmin
  chat:=NewChatRelay(ChatConfig{DisableSelfRegistration:true,AllowKnownCapability:true,PlayerTTL:nativeTTL})
  chat.SetTransport(c)
  defer chat.Close()
@@ -357,6 +358,7 @@ func nativeServeCount(c *net.UDPConn,count *atomic.Int32)error{
   if priorStoryHost!=hostStory.id{restrictParkedVehicles(world,hostStory,now);snapshotClock.request()}
   modules.sync(hostStory,peers,now)
   permissions.sync(hostStory,peers,!modules.start.IsZero(),now)
+  admin.sync(hostStory,now)
   syncMissionCandidate(&missionCandidate,hostStory,now)
   syncMissionCue(&missionCue,hostStory,now)
   syncMissionRoute(&route,hostStory,now)
@@ -378,6 +380,17 @@ func nativeServeCount(c *net.UDPConn,count *atomic.Int32)error{
    hdr,valid:=llc1Parse(buf[:n]);p,registered:=peers[a.String()]
    if valid&&registered&&p.id==hdr.id&&now.Sub(p.seen)<=nativeTTL{chat.HandlePacket(buf[:n],a)}
    continue
+  }
+  if n==kickSize&&string(buf[:8])=="LLK1UP00"{
+   request,valid:=parseKick(buf[:n],"LLK1UP00");if !valid{continue}
+   key,target,ok:=admin.authorize(hostStory,peers,a.String(),request,now);if !ok{continue}
+   delete(peers,key);chat.UnregisterPlayer(target.id);removeWorldOwner(world,target.id,now)
+   delete(hits.guests,target.id);clearOrphanPassengerClaims(peers);clearReservedPassengerClaims(peers,world,now)
+   modules.sync(hostStory,peers,now);permissions.sync(hostStory,peers,!modules.start.IsZero(),now)
+   if count!=nil{count.Store(int32(len(peers)))}
+   notice:=request;notice.kind=kickNotice;_,_=c.WriteToUDP(encodeKick("LLK1DN00",notice),target.address)
+   receipt:=request;receipt.kind=kickReceipt;_,_=c.WriteToUDP(encodeKick("LLK1DN00",receipt),a)
+   snapshotClock.request();flushWorld(now);continue
   }
   if n==aclSize && string(buf[:8])=="LLA1UP00"{
    request,valid:=parseACL(buf[:n]); if !valid||!permissions.apply(hostStory,peers,a.String(),request,!modules.start.IsZero(),now){continue}
@@ -513,6 +526,7 @@ func nativeServeCount(c *net.UDPConn,count *atomic.Int32)error{
   key:=a.String()
   id:=binary.BigEndian.Uint64(buf[8:16])
   seq:=binary.BigEndian.Uint32(buf[16:20])
+  if blocked,notice:=admin.rejectPose(key,id,now);blocked{if notice!=nil{_,_=c.WriteToUDP(notice,a)};continue}
   old,found:=peers[key]
   if found&&(id!=old.id||!nativeNewer(seq,old.seq)||now.Sub(old.seen)<15*time.Millisecond){continue}
   if !found{

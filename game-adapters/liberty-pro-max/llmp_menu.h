@@ -268,8 +268,8 @@ class Browser {
 };
 inline constexpr bool menu_toggle_key(int vk) { return vk==0x79; } // F10; F4 belongs to the trainer
 class Menu {
- enum Page {Home,Servers,Players,Settings,Friends,HostSettings,PlayerPermissions};
- uint64_t selected_acl_player_=0;
+ enum Page {Home,Servers,Players,Settings,Friends,HostSettings,PlayerPermissions,KickConfirm};
+ uint64_t selected_acl_player_=0;uint64_t kick_target_=0;uint32_t kick_epoch_=0;
  Page page=Home;
  size_t cursor=0;
  bool initialized=false,shown=false;
@@ -291,7 +291,7 @@ class Menu {
   notice_="Request sent to launcher";return true;
  }
  struct Row{std::string title,detail;int action;};
- enum {Join=1,Scan,PlayerList,Options,Invite,Leave,Close,Back,ToggleCars,Host,StopHost,CopyInvite,HostOptions,ACLDefaultHeal,ACLDefaultVehicle,ACLDefaultUnarmed,ACLPlayerHeal,ACLPlayerVehicle,ACLPlayerUnarmed,ACLPlayerInherit,Choose=100,ACLChoose=200};
+ enum {Join=1,Scan,PlayerList,Options,Invite,Leave,Close,Back,ToggleCars,Host,StopHost,CopyInvite,HostOptions,ACLDefaultHeal,ACLDefaultVehicle,ACLDefaultUnarmed,ACLPlayerHeal,ACLPlayerVehicle,ACLPlayerUnarmed,ACLPlayerInherit,KickOpen,KickNow,Choose=100,ACLChoose=200};
  public:
  void init(std::string host,unsigned port,bool cars){if(initialized)return;initialized=true;target_={std::move(host),port?port:27890,0,-1};vehicles_=cars;}
  void controls(std::string host,unsigned port,std::filesystem::path path,std::string token){
@@ -310,6 +310,7 @@ class Menu {
  template<class Key,class Rect,class Text>
  void frame(Client& client,Clock::time_point now,Key key,Rect rect,Text render){
   auto text=[&](float x,float y,const std::string& value,float scale,unsigned r,unsigned g,unsigned b){render(x,y,ui_text(value),scale,r,g,b);};
+  if(active_&&client.was_kicked()){active_=false;trainer_session_rights=0;client.disconnect();page=Home;cursor=0;shown=true;browser.stop();notice_=czech_ui()?"Hostitel te odebral. Pro novy vstup zvol Pripojit.":"Removed by session host. Select Join to reconnect.";}
   trainer_session_rights=active_?client.trainer_rights(now):0;
   const bool toggle_key=menu_toggle_key(0x79)&&key(0x79);
   const bool up_hit=key(0x26),down_hit=key(0x28),enter_hit=key(0x0d),back_hit=key(0x08);
@@ -325,10 +326,12 @@ class Menu {
   if(!shown&&open_amount_<.004f){open_amount_=0.f;return;}
   if(shown)browser.poll(now);
 
-  if(back){if(page==Home)toggle();else{page=page==PlayerPermissions?HostSettings:Home;cursor=0;}}
+  if(back){if(page==Home)toggle();else{page=page==KickConfirm?PlayerPermissions:page==PlayerPermissions?HostSettings:Home;cursor=0;}}
   const bool connected=client.connected(now);
   const auto acl=client.host_permissions(now);
   const bool own_acl=connected&&acl.host&&acl.host==client.identity()&&acl.supported;
+  if(own_acl&&kick_target_&&client.kick_confirmed(kick_target_,now)){notice_=czech_ui()?"Server odebral hrace":"Player removed by server";kick_target_=0;}
+  if(own_acl&&kick_target_&&client.kick_unconfirmed(kick_target_,now)){notice_=czech_ui()?"Odebrani nepotvrzeno; vysledek neznamy":"No removal confirmation; outcome unknown";kick_target_=0;}
   const auto label=[](const char* en,const char* cs){return czech_ui()?std::string(cs):std::string(en);};
   const auto state_label=[&](uint16_t rights,uint16_t bit){return rights&bit?label("Allowed","Povoleno"):label("Blocked","Zakazano");};
   const auto acl_name=[&](uint64_t id){
@@ -373,7 +376,12 @@ class Menu {
    if(own_acl&&selected_acl){
     rows={{label("Heal + armour","Zivot a vesta"),state_label(selected_acl->configured,aclHeal),ACLPlayerHeal},{label("Repair own car","Oprava vlastniho auta"),state_label(selected_acl->configured,aclVehicle),ACLPlayerVehicle},{label("Equip unarmed","Schovat zbran"),state_label(selected_acl->configured,aclUnarmed),ACLPlayerUnarmed},{label("Inherit server default","Dedit vychozi server"),selected_acl->override_set?label("Individual override","Vlastni nastaveni"):label("Already inherited","Jiz dedi"),ACLPlayerInherit}};
    }
+   if(own_acl&&selected_acl&&selected_acl->id!=client.identity())rows.push_back({label("Remove player from LAN session","Odebrat hrace z LAN relace"),label("Requires confirmation; not a ban","Vyzaduje potvrzeni; nejde o ban"),KickOpen});
    rows.push_back({"Back",label("Host settings","Nastaveni serveru"),Back});
+  }else if(page==KickConfirm){
+   subtitle=label("CONFIRM SESSION REMOVAL","POTVRDIT ODEBRANI Z RELACE");
+   rows.push_back({label("Cancel","Zrusit"),label("Keep this player in the session","Ponechat hrace v relaci"),Back});
+   if(own_acl&&selected_acl&&selected_acl->id==kick_target_&&client.story(now).epoch==kick_epoch_&&kick_target_!=client.identity())rows.push_back({label("Remove from current session","Odebrat z aktualni relace"),acl_name(kick_target_),KickNow});
   }else if(page==Settings){
    subtitle="SESSION SETTINGS";
    rows={{"Vehicle replication",vehicles_?"Enabled":"Disabled",ToggleCars},{"Voice chat","Not available in this build",0},{"Back","Main menu",Back}};
@@ -388,11 +396,13 @@ class Menu {
   if(shown&&enter){
    int a=rows[cursor].action;
    if(a==Close){shown=false;browser.stop();}
-   else if(a==Back){page=page==PlayerPermissions?HostSettings:Home;cursor=0;}
+   else if(a==Back){page=page==KickConfirm?PlayerPermissions:page==PlayerPermissions?HostSettings:Home;cursor=0;}
    else if(a==Scan){page=Servers;cursor=0;browser.start(target_);}
    else if(a==PlayerList){page=Players;cursor=0;}
    else if(a==Options){page=Settings;cursor=0;}
    else if(a==HostOptions){page=HostSettings;cursor=0;}
+   else if(a==KickOpen){if(own_acl&&selected_acl&&selected_acl->id!=client.identity()){kick_target_=selected_acl->id;kick_epoch_=client.story(now).epoch;page=KickConfirm;cursor=0;}}
+   else if(a==KickNow){if(!up&&!down&&own_acl&&selected_acl&&selected_acl->id==kick_target_&&client.send_kick(kick_target_,kick_epoch_,now)){notice_=label("Removal requested; awaiting relay","Odebrani vyzadano; cekam na server");page=HostSettings;cursor=0;}else notice_=label("Player or host changed; cancelled","Hrac nebo hostitel se zmenil; zruseno");}
    else if(a>=ACLChoose&&a<ACLChoose+4){if(own_acl&&size_t(a-ACLChoose)<acl.count){selected_acl_player_=acl.rows[size_t(a-ACLChoose)].id;page=PlayerPermissions;cursor=0;}}
    else if(a>=ACLDefaultHeal&&a<=ACLDefaultUnarmed){
     const uint16_t bit=uint16_t(1u<<(a-ACLDefaultHeal));
@@ -433,7 +443,7 @@ class Menu {
   text(x+.335f,y+.135f,"RTT  "+ping,.28f,250,189,64);
   rect(x+.027f,y+.173f,w-.054f,.002f,74,72,65,alpha(150));
 
-  const char* page_name=page==Home?"OVERVIEW":page==Servers?"SERVER BROWSER":page==Players?"PLAYERS":page==Settings?"SETTINGS":page==HostSettings||page==PlayerPermissions?"SERVER SETTINGS":"INVITES";
+  const char* page_name=page==Home?"OVERVIEW":page==Servers?"SERVER BROWSER":page==Players?"PLAYERS":page==Settings?"SETTINGS":page==HostSettings||page==PlayerPermissions||page==KickConfirm?"SERVER SETTINGS":"INVITES";
   text(x+.027f,y+.190f,page_name,.30f,250,189,64);
   text(x+.027f,y+.219f,subtitle,.235f,191,188,179);
   constexpr size_t visible=7;

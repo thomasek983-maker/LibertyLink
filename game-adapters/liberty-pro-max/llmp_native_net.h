@@ -885,6 +885,12 @@ public:
 };
 inline SceneCameraSpectator& scene_camera_spectator(){static SceneCameraSpectator state;return state;}
 
+// LLK1: one-shot removal from current LAN session; no bans or account identity.
+constexpr size_t kick_wire_size=40;
+struct KickPacket {uint8_t kind=0;uint64_t host=0,target=0;uint32_t sequence=0,epoch=0;};
+inline bool valid_kick(const KickPacket& k){return k.kind>=1&&k.kind<=3&&k.host&&k.target&&k.host!=k.target&&k.sequence&&k.epoch;}
+inline std::array<uint8_t,kick_wire_size> kick_packet(const KickPacket& k){std::array<uint8_t,kick_wire_size>b{};if(!valid_kick(k))return b;std::memcpy(b.data(),k.kind==1?"LLK1UP00":"LLK1DN00",8);b[8]=1;b[9]=k.kind;put64(b.data()+12,k.host);module_put32(b.data()+20,k.sequence);module_put32(b.data()+24,k.epoch);put64(b.data()+28,k.target);return b;}
+inline bool parse_kick_notice(const uint8_t* b,size_t n,KickPacket& out){if(!b||n!=kick_wire_size||std::memcmp(b,"LLK1DN00",8)||b[8]!=1||b[9]<2||b[9]>3||b[10]||b[11]||b[36]||b[37]||b[38]||b[39])return false;KickPacket k{b[9],get64(b+12),get64(b+28),module_get32(b+20),module_get32(b+24)};if(!valid_kick(k))return false;out=k;return true;}
 class Client {
  Socket fd=invalid;uint64_t own=0;
 #ifdef _WIN32
@@ -899,6 +905,7 @@ class Client {
  HostMissionCue host_mission_cue{};uint32_t cue_seq=0;Clock::time_point cue_sent{};
  HostWaypoint host_waypoint{};uint32_t waypoint_seq=0;
  ModuleState modules_{};uint32_t modules_seq=0;Clock::time_point modules_sent{};
+ bool kicked_=false;KickPacket kick_pending_{},kick_confirmed_{};Clock::time_point kick_sent_{},kick_confirmed_at_{};uint32_t kick_sequence_=0;
  ACLState acl_{};uint32_t acl_seq=0;Clock::time_point acl_sent{};
  MissionResult host_result{};Clock::time_point result_sent{};
  MissionActorSnapshot host_actors{};uint32_t actors_seq=0;Clock::time_point actors_sent{};
@@ -1054,10 +1061,22 @@ class Client {
   if(send(fd,reinterpret_cast<const char*>(b.data()),static_cast<int>(b.size()),0)!=static_cast<int>(b.size()))return false;
   acl_seq=sequence;acl_sent=now;return true;
  }
+ bool was_kicked()const{return kicked_;}
+ bool kick_confirmed(uint64_t target,Clock::time_point now)const{return kick_confirmed_.target==target&&kick_confirmed_at_!=Clock::time_point{}&&now>=kick_confirmed_at_&&now-kick_confirmed_at_<std::chrono::seconds(10);}
+ bool kick_unconfirmed(uint64_t target,Clock::time_point now)const{return kick_pending_.target==target&&kick_sent_!=Clock::time_point{}&&now>=kick_sent_&&now-kick_sent_>=std::chrono::seconds(3);}
+ bool send_kick(uint64_t target,uint32_t epoch,Clock::time_point now){
+  const auto h=story(now);const auto a=host_permissions(now);
+  if(fd==invalid||!connected(now)||!own||h.id!=own||h.epoch!=epoch||a.host!=own||!a.supported||!target||target==own||kicked_||(kick_sent_!=Clock::time_point{}&&now-kick_sent_<std::chrono::milliseconds(600)))return false;
+  bool peer=false;for(const auto& p:peers)if(p.id==target&&now>=p.seen&&now-p.seen<std::chrono::seconds(2))peer=true;if(!peer)return false;
+  if(!++kick_sequence_)++kick_sequence_;KickPacket k{1,own,target,kick_sequence_,epoch};const auto b=kick_packet(k);
+  if(send(fd,reinterpret_cast<const char*>(b.data()),static_cast<int>(b.size()),0)!=static_cast<int>(b.size()))return false;
+  kick_pending_=k;kick_sent_=now;kick_confirmed_={};kick_confirmed_at_={};return true;
+ }
  bool set_nickname(const std::string& value){if(!valid_nickname(value))return false;nickname_=value;nickname_sent={};return true;}
  const std::string& nickname()const{return nickname_;}
  std::string peer_nickname(uint64_t id)const{for(const auto& p:peers)if(p.id==id&&Clock::now()-p.named_at<std::chrono::seconds(4))return p.nickname;return {};}
  void disconnect(){
+  kicked_=false;kick_pending_={};kick_confirmed_={};kick_sent_=kick_confirmed_at_={};kick_sequence_=0;
   if(fd!=invalid){close_socket(fd);fd=invalid;}
   own=0;seq=ack_seq=world_seq=story_seq=0;sent=attempt=ack=world_sent=nickname_sent=story_sent=mission_sent=waypoint_sent=environment_sent={};host_environment={};environment_seq=0;modules_={};modules_seq=0;modules_sent={};acl_={};acl_seq=0;acl_sent={};host_story={};host_mission_candidate={};mission_seq=0;host_mission_cue={};cue_seq=0;cue_sent={};host_waypoint={};waypoint_seq=0;host_route={};route_seq=0;route_sent={};host_result={};result_sent={};host_actors={};actors_sent={};actors_seq=0;reset_hits();host_scene_camera={};scene_camera_seq=0;scene_camera_sent={};peers={};world_map.clear();snapshot_window={};world_entities.clear();local_tracks.clear();local_entity_sequence=1;acknowledged={};acknowledged_at={};history={};rtt=-1;
  }
@@ -1139,6 +1158,7 @@ class Client {
  }
  void tick(Pose p,Clock::time_point now=Clock::now(),const char* host=nullptr,unsigned explicit_port=0){
   using namespace std::chrono;
+  if(kicked_)return;
   for(auto& q:peers)if(q.id&&now-q.seen>seconds(3))q={};
   for(auto it=world_map.begin();it!=world_map.end();){if(now-it->second.seen>seconds(3))it=world_map.erase(it);else ++it;}
   world_entities.clear();world_entities.reserve(world_map.size());for(const auto& kv:world_map)world_entities.push_back(kv.second);
@@ -1151,6 +1171,13 @@ class Client {
   if(modules_sent==Clock::time_point{}||now-modules_sent>=milliseconds(500))send_module(ModuleCommand::Poll,now);
   if(acl_sent==Clock::time_point{}||now-acl_sent>=milliseconds(500))send_acl(ACLCommand::Poll,now);
   for(int i=0;i<32;++i){std::array<uint8_t,1200> data{};auto n=recv(fd,reinterpret_cast<char*>(data.data()),static_cast<int>(data.size()),0);if(n<0)break;
+   if(n==static_cast<decltype(n)>(kick_wire_size)&&!std::memcmp(data.data(),"LLK1DN00",8)){
+    KickPacket k{};if(!parse_kick_notice(data.data(),size_t(n),k))continue;
+    if(k.kind==3&&k.target==own&&own&&connected(now)){disconnect();kicked_=true;return;}
+    if(k.kind==2&&k.host==own&&k.target==kick_pending_.target&&k.sequence==kick_pending_.sequence&&k.epoch==kick_pending_.epoch&&kick_sent_!=Clock::time_point{}&&now>=kick_sent_&&now-kick_sent_<seconds(3)){
+     kick_confirmed_=k;kick_confirmed_at_=now;kick_pending_={};for(auto& p:peers)if(p.id==k.target)p={};
+    }continue;
+   }
    if(n==static_cast<decltype(n)>(acl_wire_size)&&!std::memcmp(data.data(),"LLA1DN00",8)){
     ACLState value{};if(parse_acl_state(data.data(),size_t(n),value))accept_acl_state(acl_,value,story(now),own,now);continue;
    }
@@ -1221,6 +1248,7 @@ class Client {
    }
    if(n!=static_cast<decltype(n)>(Packet{}.size()))continue;Packet b{};std::copy_n(data.begin(),b.size(),b.begin());if(std::memcmp(b.data(),"LLN3DN00",8)!=0||!id(b)||!wire_valid(pose(b),id(b)))continue;
    if(id(b)==own){auto q=get32(b,16);if(int32_t(q-seq)<=0&&(ack==Clock::time_point{}||int32_t(q-ack_seq)>0)){ack=now;ack_seq=q;acknowledged=pose(b);acknowledged_at=now;const auto& stamp=history[q%history.size()];if(stamp.seq==q&&stamp.at!=Clock::time_point{})rtt=static_cast<int>(duration_cast<milliseconds>(now-stamp.at).count());}continue;}
+   if(kick_confirmed(id(b),now))continue;
    Remote* q=nullptr;for(auto& x:peers)if(x.id==id(b)){q=&x;break;}if(!q)for(auto& x:peers)if(!x.id){q=&x;break;}if(!q)continue;
    auto nseq=get32(b,16);if(q->id&&int32_t(nseq-q->seq)<=0)continue;if(!q->id)*q={};q->id=id(b);q->seq=nseq;q->goal=pose(b);q->seen=now;
   }
