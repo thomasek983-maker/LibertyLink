@@ -44,9 +44,7 @@ concurrency:
 
 
 jobs:
-  # Detect which platform actually needs rebuilding. CI workflow changes are
-  # included in both platform filters so runner and release changes are tested.
-  # RC2 distribution uses the native launchers; Tauri stays excluded until save-safety parity.
+  # One Windows build followed by one Mac build; the Mac job publishes RC2 after both pass.
   windows:
     name: Windows client, installer and server
     runs-on: [self-hosted, Windows, X64]
@@ -448,13 +446,13 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          source="release-assets"
-          dest="release-files"
+          assets_dir="$PWD/release-assets"
+          dest="$PWD/release-files"
           mkdir -p "$dest"
           copy_required() {
             local relative="$1"
             local name="$2"
-            local input="$source/$relative"
+            local input="$assets_dir/$relative"
             if [[ ! -f "$input" ]]; then
               echo "Required release artifact is missing: $relative" >&2
               exit 1
@@ -471,10 +469,10 @@ jobs:
           copy_required 'LibertyLink-server-macos-arm64-development/LibertyLink-Server' 'LibertyLink-Server-macOS-arm64'
           copy_required 'LibertyLink-server-macos-arm64-development/README.txt' 'README-Server-macOS.txt'
           copy_required 'LibertyLink-server-macos-arm64-development/SHA256SUMS.txt' 'SHA256SUMS-Server-macOS.txt'
-          game_client="$source/LibertyLink-game-client-development"
+          game_client="$assets_dir/LibertyLink-game-client-development"
           test -d "$game_client"
           test -n "$(find "$game_client" -type f -print -quit)"
-          (cd "$game_client" && zip -qr "$PWD/../../$dest/LibertyLink-Game-Client-Windows.zip" .)
+          (cd "$game_client" && zip -qr "$dest/LibertyLink-Game-Client-Windows.zip" .)
           (
             cd "$dest"
             for file in *; do
@@ -513,7 +511,6 @@ jobs:
             - The experimental Tauri launcher is intentionally not bundled in this RC because its game-launch path does not yet use the same verified save-protection flow.
 
   linux-server:
-    needs: changes
     # Linux is manual opt-in only; the RC2 release requires self-hosted Windows and Mac builds.
     if: github.event_name == 'workflow_dispatch' && inputs.build_linux
     name: Linux dedicated server (GitHub-hosted)
