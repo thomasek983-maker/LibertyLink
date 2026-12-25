@@ -1,0 +1,1184 @@
+// SPDX-License-Identifier: GPL-3.0-only
+using System.Drawing;
+using System.Drawing.Drawing2D;
+using System.Windows.Forms;
+
+namespace LibertyLink;
+
+internal sealed partial class Launcher
+{
+    private bool dashboardCzech;
+    private Label dashboardStatus = new();
+    private Label pageTitleLabel = new();
+    private Label pageSubtitleLabel = new();
+    private Label? overviewStatus;
+    private Label? sidebarClientStatusValue;
+    private DashboardMetricTile? gameMetric;
+    private DashboardMetricTile? serverMetric;
+    private DashboardMetricTile? hostMetric;
+    private DashboardStatusPill? dashboardTopStatus;
+
+    private void BuildDashboard(bool cz)
+    {
+        dashboardCzech = cz;
+        Environment.SetEnvironmentVariable("LLMP_UI_LANGUAGE", cz ? "cs" : "en");
+
+        DashboardButton MakeButton(string text, System.Action action, DashboardButtonKind kind = DashboardButtonKind.Secondary, int width = 148)
+        {
+            var button = new DashboardButton
+            {
+                Text = text,
+                Kind = kind,
+                Width = width,
+                Height = 42,
+                MinimumSize = new Size(width, 42),
+                Margin = new Padding(4),
+                Cursor = Cursors.Hand
+            };
+            button.Click += (_, _) => { try { action(); } catch (Exception e) { Append(e.Message); } };
+            return button;
+        }
+
+        void StyleField(TextBox field, string placeholder, int width = 0)
+        {
+            field.Dock = DockStyle.Fill;
+            field.BackColor = DashboardTheme.Surface;
+            field.ForeColor = DashboardTheme.Text;
+            field.BorderStyle = BorderStyle.FixedSingle;
+            field.Font = new Font("Segoe UI", 10);
+            field.Margin = new Padding(4, 6, 4, 6);
+            field.Height = 40;
+            field.PlaceholderText = placeholder;
+            if (width > 0) field.Width = width;
+        }
+
+        Text = "LibertyLink";
+        Width = 1360;
+        Height = 900;
+        MinimumSize = new Size(1120, 720);
+        StartPosition = FormStartPosition.CenterScreen;
+        BackColor = DashboardTheme.Background;
+        ForeColor = DashboardTheme.Text;
+        Font = new Font("Segoe UI", 10);
+
+        var nicknameFilePath = nicknameFile;
+        StyleField(nickname, cz ? "Přezdívka" : "Nickname");
+        nickname.MaxLength = 24;
+        try
+        {
+            if (File.Exists(nicknameFilePath))
+            {
+                var value = File.ReadAllText(nicknameFilePath);
+                if (GameInstall.ValidNickname(value)) nickname.Text = value;
+            }
+        }
+        catch (IOException) { }
+
+        StyleField(game, cz ? "Složka GTA IV" : "GTA IV game folder");
+        StyleField(host, cz ? "IP adresa hostitele" : "Host IPv4 address");
+        StyleField(port, "27890", 96);
+        host.Text = "127.0.0.1";
+        port.Text = "27890";
+
+        bind.DropDownStyle = ComboBoxStyle.DropDownList;
+        bind.Dock = DockStyle.Fill;
+        bind.BackColor = DashboardTheme.Surface;
+        bind.ForeColor = DashboardTheme.Text;
+        bind.Font = new Font("Segoe UI", 10);
+        bind.Margin = new Padding(4, 6, 4, 6);
+
+        browse = MakeButton(cz ? "Vybrat složku" : "Browse folder", () =>
+        {
+            using var dialog = new FolderBrowserDialog();
+            if (dialog.ShowDialog(this) == DialogResult.OK)
+            {
+                game.Text = GameInstall.Normalize(dialog.SelectedPath);
+                RefreshState();
+            }
+        }, DashboardButtonKind.Secondary, 142);
+
+        detect = MakeButton(cz ? "Najít hru" : "Detect game", () =>
+        {
+            game.Text = GameInstall.Detect() ?? "";
+            RefreshState();
+        }, DashboardButtonKind.Secondary, 126);
+
+        install = MakeButton(cz ? "Instalovat / opravit" : "Install / Repair",
+            () => { var folder = game.Text; Run(() => GameInstall.Install(folder, payload)); },
+            DashboardButtonKind.Primary, 174);
+
+        remove = MakeButton(cz ? "Odebrat mod" : "Uninstall mod", () =>
+        {
+            if (MessageBox.Show(this,
+                cz ? "Odebrat pouze soubory nainstalované LibertyLinkem?" : "Remove only files recorded as installed by LibertyLink?",
+                "Uninstall", MessageBoxButtons.YesNo, MessageBoxIcon.Warning) == DialogResult.Yes)
+            {
+                var folder = game.Text;
+                Run(() => GameInstall.Remove(folder));
+            }
+        }, DashboardButtonKind.Secondary, 138);
+
+        state.Dock = DockStyle.Fill;
+        state.TextAlign = ContentAlignment.MiddleLeft;
+        state.ForeColor = DashboardTheme.Accent;
+        state.Font = new Font("Segoe UI", 9.5f, FontStyle.Regular);
+        state.Padding = new Padding(8, 0, 0, 0);
+
+        start = MakeButton(cz ? "Hostovat LAN" : "Host LAN", StartServer, DashboardButtonKind.Primary, 148);
+        stop = MakeButton(cz ? "Zastavit server" : "Stop server", StopServer, DashboardButtonKind.Secondary, 148);
+        play = MakeButton(cz ? "HRÁT / PŘIPOJIT SE" : "PLAY / JOIN", Play, DashboardButtonKind.Primary, 148);
+        cancel = MakeButton(cz ? "Zrušit" : "Cancel", CancelPlay, DashboardButtonKind.Secondary, 110);
+        cancel.Enabled = false;
+
+        scan = MakeButton(cz ? "Obnovit servery" : "Refresh servers", () => _ = Discover(), DashboardButtonKind.Secondary, 168);
+        // Explicit click/Enter is a user selection, not a discovery-list refresh.
+        // Ignore the second mouse-up of a double click; Play also guards reentry.
+        long lastUserJoin = -1000;
+        void JoinSelected()
+        {
+            if (working) return;
+            if (servers.SelectedItem is not Server selected)
+            {
+                Append(cz ? "Nejdřív vyber LAN server." : "Select a LAN server first.");
+                return;
+            }
+            long now = Environment.TickCount64;
+            if (now - lastUserJoin < 1000) return;
+            lastUserJoin = now;
+            host.Text = selected.Ip;
+            port.Text = selected.Port.ToString();
+            Play();
+        }
+        var joinSelected = MakeButton(cz ? "Připojit vybraný" : "Join selected", JoinSelected, DashboardButtonKind.Primary, 156);
+
+        servers.Dock = DockStyle.Fill;
+        servers.BackColor = DashboardTheme.Surface;
+        servers.ForeColor = DashboardTheme.Text;
+        servers.BorderStyle = BorderStyle.None;
+        servers.Font = new Font("Segoe UI", 10);
+        servers.IntegralHeight = false;
+        servers.ItemHeight = 28;
+        servers.SelectedIndexChanged += (_, _) =>
+        {
+            if (servers.SelectedItem is Server selected)
+            {
+                host.Text = selected.Ip;
+                port.Text = selected.Port.ToString();
+            }
+        };
+        servers.MouseUp += (_, e) =>
+        {
+            if (e.Button == MouseButtons.Left && servers.IndexFromPoint(e.Location) != ListBox.NoMatches)
+                JoinSelected();
+        };
+        servers.KeyDown += (_, e) =>
+        {
+            if (e.KeyCode == Keys.Enter)
+            {
+                e.Handled = true;
+                e.SuppressKeyPress = true;
+                JoinSelected();
+            }
+        };
+
+        log.Multiline = true;
+        log.ReadOnly = true;
+        log.ScrollBars = ScrollBars.Vertical;
+        log.Dock = DockStyle.Fill;
+        log.BackColor = Color.FromArgb(12, 14, 17);
+        log.ForeColor = Color.FromArgb(202, 209, 216);
+        log.BorderStyle = BorderStyle.None;
+        log.Font = new Font("Cascadia Mono", 9);
+        log.Margin = new Padding(4);
+
+        diag = MakeButton(cz ? "Exportovat diagnostiku" : "Export diagnostics", () =>
+        {
+            using var dialog = new SaveFileDialog { FileName = "LibertyLink-diagnostics.txt" };
+            if (dialog.ShowDialog(this) != DialogResult.OK) return;
+            var report = new System.Text.StringBuilder(log.Text);
+            try
+            {
+                string folder = GameInstall.Normalize(game.Text);
+                report.AppendLine("Current module verified: " + GameInstall.Current(folder, payload));
+                foreach (string name in new[] { "iv-coop.asi", "iv-coop.log", "iv-coop.previous.log" })
+                {
+                    string file = Path.Combine(folder, "plugins", name);
+                    if (!File.Exists(file)) { report.AppendLine(name + ": missing"); continue; }
+                    if (name.EndsWith(".asi")) report.AppendLine(name + " SHA-256: " + GameInstall.Hash(file));
+                    else
+                    {
+                        using var stream = new FileStream(file, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete);
+                        if (stream.Length > 100000) stream.Seek(-100000, SeekOrigin.End);
+                        using var reader = new StreamReader(stream);
+                        report.AppendLine("\n--- " + name + " ---").AppendLine(reader.ReadToEnd());
+                    }
+                }
+            }
+            catch (Exception e) { report.AppendLine("Game diagnostics: " + e.Message); }
+            File.WriteAllText(dialog.FileName, report.ToString());
+            Append(cz ? "Diagnostika exportována." : "Diagnostics exported.");
+        }, DashboardButtonKind.Secondary, 190);
+
+        ComboBox? languageSidebar = null;
+        ComboBox? languageSettingsPicker = null;
+        bool syncingLanguage = false;
+        ComboBox CreateLanguagePicker()
+        {
+            var picker = new ComboBox
+        {
+            DropDownStyle = ComboBoxStyle.DropDownList,
+            Width = 150,
+            Height = 34,
+            BackColor = DashboardTheme.Surface,
+            ForeColor = DashboardTheme.Text,
+            Font = new Font("Segoe UI", 9.5f),
+            FlatStyle = FlatStyle.Flat,
+            Margin = new Padding(4)
+        };
+            picker.Items.AddRange(new object[] { "Čeština", "English" });
+            picker.SelectedIndex = cz ? 0 : 1;
+            var langFile = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "LibertyLink", "ui-language.txt");
+            picker.SelectedIndexChanged += (_, _) =>
+            {
+                if (syncingLanguage) return;
+                syncingLanguage = true;
+                try
+                {
+                    if (languageSidebar != null && !ReferenceEquals(languageSidebar, picker))
+                        languageSidebar.SelectedIndex = picker.SelectedIndex;
+                    if (languageSettingsPicker != null && !ReferenceEquals(languageSettingsPicker, picker))
+                        languageSettingsPicker.SelectedIndex = picker.SelectedIndex;
+                }
+                finally { syncingLanguage = false; }
+                try
+                {
+                    Directory.CreateDirectory(Path.GetDirectoryName(langFile)!);
+                    File.WriteAllText(langFile, picker.SelectedIndex == 0 ? "cs" : "en");
+                    MessageBox.Show(this,
+                        picker.SelectedIndex == 0
+                            ? "Jazyk se změní po novém spuštění launcheru a hry."
+                            : "Restart the launcher and game to apply the language.",
+                        picker.SelectedIndex == 0 ? "Jazyk uložen" : "Language saved",
+                        MessageBoxButtons.OK, MessageBoxIcon.Information);
+                }
+                catch (Exception e) { Append(e.Message); }
+            };
+            return picker;
+        }
+        var language = CreateLanguagePicker();
+        var languageSettings = CreateLanguagePicker();
+        languageSidebar = language;
+        languageSettingsPicker = languageSettings;
+
+        var shell = new TableLayoutPanel
+        {
+            Dock = DockStyle.Fill,
+            ColumnCount = 2,
+            RowCount = 1,
+            Margin = new Padding(0),
+            Padding = new Padding(0),
+            BackColor = DashboardTheme.Background
+        };
+        shell.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute, 250));
+        shell.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100));
+        Controls.Add(shell);
+
+        var sidebar = new Panel
+        {
+            Dock = DockStyle.Fill,
+            BackColor = DashboardTheme.Sidebar,
+            Padding = new Padding(18, 22, 18, 18)
+        };
+        shell.Controls.Add(sidebar, 0, 0);
+
+        var sideLayout = new TableLayoutPanel
+        {
+            Dock = DockStyle.Fill,
+            ColumnCount = 1,
+            RowCount = 5,
+            Margin = new Padding(0),
+            Padding = new Padding(0),
+            BackColor = DashboardTheme.Sidebar
+        };
+        sideLayout.RowStyles.Add(new RowStyle(SizeType.Absolute, 86));
+        sideLayout.RowStyles.Add(new RowStyle(SizeType.Absolute, 30));
+        sideLayout.RowStyles.Add(new RowStyle(SizeType.Percent, 100));
+        sideLayout.RowStyles.Add(new RowStyle(SizeType.Absolute, 104));
+        sideLayout.RowStyles.Add(new RowStyle(SizeType.Absolute, 44));
+        sidebar.Controls.Add(sideLayout);
+
+        var brand = new Panel { Dock = DockStyle.Fill, BackColor = DashboardTheme.Sidebar };
+        var mark = new Label
+        {
+            Text = "LL",
+            BackColor = DashboardTheme.Accent,
+            ForeColor = DashboardTheme.Background,
+            Font = new Font("Segoe UI", 19, FontStyle.Bold),
+            TextAlign = ContentAlignment.MiddleCenter,
+            Bounds = new Rectangle(0, 5, 48, 48)
+        };
+        var brandTitle = new Label
+        {
+            Text = "LIBERTY",
+            ForeColor = DashboardTheme.Text,
+            Font = new Font("Segoe UI", 15, FontStyle.Bold),
+            Bounds = new Rectangle(60, 3, 150, 25)
+        };
+        var brandSub = new Label
+        {
+            Text = "LINK  /  LIBERTY CITY",
+            ForeColor = DashboardTheme.Accent,
+            Font = new Font("Cascadia Mono", 7.5f, FontStyle.Bold),
+            Bounds = new Rectangle(60, 29, 160, 20)
+        };
+        brand.Controls.Add(mark);
+        brand.Controls.Add(brandTitle);
+        brand.Controls.Add(brandSub);
+        sideLayout.Controls.Add(brand, 0, 0);
+
+        var sectionLabel = new Label
+        {
+            Text = cz ? "HLAVNÍ MENU" : "WORKSPACE",
+            Dock = DockStyle.Fill,
+            ForeColor = DashboardTheme.Muted,
+            Font = new Font("Segoe UI", 8.5f, FontStyle.Bold),
+            TextAlign = ContentAlignment.MiddleLeft,
+            Padding = new Padding(3, 0, 0, 0)
+        };
+        sideLayout.Controls.Add(sectionLabel, 0, 1);
+
+        var nav = new FlowLayoutPanel
+        {
+            Dock = DockStyle.Fill,
+            FlowDirection = FlowDirection.TopDown,
+            WrapContents = false,
+            AutoScroll = true,
+            BackColor = DashboardTheme.Sidebar,
+            Padding = new Padding(0, 4, 0, 4),
+            Margin = new Padding(0)
+        };
+        sideLayout.Controls.Add(nav, 0, 2);
+
+        var clientStatus = new DashboardCard
+        {
+            Dock = DockStyle.Fill,
+            Padding = new Padding(13),
+            Margin = new Padding(0, 8, 0, 8),
+            BackColor = DashboardTheme.Panel
+        };
+        var clientStatusTitle = new Label
+        {
+            Text = cz ? "STAV KLIENTA" : "CLIENT STATUS",
+            ForeColor = DashboardTheme.Muted,
+            Font = new Font("Segoe UI", 8, FontStyle.Bold),
+            Dock = DockStyle.Top,
+            Height = 22
+        };
+        sidebarClientStatusValue = new Label
+        {
+            Text = cz ? "Kontrola instalace…" : "Checking installation…",
+            ForeColor = DashboardTheme.Text,
+            Font = new Font("Segoe UI", 9, FontStyle.Regular),
+            Dock = DockStyle.Top,
+            Height = 24
+        };
+        var clientVersion = new Label
+        {
+            Text = "0.4.0  ·  DEVELOPMENT",
+            ForeColor = DashboardTheme.Muted,
+            Font = new Font("Cascadia Mono", 7.5f, FontStyle.Bold),
+            Dock = DockStyle.Top,
+            Height = 18
+        };
+        clientStatus.Controls.Add(clientVersion);
+        clientStatus.Controls.Add(sidebarClientStatusValue);
+        clientStatus.Controls.Add(clientStatusTitle);
+        sideLayout.Controls.Add(clientStatus, 0, 3);
+
+        var languageRow = new Panel { Dock = DockStyle.Fill, BackColor = DashboardTheme.Sidebar };
+        var languageLabel = new Label
+        {
+            Text = "◎",
+            ForeColor = DashboardTheme.Accent,
+            Font = new Font("Segoe UI Symbol", 13),
+            Dock = DockStyle.Left,
+            Width = 28,
+            TextAlign = ContentAlignment.MiddleCenter
+        };
+        language.Dock = DockStyle.Fill;
+        languageRow.Controls.Add(language);
+        languageRow.Controls.Add(languageLabel);
+        sideLayout.Controls.Add(languageRow, 0, 4);
+
+        var main = new TableLayoutPanel
+        {
+            Dock = DockStyle.Fill,
+            ColumnCount = 1,
+            RowCount = 3,
+            BackColor = DashboardTheme.Background,
+            Margin = new Padding(0),
+            Padding = new Padding(0)
+        };
+        main.RowStyles.Add(new RowStyle(SizeType.Absolute, 86));
+        main.RowStyles.Add(new RowStyle(SizeType.Percent, 100));
+        main.RowStyles.Add(new RowStyle(SizeType.Absolute, 42));
+        shell.Controls.Add(main, 1, 0);
+
+        var topbar = new Panel
+        {
+            Dock = DockStyle.Fill,
+            BackColor = DashboardTheme.Background,
+            Padding = new Padding(28, 15, 28, 12)
+        };
+        pageTitleLabel = new Label
+        {
+            Text = cz ? "DOMŮ" : "HOME",
+            ForeColor = DashboardTheme.Muted,
+            Font = new Font("Segoe UI", 8.5f, FontStyle.Bold),
+            Dock = DockStyle.Top,
+            Height = 18
+        };
+        pageSubtitleLabel = new Label
+        {
+            Text = cz ? "Město. Tvoje session." : "YOUR CITY. YOUR SESSION.",
+            ForeColor = DashboardTheme.Text,
+            Font = new Font("Segoe UI", 16, FontStyle.Bold),
+            Dock = DockStyle.Top,
+            Height = 32
+        };
+        var heading = new Panel { Dock = DockStyle.Left, Width = 570, BackColor = DashboardTheme.Background };
+        heading.Controls.Add(pageSubtitleLabel);
+        heading.Controls.Add(pageTitleLabel);
+        dashboardTopStatus = new DashboardStatusPill
+        {
+            Text = "LOCAL / VIRTUAL LAN",
+            Online = false,
+            Dock = DockStyle.Right,
+            Width = 198,
+            Height = 34,
+            Margin = new Padding(0, 8, 0, 0)
+        };
+        topbar.Controls.Add(dashboardTopStatus);
+        topbar.Controls.Add(heading);
+        main.Controls.Add(topbar, 0, 0);
+
+        var pageHost = new Panel { Dock = DockStyle.Fill, BackColor = DashboardTheme.Background, Padding = new Padding(0) };
+        main.Controls.Add(pageHost, 0, 1);
+
+        var statusbar = new Panel
+        {
+            Dock = DockStyle.Fill,
+            BackColor = DashboardTheme.Sidebar,
+            Padding = new Padding(28, 8, 28, 7)
+        };
+        var footerBrand = new Label
+        {
+            Text = "LIBERTYLINK  /  0.4.0",
+            ForeColor = DashboardTheme.Muted,
+            Font = new Font("Cascadia Mono", 8, FontStyle.Bold),
+            Dock = DockStyle.Left,
+            Width = 180,
+            TextAlign = ContentAlignment.MiddleLeft
+        };
+        dashboardStatus = new Label
+        {
+            Text = cz ? "Připraveno" : "Ready",
+            ForeColor = DashboardTheme.Muted,
+            Font = new Font("Segoe UI", 8.5f),
+            Dock = DockStyle.Fill,
+            TextAlign = ContentAlignment.MiddleRight,
+            AutoEllipsis = true
+        };
+        statusbar.Controls.Add(dashboardStatus);
+        statusbar.Controls.Add(footerBrand);
+        main.Controls.Add(statusbar, 0, 2);
+
+        var pages = new Dictionary<string, Panel>(StringComparer.OrdinalIgnoreCase);
+        var navButtons = new Dictionary<string, DashboardNavButton>(StringComparer.OrdinalIgnoreCase);
+        var pageNames = new (string Key, string En, string Cz, string Icon, string SubtitleEn, string SubtitleCz)[]
+        {
+            ("Home", "Home", "Domů", "⌂", "YOUR CITY. YOUR SESSION.", "MĚSTO. TVOJE SESSION."),
+            ("Multiplayer", "Multiplayer", "Multiplayer", "◎", "FIND YOUR NEXT SESSION", "NAJDI SI HRU"),
+            ("Servers", "Servers", "Servery", "▤", "LOCAL NETWORK DISCOVERY", "HLEDÁNÍ SERVERŮ V LAN"),
+            ("Players", "Players", "Hráči", "♙", "SESSION ROSTER", "SEZNAM HRÁČŮ"),
+            ("Game setup", "Game setup", "Nastavení hry", "▣", "INSTALLATION & COMPATIBILITY", "INSTALACE A KOMPATIBILITA"),
+            ("Mods", "Mods", "Mody", "◇", "EXTENSIONS & ADD-ONS", "ROZŠÍŘENÍ A DOPLŇKY"),
+            ("Diagnostics", "Diagnostics", "Diagnostika", "≋", "SYSTEM HEALTH", "STAV SYSTÉMU"),
+            ("Keybinds", "Keybinds", "Klávesy", "⌨", "CONTROLS", "OVLÁDÁNÍ"),
+            ("Settings", "Settings", "Nastavení", "⚙", "PREFERENCES", "PŘEDVOLBY")
+        };
+
+        foreach (var item in pageNames)
+        {
+            var button = new DashboardNavButton
+            {
+                Text = cz ? item.Cz : item.En,
+                IconText = item.Icon,
+                Width = 212,
+                Height = 42,
+                Margin = new Padding(0, 2, 0, 2),
+                Cursor = Cursors.Hand
+            };
+            button.Click += (_, _) => ShowPage(item.Key);
+            navButtons[item.Key] = button;
+            nav.Controls.Add(button);
+        }
+
+        FlowLayoutPanel CreatePage(string key)
+        {
+            var panel = new Panel { Dock = DockStyle.Fill, BackColor = DashboardTheme.Background, Visible = false };
+            var flow = new FlowLayoutPanel
+            {
+                Dock = DockStyle.Fill,
+                FlowDirection = FlowDirection.TopDown,
+                WrapContents = false,
+                AutoScroll = true,
+                Padding = new Padding(28, 22, 28, 28),
+                BackColor = DashboardTheme.Background,
+                Margin = new Padding(0)
+            };
+            panel.Controls.Add(flow);
+            pageHost.Controls.Add(panel);
+            pages[key] = panel;
+            flow.SizeChanged += (_, _) =>
+            {
+                foreach (Control child in flow.Controls)
+                    child.Width = Math.Max(560, flow.ClientSize.Width - flow.Padding.Horizontal - 18);
+            };
+            flow.ControlAdded += (_, args) =>
+            {
+                if (args.Control is Control child)
+                    child.Width = Math.Max(560, flow.ClientSize.Width - flow.Padding.Horizontal - 18);
+            };
+            return flow;
+        }
+
+        TableLayoutPanel Card(FlowLayoutPanel page, string title, string detail, int height)
+        {
+            var card = new DashboardCard
+            {
+                BackColor = DashboardTheme.Panel,
+                Width = 860,
+                Height = height,
+                Margin = new Padding(0, 0, 0, 15),
+                Padding = new Padding(20)
+            };
+            var layout = new TableLayoutPanel
+            {
+                Dock = DockStyle.Fill,
+                ColumnCount = 1,
+                RowCount = 2,
+                Margin = new Padding(0),
+                Padding = new Padding(0),
+                BackColor = DashboardTheme.Panel
+            };
+            layout.RowStyles.Add(new RowStyle(SizeType.Absolute, 48));
+            layout.RowStyles.Add(new RowStyle(SizeType.Percent, 100));
+            var header = new Panel { Dock = DockStyle.Fill, BackColor = DashboardTheme.Panel };
+            var titleLabel = new Label
+            {
+                Text = title.ToUpperInvariant(),
+                ForeColor = DashboardTheme.Accent,
+                Font = new Font("Segoe UI", 8.5f, FontStyle.Bold),
+                Dock = DockStyle.Top,
+                Height = 20
+            };
+            var detailLabel = new Label
+            {
+                Text = detail,
+                ForeColor = DashboardTheme.Muted,
+                Font = new Font("Segoe UI", 8.5f),
+                Dock = DockStyle.Top,
+                Height = 25,
+                AutoEllipsis = true
+            };
+            header.Controls.Add(detailLabel);
+            header.Controls.Add(titleLabel);
+            var body = new TableLayoutPanel
+            {
+                Dock = DockStyle.Fill,
+                ColumnCount = 1,
+                RowCount = 0,
+                Margin = new Padding(0),
+                Padding = new Padding(0),
+                BackColor = DashboardTheme.Panel
+            };
+            layout.Controls.Add(header, 0, 0);
+            layout.Controls.Add(body, 0, 1);
+            card.Controls.Add(layout);
+            page.Controls.Add(card);
+            return body;
+        }
+
+        void Add(TableLayoutPanel body, Control control, int height = 42)
+        {
+            int row = body.RowCount++;
+            body.RowStyles.Add(new RowStyle(SizeType.Absolute, height));
+            control.Dock = DockStyle.Fill;
+            control.Margin = new Padding(0, 2, 0, 2);
+            body.Controls.Add(control, 0, row);
+        }
+
+        void ShowPage(string key)
+        {
+            foreach (var pair in pages) pair.Value.Visible = pair.Key == key;
+            foreach (var pair in navButtons) pair.Value.Selected = pair.Key == key;
+            var page = pageNames.First(item => item.Key == key);
+            pageTitleLabel.Text = (cz ? page.Cz : page.En).ToUpperInvariant();
+            pageSubtitleLabel.Text = cz ? page.SubtitleCz : page.SubtitleEn;
+            if (pages.TryGetValue(key, out var selectedPage)) selectedPage.BringToFront();
+        }
+
+        var home = CreatePage("Home");
+        var hero = new DashboardHeroPanel
+        {
+            Width = 860,
+            Height = 246,
+            Margin = new Padding(0, 0, 0, 16),
+            Padding = new Padding(28)
+        };
+        var heroContent = new FlowLayoutPanel
+        {
+            Dock = DockStyle.Fill,
+            FlowDirection = FlowDirection.TopDown,
+            WrapContents = false,
+            BackColor = Color.Transparent,
+            Padding = new Padding(0),
+            Margin = new Padding(0)
+        };
+        var heroKicker = new Label
+        {
+            Text = "━  ORIGINAL LIBERTY CITY",
+            ForeColor = DashboardTheme.Accent,
+            Font = new Font("Cascadia Mono", 8.5f, FontStyle.Bold),
+            AutoSize = true,
+            Margin = new Padding(0, 0, 0, 14)
+        };
+        var heroTitle = new Label
+        {
+            Text = cz ? "Město čeká." : "The city is waiting.",
+            ForeColor = DashboardTheme.Text,
+            Font = new Font("Segoe UI", 27, FontStyle.Bold),
+            AutoSize = true,
+            Margin = new Padding(0, 0, 0, 4)
+        };
+        var heroSubtitle = new Label
+        {
+            Text = cz ? "Připoj se do původního světa GTA IV se svou partou." : "Join the original GTA IV world with your crew.",
+            ForeColor = DashboardTheme.Muted,
+            Font = new Font("Segoe UI", 10),
+            AutoSize = true,
+            Margin = new Padding(0, 0, 0, 15)
+        };
+        var heroActions = new FlowLayoutPanel
+        {
+            AutoSize = true,
+            FlowDirection = FlowDirection.LeftToRight,
+            WrapContents = false,
+            BackColor = Color.Transparent,
+            Margin = new Padding(-4, 0, 0, 0)
+        };
+        var homePlay = MakeButton(cz ? "▶  HRÁT" : "▶  PLAY", Play, DashboardButtonKind.Primary, 142);
+        var homeJoin = MakeButton(cz ? "◎  MULTIPLAYER" : "◎  MULTIPLAYER", () => ShowPage("Multiplayer"), DashboardButtonKind.Secondary, 166);
+        heroActions.Controls.Add(homePlay);
+        heroActions.Controls.Add(homeJoin);
+        heroContent.Controls.Add(heroKicker);
+        heroContent.Controls.Add(heroTitle);
+        heroContent.Controls.Add(heroSubtitle);
+        heroContent.Controls.Add(heroActions);
+        hero.Controls.Add(heroContent);
+        home.Controls.Add(hero);
+
+        var metrics = new TableLayoutPanel
+        {
+            Width = 860,
+            Height = 104,
+            ColumnCount = 3,
+            RowCount = 1,
+            Margin = new Padding(0, 0, 0, 16),
+            Padding = new Padding(0),
+            BackColor = DashboardTheme.Background
+        };
+        metrics.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 33.333f));
+        metrics.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 33.333f));
+        metrics.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 33.334f));
+        gameMetric = new DashboardMetricTile("▣", cz ? "Nativní hra" : "Native game", "CHECKING") { Dock = DockStyle.Fill, Margin = new Padding(0, 0, 10, 0) };
+        serverMetric = new DashboardMetricTile("▤", cz ? "LAN servery" : "LAN servers", "0") { Dock = DockStyle.Fill, Margin = new Padding(0, 0, 10, 0) };
+        hostMetric = new DashboardMetricTile("◎", cz ? "Stav hostitele" : "Host status", "OFFLINE") { Dock = DockStyle.Fill, Margin = new Padding(0) };
+        metrics.Controls.Add(gameMetric, 0, 0);
+        metrics.Controls.Add(serverMetric, 1, 0);
+        metrics.Controls.Add(hostMetric, 2, 0);
+        home.Controls.Add(metrics);
+
+        var overview = Card(home, cz ? "STAV INSTALACE" : "INSTALLATION STATUS",
+            cz ? "Aktuální kontrola kompatibility a herního modulu." : "Live compatibility and game-module validation.", 130);
+        overviewStatus = new Label
+        {
+            Text = cz ? "Probíhá kontrola…" : "Checking…",
+            ForeColor = DashboardTheme.Text,
+            Font = new Font("Segoe UI", 9.5f),
+            TextAlign = ContentAlignment.MiddleLeft,
+            Padding = new Padding(4, 0, 0, 0)
+        };
+        Add(overview, overviewStatus, 38);
+
+        var quick = Card(home, cz ? "RYCHLÉ AKCE" : "QUICK ACTIONS",
+            cz ? "Přímý přístup k hlavním funkcím launcheru." : "Jump straight into the launcher essentials.", 140);
+        Add(quick, Row(
+            MakeButton(cz ? "Nastavení hry" : "Game setup", () => ShowPage("Game setup"), DashboardButtonKind.Secondary, 150),
+            MakeButton(cz ? "Najít servery" : "Find servers", () => { ShowPage("Servers"); _ = Discover(); }, DashboardButtonKind.Secondary, 150),
+            MakeButton(cz ? "Diagnostika" : "Diagnostics", () => ShowPage("Diagnostics"), DashboardButtonKind.Secondary, 150)), 48);
+
+        var multiplayer = CreatePage("Multiplayer");
+        var direct = Card(multiplayer, cz ? "PŘÍMÉ PŘIPOJENÍ" : "DIRECT CONNECT",
+            cz ? "Zadej adresu důvěryhodné LAN nebo privátní virtuální LAN session." : "Connect to a trusted LAN or private virtual-LAN session.", 188);
+        Add(direct, Row(nickname), 42);
+        Add(direct, Row(host, port, play, cancel), 48);
+
+        var hostCard = Card(multiplayer, cz ? "HOSTOVAT LAN" : "HOST A LAN SESSION",
+            cz ? "Vyber síťové rozhraní, na kterém poběží lokální relay." : "Choose the local network interface for your relay.", 140);
+        Add(hostCard, Row(bind, start, stop), 48);
+
+        var safety = Card(multiplayer, cz ? "OCHRANA ULOŽENÝCH POZIC" : "SAVE SAFETY",
+            cz ? "Před spuštěním se vytváří místní záloha. Savy se automaticky neposílají ani neslučují." : "A local snapshot is created before launch. Saves are never uploaded or merged automatically.", 126);
+        Add(safety, new Label
+        {
+            Text = cz ? "Hra může dál používat svůj běžný profil a cloudové ukládání." : "The game may still use its normal profile and cloud-save settings.",
+            ForeColor = DashboardTheme.Muted,
+            Font = new Font("Segoe UI", 9)
+        }, 30);
+
+        var serversPage = CreatePage("Servers");
+        var browserCard = Card(serversPage, cz ? "PROHLÍŽEČ LAN SERVERŮ" : "LAN SERVER BROWSER",
+            cz ? "Vyhledávání v místní síti a privátní virtuální LAN." : "Discover sessions on your local network or private virtual LAN.", 350);
+        Add(browserCard, Row(scan, joinSelected), 44);
+        Add(browserCard, servers, 218);
+
+        var playersPage = CreatePage("Players");
+        var playersCard = Card(playersPage, cz ? "SEZNAM HRÁČŮ" : "PLAYER ROSTER",
+            cz ? "Stav podpory hráčských profilů." : "Player-profile support status.", 154);
+        Add(playersCard, new Label
+        {
+            Text = cz ? "LLN3 zatím neposkytuje úplný seznam profilů. Tato stránka se aktivuje po doplnění podpory rosteru." :
+                "LLN3 does not yet expose a complete profile roster. This page will activate when roster support is available.",
+            ForeColor = DashboardTheme.Muted,
+            Font = new Font("Segoe UI", 9.5f)
+        }, 58);
+
+        var gamePage = CreatePage("Game setup");
+        var gameCard = Card(gamePage, cz ? "INSTALACE GTA IV" : "GTA IV INSTALLATION",
+            cz ? "Detekce a bezpečná instalace pouze souborů vlastněných LibertyLinkem." : "Detect GTA IV and safely install only LibertyLink-owned files.", 188);
+        Add(gameCard, Row(game, browse, detect), 46);
+        Add(gameCard, Row(state, install, remove), 48);
+
+        var guestCard = Card(gamePage, cz ? "KOPIE ULOŽENÝCH POZIC" : "GUEST SAVE COPY",
+            cz ? "Připraví ověřenou místní kopii. Nespustí hru ani nezmění původní savy." : "Prepare a verified local copy. Does not launch GTA IV or change original saves.", 140);
+        Add(guestCard, Row(MakeButton(cz ? "Připravit kopii savů" : "Prepare guest save copy",
+            () => PrepareGuestSaves(cz), DashboardButtonKind.Secondary, 190)), 48);
+
+        var compatibility = Card(gamePage, cz ? "KOMPATIBILITA" : "COMPATIBILITY",
+            cz ? "Windows adaptér cílí na ověřenou verzi GTA IV Complete Edition 1.2.0.59." :
+                "The Windows adapter currently targets verified GTA IV Complete Edition 1.2.0.59.", 122);
+        Add(compatibility, new Label
+        {
+            Text = cz ? "Původní soubory hry, uložené pozice a ostatní mody zůstávají zachované." :
+                "Original game files, saves and unrelated mods are preserved.",
+            ForeColor = DashboardTheme.Muted,
+            Font = new Font("Segoe UI", 9)
+        }, 30);
+
+        var modsPage = CreatePage("Mods");
+        var modsCard = Card(modsPage, "MODS", cz ? "Správce modů zatím není implementován." : "Mod management is not implemented in this development build.", 126);
+        Add(modsCard, new Label
+        {
+            Text = cz ? "Launcher nebude zobrazovat falešný seznam ani nabízet nefunkční instalace." :
+                "No fabricated mod list or non-functional install actions are shown.",
+            ForeColor = DashboardTheme.Muted,
+            Font = new Font("Segoe UI", 9)
+        }, 38);
+
+        var diagnosticsPage = CreatePage("Diagnostics");
+        var diagnosticsCard = Card(diagnosticsPage, cz ? "SYSTÉMOVÝ PROTOKOL" : "SYSTEM LOG",
+            cz ? "Výstup relay serveru, preflightu a instalace." : "Relay, preflight and installation output.", 575);
+        Add(diagnosticsCard, log, 430);
+        Add(diagnosticsCard, Row(diag), 46);
+
+        var keyPage = CreatePage("Keybinds");
+        var keysCard = Card(keyPage, cz ? "VÝCHOZÍ HERNÍ KLÁVESY" : "DEFAULT IN-GAME KEYS",
+            cz ? "Aktuální mapování kláves herního adaptéru." : "Current in-game adapter bindings.", 200);
+        Add(keysCard, new Label
+        {
+            Text = "F10   Multiplayer menu\nF11   Manual join (Windows)\nF4     Original trainer\nF12   Enter / exit replicated vehicle",
+            ForeColor = DashboardTheme.Text,
+            Font = new Font("Cascadia Mono", 10),
+            Padding = new Padding(5, 4, 0, 0)
+        }, 112);
+
+        var settingsPage = CreatePage("Settings");
+        var settingsCard = Card(settingsPage, cz ? "JAZYK" : "LANGUAGE",
+            cz ? "Jazyk launcheru a herního adaptéru." : "Launcher and game-adapter language.", 164);
+        Add(settingsCard, Row(new Label
+        {
+            Text = cz ? "Jazyk rozhraní" : "Interface language",
+            ForeColor = DashboardTheme.Text,
+            TextAlign = ContentAlignment.MiddleLeft,
+            Font = new Font("Segoe UI", 9.5f)
+        }, languageSettings), 44);
+        Add(settingsCard, new Label
+        {
+            Text = cz ? "Změna se projeví po restartu launcheru a hry." :
+                "Changes apply after restarting the launcher and game.",
+            ForeColor = DashboardTheme.Muted,
+            Font = new Font("Segoe UI", 8.5f)
+        }, 28);
+
+        var storySettings = Card(settingsPage, cz ? "PŘÍBĚH A ULOŽENÉ POZICE" : "STORY & SAVES",
+            cz ? "Chování uložených pozic při hostování a připojení." : "Save behavior when hosting or joining a session.", 174);
+        Add(storySettings, new Label
+        {
+            Text = cz
+                ? "Hostitel používá běžný profil a před spuštěním vytváří ověřenou zálohu. LAN host používá vlastní běžné savy; hra i cloud je mohou změnit. Izolace ani synchronizace nejsou ověřeny."
+                : "The host uses the normal profile with a verified pre-launch snapshot. A LAN guest uses their own normal saves; the game and cloud may change them. Isolation and synchronization are not verified.",
+            ForeColor = DashboardTheme.Muted,
+            Font = new Font("Segoe UI", 9),
+            Padding = new Padding(4, 2, 4, 2)
+        }, 82);
+
+        var networkSettings = Card(settingsPage, cz ? "SÍŤ" : "NETWORK",
+            cz ? "Dostupné možnosti připojení." : "Available connection modes.", 132);
+        Add(networkSettings, new Label
+        {
+            Text = cz
+                ? "Tato vývojová verze podporuje důvěryhodnou LAN nebo privátní virtuální LAN. Veřejný matchmaking a NAT traversal nejsou zapojeny."
+                : "This development build supports trusted LAN or private virtual LAN only. Public matchmaking and NAT traversal are not connected.",
+            ForeColor = DashboardTheme.Muted,
+            Font = new Font("Segoe UI", 9),
+            Padding = new Padding(4, 2, 4, 2)
+        }, 42);
+
+        ShowPage("Home");
+    }
+
+    private void SetDashboardGameStatus(string message)
+    {
+        bool ready = message.StartsWith("Current module verified", StringComparison.OrdinalIgnoreCase);
+        bool update = message.StartsWith("Update required", StringComparison.OrdinalIgnoreCase);
+        string display = message;
+        if (dashboardCzech)
+        {
+            display = ready ? "Ověřený modul — LLN3" :
+                update ? "Je nutná aktualizace modulu" :
+                message.StartsWith("No verified install", StringComparison.OrdinalIgnoreCase) ? "Ověřená instalace nenalezena" :
+                "Kompatibilní hra — instalace nutná";
+        }
+        state.Text = display;
+        if (overviewStatus != null) overviewStatus.Text = display;
+        if (sidebarClientStatusValue != null)
+            sidebarClientStatusValue.Text = ready ? (dashboardCzech ? "Nativní build nalezen" : "Native build detected") :
+                update ? (dashboardCzech ? "Vyžaduje aktualizaci" : "Update required") :
+                (dashboardCzech ? "Vyžaduje nastavení" : "Setup required");
+        if (gameMetric != null)
+            gameMetric.Value = ready ? (dashboardCzech ? "PŘIPRAVENO" : "READY") :
+                update ? (dashboardCzech ? "AKTUALIZACE" : "UPDATE") :
+                (dashboardCzech ? "NASTAVIT" : "SETUP");
+    }
+
+    private void SetDashboardServerCount(int count)
+    {
+        if (serverMetric != null) serverMetric.Value = count.ToString();
+    }
+
+    private void SetDashboardHostStatus(string value, bool online)
+    {
+        if (IsDisposed) return;
+        if (InvokeRequired)
+        {
+            BeginInvoke(new System.Action(() => SetDashboardHostStatus(value, online)));
+            return;
+        }
+        if (hostMetric != null) hostMetric.Value = value;
+        if (dashboardTopStatus != null)
+        {
+            dashboardTopStatus.Text = online
+                ? (dashboardCzech ? "HOSTOVÁNÍ AKTIVNÍ" : "HOST ACTIVE")
+                : (dashboardCzech ? "MÍSTNÍ / VIRTUÁLNÍ LAN" : "LOCAL / VIRTUAL LAN");
+            dashboardTopStatus.Online = online;
+        }
+    }
+}
+
+internal enum DashboardButtonKind { Primary, Secondary, Ghost }
+
+internal static class DashboardTheme
+{
+    internal static readonly Color Background = Color.FromArgb(14, 16, 18);
+    internal static readonly Color Sidebar = Color.FromArgb(11, 12, 14);
+    internal static readonly Color Panel = Color.FromArgb(24, 27, 30);
+    internal static readonly Color Surface = Color.FromArgb(37, 40, 44);
+    internal static readonly Color Accent = Color.FromArgb(250, 186, 61);
+    internal static readonly Color Text = Color.FromArgb(243, 243, 237);
+    internal static readonly Color Muted = Color.FromArgb(143, 151, 160);
+    internal static readonly Color Green = Color.FromArgb(69, 190, 125);
+
+    internal static GraphicsPath RoundedRectangle(Rectangle bounds, int radius)
+    {
+        var path = new GraphicsPath();
+        int diameter = Math.Max(2, radius * 2);
+        int width = Math.Max(1, bounds.Width);
+        int height = Math.Max(1, bounds.Height);
+        diameter = Math.Min(diameter, Math.Min(width, height));
+        var arc = new Rectangle(bounds.X, bounds.Y, diameter, diameter);
+        path.AddArc(arc, 180, 90);
+        arc.X = bounds.Right - diameter;
+        path.AddArc(arc, 270, 90);
+        arc.Y = bounds.Bottom - diameter;
+        path.AddArc(arc, 0, 90);
+        arc.X = bounds.Left;
+        path.AddArc(arc, 90, 90);
+        path.CloseFigure();
+        return path;
+    }
+}
+
+internal sealed class DashboardCard : Panel
+{
+    public DashboardCard()
+    {
+        SetStyle(ControlStyles.UserPaint | ControlStyles.AllPaintingInWmPaint | ControlStyles.OptimizedDoubleBuffer | ControlStyles.ResizeRedraw, true);
+        BackColor = DashboardTheme.Panel;
+    }
+
+    protected override void OnPaintBackground(PaintEventArgs e)
+    {
+        e.Graphics.SmoothingMode = SmoothingMode.AntiAlias;
+        using var path = DashboardTheme.RoundedRectangle(ClientRectangle, 17);
+        using var brush = new SolidBrush(BackColor);
+        e.Graphics.FillPath(brush, path);
+    }
+
+    protected override void OnPaint(PaintEventArgs e)
+    {
+        base.OnPaint(e);
+        e.Graphics.SmoothingMode = SmoothingMode.AntiAlias;
+        using var path = DashboardTheme.RoundedRectangle(new Rectangle(0, 0, Width - 1, Height - 1), 17);
+        using var pen = new Pen(Color.FromArgb(35, 255, 255, 255), 1);
+        e.Graphics.DrawPath(pen, path);
+    }
+}
+
+internal sealed class DashboardHeroPanel : Panel
+{
+    public DashboardHeroPanel()
+    {
+        SetStyle(ControlStyles.UserPaint | ControlStyles.AllPaintingInWmPaint | ControlStyles.OptimizedDoubleBuffer | ControlStyles.ResizeRedraw, true);
+        BackColor = DashboardTheme.Panel;
+    }
+
+    protected override void OnPaintBackground(PaintEventArgs e)
+    {
+        e.Graphics.SmoothingMode = SmoothingMode.AntiAlias;
+        using var path = DashboardTheme.RoundedRectangle(ClientRectangle, 22);
+        using var brush = new LinearGradientBrush(ClientRectangle,
+            Color.FromArgb(54, 43, 25), DashboardTheme.Panel, LinearGradientMode.ForwardDiagonal);
+        e.Graphics.FillPath(brush, path);
+        var graphicsState = e.Graphics.Save();
+        e.Graphics.SetClip(path);
+        using var ringPen = new Pen(Color.FromArgb(34, DashboardTheme.Accent), 1.2f);
+        e.Graphics.DrawEllipse(ringPen, Width - 245, -115, 300, 300);
+        e.Graphics.DrawEllipse(ringPen, Width - 205, -75, 220, 220);
+        e.Graphics.Restore(graphicsState);
+        using var border = new Pen(Color.FromArgb(45, 255, 255, 255), 1);
+        e.Graphics.DrawPath(border, path);
+    }
+}
+
+internal sealed class DashboardButton : Button
+{
+    private bool hover;
+    private bool pressed;
+    public DashboardButtonKind Kind { get; set; } = DashboardButtonKind.Secondary;
+
+    public DashboardButton()
+    {
+        SetStyle(ControlStyles.UserPaint | ControlStyles.AllPaintingInWmPaint | ControlStyles.OptimizedDoubleBuffer | ControlStyles.ResizeRedraw | ControlStyles.SupportsTransparentBackColor, true);
+        FlatStyle = FlatStyle.Flat;
+        FlatAppearance.BorderSize = 0;
+        UseVisualStyleBackColor = false;
+        Font = new Font("Segoe UI", 9, FontStyle.Bold);
+        ForeColor = DashboardTheme.Text;
+        BackColor = Color.Transparent;
+        TextAlign = ContentAlignment.MiddleCenter;
+        TabStop = true;
+    }
+
+    protected override void OnMouseEnter(EventArgs e) { hover = true; Invalidate(); base.OnMouseEnter(e); }
+    protected override void OnMouseLeave(EventArgs e) { hover = false; pressed = false; Invalidate(); base.OnMouseLeave(e); }
+    protected override void OnMouseDown(MouseEventArgs e) { pressed = true; Invalidate(); base.OnMouseDown(e); }
+    protected override void OnMouseUp(MouseEventArgs e) { pressed = false; Invalidate(); base.OnMouseUp(e); }
+
+    protected override void OnPaint(PaintEventArgs e)
+    {
+        e.Graphics.SmoothingMode = SmoothingMode.AntiAlias;
+        var bounds = new Rectangle(0, 0, Width - 1, Height - 1);
+        Color fill = Kind == DashboardButtonKind.Primary ? DashboardTheme.Accent :
+            Kind == DashboardButtonKind.Ghost ? Color.Transparent : DashboardTheme.Surface;
+        if (!Enabled) fill = Color.FromArgb(45, fill);
+        else if (pressed) fill = ControlPaint.Dark(fill, 0.12f);
+        else if (hover && Kind == DashboardButtonKind.Primary) fill = Color.FromArgb(255, 204, 104);
+        else if (hover && Kind == DashboardButtonKind.Secondary) fill = Color.FromArgb(51, 56, 62);
+
+        using var path = DashboardTheme.RoundedRectangle(bounds, 10);
+        using var brush = new SolidBrush(fill);
+        e.Graphics.FillPath(brush, path);
+        if (Kind != DashboardButtonKind.Primary)
+        {
+            using var pen = new Pen(Color.FromArgb(38, 255, 255, 255), 1);
+            e.Graphics.DrawPath(pen, path);
+        }
+        Color text = !Enabled ? DashboardTheme.Muted :
+            Kind == DashboardButtonKind.Primary ? DashboardTheme.Background : DashboardTheme.Text;
+        TextRenderer.DrawText(e.Graphics, Text, Font, bounds, text,
+            TextFormatFlags.HorizontalCenter | TextFormatFlags.VerticalCenter | TextFormatFlags.EndEllipsis | TextFormatFlags.SingleLine);
+        if (Focused && ShowFocusCues)
+        {
+            using var focusPen = new Pen(DashboardTheme.Accent, 1) { DashStyle = DashStyle.Dot };
+            using var focusPath = DashboardTheme.RoundedRectangle(new Rectangle(3, 3, Width - 7, Height - 7), 8);
+            e.Graphics.DrawPath(focusPen, focusPath);
+        }
+    }
+}
+
+internal sealed class DashboardNavButton : Button
+{
+    private static readonly Font IconFont = new("Segoe UI Symbol", 13, FontStyle.Regular);
+    private bool hover;
+    private bool selected;
+    public string IconText { get; set; } = "•";
+    public bool Selected { get => selected; set { selected = value; Invalidate(); } }
+
+    public DashboardNavButton()
+    {
+        SetStyle(ControlStyles.UserPaint | ControlStyles.AllPaintingInWmPaint | ControlStyles.OptimizedDoubleBuffer | ControlStyles.ResizeRedraw, true);
+        FlatStyle = FlatStyle.Flat;
+        FlatAppearance.BorderSize = 0;
+        UseVisualStyleBackColor = false;
+        BackColor = DashboardTheme.Sidebar;
+        ForeColor = DashboardTheme.Muted;
+        Font = new Font("Segoe UI", 9.5f, FontStyle.Regular);
+        TextAlign = ContentAlignment.MiddleLeft;
+        TabStop = true;
+    }
+
+    protected override void OnMouseEnter(EventArgs e) { hover = true; Invalidate(); base.OnMouseEnter(e); }
+    protected override void OnMouseLeave(EventArgs e) { hover = false; Invalidate(); base.OnMouseLeave(e); }
+
+    protected override void OnPaint(PaintEventArgs e)
+    {
+        e.Graphics.SmoothingMode = SmoothingMode.AntiAlias;
+        var bounds = new Rectangle(0, 0, Width - 1, Height - 1);
+        if (Selected || hover)
+        {
+            using var path = DashboardTheme.RoundedRectangle(bounds, 10);
+            using var brush = new SolidBrush(Selected ? Color.FromArgb(35, DashboardTheme.Accent) : Color.FromArgb(22, 255, 255, 255));
+            e.Graphics.FillPath(brush, path);
+        }
+        if (Selected)
+        {
+            using var path = DashboardTheme.RoundedRectangle(new Rectangle(0, 10, 3, Height - 20), 2);
+            using var brush = new SolidBrush(DashboardTheme.Accent);
+            e.Graphics.FillPath(brush, path);
+        }
+        var iconRect = new Rectangle(13, 0, 25, Height);
+        TextRenderer.DrawText(e.Graphics, IconText, IconFont, iconRect,
+            Selected ? DashboardTheme.Accent : DashboardTheme.Muted,
+            TextFormatFlags.HorizontalCenter | TextFormatFlags.VerticalCenter | TextFormatFlags.SingleLine);
+        var textRect = new Rectangle(47, 0, Math.Max(0, Width - 58), Height);
+        TextRenderer.DrawText(e.Graphics, Text, Font, textRect,
+            Selected ? DashboardTheme.Text : DashboardTheme.Muted,
+            TextFormatFlags.Left | TextFormatFlags.VerticalCenter | TextFormatFlags.EndEllipsis | TextFormatFlags.SingleLine);
+    }
+}
+
+internal sealed class DashboardMetricTile : Panel
+{
+    private static readonly Font IconFont = new("Segoe UI Symbol", 16, FontStyle.Regular);
+    private static readonly Font ValueFont = new("Segoe UI", 15, FontStyle.Bold);
+    private static readonly Font TitleFont = new("Segoe UI", 7.5f, FontStyle.Bold);
+    private string value;
+    private readonly string title;
+    private readonly string symbol;
+
+    public string Value
+    {
+        get => value;
+        set { this.value = value; Invalidate(); }
+    }
+
+    public DashboardMetricTile(string symbol, string title, string value)
+    {
+        this.symbol = symbol;
+        this.title = title;
+        this.value = value;
+        SetStyle(ControlStyles.UserPaint | ControlStyles.AllPaintingInWmPaint | ControlStyles.OptimizedDoubleBuffer | ControlStyles.ResizeRedraw, true);
+        BackColor = DashboardTheme.Panel;
+        MinimumSize = new Size(150, 96);
+    }
+
+    protected override void OnPaintBackground(PaintEventArgs e)
+    {
+        e.Graphics.SmoothingMode = SmoothingMode.AntiAlias;
+        using var path = DashboardTheme.RoundedRectangle(ClientRectangle, 15);
+        using var brush = new SolidBrush(BackColor);
+        e.Graphics.FillPath(brush, path);
+    }
+
+    protected override void OnPaint(PaintEventArgs e)
+    {
+        base.OnPaint(e);
+        e.Graphics.SmoothingMode = SmoothingMode.AntiAlias;
+        using var path = DashboardTheme.RoundedRectangle(new Rectangle(0, 0, Width - 1, Height - 1), 15);
+        using var border = new Pen(Color.FromArgb(28, 255, 255, 255), 1);
+        e.Graphics.DrawPath(border, path);
+        using var iconPath = DashboardTheme.RoundedRectangle(new Rectangle(15, 25, 42, 42), 11);
+        using var iconBrush = new SolidBrush(Color.FromArgb(28, DashboardTheme.Accent));
+        e.Graphics.FillPath(iconBrush, iconPath);
+        TextRenderer.DrawText(e.Graphics, symbol, IconFont, new Rectangle(15, 25, 42, 42),
+            DashboardTheme.Accent, TextFormatFlags.HorizontalCenter | TextFormatFlags.VerticalCenter);
+        TextRenderer.DrawText(e.Graphics, Value, ValueFont, new Rectangle(68, 23, Math.Max(30, Width - 80), 27),
+            DashboardTheme.Text, TextFormatFlags.Left | TextFormatFlags.VerticalCenter | TextFormatFlags.EndEllipsis | TextFormatFlags.SingleLine);
+        TextRenderer.DrawText(e.Graphics, title.ToUpperInvariant(), TitleFont, new Rectangle(69, 51, Math.Max(30, Width - 80), 21),
+            DashboardTheme.Muted, TextFormatFlags.Left | TextFormatFlags.VerticalCenter | TextFormatFlags.EndEllipsis | TextFormatFlags.SingleLine);
+    }
+}
+
+internal sealed class DashboardStatusPill : Control
+{
+    private bool online;
+    public bool Online
+    {
+        get => online;
+        set { online = value; Invalidate(); }
+    }
+
+    public DashboardStatusPill()
+    {
+        SetStyle(ControlStyles.UserPaint | ControlStyles.AllPaintingInWmPaint | ControlStyles.OptimizedDoubleBuffer | ControlStyles.ResizeRedraw, true);
+        Font = new Font("Cascadia Mono", 8, FontStyle.Bold);
+        ForeColor = DashboardTheme.Muted;
+        BackColor = DashboardTheme.Background;
+    }
+
+    protected override void OnPaint(PaintEventArgs e)
+    {
+        e.Graphics.SmoothingMode = SmoothingMode.AntiAlias;
+        using var path = DashboardTheme.RoundedRectangle(new Rectangle(0, 0, Width - 1, Height - 1), Height / 2);
+        using var brush = new SolidBrush(DashboardTheme.Panel);
+        e.Graphics.FillPath(brush, path);
+        using var border = new Pen(Color.FromArgb(30, 255, 255, 255), 1);
+        e.Graphics.DrawPath(border, path);
+        using var dot = new SolidBrush(online ? DashboardTheme.Green : DashboardTheme.Muted);
+        e.Graphics.FillEllipse(dot, 13, Height / 2 - 4, 8, 8);
+        TextRenderer.DrawText(e.Graphics, Text, Font, new Rectangle(28, 0, Math.Max(0, Width - 36), Height),
+            ForeColor, TextFormatFlags.Left | TextFormatFlags.VerticalCenter | TextFormatFlags.EndEllipsis | TextFormatFlags.SingleLine);
+    }
+}

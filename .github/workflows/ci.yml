@@ -45,7 +45,7 @@ concurrency:
 
 jobs:
   windows:
-    # RC3 changes Windows launch behavior; always build both platforms from the same commit.
+    # RC4 combines the reviewed Windows dashboard and cross-platform relay/adapters; build current artifacts from the same commit.
     name: Windows client, installer and server
     runs-on: [self-hosted, Windows, X64]
     timeout-minutes: 90
@@ -426,6 +426,16 @@ jobs:
           clang++ -arch arm64 -std=c++20 -Wall -Wextra -Werror tests/native_menu_test.cpp -o "$RUNNER_TEMP/native_menu"
           file "$RUNNER_TEMP/native_menu" | grep -i arm64
           "$RUNNER_TEMP/native_menu"
+          clang++ -arch arm64 -std=c++20 -Wall -Wextra -Werror tests/relay_mission_cue_integration.cpp -o "$RUNNER_TEMP/cue_client"
+          port="$(python3 -c 'import socket; s=socket.socket(socket.AF_INET,socket.SOCK_DGRAM); s.bind(("127.0.0.1",0)); print(s.getsockname()[1]); s.close()')"
+          dist-mac/LibertyLink.app/Contents/Resources/project/bin/LibertyLink-Server --bind 127.0.0.1 --port "$port" --discovery-port 0 > "$RUNNER_TEMP/cue-relay.log" 2>&1 &
+          cue_relay_pid=$!
+          trap 'kill "$cue_relay_pid" 2>/dev/null || true' EXIT
+          sleep 0.3
+          "$RUNNER_TEMP/cue_client" "$port"
+          kill "$cue_relay_pid" 2>/dev/null || true
+          wait "$cue_relay_pid" 2>/dev/null || true
+          trap - EXIT
       - name: Validate native build scripts and record exact build scope
         shell: bash
         run: |
@@ -469,7 +479,7 @@ jobs:
         with:
           name: LibertyLink-server-macos-arm64-development
           path: release-assets/LibertyLink-server-macos-arm64-development
-      - name: Assemble and verify RC3 release assets
+      - name: Assemble and verify RC4 release assets
         if: github.event_name == 'push' && github.ref == 'refs/heads/main'
         shell: bash
         run: |
@@ -513,33 +523,37 @@ jobs:
         if: github.event_name == 'push' && github.ref == 'refs/heads/main'
         uses: softprops/action-gh-release@v2
         with:
-          tag_name: v0.4.0-rc.3
+          tag_name: v0.4.0-rc.4
           target_commitish: ${{ github.sha }}
-          name: LibertyLink v0.4.0 RC3
+          name: LibertyLink v0.4.0 RC4
           prerelease: true
           draft: false
           fail_on_unmatched_files: true
           files: release-files/*
           body: |
-            LibertyLink 0.4.0 release candidate 3 — Windows x64 and macOS Apple Silicon.
+            LibertyLink 0.4.0 release candidate 4 — Windows x64 and macOS Apple Silicon.
 
             Included:
             - Windows native launcher installer and portable package.
             - macOS Apple Silicon ZIP containing the SwiftUI .app bundle and local save protection.
             - Windows and macOS standalone LAN relay binaries.
             - Windows game-client payload and SHA-256 checksums.
+            - Reviewed Mac-inspired Windows dashboard and deliberate server selection auto-join.
+            - Bounded 20 Hz world snapshot batches and stale passenger-seat cleanup.
+            - Optional read-only host mission presentation telemetry (LLMP_MISSION_DIAGNOSTICS=1).
+            - Experimental host-authoritative parked car visual snapshots (LLMP_SYNC_AMBIENT_VEHICLES=1, off by default; vehicle replication and Windows full replica mode required).
 
             Safety and scope:
             - macOS multiplayer launches use a verified local host-save backup or an isolated guest data directory.
             - Windows creates a verified local snapshot before host or guest play; either player may host or join a trusted LAN. The game uses each player’s own local save profile, which ordinary GTA IV and cloud synchronization may change. Guest save isolation and story synchronization are not verified; no save files are transferred or automatically restored.
             - The original GTA IV Liberty City remains the only game world. Story saves are not synchronized or merged.
             - The relay is for trusted LAN/private virtual LAN use only. Do not expose it directly to the public internet.
-            - This is not a complete campaign co-op release. Mission progression, traffic, police, damage and full vehicle/world synchronization are not claimed as complete.
+            - This is not a complete campaign co-op release. The optional mission presentation cue does not determine success/failure; parked visual cars are not dynamic traffic or vehicle physics. Mission progression, traffic, police, damage and full vehicle/world synchronization are not claimed as complete. Actual cross-platform game sessions and the new experimental native features are not gameplay-verified.
             - The Mac app is ad-hoc signed and not notarized; the Windows installer is not Authenticode-signed. Operating-system security warnings may appear.
             - The experimental Tauri launcher is intentionally not bundled in this RC because its game-launch path does not yet use the same verified save-protection flow.
 
   linux-server:
-    # Linux is manual opt-in only; the RC3 release requires self-hosted Windows and Mac builds.
+    # Linux is manual opt-in only; the RC4 release requires self-hosted Windows and Mac builds.
     if: github.event_name == 'workflow_dispatch' && inputs.build_linux
     name: Linux dedicated server (GitHub-hosted)
     runs-on: ubuntu-latest
