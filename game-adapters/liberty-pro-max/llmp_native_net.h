@@ -35,6 +35,9 @@ inline void close_socket(Socket s){close(s);}
 inline bool nonblocking(Socket s){int f=fcntl(s,F_GETFL,0);return f>=0&&fcntl(s,F_SETFL,f|O_NONBLOCK)==0;}
 #endif
 using Clock=std::chrono::steady_clock;
+// LibertyLink owns entity transport through LLN3. Visual replicas must never
+// register with GTA IV's separate built-in multiplayer/network-object system.
+inline constexpr bool replica_register_with_gta_network=false;
 inline constexpr std::array<const char*,12> car_models={"admiral","banshee","comet","dukes","futo","infernus","sultan","taxi","police","sentinel","washington","buffalo"};
 inline uint32_t model_hash(const char* s){uint32_t h=0;for(;*s;++s){h+=static_cast<unsigned char>(*s);h+=h<<10;h^=h>>6;}h+=h<<3;h^=h>>11;h+=h<<15;return h;}
 inline uint32_t car_id(uint32_t hash){for(size_t i=0;i<car_models.size();++i)if(model_hash(car_models[i])==hash)return uint32_t(i+1);return 0;}

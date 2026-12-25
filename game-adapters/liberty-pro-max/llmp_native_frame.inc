@@ -295,12 +295,12 @@ void LLMPNativeFrame(bool trainer_toggle) {
       if(a.ped&&!ours(a)){remove_blip(a);release_car(a);a={};}
       if(a.car&&retire_vehicle_replica(cars_ready,r.goal,a.car_kind,car_ours(a)))release_car(a);
       if(!a.ped){needs_model=true;if(!B(IS_MODEL_IN_CDIMAGE,{remote_model})||!B(is_ped,{remote_model}))continue;N(REQUEST_MODEL,{remote_model});model_requested=true;if(!B(HAS_MODEL_LOADED,{remote_model}))continue;
-        Wr32(Out(4),0);N(create,{4,remote_model,Bits(r.goal.x),Bits(r.goal.y),Bits(r.goal.z),Out(4),1});uint32_t ped=OutVal(4);
+        Wr32(Out(4),0);N(create,{4,remote_model,Bits(r.goal.x),Bits(r.goal.y),Bits(r.goal.z),Out(4),replica_register_with_gta_network});uint32_t ped=OutVal(4);
         if(!ped||ped==g.ped||!B(exists,{ped}))continue;
         Wr32(Out(5),0);N(get_model,{ped,Out(5)});if(OutVal(5)!=remote_model)continue;
         a={r.id,ped,0,0,r.goal,now,remote_model,0,{},0,{},{}};
         N(block,{ped,1});N(freeze,{ped,0});N(collision,{ped,1});N(SET_CHAR_INVINCIBLE,{ped,1});
-        WarnF("LLMP: remote player ped created with replicated model\n");
+        WarnF("LLMP: local-only remote player ped created; GTA network registration disabled (model=%08X handle=%08X)\n",remote_model,ped);
       }
       if(!r.goal.seat||!cars_ready)
         a.seat_hold.set(false,[&](bool hold){N(freeze,{a.ped,uint32_t(hold)});});
@@ -340,7 +340,7 @@ void LLMPNativeFrame(bool trainer_toggle) {
       if(r.goal.car)a.motion.reset();
       if(cars_ready&&driving(r.goal)){uint32_t hash=car_hash(r.goal.car);
         if(!a.car&&B(IS_MODEL_IN_CDIMAGE,{hash})){car_needed[r.goal.car-1]=true;car_requested[r.goal.car-1]=true;N(REQUEST_MODEL,{hash});if(B(HAS_MODEL_LOADED,{hash})){
-          Wr32(Out(4),0);N(CREATE_CAR,{hash,Bits(a.current.x),Bits(a.current.y),Bits(a.current.z),Out(4),1});a.car=OutVal(4);a.car_kind=r.goal.car;
+          Wr32(Out(4),0);N(CREATE_CAR,{hash,Bits(a.current.x),Bits(a.current.y),Bits(a.current.z),Out(4),replica_register_with_gta_network});a.car=OutVal(4);a.car_kind=r.goal.car;
           if(car_ours(a)){N(car_freeze,{a.car,1});N(car_collision,{a.car,0});N(SET_CAR_CAN_BE_DAMAGED,{a.car,0});N(freeze,{a.ped,0});N(WARP_CHAR_INTO_CAR,{a.ped,a.car});WarnF("LLMP: remote driver replica created\n");}else{a.car=0;a.car_kind=0;}
         }}
         if(car_ours(a)){N(car_move,{a.car,Bits(a.current.x),Bits(a.current.y),Bits(a.current.z)});N(SET_CAR_HEADING,{a.car,Bits(a.current.h)});continue;}
@@ -377,7 +377,7 @@ void LLMPNativeFrame(bool trainer_toggle) {
         if(!B(IS_MODEL_IN_CDIMAGE,{e.model})||!B(is_ped,{e.model}))return 0;
         const float dx=e.x-own.x,dy=e.y-own.y,dz=e.z-own.z;if(dx*dx+dy*dy+dz*dz>120.f*120.f)return 0;
         N(REQUEST_MODEL,{e.model});if(!B(HAS_MODEL_LOADED,{e.model}))return 0;
-        Wr32(Out(4),0);N(create,{4,e.model,Bits(e.x),Bits(e.y),Bits(e.z),Out(4),1});const auto h=OutVal(4);N(MARK_MODEL_AS_NO_LONGER_NEEDED,{e.model});
+        Wr32(Out(4),0);N(create,{4,e.model,Bits(e.x),Bits(e.y),Bits(e.z),Out(4),replica_register_with_gta_network});const auto h=OutVal(4);N(MARK_MODEL_AS_NO_LONGER_NEEDED,{e.model});
         if(!current_ped_model(h,e.model))return 0;
         N(block,{h,1});N(freeze,{h,1});N(collision,{h,0});N(SET_CHAR_INVINCIBLE,{h,1});return h;
       },
@@ -388,7 +388,7 @@ void LLMPNativeFrame(bool trainer_toggle) {
       [&](const WorldEntity& e)->uint32_t{
         if(!B(IS_MODEL_IN_CDIMAGE,{e.model}))return 0;
         N(REQUEST_MODEL,{e.model});if(!B(HAS_MODEL_LOADED,{e.model}))return 0;
-        Wr32(Out(4),0);N(CREATE_CAR,{e.model,Bits(e.x),Bits(e.y),Bits(e.z),Out(4),1});const uint32_t h=OutVal(4);
+        Wr32(Out(4),0);N(CREATE_CAR,{e.model,Bits(e.x),Bits(e.y),Bits(e.z),Out(4),replica_register_with_gta_network});const uint32_t h=OutVal(4);
         N(MARK_MODEL_AS_NO_LONGER_NEEDED,{e.model});
         if(!h||!B(car_exists,{h})||get_car_model(h)!=e.model)return 0;
         N(car_freeze,{h,1});N(car_collision,{h,0});N(SET_CAR_CAN_BE_DAMAGED,{h,0});return h;

@@ -4,6 +4,8 @@
 #include <iostream>
 #include <limits>
 using namespace llmp_native;
+static_assert(!replica_register_with_gta_network,
+ "LLMP visuals are local replicas; GTA's native multiplayer registration must remain disabled");
 void test_environment_sync(){
  const auto now=Clock::now();
  auto packet=environment_sample(7,3,1,true,23,59,3);
