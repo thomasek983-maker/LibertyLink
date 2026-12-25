@@ -74,6 +74,25 @@ func acceptPassenger(p *nativePeer, peers map[string]nativePeer){
  }
  if !driver||conflict{clear(p.data[36:52])}
 }
+// Revalidate cached passengers whenever the driver's pose changes or a peer
+// expires. Otherwise a disconnected driver, or an exit/re-entry into the
+// same model, can retain a ghost seat claim in the relay and reject another
+// legitimate passenger. Preserve original pose/sequence; the next real pose
+// carries the updated claim, never fabricate a client sequence.
+func clearOrphanPassengerClaims(peers map[string]nativePeer) {
+ for key,p:=range peers{
+  car,owner,seat:=vehicle(p.data[:])
+  if car==0||seat==0{continue}
+  validDriver:=false
+  for _,q:=range peers{
+   if q.id!=owner{continue}
+   qc,qo,qs:=vehicle(q.data[:])
+   if qc==car&&qo==owner&&qs==0{validDriver=true}
+   break
+  }
+  if !validDriver{clear(p.data[36:52]);peers[key]=p}
+ }
+}
 // LLP1 is optional and backward-compatible with existing LLN3 peers.
 const nicknameMax = 24
 const nicknamePacketSize = 17 + nicknameMax
@@ -279,7 +298,9 @@ func nativeServeCount(c *net.UDPConn,count *atomic.Int32)error{
   _=c.SetReadDeadline(snapshotClock.deadline(time.Now()))
   n,a,e:=c.ReadFromUDP(buf[:])
   now:=time.Now()
-  for k,p:=range peers{if now.Sub(p.seen)>nativeTTL{delete(peers,k);removeWorldOwner(world,p.id,now)}}
+  expiredPeer:=false
+  for k,p:=range peers{if now.Sub(p.seen)>nativeTTL{delete(peers,k);removeWorldOwner(world,p.id,now);expiredPeer=true}}
+  if expiredPeer{clearOrphanPassengerClaims(peers)}
   expireWorldEntities(world,now)
   expireStoryHost(&hostStory,peers,now)
   syncMissionCandidate(&missionCandidate,hostStory,now)
@@ -374,6 +395,7 @@ func nativeServeCount(c *net.UDPConn,count *atomic.Int32)error{
   p:=old
   p.address,p.id,p.seq,p.seen=a,id,seq,now
   copy(p.data[:],buf[:n]);copy(p.data[:8],nativeDown);acceptPassenger(&p,peers);peers[key]=p
+  clearOrphanPassengerClaims(peers)
   if count!=nil{count.Store(int32(len(peers)))}
   for _,q:=range peers{_,_=c.WriteToUDP(q.data[:],a)}
   snapshotClock.request()

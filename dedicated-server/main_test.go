@@ -443,3 +443,75 @@ func TestEnvironmentActualRelay(t *testing.T) {
  time.Sleep(260*time.Millisecond);uplink[16]=1;binary.BigEndian.PutUint32(uplink[17:21],2)
  if _,e:=host.Write(uplink);e!=nil{t.Fatal(e)};state=readMagic(host,"LLS1DN00");poll.epoch=binary.BigEndian.Uint32(state[16:20]);send(guest,poll,false,0)
 }
+
+func TestPassengerCachedClaimsClearedOnDriverExitOrExpiry(t *testing.T) {
+ frame:=func(id,driver uint64,model,seat uint32)nativePeer {
+  p:=nativePeer{id:id,seq:7}
+  copy(p.data[:],sampleNative(id,7,float32(id)))
+  binary.BigEndian.PutUint32(p.data[36:40],model)
+  binary.BigEndian.PutUint64(p.data[40:48],driver)
+  binary.BigEndian.PutUint32(p.data[48:52],seat)
+  return p
+ }
+ driver:=frame(1,1,2,0)
+ oldPassenger:=frame(2,1,2,1)
+ otherDriver:=frame(4,4,3,0)
+ otherPassenger:=frame(5,4,3,2)
+ peers:=map[string]nativePeer{"driver":driver,"old":oldPassenger,"other":otherDriver,"otherPassenger":otherPassenger}
+ clearOrphanPassengerClaims(peers)
+ valid:=peers["old"];if _,_,seat:=vehicle(valid.data[:]);seat!=1{t.Fatal("valid seat cleared")}
+ // Driver leaves, later re-enters exactly the same model. The cached
+ // old passenger must not survive the observed exit; a new peer can claim it.
+ exited:=frame(1,0,0,0);peers["driver"]=exited
+ clearOrphanPassengerClaims(peers)
+ cleared:=peers["old"]
+ if car,owner,seat:=vehicle(cleared.data[:]);car!=0||owner!=0||seat!=0{t.Fatal("orphan cache retained")}
+ if cleared.seq!=oldPassenger.seq||!bytes.Equal(cleared.data[:36],oldPassenger.data[:36]){t.Fatal("relay rewrote player pose or sequence")}
+ peers["driver"]=driver
+ newcomer:=frame(3,1,2,1);acceptPassenger(&newcomer,peers)
+ if _,_,seat:=vehicle(newcomer.data[:]);seat!=1{t.Fatal("new legitimate seat denied after exit/re-entry")}
+ peers["new"]=newcomer
+ delete(peers,"driver");clearOrphanPassengerClaims(peers)
+ p:=peers["new"];if car,_,seat:=vehicle(p.data[:]);car!=0||seat!=0{t.Fatal("expired driver retained passenger")}
+ other:=peers["otherPassenger"];if _,_,seat:=vehicle(other.data[:]);seat!=2{t.Fatal("unrelated car was affected")}
+}
+
+func TestPassengerSeatReclaimedAfterObservedDriverExitUDP(t *testing.T) {
+ relay,err:=net.ListenUDP("udp4",&net.UDPAddr{IP:net.IPv4(127,0,0,1)})
+ if err!=nil{t.Fatal(err)}
+ done:=make(chan error,1)
+ go func(){done<-nativeServe(relay)}()
+ defer func(){relay.Close();<-done}()
+ dial:=func()*net.UDPConn{
+  p,err:=net.DialUDP("udp4",nil,relay.LocalAddr().(*net.UDPAddr));if err!=nil{t.Fatal(err)}
+  t.Cleanup(func(){p.Close()});return p
+ }
+ driver,oldGuest,newGuest:=dial(),dial(),dial()
+ pose:=func(id uint64,seq uint32,model uint32,owner uint64,seat uint32)[]byte{
+  b:=sampleNative(id,seq,10)
+  binary.BigEndian.PutUint32(b[36:40],model);binary.BigEndian.PutUint64(b[40:48],owner);binary.BigEndian.PutUint32(b[48:52],seat)
+  return b
+ }
+ sendWait:=func(p *net.UDPConn,packet []byte,wantSeat uint32) {
+  t.Helper()
+  if _,err:=p.Write(packet);err!=nil{t.Fatal(err)}
+  _=p.SetReadDeadline(time.Now().Add(time.Second))
+  var buf [1200]byte
+  for {
+   n,err:=p.Read(buf[:]);if err!=nil{t.Fatal(err)}
+   b:=buf[:n]
+   if !validNativePacket(b,nativeDown)||binary.BigEndian.Uint64(b[8:16])!=binary.BigEndian.Uint64(packet[8:16])||binary.BigEndian.Uint32(b[16:20])!=binary.BigEndian.Uint32(packet[16:20]){continue}
+   if _,_,seat:=vehicle(b);seat!=wantSeat{t.Fatalf("got seat %d, want %d",seat,wantSeat)}
+   return
+  }
+ }
+ sendWait(driver,pose(1,1,2,1,0),0)
+ sendWait(oldGuest,pose(2,1,2,1,1),1)
+ time.Sleep(25*time.Millisecond)
+ sendWait(driver,pose(1,2,0,0,0),0)
+ time.Sleep(25*time.Millisecond)
+ sendWait(driver,pose(1,3,2,1,0),0)
+ // The old guest is still registered (nativeTTL is 3 sec) but its previous
+ // seat was invalidated by the driver's exit. The new guest can claim it.
+ sendWait(newGuest,pose(3,1,2,1,1),1)
+}
