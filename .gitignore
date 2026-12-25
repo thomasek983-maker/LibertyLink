@@ -1,5 +1,7 @@
-third-party/
-bin/
-dist/
-__pycache__/
-*.pyc
+# LibertyLink desktop launcher build outputs
+desktop/launcher/node_modules/
+desktop/launcher/dist/
+desktop/launcher/src-tauri/target/
+desktop/launcher/src-tauri/gen/
+desktop/launcher/src-tauri/resources/LibertyLink-Server
+desktop/launcher/src-tauri/resources/LibertyLink-Server.exe

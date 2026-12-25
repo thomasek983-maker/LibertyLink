@@ -71,6 +71,7 @@ jobs:
           filters: |
             windows:
               - 'desktop/windows/**'
+              - 'desktop/launcher/**'
               - 'game-adapters/**'
               - 'game-client/**'
               - 'tools/build-engine.ps1'
@@ -83,6 +84,7 @@ jobs:
               - 'LICENSE'
             macos:
               - '.github/workflows/ci.yml'
+              - 'desktop/launcher/**'
               - 'desktop/macos/**'
               - 'game-adapters/liberty-pro-max/**'
               - 'tools/build-native-mac.sh'
@@ -315,6 +317,28 @@ jobs:
           Compress-Archive dist-windows/portable/* dist-windows/LibertyLink-portable.zip
           $lines=Get-ChildItem dist-windows/LibertyLink-Setup.exe,dist-windows/LibertyLink-portable.zip | ForEach-Object { "$((Get-FileHash $_.FullName -Algorithm SHA256).Hash.ToLowerInvariant())  $($_.Name)" }
           Set-Content -Encoding ascii dist-windows/SHA256SUMS.txt $lines
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - uses: dtolnay/rust-toolchain@stable
+      - name: Build the new Tauri desktop launcher
+        shell: powershell
+        run: |
+          $resources = 'desktop/launcher/src-tauri/resources'
+          New-Item -ItemType Directory -Force $resources | Out-Null
+          Copy-Item 'dist-windows/portable/LibertyLink-Server.exe' (Join-Path $resources 'LibertyLink-Server.exe') -Force
+          Push-Location desktop/launcher
+          npm install --no-audit --no-fund
+          if ($LASTEXITCODE -ne 0) { throw 'npm install failed for the Tauri launcher.' }
+          npm run tauri:build
+          if ($LASTEXITCODE -ne 0) { throw 'Tauri Windows launcher build failed.' }
+          Pop-Location
+      - uses: actions/upload-artifact@v4
+        with:
+          name: LibertyLink-Tauri-Windows-development
+          path: desktop/launcher/src-tauri/target/release/bundle/
+          if-no-files-found: error
+          retention-days: 30
       - uses: actions/upload-artifact@v4
         with:
           name: LibertyLink-Windows-installer-development
@@ -338,8 +362,8 @@ jobs:
   macos:
     needs: changes
     if: needs.changes.outputs.macos == 'true' || (github.event_name == 'workflow_dispatch' && inputs.build_macos)
-    name: macOS ARM64 launcher, server and native adapter checks (self-hosted)
-    runs-on: [self-hosted, macOS, ARM64, llmp-native-mac]
+    name: macOS ARM64 legacy + Tauri launcher, server and native adapter checks
+    runs-on: [self-hosted, macOS, ARM64, libertylink-mac-build]
     timeout-minutes: 75
     steps:
       - uses: actions/checkout@v4
@@ -374,6 +398,29 @@ jobs:
         run: go test -count=1 ./...
       - name: Build native launcher, ARM64 server and DMG
         run: bash desktop/macos/package.sh
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: aarch64-apple-darwin
+      - name: Build the new native ARM64 Tauri desktop launcher
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p desktop/launcher/src-tauri/resources
+          install -m 755 dist-mac/LibertyLink.app/Contents/Resources/project/bin/LibertyLink-Server desktop/launcher/src-tauri/resources/LibertyLink-Server
+          cd desktop/launcher
+          npm install --no-audit --no-fund
+          npm run tauri:build -- --target aarch64-apple-darwin
+          test -d src-tauri/target/aarch64-apple-darwin/release/bundle/macos/LibertyLink.app
+          test -s src-tauri/target/aarch64-apple-darwin/release/bundle/dmg/*.dmg
+      - uses: actions/upload-artifact@v4
+        with:
+          name: LibertyLink-Tauri-macOS-arm64-development
+          path: desktop/launcher/src-tauri/target/aarch64-apple-darwin/release/bundle/
+          if-no-files-found: error
+          retention-days: 30
       - name: Verify DMG, app bundle, signatures and ARM64 executables
         shell: bash
         run: |
