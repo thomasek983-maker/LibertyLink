@@ -6,41 +6,41 @@ private enum DashboardPage: String, CaseIterable, Identifiable {
     var id: String { rawValue }
     var symbol: String {
         switch self {
-        case .home: "house.fill"
-        case .multiplayer: "gamecontroller.fill"
-        case .servers: "server.rack"
-        case .players: "person.2.fill"
-        case .gameSetup: "folder.fill"
-        case .mods: "puzzlepiece.extension.fill"
-        case .diagnostics: "waveform.path.ecg"
-        case .keybinds: "keyboard"
-        case .settings: "slider.horizontal.3"
+        case .home: return "house.fill"
+        case .multiplayer: return "gamecontroller.fill"
+        case .servers: return "server.rack"
+        case .players: return "person.2.fill"
+        case .gameSetup: return "folder.fill"
+        case .mods: return "puzzlepiece.extension.fill"
+        case .diagnostics: return "waveform.path.ecg"
+        case .keybinds: return "keyboard"
+        case .settings: return "slider.horizontal.3"
         }
     }
     func title(cz: Bool) -> String {
         switch self {
-        case .home: cz ? "Domů" : "Home"
-        case .multiplayer: cz ? "Multiplayer" : "Multiplayer"
-        case .servers: cz ? "Servery" : "Servers"
-        case .players: cz ? "Hráči" : "Players"
-        case .gameSetup: cz ? "Nastavení hry" : "Game setup"
-        case .mods: "Mods"
-        case .diagnostics: cz ? "Diagnostika" : "Diagnostics"
-        case .keybinds: cz ? "Klávesy" : "Keybinds"
-        case .settings: cz ? "Nastavení" : "Settings"
+        case .home: return cz ? "Domů" : "Home"
+        case .multiplayer: return "Multiplayer"
+        case .servers: return cz ? "Servery" : "Servers"
+        case .players: return cz ? "Hráči" : "Players"
+        case .gameSetup: return cz ? "Nastavení hry" : "Game setup"
+        case .mods: return "Mods"
+        case .diagnostics: return cz ? "Diagnostika" : "Diagnostics"
+        case .keybinds: return cz ? "Klávesy" : "Keybinds"
+        case .settings: return cz ? "Nastavení" : "Settings"
         }
     }
     var subtitle: String {
         switch self {
-        case .home: "YOUR CITY. YOUR SESSION."
-        case .multiplayer: "FIND YOUR NEXT SESSION"
-        case .servers: "LOCAL NETWORK DISCOVERY"
-        case .players: "SESSION ROSTER"
-        case .gameSetup: "INSTALLATION & COMPATIBILITY"
-        case .mods: "EXTENSIONS & ADD-ONS"
-        case .diagnostics: "SYSTEM HEALTH"
-        case .keybinds: "CONTROLS"
-        case .settings: "PREFERENCES"
+        case .home: return "YOUR CITY. YOUR SESSION."
+        case .multiplayer: return "FIND YOUR NEXT SESSION"
+        case .servers: return "LOCAL NETWORK DISCOVERY"
+        case .players: return "SESSION ROSTER"
+        case .gameSetup: return "INSTALLATION & COMPATIBILITY"
+        case .mods: return "EXTENSIONS & ADD-ONS"
+        case .diagnostics: return "SYSTEM HEALTH"
+        case .keybinds: return "CONTROLS"
+        case .settings: return "PREFERENCES"
         }
     }
 }
@@ -48,7 +48,12 @@ private enum DashboardPage: String, CaseIterable, Identifiable {
 private struct LibertyCard<Content: View>: View {
     let title: String
     var detail: String? = nil
-    @ViewBuilder var content: Content
+    let content: Content
+    init(title: String, detail: String? = nil, @ViewBuilder content: () -> Content) {
+        self.title = title
+        self.detail = detail
+        self.content = content()
+    }
     var body: some View {
         VStack(alignment: .leading, spacing: 14) {
             VStack(alignment: .leading, spacing: 4) {
