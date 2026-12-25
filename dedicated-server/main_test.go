@@ -336,3 +336,58 @@ func TestSequencedStoryRelayRoundTrip(t *testing.T) {
  transmit("LLS1UP01",8,false,3,false)
  transmit("LLS1UP01",7,true,3,false)
 }
+
+func TestObservedMissionCandidateAuthorityAndLifetime(t *testing.T) {
+ now:=time.Now();addr:=&net.UDPAddr{IP:net.IPv4(127,0,0,1),Port:12345}
+ p:=nativePeer{id:1,address:addr,seen:now}
+ h:=storyHost{id:1,epoch:2,active:true,seen:now,endpoint:addr.String()}
+ var m hostMissionCandidate
+ if !applyMissionCandidate(&m,h,p,missionCandidateSample{1,2,7,2},now)||m.candidate!=2||m.revision!=1{t.Fatal("host observation rejected")}
+ guest:=nativePeer{id:2,address:&net.UDPAddr{IP:net.IPv4(127,0,0,1),Port:23456},seen:now}
+ if applyMissionCandidate(&m,h,guest,missionCandidateSample{2,2,8,3},now.Add(time.Second)){t.Fatal("guest overwrote candidate")}
+ if applyMissionCandidate(&m,h,p,missionCandidateSample{1,1,8,3},now.Add(time.Second))||applyMissionCandidate(&m,h,p,missionCandidateSample{1,2,6,3},now.Add(time.Second)){t.Fatal("stale epoch/sequence accepted")}
+ syncMissionCandidate(&m,h,now.Add(nativeTTL+time.Millisecond))
+ if m.candidate!=0||m.revision!=2||!m.sequenceSeen{t.Fatal("candidate expiration must preserve uplink watermark")}
+ p.seen=now.Add(4*time.Second);h.seen=p.seen
+ if applyMissionCandidate(&m,h,p,missionCandidateSample{1,2,6,3},p.seen){t.Fatal("expired candidate replayed")}
+ if !applyMissionCandidate(&m,h,p,missionCandidateSample{1,2,8,3},p.seen)||m.candidate!=3||m.revision!=3{t.Fatal("fresh candidate rejected")}
+ h.active=false;h.epoch++;syncMissionCandidate(&m,h,p.seen)
+ if m.id!=0||m.candidate!=0{t.Fatal("mission candidate survived mission exit")}
+}
+func TestObservedMissionCandidatePacket(t *testing.T) {
+ b:=make([]byte,missionCandidateSize);copy(b,"LLS3UP00");binary.BigEndian.PutUint64(b[8:16],1);binary.BigEndian.PutUint32(b[16:20],2);binary.BigEndian.PutUint32(b[20:24],3);b[24]=14
+ if value,ok:=parseMissionCandidate(b);!ok||value.id!=1||value.epoch!=2||value.seq!=3||value.candidate!=14{t.Fatal("valid candidate rejected")}
+ b[24]=15;if _,ok:=parseMissionCandidate(b);ok{t.Fatal("unknown candidate accepted")}
+ b[24]=14;b[31]=1;if _,ok:=parseMissionCandidate(b);ok{t.Fatal("reserved bytes accepted")}
+ b[31]=0;clear(b[16:20]);if _,ok:=parseMissionCandidate(b);ok{t.Fatal("zero epoch accepted")}
+ down:=missionCandidatePacket(hostMissionCandidate{id:1,epoch:2,revision:4,candidate:2})
+ if string(down[:8])!="LLS3DN00"||binary.BigEndian.Uint32(down[20:24])!=4||down[24]!=2{t.Fatal("downlink invalid")}
+}
+
+func TestObservedMissionCandidateActualRelay(t *testing.T) {
+ relay,err:=net.ListenUDP("udp4",&net.UDPAddr{IP:net.IPv4(127,0,0,1)})
+ if err!=nil{t.Fatal(err)}
+ done:=make(chan error,1);go func(){done<-nativeServe(relay)}()
+ t.Cleanup(func(){relay.Close();if e:=<-done;!errors.Is(e,net.ErrClosed){t.Errorf("relay shutdown: %v",e)}})
+ readMagic:=func(conn *net.UDPConn,magic string)[]byte{
+  t.Helper();if e:=conn.SetReadDeadline(time.Now().Add(2*time.Second));e!=nil{t.Fatal(e)}
+  var buf [1200]byte;for{n,e:=conn.Read(buf[:]);if e!=nil{t.Fatal(e)};if n>=8&&string(buf[:8])==magic{return append([]byte{},buf[:n]...)}}
+ }
+ dial:=func(id uint64)*net.UDPConn{
+  conn,e:=net.DialUDP("udp4",nil,relay.LocalAddr().(*net.UDPAddr));if e!=nil{t.Fatal(e)}
+  t.Cleanup(func(){conn.Close()});if _,e=conn.Write(sampleNative(id,1,1));e!=nil{t.Fatal(e)}
+  readMagic(conn,nativeDown);return conn
+ }
+ host,guest:=dial(1),dial(2)
+ uplink:=make([]byte,storyPacketSize);copy(uplink,"LLS1UP01");binary.BigEndian.PutUint64(uplink[8:16],1);uplink[16]=1;binary.BigEndian.PutUint32(uplink[17:21],1)
+ if _,e:=host.Write(uplink);e!=nil{t.Fatal(e)};state:=readMagic(host,"LLS1DN00");epoch:=binary.BigEndian.Uint32(state[16:20])
+ send:=func(conn *net.UDPConn,id uint64,seq uint32,candidate byte,want byte){
+  t.Helper();b:=make([]byte,missionCandidateSize);copy(b,"LLS3UP00");binary.BigEndian.PutUint64(b[8:16],id);binary.BigEndian.PutUint32(b[16:20],epoch);binary.BigEndian.PutUint32(b[20:24],seq);b[24]=candidate
+  if _,e:=conn.Write(b);e!=nil{t.Fatal(e)};reply:=readMagic(conn,"LLS3DN00");if reply[24]!=want{t.Fatalf("candidate got %d want %d",reply[24],want)}
+ }
+ send(host,1,1,2,2)
+ send(guest,2,1,3,2)
+ send(host,1,0,3,2)
+ time.Sleep(260*time.Millisecond);uplink[16]=0;binary.BigEndian.PutUint32(uplink[17:21],2)
+ if _,e:=host.Write(uplink);e!=nil{t.Fatal(e)};readMagic(host,"LLS1DN00");send(guest,2,2,0,0)
+}

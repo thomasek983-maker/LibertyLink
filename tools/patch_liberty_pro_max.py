@@ -13,6 +13,17 @@ def transform(s):
         if anchor not in s: raise ValueError('Missing hook/ABI: '+anchor)
     s=once(s,'#include "script_natives.h"','#include "script_natives.h"\n#include "llmp_native_net.h"\n#include "llmp_menu.h"')
     s=once(s,'return on;','return on || llmp_native::enabled();')
+    # Pinned 1.0.8.0 high_fps_fixes.cpp documents scrThread name at +0x70 (24 bytes).
+    # Observe the current WAIT thread, never mutate its state or inspect scripts.
+    s=once(s,'  f_00625750_lifted(c);\n','''  f_00625750_lifted(c);
+  if (llmp_native::enabled()) {
+    const uint32_t thread=Rd32(kCurrentThread);
+    if (thread) {
+      const char* name=reinterpret_cast<const char*>(GPtr(thread+0x70));
+      llmp_native::mission_observation().observe(std::string_view(name,strnlen(name,24)),llmp_native::Clock::now());
+    }
+  }
+''')
     s=once(s,'void Frame() {','#include "llmp_native_frame.inc"\n\nvoid Frame() {')
     s=once(s,'if (!g.ped) return;','if (!g.ped) return;\n    if (llmp_native::enabled()) { LLMPNativeFrame(); if (llmp_native::multiplayer_menu_open) return; }')
     s=once(s,'PutString(at, s, kLineSize);','PutString(at, llmp_native::ui_text(s), kLineSize);')

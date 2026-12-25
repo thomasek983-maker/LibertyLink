@@ -43,6 +43,7 @@ def transform(r,m,p,h):
   static unsigned long long frame=0, ran=0;
   static bool installed=false, reported=false;
   native_hooks::on(0x266716AC,"LLMP_WAIT",[](const native_hooks::Call& call){
+    coop::native_observe_script(call.script);
     if(call.script!="main"||ran==frame)return;
     ran=frame;
     if(!reported){reported=true;log::info("LLMP: active inside main script WAIT");}
@@ -73,8 +74,8 @@ def transform(r,m,p,h):
     if(worker)CloseHandle(worker);else log::error("LLMP: could not start activation worker");
     return;
   }''')
-    h=once(h,'void native_tick();','void native_tick();\nvoid native_activate(bool direct);')
-    r=once(r,'void native_tick() { llmp_native_tick(); }','void native_tick() { llmp_native_tick(); }\nvoid native_activate(bool direct) { llmp_activation = direct ? 2 : 1; }')
+    h=once(h,'void native_tick();','void native_tick();\nvoid native_activate(bool direct);\nvoid native_observe_script(const std::string& name);')
+    r=once(r,'void native_tick() { llmp_native_tick(); }','void native_tick() { llmp_native_tick(); }\nvoid native_activate(bool direct) { llmp_activation = direct ? 2 : 1; }\nvoid native_observe_script(const std::string& name) { llmp_native::mission_observation().observe(name,llmp_native::Clock::now()); }')
     p=once(p,'kProtocolVersion = 6;','kProtocolVersion = 0x4c01;')
     return r,m,p,h
 

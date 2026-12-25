@@ -435,7 +435,7 @@ void llmp_native_tick() {
     if(riding!=own.owner){riding=own.owner;ride_since=now;}
   }else riding=0;
   if(menu.active())client.tick(own,now,menu.target().ip.c_str(),menu.target().port);
-  if(menu.active()&&n::handler(0x2BC64736u))client.send_story_sample(n::invoke<bool>(0x2BC64736u),now);
+  if(menu.active()&&n::handler(0x2BC64736u)){const bool active=n::invoke<bool>(0x2BC64736u);client.send_story_sample(active,now);client.send_mission_candidate(mission_observation().candidate(active,now),now);}
   if(menu.active()&&client.waypoint_due(now)){
     Pose wp{};bool present=false;
     if(client.story(now).id==client.identity()&&n::handler(0x3BD729E9u)&&n::handler(0x590A6FF4u)&&n::handler(0x4C1E75DBu)){

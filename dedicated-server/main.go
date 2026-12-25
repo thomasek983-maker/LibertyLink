@@ -177,6 +177,36 @@ func applyStorySample(h *storyHost,local net.IP,p *nativePeer,id uint64,active b
  p.storySeq,p.storySeqSeen,p.storySeqReceived=sequence,true,now
  return true
 }
+// LLS3 is an optional read-only observation of one audited Roman mission script.
+// It carries numeric candidate IDs only, never raw script data or a game pointer.
+const missionCandidateSize=32
+const maxMissionCandidate=14
+type missionCandidateSample struct {id uint64;epoch,seq uint32;candidate byte}
+type hostMissionCandidate struct {id uint64;epoch,revision,sequence uint32;sequenceSeen bool;candidate byte;seen time.Time}
+func parseMissionCandidate(b []byte)(missionCandidateSample,bool){
+ var m missionCandidateSample
+ if len(b)!=missionCandidateSize||string(b[:8])!="LLS3UP00"||b[24]>maxMissionCandidate{return m,false}
+ for _,v:=range b[25:]{if v!=0{return m,false}}
+ m.id=binary.BigEndian.Uint64(b[8:16]);m.epoch=binary.BigEndian.Uint32(b[16:20]);m.seq=binary.BigEndian.Uint32(b[20:24]);m.candidate=b[24]
+ return m,m.id!=0&&m.epoch!=0
+}
+func (m *hostMissionCandidate) advanceRevision(){m.revision++;if m.revision==0{m.revision=1}}
+func syncMissionCandidate(m *hostMissionCandidate,host storyHost,now time.Time){
+ if !host.active||host.id==0{*m=hostMissionCandidate{};return}
+ if m.id!=host.id||m.epoch!=host.epoch{*m=hostMissionCandidate{id:host.id,epoch:host.epoch};return}
+ if m.candidate!=0&&now.Sub(m.seen)>nativeTTL{m.candidate=0;m.advanceRevision()}
+}
+func applyMissionCandidate(m *hostMissionCandidate,host storyHost,p nativePeer,s missionCandidateSample,now time.Time)bool{
+ syncMissionCandidate(m,host,now)
+ if !host.active||host.id==0||host.id!=p.id||s.id!=p.id||s.epoch!=host.epoch||p.address==nil||p.address.String()!=host.endpoint||now.Sub(host.seen)>nativeTTL||now.Sub(p.seen)>nativeTTL||s.candidate>maxMissionCandidate{return false}
+ if m.sequenceSeen&&(!nativeNewer(s.seq,m.sequence)||now.Sub(m.seen)<250*time.Millisecond){return false}
+ if !m.sequenceSeen||m.candidate!=s.candidate{m.advanceRevision()}
+ m.sequence,m.sequenceSeen,m.candidate,m.seen=s.seq,true,s.candidate,now
+ return true
+}
+func missionCandidatePacket(m hostMissionCandidate)[]byte{
+ b:=make([]byte,missionCandidateSize);copy(b,"LLS3DN00");binary.BigEndian.PutUint64(b[8:16],m.id);binary.BigEndian.PutUint32(b[16:20],m.epoch);binary.BigEndian.PutUint32(b[20:24],m.revision);b[24]=m.candidate;return b
+}
 // Host waypoint snapshots (coordinates only, never remote game handles).
 const waypointSize=36
 type hostWaypoint struct {id uint64;seq uint32;present bool;x,y,z float32;seen time.Time}
@@ -206,6 +236,7 @@ func nativeServeCount(c *net.UDPConn,count *atomic.Int32)error{
  world:=map[uint64]WorldEntity{}
  var worldSnapshotSequence uint32
  var hostStory storyHost
+ var missionCandidate hostMissionCandidate
  var waypoint hostWaypoint
  var buf [1200]byte
  for {
@@ -215,6 +246,7 @@ func nativeServeCount(c *net.UDPConn,count *atomic.Int32)error{
   for k,p:=range peers{if now.Sub(p.seen)>nativeTTL{delete(peers,k);removeWorldOwner(world,p.id,now)}}
   expireWorldEntities(world,now)
   expireStoryHost(&hostStory,peers,now)
+  syncMissionCandidate(&missionCandidate,hostStory,now)
   if waypoint.id!=hostStory.id||!waypoint.seen.IsZero()&&now.Sub(waypoint.seen)>nativeTTL{waypoint=hostWaypoint{}}
   if count!=nil{count.Store(int32(len(peers)))}
   if e!=nil{if ne,ok:=e.(net.Error);ok&&ne.Timeout(){continue};return e}
@@ -238,6 +270,16 @@ func nativeServeCount(c *net.UDPConn,count *atomic.Int32)error{
    if applyStorySample(&hostStory,c.LocalAddr().(*net.UDPAddr).IP,&p,id,active,sequence,sequenced,now){peers[key]=p}
    if priorHost!=hostStory.id&&hostStory.id!=0{restrictAmbientToHost(world,hostStory.id,now)}
    _,_=c.WriteToUDP(storyStatePacket(hostStory),a)
+   continue
+  }
+  if n==missionCandidateSize&&string(buf[:8])=="LLS3UP00"{
+   sample,valid:=parseMissionCandidate(buf[:n]);p,registered:=peers[a.String()]
+   if !valid||!registered||p.id!=sample.id||now.Sub(p.seen)>nativeTTL{continue}
+   priorRevision:=missionCandidate.revision
+   if applyMissionCandidate(&missionCandidate,hostStory,p,sample,now)&&missionCandidate.revision!=priorRevision{
+    fmt.Printf("Host mission candidate observed: %d (epoch %d)\n",missionCandidate.candidate,missionCandidate.epoch)
+   }
+   _,_=c.WriteToUDP(missionCandidatePacket(missionCandidate),a)
    continue
   }
   if n==waypointSize&&string(buf[:8])=="LLS2UP00"{
