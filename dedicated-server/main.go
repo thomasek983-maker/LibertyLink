@@ -328,6 +328,7 @@ func nativeServeCount(c *net.UDPConn,count *atomic.Int32)error{
  var route hostMissionRoute
  var environment environmentState
  var waypoint hostWaypoint
+ var modules onlineModules
  var buf [1200]byte
  for {
   _=c.SetReadDeadline(snapshotClock.deadline(time.Now()))
@@ -340,6 +341,7 @@ func nativeServeCount(c *net.UDPConn,count *atomic.Int32)error{
   priorStoryHost:=hostStory.id
   expireStoryHost(&hostStory,peers,now)
   if priorStoryHost!=hostStory.id{restrictParkedVehicles(world,hostStory,now);snapshotClock.request()}
+  modules.sync(hostStory,peers,now)
   syncMissionCandidate(&missionCandidate,hostStory,now)
   syncMissionCue(&missionCue,hostStory,now)
   syncMissionRoute(&route,hostStory,now)
@@ -353,6 +355,10 @@ func nativeServeCount(c *net.UDPConn,count *atomic.Int32)error{
   // may then schedule the following generation.
   flushWorld(now)
   if !localIP(a.IP.String()){continue}
+  if n==modPacket && string(buf[:8])=="LLM1UP00"{
+   request,valid:=parseModRequest(buf[:n]); if !valid||!modules.apply(hostStory,peers,a.String(),request,now){continue}
+   _,_=c.WriteToUDP(modules.packet(a.String(),now,waypoint),a);continue
+  }
   if n==nicknamePacketSize&&string(buf[:8])=="LLP1NAMU"{
    if !applyNickname(peers,a.String(),buf[:n],now){continue}
    for _,q:=range peers{
@@ -370,6 +376,7 @@ func nativeServeCount(c *net.UDPConn,count *atomic.Int32)error{
    if !valid||!registered||p.id!=id||now.Sub(p.seen)>nativeTTL{continue}
    priorHost,priorActive:=hostStory.id,hostStory.active
    if applyStorySample(&hostStory,c.LocalAddr().(*net.UDPAddr).IP,&p,id,active,sequence,sequenced,now){peers[key]=p}
+   modules.sync(hostStory,peers,now)
    if priorHost!=hostStory.id&&hostStory.id!=0{restrictAmbientToHost(world,hostStory.id,now)}
    if priorHost!=hostStory.id||priorActive!=hostStory.active{restrictParkedVehicles(world,hostStory,now);snapshotClock.request();flushWorld(now)}
    _,_=c.WriteToUDP(storyStatePacket(hostStory),a)
@@ -459,6 +466,7 @@ func nativeServeCount(c *net.UDPConn,count *atomic.Int32)error{
   p.address,p.id,p.seq,p.seen=a,id,seq,now
   copy(p.data[:],buf[:n]);copy(p.data[:8],nativeDown);acceptPassenger(&p,peers);peers[key]=p
   clearOrphanPassengerClaims(peers)
+  modules.pose(key,peers[key],now)
   if count!=nil{count.Store(int32(len(peers)))}
   for _,q:=range peers{_,_=c.WriteToUDP(q.data[:],a)}
   snapshotClock.request()

@@ -1,0 +1,325 @@
+// SPDX-License-Identifier: GPL-3.0-only
+package main
+
+import (
+	"encoding/binary"
+	"math"
+	"time"
+)
+
+// LLM1 v1 is a closed, typed module API; it never loads arbitrary guest code.
+// Legacy clients keep LLN3/LLS2 unchanged. Module clients explicitly poll.
+const (
+	modPacket                  = 128
+	modVersion                 = 1
+	modGPS              uint16 = 1
+	modParty            uint16 = 2
+	modRace             uint16 = 4
+	modSupported               = modGPS | modParty | modRace
+	modPoll             byte   = 0
+	modConfigure        byte   = 1
+	modStart            byte   = 2
+	modStop             byte   = 3
+	modJoin             byte   = 4
+	modMaxPoints               = 8
+	modMaxLaps                 = 3
+	modCheckpointRadius        = 12.0
+	modTimeout                 = 10 * time.Minute
+)
+
+type modPoint struct{ x, y, z float32 }
+type modRequest struct {
+	id         uint64
+	seq, epoch uint32
+	action     byte
+	mask       uint16
+	laps       byte
+	points     []modPoint
+}
+type modClient struct {
+	id              uint64
+	seq             uint32
+	seen            time.Time
+	joined          bool
+	checkpoint, lap byte
+	finish          time.Duration
+}
+type onlineModules struct {
+	host     uint64
+	epoch    uint32
+	revision uint32
+	mask     uint16
+	clients  map[string]modClient
+	points   []modPoint
+	laps     byte
+	start    time.Time
+}
+
+func parseModRequest(b []byte) (modRequest, bool) {
+	var r modRequest
+	if len(b) != modPacket || string(b[:8]) != "LLM1UP00" || b[8] != modVersion || b[9] > modJoin {
+		return r, false
+	}
+	r.action = b[9]
+	r.mask = binary.BigEndian.Uint16(b[10:12])
+	r.id = binary.BigEndian.Uint64(b[12:20])
+	r.seq = binary.BigEndian.Uint32(b[20:24])
+	r.epoch = binary.BigEndian.Uint32(b[24:28])
+	r.laps = b[28]
+	n := int(b[29])
+	if r.id == 0 || r.seq == 0 || r.mask & ^modSupported != 0 || n > modMaxPoints || b[30] != 0 || b[31] != 0 {
+		return r, false
+	}
+	if r.action == modStart {
+		if r.mask != 0 || r.laps < 1 || r.laps > modMaxLaps || n < 2 {
+			return r, false
+		}
+	} else if n != 0 || r.laps != 0 || r.action != modConfigure && r.mask != 0 {
+		return r, false
+	}
+	for i := 0; i < n; i++ {
+		p := modPoint{math.Float32frombits(binary.BigEndian.Uint32(b[32+i*12 : 36+i*12])), math.Float32frombits(binary.BigEndian.Uint32(b[36+i*12 : 40+i*12])), math.Float32frombits(binary.BigEndian.Uint32(b[40+i*12 : 44+i*12]))}
+		for _, v := range []float32{p.x, p.y, p.z} {
+			if math.IsNaN(float64(v)) || math.IsInf(float64(v), 0) || math.Abs(float64(v)) > 10000 {
+				return r, false
+			}
+		}
+		// Only separated checkpoints, including the lap transition.
+		for _, q := range r.points {
+			if modDistance(p, q) < 3*modCheckpointRadius {
+				return r, false
+			}
+		}
+		r.points = append(r.points, p)
+	}
+	for _, v := range b[32+n*12:] {
+		if v != 0 {
+			return r, false
+		}
+	}
+	return r, true
+}
+func modDistance(a, b modPoint) float64 {
+	x, y, z := float64(a.x-b.x), float64(a.y-b.y), float64(a.z-b.z)
+	return math.Sqrt(x*x + y*y + z*z)
+}
+func (m *onlineModules) bump() {
+	m.revision++
+	if m.revision == 0 {
+		m.revision = 1
+	}
+}
+func (m *onlineModules) stop() {
+	if !m.start.IsZero() {
+		m.bump()
+	}
+	m.start = time.Time{}
+	m.points = nil
+	m.laps = 0
+	for k, c := range m.clients {
+		c.checkpoint = 0
+		c.lap = 0
+		c.finish = 0
+		m.clients[k] = c
+	}
+}
+func (m *onlineModules) sync(h storyHost, peers map[string]nativePeer, now time.Time) {
+	if m.clients == nil {
+		m.clients = map[string]modClient{}
+	}
+	if m.host != h.id || m.epoch != h.epoch {
+		m.stop()
+		m.mask = 0
+		m.host = h.id
+		m.epoch = h.epoch
+		m.bump()
+		// Keep the per-endpoint sequence watermark until disconnection even when
+		// a mission changes the epoch, so replayed controls cannot re-open modes.
+		for k, c := range m.clients {
+			c.joined = false
+			m.clients[k] = c
+		}
+	}
+	for k, c := range m.clients {
+		p, ok := peers[k]
+		if !ok || p.id != c.id || now.Sub(p.seen) > nativeTTL {
+			delete(m.clients, k)
+			m.bump()
+			continue
+		}
+		if now.Sub(c.seen) > nativeTTL && c.joined {
+			c.joined = false
+			m.clients[k] = c
+			m.bump()
+		}
+	}
+	if h.id == 0 || h.active || now.Sub(h.seen) > nativeTTL || !m.start.IsZero() && now.Sub(m.start) > modTimeout {
+		m.stop()
+	}
+}
+func (m *onlineModules) apply(h storyHost, peers map[string]nativePeer, key string, r modRequest, now time.Time) bool {
+	m.sync(h, peers, now)
+	p, ok := peers[key]
+	if !ok || p.id != r.id || p.address == nil || p.address.String() != key || now.Sub(p.seen) > nativeTTL {
+		return false
+	}
+	c, found := m.clients[key]
+	if found && (!nativeNewer(r.seq, c.seq) || now.Sub(c.seen) < 80*time.Millisecond) {
+		return false
+	}
+	if !found {
+		c = modClient{id: r.id}
+	}
+	c.seq = r.seq
+	c.seen = now
+	m.clients[key] = c
+	if r.action == modPoll {
+		return true
+	}
+	if h.id == 0 || h.active || r.epoch != h.epoch || now.Sub(h.seen) > nativeTTL {
+		return true
+	}
+	if r.action == modJoin {
+		if m.start.IsZero() && m.mask&modParty != 0 && !c.joined {
+			c.joined = true
+			m.clients[key] = c
+			m.bump()
+		}
+		return true
+	}
+	if p.id != h.id || key != h.endpoint {
+		return true
+	}
+	switch r.action {
+	case modConfigure:
+		if m.mask != r.mask {
+			m.stop()
+			m.mask = r.mask
+			m.bump()
+			if m.mask&modParty == 0 {
+				for k, q := range m.clients {
+					q.joined = false
+					m.clients[k] = q
+				}
+			}
+		}
+	case modStart:
+		if !m.start.IsZero() || m.mask&(modRace|modParty) != (modRace|modParty) {
+			return true
+		}
+		joined := 0
+		for _, q := range m.clients {
+			if q.joined && now.Sub(q.seen) <= nativeTTL {
+				joined++
+			}
+		}
+		if !c.joined || joined < 2 {
+			return true
+		}
+		m.points = append([]modPoint(nil), r.points...)
+		m.laps = r.laps
+		m.start = now
+		m.bump()
+	case modStop:
+		m.stop()
+	}
+	return true
+}
+
+// Progress is measured only from newer LLN3 poses accepted by the relay.
+// This is authoritative ordering for a trusted LAN, not an anti-cheat claim.
+func (m *onlineModules) pose(key string, p nativePeer, now time.Time) {
+	if m.start.IsZero() || len(m.points) == 0 {
+		return
+	}
+	c, ok := m.clients[key]
+	if !ok || !c.joined || c.id != p.id || c.finish > 0 || now.Sub(c.seen) > nativeTTL {
+		return
+	}
+	car, owner, seat := vehicle(p.data[:])
+	if car == 0 || owner != p.id || seat != 0 {
+		return
+	}
+	pos := modPoint{math.Float32frombits(binary.BigEndian.Uint32(p.data[20:24])), math.Float32frombits(binary.BigEndian.Uint32(p.data[24:28])), math.Float32frombits(binary.BigEndian.Uint32(p.data[28:32]))}
+	if modDistance(pos, m.points[c.checkpoint]) > modCheckpointRadius {
+		return
+	}
+	c.checkpoint++
+	if int(c.checkpoint) == len(m.points) {
+		c.checkpoint = 0
+		c.lap++
+		if c.lap >= m.laps {
+			c.finish = now.Sub(m.start)
+			if c.finish <= 0 {
+				c.finish = time.Millisecond
+			}
+		}
+	}
+	m.clients[key] = c
+	m.bump()
+}
+func (m *onlineModules) packet(key string, now time.Time, waypoint hostWaypoint) []byte {
+	b := make([]byte, modPacket)
+	copy(b, "LLM1DN00")
+	b[8] = modVersion
+	if !m.start.IsZero() {
+		b[9] = 1
+	}
+	binary.BigEndian.PutUint16(b[10:12], modSupported)
+	binary.BigEndian.PutUint16(b[12:14], m.mask)
+	binary.BigEndian.PutUint64(b[16:24], m.host)
+	binary.BigEndian.PutUint32(b[24:28], m.epoch)
+	binary.BigEndian.PutUint32(b[28:32], m.revision)
+	c := m.clients[key]
+	if c.joined {
+		b[32] = 1
+	}
+	b[33] = c.checkpoint
+	b[34] = c.lap
+	b[35] = m.laps
+	binary.BigEndian.PutUint32(b[36:40], uint32(c.finish/time.Millisecond))
+	if !m.start.IsZero() {
+		binary.BigEndian.PutUint32(b[40:44], uint32(now.Sub(m.start)/time.Millisecond))
+	}
+	if !m.start.IsZero() && c.joined && c.finish == 0 && int(c.checkpoint) < len(m.points) {
+		b[44] = 1
+		p := m.points[c.checkpoint]
+		for i, v := range []float32{p.x, p.y, p.z} {
+			binary.BigEndian.PutUint32(b[48+i*4:52+i*4], math.Float32bits(v))
+		}
+	}
+	if b[44] == 0 && m.mask&modGPS != 0 && waypoint.present && waypoint.id == m.host && now.Sub(waypoint.seen) <= nativeTTL {
+		b[44] = 2
+		for i, v := range []float32{waypoint.x, waypoint.y, waypoint.z} {
+			binary.BigEndian.PutUint32(b[48+i*4:52+i*4], math.Float32bits(v))
+		}
+	}
+	// Stable per-recipient sorted standings, max four, numeric peer IDs only.
+	type row struct {
+		id              uint64
+		lap, checkpoint byte
+		finish          time.Duration
+	}
+	rows := make([]row, 0, nativeCap)
+	for _, q := range m.clients {
+		if q.joined {
+			rows = append(rows, row{q.id, q.lap, q.checkpoint, q.finish})
+		}
+	}
+	for i := 1; i < len(rows); i++ {
+		for j := i; j > 0 && rows[j].id < rows[j-1].id; j-- {
+			rows[j], rows[j-1] = rows[j-1], rows[j]
+		}
+	}
+	if len(rows) > nativeCap {
+		rows = rows[:nativeCap]
+	}
+	b[45] = byte(len(rows))
+	for i, r := range rows {
+		o := 64 + i*16
+		binary.BigEndian.PutUint64(b[o:o+8], r.id)
+		b[o+8], b[o+9] = r.lap, r.checkpoint
+		binary.BigEndian.PutUint32(b[o+12:o+16], uint32(r.finish/time.Millisecond))
+	}
+	return b
+}
