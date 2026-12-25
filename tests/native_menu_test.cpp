@@ -4,10 +4,96 @@
 #include <iostream>
 #include <limits>
 using namespace llmp_native;
+void test_environment_sync(){
+ const auto now=Clock::now();
+ auto packet=environment_sample(7,3,1,true,23,59,3);
+ std::memcpy(packet.data(),"LLS4DN00",8);
+ EnvironmentState state{};assert(parse_host_environment(packet.data(),packet.size(),state)&&state.present&&state.hour==23&&state.minute==59&&state.weather==3);
+ HostStoryState host{7,3,false,now};EnvironmentState current{};
+ assert(accept_host_environment(current,state,host,now));
+ assert(!accept_host_environment(current,state,host,now+std::chrono::seconds(1)));
+ auto invalid=state;invalid.epoch=2;assert(!accept_host_environment(current,invalid,host,now));
+ invalid=state;invalid.present=false;invalid.hour=invalid.minute=invalid.weather=0;
+ assert(accept_host_environment(current,invalid,host,now+std::chrono::seconds(3)));
+ assert(!accept_host_environment(current,state,host,now+std::chrono::seconds(3)));
+ host.active=true;state.seq=2;assert(!accept_host_environment(current,state,host,now));host.active=false;
+ assert(environment_clock_diff(23,59,0,1)==2);
+ packet[25]=24;assert(!parse_host_environment(packet.data(),packet.size(),state));
+ EnvironmentFollower follower;EnvironmentState target{7,3,2,true,8,15,4,now};
+ int clocks=0,weathers=0,releases=0;
+ auto clock=[&](unsigned h,unsigned m){assert(h==8&&m==15);++clocks;};
+ auto weather=[&](unsigned w){assert(w==4);++weathers;};auto release=[&]{++releases;};
+ follower.tick(true,target,8,0,1,now,clock,weather,release);
+ follower.tick(true,target,8,0,1,now+std::chrono::milliseconds(750),clock,weather,release);
+ assert(clocks==1&&weathers==1&&!releases);
+ follower.tick(false,target,8,0,1,now+std::chrono::seconds(1),clock,weather,release);
+ follower.tick(false,target,8,0,1,now+std::chrono::seconds(2),clock,weather,release);
+ assert(releases==1);
+}
+void test_vehicle_replica_retirement() {
+ Pose driver{0,0,0,0,3,7,0};
+ assert(!retire_vehicle_replica(true,driver,3,true));
+ assert(retire_vehicle_replica(false,driver,3,true)); // option turned off
+ assert(retire_vehicle_replica(true,driver,3,false)); // invalid/reused handle
+ assert(retire_vehicle_replica(true,driver,4,true)); // replaced car model
+ driver.seat=1;
+ assert(retire_vehicle_replica(true,driver,3,true)); // passenger
+ driver={};
+ assert(retire_vehicle_replica(true,driver,3,true)); // on foot
+}
+void test_remote_passenger_hold() {
+ RemotePassengerHold hold;
+ std::vector<bool> calls;
+ const auto freeze=[&](bool value){calls.push_back(value);};
+ hold.set(false,freeze); // A pedestrian we did not freeze.
+ hold.set(true,freeze);  // Driver's car is unavailable.
+ hold.set(true,freeze);  // Another update while the car is unavailable.
+ hold.set(false,freeze); // Passenger pose changes to on foot.
+ hold.set(false,freeze);
+ hold.set(true,freeze);  // Another seat request.
+ hold.set(false,freeze); // Seat becomes available.
+ assert((calls==std::vector<bool>{true,false,true,false}));
+}
+void test_mission_cue_trace() {
+ MissionCueTrace trace;
+ int reads=0;
+ auto native=[&](MissionCue value){return [&,value]{++reads;return value;};};
+ assert(trace.sample(1,2,true,native(MissionCue::Playing))==MissionCue::NoChange);
+ assert(trace.sample(1,0,true,native(MissionCue::Playing))==MissionCue::NoChange);
+ assert(trace.sample(1,1,false,native(MissionCue::Playing))==MissionCue::NoChange);
+ assert(reads==0);
+ assert(trace.sample(1,1,true,native(MissionCue::Unavailable))==MissionCue::Unavailable);
+ assert(trace.sample(1,1,true,native(MissionCue::Idle))==MissionCue::Idle);
+ assert(trace.sample(1,1,true,native(MissionCue::Playing))==MissionCue::Playing);
+ assert(trace.sample(1,1,true,native(MissionCue::Playing))==MissionCue::NoChange);
+ assert(trace.sample(1,1,true,native(MissionCue::Idle))==MissionCue::Idle);
+ assert(trace.sample(1,1,false,native(MissionCue::Idle))==MissionCue::NoChange);
+ assert(trace.sample(1,1,true,native(MissionCue::Idle))==MissionCue::Idle);
+ assert(trace.sample(3,3,true,native(MissionCue::Idle))==MissionCue::Idle);
+ assert(reads==7);
+ assert(mission_cue_message(MissionCue::NoChange)==nullptr);
+}
+
+void test_trainer_frame_keys(){
+ MenuKeyEdges edges;TrainerKeyFrame frame;std::array<bool,256> physical{};
+ auto sample=[&](){frame.sample([&](int vk){return edges.pressed(vk,physical[vk]);});};
+ physical[0x0d]=true;sample();assert(frame.pressed(0x0d));
+ // Enter stays held while F4 opens: only F4 is a new edge.
+ physical[0x73]=true;sample();assert(frame.pressed(0x73));assert(!frame.pressed(0x0d));
+ sample();assert(!frame.pressed(0x73)&&!frame.pressed(0x0d));
+ physical[0x0d]=false;sample();physical[0x0d]=true;sample();assert(frame.pressed(0x0d));
+ physical[0x78]=true;sample();assert(frame.pressed(0x78));sample();assert(!frame.pressed(0x78));
+ assert(!frame.pressed(-1)&&!frame.pressed(256));
+}
 int main(){
+ test_trainer_frame_keys();
+ test_mission_cue_trace();
+ test_remote_passenger_hold();
+ test_vehicle_replica_retirement();
+ test_environment_sync();
  assert(menu_toggle_key(0x79));
  assert(!menu_toggle_key(0x73)); // F4 belongs to the trainer, not the multiplayer menu
- Menu m;Client c;m.init("192.168.1.73",27890,true);
+ Menu m;Client c;m.init("192.168.0.10",27890,true);
  int pressed=0;std::vector<std::string> labels;
  auto key=[&](int k){return k==pressed;};
  auto rect=[](float,float,float,float,unsigned,unsigned,unsigned,unsigned){};
@@ -21,10 +107,10 @@ int main(){
  frame(0x0d);assert(!m.active()&&m.open());
  frame(0x79);assert(!m.open());
  std::array<uint8_t,24> q{};std::memcpy(q.data(),"LLN3FIND",8);
- uint8_t b[32]{};std::memcpy(b,"LLN3HERE",8);b[24]=192;b[25]=168;b[26]=1;b[27]=73;b[28]=0x6c;b[29]=0xf2;b[30]=2;b[31]=4;
- Endpoint ep;assert(parse_discovery(b,sizeof b,q,0xc0a80149,12,ep));
- assert(ep.ip=="192.168.1.73"&&ep.port==27890&&ep.count==2);
- b[8]=1;assert(!parse_discovery(b,sizeof b,q,0xc0a80149,12,ep));
+ uint8_t b[32]{};std::memcpy(b,"LLN3HERE",8);b[24]=192;b[25]=168;b[26]=0;b[27]=10;b[28]=0x6c;b[29]=0xf2;b[30]=2;b[31]=4;
+ Endpoint ep;assert(parse_discovery(b,sizeof b,q,0xc0a8000a,12,ep));
+ assert(ep.ip=="192.168.0.10"&&ep.port==27890&&ep.count==2);
+ b[8]=1;assert(!parse_discovery(b,sizeof b,q,0xc0a8000a,12,ep));
  // Host command is written atomically, and Join is activated only after a request is queued.
  auto path=std::filesystem::temp_directory_path()/("llmp-menu-test-"+std::to_string(Clock::now().time_since_epoch().count()));
  m.controls("127.0.0.1",27890,path,"0123456789abcdef0123456789abcdef");
@@ -57,7 +143,69 @@ int main(){
  HostStoryState story{};std::array<uint8_t,story_packet_size> state{};std::memcpy(state.data(),"LLS1DN00",8);put64(state.data()+8,123);state[19]=2;state[20]=1;
  assert(parse_host_story(state.data(),state.size(),story)&&story.id==123&&story.epoch==2&&story.active);
  state[21]=1;assert(!parse_host_story(state.data(),state.size(),story));
+ const auto storyNow=Clock::now();
+ HostStoryState latest{};
+ assert(accept_host_story(latest,{123,2,true},storyNow));
+ assert(!accept_host_story(latest,{123,2,false},storyNow+std::chrono::milliseconds(500)));
+ assert(accept_host_story(latest,{123,2,true},storyNow+std::chrono::seconds(1)));
+ assert(accept_host_story(latest,{0,3,false},storyNow+std::chrono::seconds(2)));
+ assert(!accept_host_story(latest,{123,2,true},storyNow+std::chrono::seconds(10)));
+ assert(latest.id==0&&latest.epoch==3&&!latest.active);
+ assert(accept_host_story(latest,{124,4,false},storyNow+std::chrono::seconds(10)));
+ assert(!accept_host_story(latest,{0,3,false},storyNow+std::chrono::seconds(11)));
+ latest={124,0xffffffffu,true,storyNow};
+ assert(accept_host_story(latest,{0,1,false},storyNow+std::chrono::seconds(1)));
+ assert(!accept_host_story(latest,{124,0xffffffffu,true},storyNow+std::chrono::seconds(2)));
+ // The old relay has no story reply, but an explicit unknown or remote host
+ // must never let a guest resume publishing ambient entities, even after TTL.
+ assert(!ambient_publish_authorized(0,{}));
+ assert(ambient_publish_authorized(123,{}));
+ assert(ambient_publish_authorized(123,{123,4,false,storyNow}));
+ assert(!ambient_publish_authorized(123,{124,4,false,storyNow}));
+ assert(!ambient_publish_authorized(123,{0,5,false,storyNow}));
+ assert(!ambient_scan_due(false,{},storyNow));
+ assert(!ambient_scan_due(false,storyNow-std::chrono::seconds(10),storyNow));
+ assert(ambient_scan_due(true,{},storyNow));
+ assert(!ambient_scan_due(true,storyNow-std::chrono::milliseconds(299),storyNow));
+ assert(ambient_scan_due(true,storyNow-std::chrono::milliseconds(300),storyNow));
+ Client ambientTracker;assert(ambientTracker.open("127.0.0.1",37998));
+ const auto oldPed=ambientTracker.track_local_entity(WorldPed,10);
+ const auto oldVehicle=ambientTracker.track_local_entity(WorldVehicle,10);
+ assert(oldPed&&oldVehicle&&oldPed!=oldVehicle);
+ ambientTracker.forget_local_entities(WorldPed);
+ const auto newPed=ambientTracker.track_local_entity(WorldPed,10);
+ assert(newPed&&newPed!=oldPed&&newPed!=oldVehicle);
+ assert(ambientTracker.track_local_entity(WorldVehicle,10)==oldVehicle);
+ ambientTracker.disconnect();
+ MissionObservation observer;
+ observer.observe("main",storyNow);observer.observe("ROMAN2",storyNow);
+ assert(observer.candidate(true,storyNow)==2);
+ observer.observe("roman3",storyNow+std::chrono::milliseconds(500));
+ assert(observer.candidate(true,storyNow+std::chrono::seconds(1))==0);
+ assert(observer.candidate(true,storyNow+std::chrono::milliseconds(1700))==3);
+ assert(observer.candidate(false,storyNow+std::chrono::milliseconds(1700))==0);
+ assert(observer.candidate(true,storyNow+std::chrono::milliseconds(1800))==0);
+ assert(mission_script_label(8)=="roman8m"&&mission_script_label(0).empty()&&mission_script_label(15).empty());
+ auto missionWire=mission_candidate_packet(123,4,0x10203040,2);
+ assert(std::memcmp(missionWire.data(),"LLS3UP00",8)==0&&missionWire[19]==4&&missionWire[20]==0x10&&missionWire[23]==0x40&&missionWire[24]==2);
+ std::memcpy(missionWire.data(),"LLS3DN00",8);HostMissionCandidate observed{},decodedMission{};
+ assert(parse_host_mission_candidate(missionWire.data(),missionWire.size(),decodedMission));
+ const HostStoryState hostActive{123,4,true,storyNow};
+ assert(accept_host_mission_candidate(observed,decodedMission,hostActive,storyNow));
+ auto olderMission=decodedMission;olderMission.seq--;
+ assert(!accept_host_mission_candidate(observed,olderMission,hostActive,storyNow+std::chrono::seconds(1)));
+ auto wrongEpoch=decodedMission;wrongEpoch.epoch++;
+ assert(!accept_host_mission_candidate(observed,wrongEpoch,hostActive,storyNow));
+ auto conflictingMission=decodedMission;conflictingMission.candidate=3;
+ assert(!accept_host_mission_candidate(observed,conflictingMission,hostActive,storyNow));
+ auto cleared=decodedMission;cleared.candidate=0;cleared.seq++;
+ assert(accept_host_mission_candidate(observed,cleared,hostActive,storyNow+std::chrono::seconds(1)));
+ missionWire[25]=1;assert(!parse_host_mission_candidate(missionWire.data(),missionWire.size(),decodedMission));
  auto sample=story_sample(123,true);assert(get64(sample.data()+8)==123&&sample[16]==1);
+ auto sequenced=story_sample_sequenced(123,true,0x12345678u);assert(std::memcmp(sequenced.data(),"LLS1UP01",8)==0&&get64(sequenced.data()+8)==123&&sequenced[16]==1&&sequenced[17]==0x12&&sequenced[18]==0x34&&sequenced[19]==0x56&&sequenced[20]==0x78&&!sequenced[21]&&!sequenced[22]&&!sequenced[23]);
+ auto wp=waypoint_sample(123,1,true,Pose{10.f,20.f,30.f,0.f});std::memcpy(wp.data(),"LLS2DN00",8);HostWaypoint mark{};
+ assert(parse_host_waypoint(wp.data(),wp.size(),mark)&&mark.id==123&&mark.present&&mark.pose.x==10.f);
+ wp[21]=1;assert(!parse_host_waypoint(wp.data(),wp.size(),mark));
  WorldChunkWindow chunks;assert(chunks.accept(0xffffffffu,1,2));assert(chunks.accept(0xffffffffu,0,2));assert(!chunks.accept(0xffffffffu,0,2));assert(!chunks.accept(0xffffffffu,0,3));assert(chunks.accept(0,0,1));assert(!chunks.accept(0xffffffffu,1,2));assert(!chunks.accept(1,0,41));assert(chunks.accept(1,0,1));
  // Coordinate markers survive distant avatars and are removed on stale/disconnect.
  PeerMapMarkers markers;std::array<Remote,4> remote{};auto now=Clock::now();
