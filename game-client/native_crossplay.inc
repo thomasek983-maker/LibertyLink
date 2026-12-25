@@ -447,6 +447,8 @@ void llmp_native_tick() {
   }
   if(menu.active())client.send_mission_cue(mission_diagnostics_enabled()?trace.current():MissionCue::NoChange,now);
   if(menu.active()&&n::handler(0x2BC64736u)){const bool active=n::invoke<bool>(0x2BC64736u);client.send_story_sample(active,now);client.send_mission_candidate(mission_observation().candidate(active,now),now);}
+  // Windows can receive a Mac host's observed route; does not yet capture one.
+  if(route_hints_enabled()&&menu.active())client.send_mission_route(false,{},now);
   static EnvironmentFollower environment_follower;
   static const bool env_enabled=environment_sync_enabled();
   const bool env_natives=env_enabled&&n::handler(0x2BC64736u)&&n::handler(0x384B3876u)&&n::handler(0x52100540u)&&n::handler(0x27E421EAu)&&n::handler(0x63737D31u)&&n::handler(0x3A115D9Du);
@@ -563,6 +565,16 @@ void llmp_native_tick() {
     [&](uint32_t h,const Pose& p){n::invoke(0x3D91564E,h,p.x,p.y,p.z);},
     [&](uint32_t h){n::invoke(0x7BBF3625,h);},
     [&](uint32_t h){return h&&n::invoke<bool>(0x590A6FF4,h);});
+  static PeerMapMarkers mission_route_marks;
+  std::array<Remote,1> route_peers{};const auto shared_route=client.mission_route(now);
+  if(route_hints_enabled()&&shared_route.present&&shared_route.id!=client.identity()){
+   route_peers[0].id=shared_route.id;route_peers[0].goal=shared_route.pose;route_peers[0].seen=shared_route.seen;
+  }
+  if(blip_natives)mission_route_marks.tick(route_peers,connected&&menu.active(),now,
+   [&](const Pose& p)->uint32_t{int h=0;n::invoke(0x3E7D3074,p.x,p.y,p.z,&h);if(h<=0)return 0;n::invoke(0x3ACC1794,h,2);n::invoke(0x2ED90276,h,false);return uint32_t(h);},
+   [&](uint32_t h,const Pose& p){n::invoke(0x3D91564E,h,p.x,p.y,p.z);},
+   [&](uint32_t h){n::invoke(0x7BBF3625,h);},
+   [&](uint32_t h){return h&&n::invoke<bool>(0x590A6FF4,h);});
   auto ours=[&](const Avatar& a){return a.ped&&a.ped!=me&&n::DoesCharExist(a.ped)&&n::GetCharModel(a.ped)==a.model;};
   auto car_ours=[&](const Avatar& a){return car_natives&&a.car&&n::DoesVehicleExist(a.car)&&n::GetCarModel(a.car)==car_hash(a.car_kind);};
   auto release_car=[&](Avatar& a){if(car_ours(a)){

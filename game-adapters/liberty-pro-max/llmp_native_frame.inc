@@ -122,6 +122,20 @@ void LLMPNativeFrame(bool trainer_toggle) {
     }
     if(menu.active())client.send_mission_cue(mission_diagnostics_enabled()?trace.current():MissionCue::NoChange,now);
     if(menu.active()&&natives::Find(*g_c,0x2BC64736u)){const bool active=B(0x2BC64736u,{});client.send_story_sample(active,now);client.send_mission_candidate(mission_observation().candidate(active,now),now);}
+    if(route_hints_enabled()){
+      const bool local_active=natives::Find(*g_c,0x2BC64736u)&&B(0x2BC64736u,{});
+      const auto candidate=mission_observation().candidate(local_active,now);
+      const auto route=mission_route_observation().current(candidate,local_active);
+      if(!menu.active()||!client.connected(now)||client.story(now).id!=client.identity())mission_route_observation().reset();
+      if(menu.active()&&client.route_due(now)){
+        Pose dest{};bool present=false;
+        if(route&&local_active&&client.story(now).id==client.identity()&&natives::Find(*g_c,0x590A6FF4u)&&natives::Find(*g_c,0x4C1E75DBu)&&B(0x590A6FF4,{route})){
+          for(int i=0;i<3;++i)Wr32(Out(i),0x7fc00000u);
+          N(0x4C1E75DB,{route,Out(0)});dest={Float(OutVal(0)),Float(OutVal(1)),Float(OutVal(2)),0};present=valid(dest);
+        }
+        client.send_mission_route(present,dest,now);
+      }
+    }
     static EnvironmentFollower environment_follower;
     static const bool env_enabled=environment_sync_enabled();
     const bool env_natives=env_enabled&&natives::Find(*g_c,0x2BC64736u)&&natives::Find(*g_c,0x384B3876u)&&natives::Find(*g_c,0x52100540u)&&natives::Find(*g_c,0x27E421EAu)&&natives::Find(*g_c,0x63737D31u)&&natives::Find(*g_c,0x3A115D9Du);
@@ -248,6 +262,16 @@ void LLMPNativeFrame(bool trainer_toggle) {
       [&](uint32_t h,const Pose& p){N(0x3D91564E,{h,Bits(p.x),Bits(p.y),Bits(p.z)});},
       [&](uint32_t h){N(0x7BBF3625,{h});},
       [&](uint32_t h){return h&&B(0x590A6FF4,{h});});
+    static PeerMapMarkers mission_route_marks;
+    std::array<Remote,1> route_peers{};const auto shared_route=client.mission_route(now);
+    if(route_hints_enabled()&&shared_route.present&&shared_route.id!=client.identity()){
+     route_peers[0].id=shared_route.id;route_peers[0].goal=shared_route.pose;route_peers[0].seen=shared_route.seen;
+    }
+    if(blip_natives)mission_route_marks.tick(route_peers,connected&&menu.active(),now,
+     [&](const Pose& p)->uint32_t{Wr32(Out(0),0);N(0x3E7D3074,{Bits(p.x),Bits(p.y),Bits(p.z),Out(0)});const uint32_t h=OutVal(0);if(h){N(0x3ACC1794,{h,2});N(0x2ED90276,{h,0});}return h;},
+     [&](uint32_t h,const Pose& p){N(0x3D91564E,{h,Bits(p.x),Bits(p.y),Bits(p.z)});},
+     [&](uint32_t h){N(0x7BBF3625,{h});},
+     [&](uint32_t h){return h&&B(0x590A6FF4,{h});});
     auto ours=[&](const Avatar& a){if(!a.ped||a.ped==g.ped||!B(exists,{a.ped}))return false;Wr32(Out(5),0);N(get_model,{a.ped,Out(5)});return OutVal(5)==a.model;};
     auto car_ours=[&](const Avatar& a){return car_natives&&a.car&&B(car_exists,{a.car})&&get_car_model(a.car)==car_hash(a.car_kind);};
     auto release_car=[&](Avatar& a){if(car_ours(a)){

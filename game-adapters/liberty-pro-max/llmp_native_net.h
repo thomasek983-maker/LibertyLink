@@ -436,6 +436,47 @@ inline bool parse_host_waypoint(const uint8_t* b,size_t n,HostWaypoint& w){
  float coords[3];for(int i=0;i<3;++i){uint32_t x=0;for(int j=0;j<4;++j)x=(x<<8)|b[24+i*4+j];coords[i]=unbits(x);if(!std::isfinite(coords[i])||std::abs(coords[i])>10000||(!w.present&&coords[i]!=0))return false;}
  w.pose={coords[0],coords[1],coords[2],0};return true;
 }
+// LLS6: a script-authored GPS route hint, not mission execution/progress.
+inline bool route_hints_enabled(){const char* v=std::getenv("LLMP_SYNC_MISSION_ROUTE");return v&&std::string_view(v)=="1";}
+class MissionRouteObservation {
+ uint32_t handle_=0;uint8_t candidate_=0;
+ public:
+ void reset(){handle_=0;candidate_=0;}
+ void observe(std::string_view script,uint32_t handle,bool enabled){
+  if(!handle)return;
+  if(!enabled){if(handle==handle_)reset();return;}
+  std::string folded(script);for(char& c:folded)if(c>='A'&&c<='Z')c=char(c-'A'+'a');
+  for(size_t i=0;i<mission_script_names.size();++i)if(folded==mission_script_names[i]){
+   handle_=handle;candidate_=uint8_t(i+1);return;
+  }
+ }
+ uint32_t current(uint8_t candidate,bool local_active){if(!local_active){reset();return 0;}return candidate&&candidate==candidate_?handle_:0;}
+};
+inline MissionRouteObservation& mission_route_observation(){static MissionRouteObservation value;return value;}
+inline constexpr size_t mission_route_size=40;
+struct HostMissionRoute {uint64_t id=0;uint32_t epoch=0,revision=0;bool present=false;Pose pose{};Clock::time_point seen{};};
+inline std::array<uint8_t,mission_route_size> mission_route_sample(uint64_t id,uint32_t epoch,uint32_t seq,bool present,Pose p){
+ std::array<uint8_t,mission_route_size> b{};std::memcpy(b.data(),"LLS6UP00",8);put64(b.data()+8,id);
+ for(int i=0;i<4;i++){b[16+i]=uint8_t(epoch>>(24-8*i));b[20+i]=uint8_t(seq>>(24-8*i));}
+ b[24]=present&&valid(p);if(b[24])for(int i=0;i<3;i++){uint32_t x=fbits(i==0?p.x:i==1?p.y:p.z);for(int j=0;j<4;j++)b[28+i*4+j]=uint8_t(x>>(24-8*j));}
+ return b;
+}
+inline bool parse_mission_route(const uint8_t* b,size_t n,HostMissionRoute& v){
+ if(n!=mission_route_size||std::memcmp(b,"LLS6DN00",8)||b[24]>1||b[25]||b[26]||b[27])return false;
+ v={};v.id=get64(b+8);
+ for(int i=0;i<4;i++){v.epoch=(v.epoch<<8)|b[16+i];v.revision=(v.revision<<8)|b[20+i];}
+ v.present=b[24]==1;float x[3]{};
+ for(int i=0;i<3;i++){uint32_t word=0;for(int j=0;j<4;j++)word=(word<<8)|b[28+4*i+j];x[i]=unbits(word);if(!std::isfinite(x[i])||std::abs(x[i])>10000||(!v.present&&x[i]!=0))return false;}
+ v.pose={x[0],x[1],x[2],0};return !v.present||(v.id&&v.epoch&&v.revision);
+}
+inline bool accept_mission_route(HostMissionRoute& v,HostMissionRoute n,const HostStoryState& host,Clock::time_point now){
+ if(!host.active||!host.id||host.id!=n.id||host.epoch!=n.epoch)return false;
+ if(v.seen!=Clock::time_point{}&&v.id==n.id&&v.epoch==n.epoch){
+  const int32_t delta=int32_t(n.revision-v.revision);
+  if(delta<0||(!delta&&(v.present!=n.present||v.pose.x!=n.pose.x||v.pose.y!=n.pose.y||v.pose.z!=n.pose.z)))return false;
+ }
+ n.seen=now;v=n;return true;
+}
 class Client {
  Socket fd=invalid;uint64_t own=0;
 #ifdef _WIN32
@@ -449,6 +490,7 @@ class Client {
  HostMissionCandidate host_mission_candidate{};uint32_t mission_seq=0;
  HostMissionCue host_mission_cue{};uint32_t cue_seq=0;Clock::time_point cue_sent{};
  HostWaypoint host_waypoint{};uint32_t waypoint_seq=0;
+ HostMissionRoute host_route{};uint32_t route_seq=0;Clock::time_point route_sent{};
  EnvironmentState host_environment{};uint32_t environment_seq=0;
  struct LocalTrack {uint64_t id=0;uint8_t kind=0,missed=0;uint32_t handle=0;bool seen=false;WorldEntity last{};};
  std::unordered_map<uint64_t,LocalTrack> local_tracks;
@@ -490,6 +532,16 @@ class Client {
   if(fd==invalid||!own||!connected(now)||!current.id||current.active||!environment_due(now))return;
   auto b=environment_sample(own,current.epoch,++environment_seq,present&&current.id==own,h,m,w);(void)send(fd,reinterpret_cast<const char*>(b.data()),static_cast<int>(b.size()),0);environment_sent=now;
  }
+ HostMissionRoute mission_route(Clock::time_point now)const{
+  const auto h=story(now);const auto& r=host_route;
+  return h.active&&h.id&&r.id==h.id&&r.epoch==h.epoch&&r.seen!=Clock::time_point{}&&now>=r.seen&&now-r.seen<std::chrono::seconds(3)?r:HostMissionRoute{};
+ }
+ bool route_due(Clock::time_point now)const{return route_sent==Clock::time_point{}||now-route_sent>=std::chrono::milliseconds(500);}
+ void send_mission_route(bool present,Pose p,Clock::time_point now){
+  const auto h=story(now);if(fd==invalid||!own||!connected(now)||!h.id||!h.active||!route_due(now))return;
+  auto b=mission_route_sample(own,h.epoch,++route_seq,present&&h.id==own,p);
+  (void)send(fd,reinterpret_cast<const char*>(b.data()),static_cast<int>(b.size()),0);route_sent=now;
+ }
  HostWaypoint waypoint(Clock::time_point now)const {
   const auto current=story(now);return current.id&&host_waypoint.id==current.id&&host_waypoint.seen!=Clock::time_point{}&&now>=host_waypoint.seen&&now-host_waypoint.seen<std::chrono::seconds(3)?host_waypoint:HostWaypoint{};
  }
@@ -504,7 +556,7 @@ class Client {
  std::string peer_nickname(uint64_t id)const{for(const auto& p:peers)if(p.id==id&&Clock::now()-p.named_at<std::chrono::seconds(4))return p.nickname;return {};}
  void disconnect(){
   if(fd!=invalid){close_socket(fd);fd=invalid;}
-  own=0;seq=ack_seq=world_seq=story_seq=0;sent=attempt=ack=world_sent=nickname_sent=story_sent=mission_sent=waypoint_sent=environment_sent={};host_environment={};environment_seq=0;host_story={};host_mission_candidate={};mission_seq=0;host_mission_cue={};cue_seq=0;cue_sent={};host_waypoint={};waypoint_seq=0;peers={};world_map.clear();snapshot_window={};world_entities.clear();local_tracks.clear();local_entity_sequence=1;acknowledged={};acknowledged_at={};history={};rtt=-1;
+  own=0;seq=ack_seq=world_seq=story_seq=0;sent=attempt=ack=world_sent=nickname_sent=story_sent=mission_sent=waypoint_sent=environment_sent={};host_environment={};environment_seq=0;host_story={};host_mission_candidate={};mission_seq=0;host_mission_cue={};cue_seq=0;cue_sent={};host_waypoint={};waypoint_seq=0;host_route={};route_seq=0;route_sent={};peers={};world_map.clear();snapshot_window={};world_entities.clear();local_tracks.clear();local_entity_sequence=1;acknowledged={};acknowledged_at={};history={};rtt=-1;
  }
  Client()=default;Client(const Client&)=delete;Client& operator=(const Client&)=delete;
  ~Client(){if(fd!=invalid)close_socket(fd);
@@ -606,6 +658,9 @@ class Client {
     EnvironmentState value{};if(parse_host_environment(data.data(),size_t(n),value))accept_host_environment(host_environment,value,story(now),now);
     continue;
    }
+   if(n==static_cast<decltype(n)>(mission_route_size)&&!std::memcmp(data.data(),"LLS6DN00",8)){
+    HostMissionRoute v{};if(parse_mission_route(data.data(),size_t(n),v))accept_mission_route(host_route,v,story(now),now);continue;
+   }
    if(n==static_cast<decltype(n)>(waypoint_size)&&std::memcmp(data.data(),"LLS2DN00",8)==0){
     HostWaypoint w{};if(!parse_host_waypoint(data.data(),size_t(n),w))continue;
     if(host_waypoint.id==w.id&&host_waypoint.seen!=Clock::time_point{}&&int32_t(w.seq-host_waypoint.seq)<0&&now-host_waypoint.seen<std::chrono::seconds(3))continue;
@@ -614,7 +669,7 @@ class Client {
    if(n==static_cast<decltype(n)>(story_packet_size)&&std::memcmp(data.data(),"LLS1DN00",8)==0){
     HostStoryState state{};if(!parse_host_story(data.data(),size_t(n),state))continue;
     const auto previous_host = host_story.id;const auto previous_epoch=host_story.epoch;
-    if (accept_host_story(host_story,state,now)){if(previous_host!=host_story.id)host_waypoint={};if(previous_host!=host_story.id||previous_epoch!=host_story.epoch){host_mission_candidate={};host_mission_cue={};host_environment={};}}
+    if (accept_host_story(host_story,state,now)){if(previous_host!=host_story.id)host_waypoint={};if(previous_host!=host_story.id||previous_epoch!=host_story.epoch){host_mission_candidate={};host_mission_cue={};host_environment={};host_route={};}}
     continue;
    }
    if(n==static_cast<decltype(n)>(nickname_packet_size)&&std::memcmp(data.data(),"LLP1NAMD",8)==0){

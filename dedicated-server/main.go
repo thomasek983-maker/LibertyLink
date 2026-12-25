@@ -324,6 +324,7 @@ func nativeServeCount(c *net.UDPConn,count *atomic.Int32)error{
  var hostStory storyHost
  var missionCandidate hostMissionCandidate
  var missionCue hostMissionCue
+ var route hostMissionRoute
  var environment environmentState
  var waypoint hostWaypoint
  var buf [1200]byte
@@ -340,6 +341,7 @@ func nativeServeCount(c *net.UDPConn,count *atomic.Int32)error{
   if priorStoryHost!=hostStory.id{restrictParkedVehicles(world,hostStory,now);snapshotClock.request()}
   syncMissionCandidate(&missionCandidate,hostStory,now)
   syncMissionCue(&missionCue,hostStory,now)
+  syncMissionRoute(&route,hostStory,now)
   syncEnvironment(&environment,hostStory,now)
   if waypoint.id!=hostStory.id||!waypoint.seen.IsZero()&&now.Sub(waypoint.seen)>nativeTTL{waypoint=hostWaypoint{}}
   if count!=nil{count.Store(int32(len(peers)))}
@@ -379,6 +381,13 @@ func nativeServeCount(c *net.UDPConn,count *atomic.Int32)error{
     fmt.Printf("Host mission candidate observed: %d (epoch %d)\n",missionCandidate.candidate,missionCandidate.epoch)
    }
    _,_=c.WriteToUDP(missionCandidatePacket(missionCandidate),a)
+   continue
+  }
+  if n==missionRouteSize&&string(buf[:8])=="LLS6UP00"{
+   sample,valid:=parseMissionRoute(buf[:n]);p,registered:=peers[a.String()]
+   if !valid||!registered||p.id!=sample.id||now.Sub(p.seen)>nativeTTL{continue}
+   _=applyMissionRoute(&route,hostStory,p,sample,now)
+   _,_=c.WriteToUDP(missionRoutePacket(route),a)
    continue
   }
   if n==missionCueSize&&string(buf[:8])=="LLS5UP00"{

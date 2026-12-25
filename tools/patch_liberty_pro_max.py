@@ -28,6 +28,22 @@ def transform(s):
     }
   }
 ''')
+    s=once(s,'void f_00625750_lifted(Ctx& c);','void f_00B57FC0_lifted(Ctx& c);\nvoid f_00625750_lifted(Ctx& c);')
+    s=once(s,'void f_00625750(Ctx& c) {','''void f_00B57FC0(Ctx& c) {
+  // 1.0.8.0 SET_ROUTE handler: context+8 points to [blip, enabled].
+  uint32_t handle=0;bool enabled=false;std::string script;
+  if(llmp_native::enabled()&&llmp_native::route_hints_enabled()&&!g_c){
+    const uint32_t thread=Rd32(kCurrentThread),ctx=Rd32(c.esp+4);
+    if(thread&&ctx&&Rd32(ctx+4)>=2){
+      const uint32_t args=Rd32(ctx+8);
+      if(args){handle=Rd32(args);enabled=Rd32(args+4)!=0;
+        const char* name=reinterpret_cast<const char*>(GPtr(thread+0x70));script.assign(name,strnlen(name,24));}
+    }
+  }
+  f_00B57FC0_lifted(c);
+  if(handle)llmp_native::mission_route_observation().observe(script,handle,enabled);
+}
+void f_00625750(Ctx& c) {''')
     s=once(s,'void Frame() {','#include "llmp_native_frame.inc"\n\nvoid Frame() {')
     # Read trainer and quick-key edges even when the multiplayer menu owns input.
     s=once(s,'void MenuFrame() {\n  if (Pressed(VK_F4)) OpenMenu(!g.menu);','void MenuFrame(bool toggle, bool allow) {\n  if (allow && toggle) OpenMenu(!g.menu);')
@@ -61,6 +77,11 @@ def patch(repo,commit):
         if (repo/'src'/name).exists():raise ValueError('Adapter already exists')
     for name in ['llmp_native_net.h','llmp_menu.h','llmp_native_frame.inc']:
         (repo/'src'/name).write_text((ADAPTER/name).read_text())
+    manifest=repo/'manifest/gtaiv.manifest'
+    data=manifest.read_text()
+    if re.search(r'^replace\s+0*B57FC0\b',data,re.M|re.I):raise ValueError('SET_ROUTE already replaced')
+    data=once(data,'replace 00625750 Native_Wait','replace 00B57FC0 Native_SetRouteObservation\nreplace 00625750 Native_Wait')
+    manifest.write_text(data)
     path.write_text(source)
     print('Applied native adapter to',commit,'; not gameplay verified')
 if __name__=='__main__':
