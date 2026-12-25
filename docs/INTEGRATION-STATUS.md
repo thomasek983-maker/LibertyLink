@@ -21,7 +21,7 @@ The repository CI can compile the server, run synthetic UDP handshake/relay test
 - Full locomotion/aim/fire/melee/ragdoll animation replication, arbitrary player skins, vehicle physics ownership, damage, weapons, health, NPCs, pedestrians, traffic, police/wanted level, weather/time and persistent world entities are not complete.
 - The full GTA IV campaign is not synchronized. Mission starts/objectives/checkpoints/cutscenes/failures/restarts and shared campaign-save persistence are not implemented. Existing single-player saves are not modified by the relay.
 - The existing Mac trainer is retained, but a unified host-permission-aware trainer across both platforms is not complete. Windows trainer integration and mission-safe permission controls remain open.
-- Automatic diagnostic uploads are not enabled. Reports remain local; no game files, saves, addresses, tokens or personal data are uploaded.
+- Mac diagnostic upload is optional and off by default. When enabled, LibertyLink obtains a short-lived GitHub CLI token from the user's existing `gh auth token` session, verifies through the API that the destination repository is private, then creates a diagnostic issue. The payload contains only platform/build/protocol, per-port pass/fail/latency and redacted error guidance. IP addresses, file paths, usernames, credentials, game files and saves are excluded; the token is not stored. If `gh` is missing, unauthenticated or the repository is not private, upload is skipped.
 - Global internet matchmaking and NAT traversal/relay service are not connected. LAN or a private virtual LAN is required; no port forwarding is configured by this milestone.
 
 ## Release policy

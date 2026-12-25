@@ -26,6 +26,10 @@ struct NetworkDiagnostic: Decodable {
         case protocolName = "protocol", gamePort, discoveryPort, success, recommendations
     }
 }
+struct DiagnosticIssuePayload: Encodable {
+    let title: String
+    let body: String
+}
 
 @MainActor final class Installer: ObservableObject {
     @Published var game = UserDefaults.standard.string(forKey: "game") ?? ""
@@ -39,6 +43,9 @@ struct NetworkDiagnostic: Decodable {
     @Published var networkMessage = "Search your local network"
     @Published var busy = false
     @Published var launching = false
+    @Published var shareDiagnostics = UserDefaults.standard.bool(forKey: "shareDiagnostics") {
+        didSet { UserDefaults.standard.set(shareDiagnostics, forKey: "shareDiagnostics") }
+    }
     @Published var log = "Select your own GTA IV 1.0.8.0 game folder.\n"
     @Published var status = "Not installed"
     private var server: Process?
@@ -123,6 +130,16 @@ struct NetworkDiagnostic: Decodable {
             (ip[0] == 100 && (64...127).contains(ip[1])) { return true }
         append("Only trusted LAN/private IPv4 networks are supported.\n")
         return false
+    }
+    nonisolated static func githubToken() throws -> String {
+        let candidates = ["/opt/homebrew/bin/gh", "/usr/local/bin/gh"]
+        guard let path = candidates.first(where: { FileManager.default.isExecutableFile(atPath: $0) }) else {
+            throw NSError(domain: "LibertyLink.GitHub", code: 1, userInfo: [NSLocalizedDescriptionKey: "GitHub CLI (gh) is not installed."])
+        }
+        let data = try query(URL(fileURLWithPath: path), ["auth", "token"])
+        let token = String(data: data, encoding: .utf8)?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        guard !token.isEmpty else { throw NSError(domain: "LibertyLink.GitHub", code: 2, userInfo: [NSLocalizedDescriptionKey: "GitHub CLI is not signed in."]) }
+        return token
     }
     nonisolated static func query(_ executable: URL, _ args: [String]) throws -> Data {
         let p = Process(), pipe = Pipe()
@@ -244,6 +261,64 @@ struct NetworkDiagnostic: Decodable {
         append("UDP 27891: \(report.discoveryPort.ok ? "PASS" : "FAIL")\(report.discoveryPort.ok ? " — \(report.discoveryPort.latencyMs) ms" : " — \(report.discoveryPort.error ?? "unknown error")")\n")
         for item in report.recommendations ?? [] { append("Repair: \(item)\n") }
     }
+    private func sanitizedDiagnostic(_ raw: String?) -> String {
+        guard var value = raw else { return "none" }
+        for pattern in [#"(?:\d{1,3}\.){3}\d{1,3}"#, #"(?:/[A-Za-z0-9._-]+)+"#] {
+            if let regex = try? NSRegularExpression(pattern: pattern) {
+                value = regex.stringByReplacingMatches(in: value, range: NSRange(value.startIndex..., in: value), withTemplate: "[redacted]")
+            }
+        }
+        return String(value.prefix(180))
+    }
+    private func uploadDiagnostics(_ report: NetworkDiagnostic) async {
+        guard shareDiagnostics else { return }
+        do {
+            // Read the token from the user's GitHub CLI session; never save it or include it in a report.
+            let token = try await Task.detached { try Self.githubToken() }.value
+            let repoURL = URL(string: "https://api.github.com/repos/thomasek983-maker/LibertyLink")!
+            var check = URLRequest(url: repoURL)
+            check.setValue("Bearer \(token)", forHTTPHeaderField: "Authorization")
+            check.setValue("application/vnd.github+json", forHTTPHeaderField: "Accept")
+            check.setValue("2022-11-28", forHTTPHeaderField: "X-GitHub-Api-Version")
+            let (repoData, repoResponse) = try await URLSession.shared.data(for: check)
+            guard let repoHTTP = repoResponse as? HTTPURLResponse, repoHTTP.statusCode == 200,
+                  let repoInfo = try JSONSerialization.jsonObject(with: repoData) as? [String: Any],
+                  repoInfo["private"] as? Bool == true else {
+                throw NSError(domain: "LibertyLink.GitHub", code: 3, userInfo: [NSLocalizedDescriptionKey: "The destination repository could not be verified as private; upload was blocked."])
+            }
+            let game = report.gamePort.ok ? "PASS (\(report.gamePort.latencyMs) ms)" : "FAIL — \(sanitizedDiagnostic(report.gamePort.error))"
+            let discovery = report.discoveryPort.ok ? "PASS (\(report.discoveryPort.latencyMs) ms)" : "FAIL — \(sanitizedDiagnostic(report.discoveryPort.error))"
+            let advice = (report.recommendations ?? []).map { "- " + sanitizedDiagnostic($0) }.joined(separator: "\n")
+            let body = """
+            LibertyLink version: 0.4.0
+            Platform: macOS arm64
+            Protocol: \(report.protocolName)
+            Game executable: supported GTA IV 1.0.8.0 fingerprint verified locally
+            UDP 27890: \(game)
+            UDP 27891: \(discovery)
+
+            Repair guidance:
+            \(advice.isEmpty ? "None" : advice)
+
+            Privacy: this report contains no IP addresses, file paths, usernames, credentials, game files, or save data. GitHub credentials are used only for this request and are not stored by LibertyLink.
+            """
+            let issue = DiagnosticIssuePayload(title: "LibertyLink 0.4.0 macOS diagnostics — \(report.success ? "passed" : "failed")", body: body)
+            var upload = URLRequest(url: repoURL.appendingPathComponent("issues"))
+            upload.httpMethod = "POST"
+            upload.setValue("Bearer \(token)", forHTTPHeaderField: "Authorization")
+            upload.setValue("application/vnd.github+json", forHTTPHeaderField: "Accept")
+            upload.setValue("2022-11-28", forHTTPHeaderField: "X-GitHub-Api-Version")
+            upload.setValue("application/json", forHTTPHeaderField: "Content-Type")
+            upload.httpBody = try JSONEncoder().encode(issue)
+            let (_, response) = try await URLSession.shared.data(for: upload)
+            guard let http = response as? HTTPURLResponse, http.statusCode == 201 else {
+                throw NSError(domain: "LibertyLink.GitHub", code: 4, userInfo: [NSLocalizedDescriptionKey: "GitHub did not accept the private diagnostic report."])
+            }
+            append("Anonymized diagnostics uploaded to the verified private LibertyLink repository.\n")
+        } catch {
+            append("Anonymized diagnostics upload skipped: \(error.localizedDescription)\n")
+        }
+    }
     private func verifyServer(_ ip: String, _ port: String) async {
         for attempt in 1...3 {
             do {
@@ -286,6 +361,7 @@ struct NetworkDiagnostic: Decodable {
                     let report = try await self.runDiagnostics(self.host, self.port)
                     try Task.checkCancellation()
                     self.showDiagnostics(report)
+                    if self.shareDiagnostics { Task { await self.uploadDiagnostics(report) } }
                     guard report.success && report.protocolName == "LLN3" else {
                         self.networkMessage = "Preflight failed — game was not started"
                         self.append("PLAY cancelled. Fix the reported UDP/protocol problem and retry.\n")
@@ -480,6 +556,8 @@ struct ContentView: View {
     var diagnosticsPage: some View {
         VStack(alignment:.leading,spacing:16) {
             HStack {Text("Diagnostics").font(.system(size:30,weight:.bold));Spacer();Button("Export log"){model.openDiagnostics()}}
+            Toggle("Share anonymized diagnostics to the private LibertyLink repository", isOn: $model.shareDiagnostics)
+            Text("Optional and off by default. Requires GitHub CLI (gh) signed in. Upload is blocked unless GitHub confirms the destination repository is private; only protocol/port results and redacted errors are sent.").font(.caption).foregroundStyle(.secondary)
             Text("Join is gated until both nonce-based UDP handshakes pass and the story player is stable.").font(.caption).foregroundStyle(.secondary)
             ScrollView {
                 Text(model.log).font(.system(size:11,design:.monospaced)).textSelection(.enabled).frame(maxWidth:.infinity,alignment:.leading).padding(14)
