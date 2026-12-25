@@ -79,6 +79,30 @@ def transform(s):
   if(blip)llmp_native::mission_actor_observation().forget(blip);
 }
 void f_00625750(Ctx& c) {''')
+    # Pinned 1.0.8.0 camera registrations: native contexts expose scalar
+    # arguments only. Never invoke game functions from these observation hooks.
+    for address,argc,call in [
+        ("00B5D730",2,"active(script,arg0,arg1!=0)"),
+        ("00B5DF80",2,"scripted(script,arg0!=0)"),
+        ("00B5E240",1,"destroyed(arg0)")]:
+        decl='void f_00625750_lifted(Ctx& c);'
+        s=once(s,decl,f'void f_{address}_lifted(Ctx& c);\n'+decl)
+        hook=f'''void f_{address}(Ctx& c) {{
+  uint32_t arg0=0,arg1=0;bool observed=false;std::string script;
+  if(llmp_native::enabled()&&llmp_native::scene_camera_enabled()&&!g_c){{
+    const uint32_t thread=Rd32(kCurrentThread),ctx=Rd32(c.esp+4);
+    if(thread&&ctx&&Rd32(ctx+4)>={argc}){{
+      const uint32_t args=Rd32(ctx+8);if(args){{
+        arg0=Rd32(args);if({argc}>1)arg1=Rd32(args+4);
+        const char* name=reinterpret_cast<const char*>(GPtr(thread+0x70));script.assign(name,strnlen(name,24));observed=true;
+      }}
+    }}
+  }}
+  f_{address}_lifted(c);
+  if(observed)llmp_native::scene_camera_observation().{call};
+}}
+'''
+        s=once(s,'void f_00625750(Ctx& c) {',hook+'void f_00625750(Ctx& c) {')
     # CAN_PLAYER_START_MISSION is the actual game eligibility check. The
     # audited 1.0.8.0 wrapper stores its boolean into ctx->result (32 bits).
     s=once(s,'void f_00625750_lifted(Ctx& c);','void f_00B37220_lifted(Ctx& c);\nvoid f_00625750_lifted(Ctx& c);')
@@ -214,6 +238,9 @@ def patch(repo,commit):
         data=once(data,'replace 00625750 Native_Wait',f'replace 00{address} Native_MissionActor{label}\nreplace 00625750 Native_Wait')
     if re.search(r'^replace\s+0*B37220\b',data,re.M|re.I):raise ValueError('Mission start gate already replaced')
     data=once(data,'replace 00625750 Native_Wait','replace 00B37220 Native_GuestMissionGate\nreplace 00625750 Native_Wait')
+    for address,label in [('B5D730','Active'),('B5DF80','Scripted'),('B5E240','Destroy')]:
+        if re.search(r'^replace\s+0*'+address+r'\b',data,re.M|re.I):raise ValueError('Scene camera native already replaced')
+        data=once(data,'replace 00625750 Native_Wait',f'replace 00{address} Native_SceneCam{label}\nreplace 00625750 Native_Wait')
     manifest.write_text(data)
     path.write_text(source)
     print('Applied native adapter to',commit,'; not gameplay verified')

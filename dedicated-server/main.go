@@ -328,6 +328,7 @@ func nativeServeCount(c *net.UDPConn,count *atomic.Int32)error{
  var missionCandidate hostMissionCandidate
  var missionCue hostMissionCue
  var hits missionHitState
+ var camera sceneCamera
  var actors hostMissionActors
  var result hostMissionResult
  var route hostMissionRoute
@@ -351,6 +352,7 @@ func nativeServeCount(c *net.UDPConn,count *atomic.Int32)error{
   syncMissionResult(&result,hostStory)
   syncMissionActors(&actors,hostStory,now)
   syncMissionHits(&hits,hostStory,now)
+  syncSceneCamera(&camera,hostStory)
   syncEnvironment(&environment,hostStory,now)
   if waypoint.id!=hostStory.id||!waypoint.seen.IsZero()&&now.Sub(waypoint.seen)>nativeTTL{waypoint=hostWaypoint{}}
   if count!=nil{count.Store(int32(len(peers)))}
@@ -390,6 +392,13 @@ func nativeServeCount(c *net.UDPConn,count *atomic.Int32)error{
     fmt.Printf("Host mission candidate observed: %d (epoch %d)\n",missionCandidate.candidate,missionCandidate.epoch)
    }
    _,_=c.WriteToUDP(missionCandidatePacket(missionCandidate),a)
+   continue
+  }
+  if n==sceneCameraSize&&string(buf[:8])=="LLSCUP01"{
+   sample,valid:=parseSceneCamera(buf[:n],"LLSCUP01");p,registered:=peers[a.String()]
+   if !valid||!registered||p.id!=sample.id||now.Sub(p.seen)>nativeTTL||!hostStory.active||sample.epoch!=hostStory.epoch{continue}
+   _=applySceneCamera(&camera,hostStory,missionCandidate,p,sample,now)
+   if currentSceneCamera(camera,now)&&(camera.candidate==0||camera.candidate==missionCandidate.candidate){_,_=c.WriteToUDP(sceneCameraPacket(camera,"LLSCDN01"),a)}
    continue
   }
   if n==missionHitSize&&(string(buf[:8])=="LLS9HIT0"||string(buf[:8])=="LLS9POLL"||string(buf[:8])=="LLS9ACK0"){

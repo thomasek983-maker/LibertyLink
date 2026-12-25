@@ -498,6 +498,25 @@ void llmp_native_tick() {
   }else riding=0;
   if(menu.active())client.tick(own,now,menu.target().ip.c_str(),menu.target().port);
   guest_mission_gate().frame(host_story_guard_enabled(),menu.active(),client.connected(now),client.identity(),client.story(now));
+  if(scene_camera_enabled()){
+    auto& observation=scene_camera_observation();
+    bool ready=observation.available();for(uint32_t h:{0x46953225u,0x348D7AF5u,0x60C22E93u,0x51A06698u,0x7BF4652Du,0x694A0DC1u,0x43E42686u,0x3EBE11B9u,0x14334EEEu,0x152F6314u,0x746744D1u,0x55D470C2u,0x2BC64736u})if(!n::handler(h))ready=false;
+    if(ready){
+      const auto story=client.story(now);const bool active=n::invoke<bool>(0x2BC64736u);
+      SceneCamera sample{};
+      const auto camera=menu.active()&&client.connected(now)&&story.active&&story.id==client.identity()&&active?observation.camera(mission_observation().candidate(active,now)):0;
+      if(camera&&n::invoke<bool>(0x46953225u,camera)&&n::invoke<bool>(0x348D7AF5u,camera)){
+        sample.candidate=mission_observation().candidate(active,now);sample.pose.fill(std::numeric_limits<float>::quiet_NaN());
+        n::invoke(0x60C22E93u,camera,&sample.pose[0],&sample.pose[1],&sample.pose[2]);n::invoke(0x51A06698u,camera,&sample.pose[3],&sample.pose[4],&sample.pose[5]);n::invoke(0x7BF4652Du,camera,&sample.pose[6]);
+      }
+      client.send_scene_camera(sample,now);
+      auto apply=[&](uint32_t h,const SceneCamera& c){n::invoke(0x152F6314u,h,c.pose[0],c.pose[1],c.pose[2]);n::invoke(0x746744D1u,h,c.pose[3],c.pose[4],c.pose[5]);n::invoke(0x55D470C2u,h,c.pose[6]);};
+      scene_camera_spectator().tick(menu.active()&&client.connected(now)&&story.id&&story.id!=client.identity()&&!active&&guest_mission_gate().confirmed_guest()&&!n::IsCharInAnyCar(me),observation.local_scene(),client.scene_camera(now),own,now,
+        [](uint32_t h){return n::invoke<bool>(0x46953225u,h);},
+        [&](const SceneCamera& c){uint32_t h=0;n::invoke(0x694A0DC1u,14,&h);if(!h||!n::invoke<bool>(0x46953225u,h))return uint32_t(0);apply(h,c);n::invoke(0x43E42686u,h,true);n::invoke(0x3EBE11B9u,true,true);return h;},apply,
+        [](uint32_t h,bool restore){if(restore)n::invoke(0x3EBE11B9u,false,false);n::invoke(0x43E42686u,h,false);n::invoke(0x14334EEEu,h);});
+    }
+  }
   static MissionCueTrace trace;
   if (mission_diagnostics_enabled()) {
     const auto event=trace.sample(client.identity(),client.story(now).id,menu.active()&&client.connected(now),[] {

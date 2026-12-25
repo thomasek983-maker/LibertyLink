@@ -581,7 +581,7 @@ inline bool accept_mission_route(HostMissionRoute& v,HostMissionRoute n,const Ho
  inline constexpr size_t mission_actor_header=28,mission_actor_record=32,mission_actor_cap=6;
  inline constexpr uint8_t ActorPed=1,ActorCar=2,ActorAlive=1,ActorVisual=2,ActorCombat=4;
  inline bool mission_combat_enabled(){const char* v=std::getenv("LLMP_SYNC_MISSION_COMBAT");return v&&std::string_view(v)=="1";}
- inline bool host_story_guard_enabled(){const char* v=std::getenv("LLMP_HOST_STORY_GUARD");return mission_combat_enabled()||(v&&std::string_view(v)=="1");}
+ inline bool host_story_guard_enabled(){const char* v=std::getenv("LLMP_HOST_STORY_GUARD");const char* scene=std::getenv("LLMP_SYNC_SCENE_CAMERA");return mission_combat_enabled()||(scene&&std::string_view(scene)=="1")||(v&&std::string_view(v)=="1");}
  inline bool mission_actors_enabled(){const char* v=std::getenv("LLMP_SYNC_MISSION_ACTORS");return mission_combat_enabled()||(v&&std::string_view(v)=="1");}
  // The menu's explicit leave clears protection. While a session is selected,
  // a missing/stale authority is never permission to start a second story.
@@ -742,6 +742,64 @@ inline bool accept_mission_route(HostMissionRoute& v,HostMissionRoute n,const Ho
  }
  inline bool hit_near_actor(Pose peer,Pose actor){if(!valid(peer)||!valid(actor)||peer.car)return false;const float dx=peer.x-actor.x,dy=peer.y-actor.y,dz=peer.z-actor.z;return dx*dx+dy*dy+dz*dz<=40.f*40.f;}
 
+inline bool scene_camera_enabled(){const char* v=std::getenv("LLMP_SYNC_SCENE_CAMERA");return v&&std::strcmp(v,"1")==0;}
+struct SceneCamera {uint64_t id=0;uint32_t epoch=0,seq=0;uint8_t candidate=0;std::array<float,7> pose{};Clock::time_point seen{};};
+inline bool valid_scene_camera(const SceneCamera& c){
+ if(!c.candidate)return std::all_of(c.pose.begin(),c.pose.end(),[](float f){return f==0.f;});
+ if(c.candidate>mission_script_names.size())return false;
+ for(size_t i=0;i<7;++i)if(!std::isfinite(c.pose[i])||(i<3&&std::abs(c.pose[i])>10000.f)||(i>=3&&i<6&&std::abs(c.pose[i])>360.f))return false;
+ return c.pose[6]>=5.f&&c.pose[6]<=120.f;
+}
+inline constexpr size_t scene_camera_size=56;
+inline std::array<uint8_t,scene_camera_size> scene_camera_packet(std::string_view magic,SceneCamera c){
+ std::array<uint8_t,scene_camera_size> b{};std::memcpy(b.data(),magic.data(),8);put64(b.data()+8,c.id);actor_put32(b.data()+16,c.epoch);actor_put32(b.data()+20,c.seq);
+ b[24]=c.candidate;for(size_t i=0;i<7;++i)actor_put32(b.data()+28+4*i,fbits(c.pose[i]));return b;
+}
+inline bool parse_scene_camera(const uint8_t* b,size_t n,std::string_view magic,SceneCamera& c){
+ if(n!=scene_camera_size||std::memcmp(b,magic.data(),8)||b[25]||b[26]||b[27])return false;
+ c={get64(b+8),actor_get32(b+16),actor_get32(b+20),b[24],{},{}};
+ for(size_t i=0;i<7;++i)c.pose[i]=unbits(actor_get32(b+28+4*i));
+ return c.id&&c.epoch&&c.seq&&valid_scene_camera(c);
+}
+inline bool accept_scene_camera(SceneCamera& current,SceneCamera next,const HostStoryState& h,Clock::time_point now){
+ if(!h.id||!h.active||h.id!=next.id||h.epoch!=next.epoch||!valid_scene_camera(next))return false;
+ if(current.id==next.id&&current.epoch==next.epoch&&int32_t(next.seq-current.seq)<=0)return false;
+ next.seen=now;current=next;return true;
+}
+class SceneCameraObservation {
+ bool hooks_=false,scripted_=false;uint32_t cam_=0;uint8_t candidate_=0,script_owner_=0;
+ static uint8_t candidate(std::string_view name){for(size_t i=0;i<mission_script_names.size();++i)if(name.size()==mission_script_names[i].size()&&std::equal(name.begin(),name.end(),mission_script_names[i].begin(),[](char a,char b){return (a>='A'&&a<='Z'?char(a-'A'+'a'):a)==b;}))return uint8_t(i+1);return 0;}
+public:
+ void available(bool b){hooks_=b;}
+ bool available()const{return hooks_;}
+ bool local_scene()const{return scripted_;}
+ void active(std::string_view script,uint32_t h,bool on){if(on){cam_=h;candidate_=candidate(script);}else if(cam_==h){cam_=0;candidate_=0;}}
+ void scripted(std::string_view script,bool on){scripted_=on;script_owner_=on?candidate(script):0;if(!on){cam_=0;candidate_=0;}}
+ void destroyed(uint32_t h){if(cam_==h){cam_=0;candidate_=0;}}
+ uint32_t camera(uint8_t current)const{return hooks_&&scripted_&&candidate_&&candidate_==script_owner_&&candidate_==current?cam_:0;}
+};
+inline SceneCameraObservation& scene_camera_observation(){static SceneCameraObservation state;return state;}
+class SceneCameraSpectator {
+ uint32_t own_camera_=0;uint64_t host_=0;uint32_t epoch_=0;Clock::time_point began_{};bool spent_=false;
+public:
+ template<class Exists,class Create,class Apply,class Release>
+ void tick(bool allowed,bool local_scene,const SceneCamera& sample,Pose local,Clock::time_point now,Exists exists,Create create,Apply apply,Release release){
+  const auto dx=sample.pose[0]-local.x,dy=sample.pose[1]-local.y,dz=sample.pose[2]-local.z;
+  const bool fresh=sample.id&&sample.candidate&&valid_scene_camera(sample)&&now>=sample.seen&&now-sample.seen<std::chrono::milliseconds(750);
+  const bool nearby=valid(local)&&std::isfinite(dx*dx+dy*dy+dz*dz)&&dx*dx+dy*dy+dz*dz<=6400.f;
+  if(sample.id!=host_||sample.epoch!=epoch_){host_=sample.id;epoch_=sample.epoch;began_={};spent_=false;allowed=false;}
+  if(!fresh){began_={};spent_=false;}
+  if(began_!=Clock::time_point{}&&now-began_>=std::chrono::seconds(60))spent_=true;
+  if(!allowed||local_scene||!fresh||!nearby||spent_){
+   if(own_camera_){if(exists(own_camera_))release(own_camera_,!local_scene);own_camera_=0;}return;
+  }
+  if(own_camera_&&!exists(own_camera_)){own_camera_=0;spent_=true;return;}
+  if(!own_camera_){own_camera_=create(sample);if(!own_camera_){spent_=true;return;}began_=now;}
+  apply(own_camera_,sample);
+ }
+};
+inline SceneCameraSpectator& scene_camera_spectator(){static SceneCameraSpectator state;return state;}
+
 class Client {
  Socket fd=invalid;uint64_t own=0;
 #ifdef _WIN32
@@ -763,6 +821,7 @@ class Client {
  bool sync_hits(const HostStoryState& h){if(!h.id)return false;if(!h.active){reset_hits();return false;}
   if(hit_host!=h.id||hit_epoch!=h.epoch){reset_hits();hit_host=h.id;hit_epoch=h.epoch;}return true;}
  void send_hit_packet(std::string_view magic,const MissionHit& h){auto b=mission_hit_packet(magic,h);(void)send(fd,reinterpret_cast<const char*>(b.data()),static_cast<int>(b.size()),0);}
+ SceneCamera host_scene_camera{};uint32_t scene_camera_seq=0;Clock::time_point scene_camera_sent{};
  HostMissionRoute host_route{};uint32_t route_seq=0;Clock::time_point route_sent{};
  EnvironmentState host_environment{};uint32_t environment_seq=0;
  struct LocalTrack {uint64_t id=0;uint8_t kind=0,missed=0;uint32_t handle=0;bool seen=false;WorldEntity last{};};
@@ -804,6 +863,15 @@ class Client {
   const auto current=story(now);
   if(fd==invalid||!own||!connected(now)||!current.id||current.active||!environment_due(now))return;
   auto b=environment_sample(own,current.epoch,++environment_seq,present&&current.id==own,h,m,w);(void)send(fd,reinterpret_cast<const char*>(b.data()),static_cast<int>(b.size()),0);environment_sent=now;
+ }
+ SceneCamera scene_camera(Clock::time_point now)const{
+  const auto h=story(now);return h.id&&h.active&&h.id==host_scene_camera.id&&h.epoch==host_scene_camera.epoch&&(!host_scene_camera.candidate||observed_host_mission(now)==host_scene_camera.candidate)&&host_scene_camera.seen!=Clock::time_point{}&&now>=host_scene_camera.seen&&now-host_scene_camera.seen<std::chrono::milliseconds(750)?host_scene_camera:SceneCamera{};
+ }
+ void send_scene_camera(SceneCamera sample,Clock::time_point now){
+  const auto h=story(now);if(fd==invalid||!own||!connected(now)||!h.id||!h.active||(scene_camera_sent!=Clock::time_point{}&&now-scene_camera_sent<std::chrono::milliseconds(50)))return;
+  if(h.id!=own||!valid_scene_camera(sample))sample={};
+  if(++scene_camera_seq==0)++scene_camera_seq;sample.id=own;sample.epoch=h.epoch;sample.seq=scene_camera_seq;
+  auto b=scene_camera_packet("LLSCUP01",sample);(void)send(fd,reinterpret_cast<const char*>(b.data()),static_cast<int>(b.size()),0);scene_camera_sent=now;
  }
  bool queue_mission_hit(const MissionActor& actor,uint8_t damage,Clock::time_point now){
   const auto h=story(now);if(fd==invalid||!own||!connected(now)||!sync_hits(h)||h.id==own||!guest_mission_gate().confirmed_guest()||
@@ -873,7 +941,7 @@ class Client {
  std::string peer_nickname(uint64_t id)const{for(const auto& p:peers)if(p.id==id&&Clock::now()-p.named_at<std::chrono::seconds(4))return p.nickname;return {};}
  void disconnect(){
   if(fd!=invalid){close_socket(fd);fd=invalid;}
-  own=0;seq=ack_seq=world_seq=story_seq=0;sent=attempt=ack=world_sent=nickname_sent=story_sent=mission_sent=waypoint_sent=environment_sent={};host_environment={};environment_seq=0;host_story={};host_mission_candidate={};mission_seq=0;host_mission_cue={};cue_seq=0;cue_sent={};host_waypoint={};waypoint_seq=0;host_route={};route_seq=0;route_sent={};host_result={};result_sent={};host_actors={};actors_sent={};actors_seq=0;reset_hits();peers={};world_map.clear();snapshot_window={};world_entities.clear();local_tracks.clear();local_entity_sequence=1;acknowledged={};acknowledged_at={};history={};rtt=-1;
+  own=0;seq=ack_seq=world_seq=story_seq=0;sent=attempt=ack=world_sent=nickname_sent=story_sent=mission_sent=waypoint_sent=environment_sent={};host_environment={};environment_seq=0;host_story={};host_mission_candidate={};mission_seq=0;host_mission_cue={};cue_seq=0;cue_sent={};host_waypoint={};waypoint_seq=0;host_route={};route_seq=0;route_sent={};host_result={};result_sent={};host_actors={};actors_sent={};actors_seq=0;reset_hits();host_scene_camera={};scene_camera_seq=0;scene_camera_sent={};peers={};world_map.clear();snapshot_window={};world_entities.clear();local_tracks.clear();local_entity_sequence=1;acknowledged={};acknowledged_at={};history={};rtt=-1;
  }
  Client()=default;Client(const Client&)=delete;Client& operator=(const Client&)=delete;
  ~Client(){if(fd!=invalid)close_socket(fd);
@@ -975,6 +1043,7 @@ class Client {
     EnvironmentState value{};if(parse_host_environment(data.data(),size_t(n),value))accept_host_environment(host_environment,value,story(now),now);
     continue;
    }
+   if(n==static_cast<decltype(n)>(scene_camera_size)&&!std::memcmp(data.data(),"LLSCDN01",8)){SceneCamera v{};if(parse_scene_camera(data.data(),size_t(n),"LLSCDN01",v))accept_scene_camera(host_scene_camera,v,story(now),now);continue;}
    if(n==static_cast<decltype(n)>(mission_hit_size)&&!std::memcmp(data.data(),"LLS9EVT0",8)){
     MissionHit v{};const auto h=story(now);if(parse_mission_hit(data.data(),size_t(n),"LLS9EVT0",v)&&h.active&&h.id==own&&v.host==own&&v.epoch==h.epoch){sync_hits(h);incoming_hit=v;}continue;
    }
@@ -998,7 +1067,7 @@ class Client {
    if(n==static_cast<decltype(n)>(story_packet_size)&&std::memcmp(data.data(),"LLS1DN00",8)==0){
     HostStoryState state{};if(!parse_host_story(data.data(),size_t(n),state))continue;
     const auto previous_host = host_story.id;const auto previous_epoch=host_story.epoch;
-    if (accept_host_story(host_story,state,now)){if(previous_host!=host_story.id){host_waypoint={};host_result={};}else if(!result_epoch_matches(host_story,host_result.epoch))host_result={};if(previous_host!=host_story.id||previous_epoch!=host_story.epoch){host_mission_candidate={};host_mission_cue={};host_environment={};host_route={};host_actors={};}}
+    if (accept_host_story(host_story,state,now)){if(previous_host!=host_story.id){host_waypoint={};host_result={};}else if(!result_epoch_matches(host_story,host_result.epoch))host_result={};if(previous_host!=host_story.id||previous_epoch!=host_story.epoch){host_mission_candidate={};host_mission_cue={};host_environment={};host_route={};host_actors={};host_scene_camera={};}}
     continue;
    }
    if(n==static_cast<decltype(n)>(nickname_packet_size)&&std::memcmp(data.data(),"LLP1NAMD",8)==0){
