@@ -9,6 +9,9 @@
 #include <cstring>
 #include <random>
 #include <algorithm>
+#include <vector>
+#include <unordered_map>
+#include <initializer_list>
 #ifdef _WIN32
 #include <winsock2.h>
 #include <ws2tcpip.h>
@@ -40,6 +43,10 @@ inline bool driving(Pose p){return p.car!=0&&p.seat==0;}
 using Packet=std::array<uint8_t,52>;
 inline void put32(Packet& b,int i,uint32_t v){for(int j=0;j<4;++j)b[i+j]=uint8_t(v>>(24-8*j));}
 inline uint32_t get32(const Packet& b,int i){uint32_t v=0;for(int j=0;j<4;++j)v=(v<<8)|b[i+j];return v;}
+inline void put16(uint8_t* b,uint16_t v){b[0]=uint8_t(v>>8);b[1]=uint8_t(v);}
+inline uint16_t get16(const uint8_t* b){return uint16_t(uint16_t(b[0])<<8|b[1]);}
+inline void put64(uint8_t* b,uint64_t v){for(int i=0;i<8;++i)b[i]=uint8_t(v>>(56-8*i));}
+inline uint64_t get64(const uint8_t* b){uint64_t v=0;for(int i=0;i<8;++i)v=(v<<8)|b[i];return v;}
 inline uint32_t fbits(float f){uint32_t v;std::memcpy(&v,&f,4);return v;}
 inline float unbits(uint32_t v){float f;std::memcpy(&f,&v,4);return f;}
 inline uint64_t id(const Packet& b){return uint64_t(get32(b,8))<<32 | get32(b,12);}
@@ -48,24 +55,59 @@ inline Packet packet(uint64_t id,uint32_t seq,Pose p){Packet b{};std::memcpy(b.d
 inline bool local(uint32_t x){return (x>>24)==10||(x>>24)==127||(x>>20)==0xac1||(x>>16)==0xc0a8||(x>>16)==0xa9fe||(x>>22)==0x191;}
 inline bool vehicles_enabled(){const char* v=std::getenv("LLMP_NATIVE_VEHICLES");return v&&std::strcmp(v,"1")==0;}
 inline bool enabled(){const char* h=std::getenv("LLMP_NATIVE_HOST");return h&&*h;}
+enum : uint8_t {WorldPed=1,WorldVehicle=2,WorldObject=3,WorldPlayer=4,WorldSpawn=1,WorldUpdate=2,WorldDespawn=3};
+struct WorldEntity {
+ uint64_t id=0,owner=0;
+ uint8_t kind=0,op=0;
+ uint16_t flags=0;
+ uint32_t model=0;
+ float x=0,y=0,z=0,heading=0,vx=0,vy=0,vz=0;
+ uint16_t health=0,state=0;
+ uint32_t animation=0,target=0;
+ Clock::time_point seen{};
+};
+inline constexpr size_t world_header_size=28,world_record_size=64,world_max_records=14;
+inline bool valid_world(const WorldEntity& e){
+ if(!e.id||!e.owner||e.kind<WorldPed||e.kind>WorldPlayer||e.op<WorldSpawn||e.op>WorldDespawn)return false;
+ if(e.op!=WorldDespawn&&!e.model)return false;
+ for(float v:{e.x,e.y,e.z,e.heading,e.vx,e.vy,e.vz})if(!std::isfinite(v))return false;
+ return std::abs(e.x)<=10000&&std::abs(e.y)<=10000&&std::abs(e.z)<=10000&&std::abs(e.heading)<=360&&std::abs(e.vx)<=150&&std::abs(e.vy)<=150&&std::abs(e.vz)<=150&&(e.kind!=WorldPlayer||e.id==e.owner);
+}
+inline void encode_world_record(uint8_t* b,const WorldEntity& e){
+ put64(b,e.id);put64(b+8,e.owner);b[16]=e.kind;b[17]=e.op;put16(b+18,e.flags);
+ auto w32=[&](int at,uint32_t v){for(int j=0;j<4;++j)b[at+j]=uint8_t(v>>(24-8*j));};
+ auto wf=[&](int at,float v){uint32_t u;std::memcpy(&u,&v,4);w32(at,u);};
+ w32(20,e.model);wf(24,e.x);wf(28,e.y);wf(32,e.z);wf(36,e.heading);wf(40,e.vx);wf(44,e.vy);wf(48,e.vz);
+ put16(b+52,e.health);put16(b+54,e.state);w32(56,e.animation);w32(60,e.target);
+}
+inline bool decode_world_record(const uint8_t* b,WorldEntity& e){
+ e.id=get64(b);e.owner=get64(b+8);e.kind=b[16];e.op=b[17];e.flags=get16(b+18);
+ auto r32=[&](int at){uint32_t v=0;for(int j=0;j<4;++j)v=(v<<8)|b[at+j];return v;};
+ auto rf=[&](int at){uint32_t u=r32(at);float v;std::memcpy(&v,&u,4);return v;};
+ e.model=r32(20);e.x=rf(24);e.y=rf(28);e.z=rf(32);e.heading=rf(36);e.vx=rf(40);e.vy=rf(44);e.vz=rf(48);
+ e.health=get16(b+52);e.state=get16(b+54);e.animation=r32(56);e.target=r32(60);
+ return valid_world(e);
+}
 struct Remote {uint64_t id=0;uint32_t seq=0;Pose goal{};Clock::time_point seen{};};
 class Client {
  Socket fd=invalid;uint64_t own=0;
 #ifdef _WIN32
  bool winsock=false;
 #endif
- uint32_t seq=0,ack_seq=0;Clock::time_point sent{},attempt{},ack{};
+ uint32_t seq=0,ack_seq=0,world_seq=0;Clock::time_point sent{},attempt{},ack{},world_sent{};
+ std::unordered_map<uint64_t,WorldEntity> world_map;
  struct Sent {uint32_t seq=0;Clock::time_point at{};};
  std::array<Sent,64> history{};
  int rtt=-1;
  public:
  std::array<Remote,3> peers{};
+ std::vector<WorldEntity> world_entities;
  Pose acknowledged{};Clock::time_point acknowledged_at{};
  uint64_t identity()const{return own;}
  int ping_ms()const{return rtt;}
  void disconnect(){
   if(fd!=invalid){close_socket(fd);fd=invalid;}
-  own=0;seq=ack_seq=0;sent=attempt=ack={};peers={};acknowledged={};acknowledged_at={};history={};rtt=-1;
+  own=0;seq=ack_seq=world_seq=0;sent=attempt=ack=world_sent={};peers={};world_map.clear();world_entities.clear();acknowledged={};acknowledged_at={};history={};rtt=-1;
  }
  Client()=default;Client(const Client&)=delete;Client& operator=(const Client&)=delete;
  ~Client(){if(fd!=invalid)close_socket(fd);
@@ -86,12 +128,47 @@ class Client {
   fd=s;return true;
  }
  bool connected(Clock::time_point now)const{return ack!=Clock::time_point{}&&now-ack<std::chrono::seconds(3);}
+ const WorldEntity* world_entity(uint64_t entity)const{
+  for(const auto& e:world_entities)if(e.id==entity)return &e;
+  return nullptr;
+ }
+ void send_world(const std::vector<WorldEntity>& records,Clock::time_point now=Clock::now()){
+  if(fd==invalid||!own||!connected(now)||records.empty()||(world_sent!=Clock::time_point{}&&now-world_sent<std::chrono::milliseconds(100)))return;
+  std::vector<WorldEntity> validRecords;validRecords.reserve(records.size());
+  for(auto e:records)if(e.owner==own&&valid_world(e))validRecords.push_back(e);
+  if(validRecords.empty())return;
+  const size_t chunks=(validRecords.size()+world_max_records-1)/world_max_records;
+  const uint32_t batch=++world_seq;
+  for(size_t chunk=0;chunk<chunks;++chunk){
+   const size_t start=chunk*world_max_records,end=std::min(start+world_max_records,validRecords.size());
+   std::vector<uint8_t> b(world_header_size+(end-start)*world_record_size);
+   std::memcpy(b.data(),"LLW1ENT0",8);put64(b.data()+8,own);
+   for(int j=0;j<4;++j)b[16+j]=uint8_t(batch>>(24-8*j));
+   put16(b.data()+20,uint16_t(end-start));put16(b.data()+22,uint16_t(chunk));put16(b.data()+24,uint16_t(chunks));
+   for(size_t i=start;i<end;++i)encode_world_record(b.data()+world_header_size+(i-start)*world_record_size,validRecords[i]);
+   (void)send(fd,reinterpret_cast<const char*>(b.data()),static_cast<int>(b.size()),0);
+  }
+  world_sent=now;
+ }
  void tick(Pose p,Clock::time_point now=Clock::now(),const char* host=nullptr,unsigned explicit_port=0){
   using namespace std::chrono;
   for(auto& q:peers)if(q.id&&now-q.seen>seconds(3))q={};
+  for(auto it=world_map.begin();it!=world_map.end();){if(now-it->second.seen>seconds(3))it=world_map.erase(it);else ++it;}
+  world_entities.clear();world_entities.reserve(world_map.size());for(const auto& kv:world_map)world_entities.push_back(kv.second);
   if(fd==invalid){if(attempt!=Clock::time_point{}&&now-attempt<seconds(2))return;attempt=now;unsigned port=explicit_port?explicit_port:27890;const char* s=std::getenv("LLMP_NATIVE_PORT");if(!explicit_port&&s&&*s){char* end=nullptr;auto v=std::strtoul(s,&end,10);if(*end||v<1024||v>65535)return;port=unsigned(v);}if(!open(host?host:std::getenv("LLMP_NATIVE_HOST"),port))return;}
   if(valid(p)&&(sent==Clock::time_point{}||now-sent>=milliseconds(50))){auto b=packet(own,++seq,p);history[seq%history.size()]={seq,now};(void)send(fd,reinterpret_cast<const char*>(b.data()),static_cast<int>(b.size()),0);sent=now;}
-  for(int i=0;i<16;++i){std::array<uint8_t,256> data{};auto n=recv(fd,reinterpret_cast<char*>(data.data()),static_cast<int>(data.size()),0);if(n<0)break;if(n!=static_cast<decltype(n)>(Packet{}.size()))continue;Packet b{};std::copy_n(data.begin(),b.size(),b.begin());if(std::memcmp(b.data(),"LLN3DN00",8)!=0||!id(b)||!wire_valid(pose(b),id(b)))continue;
+  for(int i=0;i<32;++i){std::array<uint8_t,1200> data{};auto n=recv(fd,reinterpret_cast<char*>(data.data()),static_cast<int>(data.size()),0);if(n<0)break;
+   if(n>=static_cast<decltype(n)>(world_header_size)&&std::memcmp(data.data(),"LLW1SNAP",8)==0){
+    if(get64(data.data()+8)!=own)continue;
+    const uint16_t count=get16(data.data()+20),chunk=get16(data.data()+22),chunks=get16(data.data()+24);
+    if(count>world_max_records||!chunks||chunk>=chunks||n!=static_cast<decltype(n)>(world_header_size+size_t(count)*world_record_size))continue;
+    for(uint16_t j=0;j<count;++j){WorldEntity e{};if(!decode_world_record(data.data()+world_header_size+size_t(j)*world_record_size,e))continue;
+     e.seen=now;world_map[e.id]=e;
+    }
+    world_entities.clear();world_entities.reserve(world_map.size());for(const auto& kv:world_map)world_entities.push_back(kv.second);
+    continue;
+   }
+   if(n!=static_cast<decltype(n)>(Packet{}.size()))continue;Packet b{};std::copy_n(data.begin(),b.size(),b.begin());if(std::memcmp(b.data(),"LLN3DN00",8)!=0||!id(b)||!wire_valid(pose(b),id(b)))continue;
    if(id(b)==own){auto q=get32(b,16);if(int32_t(q-seq)<=0&&(ack==Clock::time_point{}||int32_t(q-ack_seq)>0)){ack=now;ack_seq=q;acknowledged=pose(b);acknowledged_at=now;const auto& stamp=history[q%history.size()];if(stamp.seq==q&&stamp.at!=Clock::time_point{})rtt=static_cast<int>(duration_cast<milliseconds>(now-stamp.at).count());}continue;}
    Remote* q=nullptr;for(auto& x:peers)if(x.id==id(b)){q=&x;break;}if(!q)for(auto& x:peers)if(!x.id){q=&x;break;}if(!q)continue;
    auto nseq=get32(b,16);if(q->id&&int32_t(nseq-q->seq)<=0)continue;*q={id(b),nseq,pose(b),now};

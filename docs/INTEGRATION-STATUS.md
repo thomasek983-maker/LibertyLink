@@ -8,6 +8,8 @@
 - After launch, the native adapters wait for a stable playable player for 120 game frames before joining. The player does not need to press F10 or F11 to start the session. F10 remains the multiplayer menu; F11 remains a manual Windows join shortcut.
 - Host LAN interface lists no longer offer loopback or link-local addresses. The launcher requires a selected non-loopback interface and verifies the local server with the same two UDP handshakes.
 - The Mac patch keeps Liberty Pro Max's existing trainer frame running during native crossplay. F4 remains the upstream trainer menu shortcut.
+- Added the LLW1 world-entity overlay codec to the relay and both native adapters: bounded entity records, stable session IDs, owner validation, spawn/update/despawn lifecycle, 220 m interest filtering and three-second stale-entity expiry.
+- Player metadata is now sent separately from the LLN3 pose: each remote avatar uses the sender's actual GTA IV ped model, movement/aim/shoot/ragdoll flags, current weapon and health. Remote peds are no longer hard-coded to one civilian model or frozen in place; movement uses GTA IV tasks on the original game thread.
 
 ## Build and verification scope
 
@@ -17,9 +19,11 @@ The repository CI can compile the server, run synthetic UDP handshake/relay test
 
 ## Known limitations — not implemented by this milestone
 
-- The LLN3 relay is a trusted-LAN pose relay, not an authoritative world server or an authenticated public server. Do not expose it directly to the internet.
-- Full locomotion/aim/fire/melee/ragdoll animation replication, arbitrary player skins, vehicle physics ownership, damage, weapons, health, NPCs, pedestrians, traffic, police/wanted level, weather/time and persistent world entities are not complete.
-- The full GTA IV campaign is not synchronized. Mission starts/objectives/checkpoints/cutscenes/failures/restarts and shared campaign-save persistence are not implemented. Existing single-player saves are not modified by the relay.
+- The LLN3/LLW1 relay is still a trusted-LAN session coordinator, not an authenticated public server. Do not expose it directly to the internet.
+- **The original GTA IV Liberty City remains the only game world.** This milestone adds an overlay protocol; it does not create, copy, reset or stream a separate map. It adds no area-clearing or ambient-population suppression calls, and does not modify story saves.
+- LLW1 transport is implemented, but ambient pedestrian/vehicle discovery and engine-side spawn/adopt/apply/despawn are not yet wired. Police, wanted stars, weather, time, explosions, damage and mission-specific entities are not synchronized by this milestone.
+- Player-model and basic task-driven movement metadata are now replicated, but full animation state (melee/reload/ragdoll), clothing components, weapon effects, ambient NPCs/pedestrians, traffic, vehicle physics ownership, damage, police/wanted level, weather/time and persistent world entities are not complete.
+- The original game continues to use each player's own story save; no save files are copied or overwritten. The full GTA IV campaign is not synchronized. Mission starts/objectives/checkpoints/cutscenes/failures/restarts and shared campaign-save persistence are not implemented. Existing single-player saves are not modified by the relay.
 - The existing Mac trainer is retained, but a unified host-permission-aware trainer across both platforms is not complete. Windows trainer integration and mission-safe permission controls remain open.
 - Mac diagnostic upload is optional and off by default. When enabled, LibertyLink obtains a short-lived GitHub CLI token from the user's existing `gh auth token` session, verifies through the API that the destination repository is private, then creates a diagnostic issue. The payload contains only platform/build/protocol, per-port pass/fail/latency and redacted error guidance. IP addresses, file paths, usernames, credentials, game files and saves are excluded; the token is not stored. If `gh` is missing, unauthenticated or the repository is not private, upload is skipped.
 - Full Czech/English localization of the launcher, in-game menus, diagnostics and trainer is not complete.

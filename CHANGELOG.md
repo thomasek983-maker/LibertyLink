@@ -1,5 +1,14 @@
 # Changelog
 
+## 0.4.0 — original-world sync foundation
+
+- Kept the original GTA IV Liberty City instance and ambient/mission systems; no second map or story-save changes.
+- Added LLW1 world-entity packet encoding, ownership validation, lifecycle records, chunked snapshots, interest filtering and stale-entity expiry to the relay.
+- Added LLW1 encode/decode and lifecycle tests.
+- Added player metadata replication: actual remote ped model, velocity-derived movement, aim/shoot/ragdoll flags, weapon and health.
+- Remote player peds now use the sender's model and GTA IV movement/aim/fire tasks instead of a hard-coded frozen civilian ped.
+- Ambient NPC/traffic capture and apply, shared vehicle physics, police/wanted, weather/time and mission entity synchronization remain incomplete and are not gameplay-verified.
+
 ## 0.4.0 — automatic preflight and story-world join
 
 - Added nonce-based LLN3 round-trip diagnostics for UDP 27890 and discovery verification for UDP 27891.

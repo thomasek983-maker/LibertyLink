@@ -28,6 +28,8 @@ type nativePeer struct {
  seq uint32
  data [nativePacket]byte
  seen time.Time
+ worldSeq uint32
+ worldSeqSeen bool
 }
 func localIP(s string) bool {
  ip:=net.ParseIP(s)
@@ -69,15 +71,28 @@ func nativeNewer(a,b uint32)bool{return int32(a-b)>0}
 func nativeServe(c *net.UDPConn)error{return nativeServeCount(c,nil)}
 func nativeServeCount(c *net.UDPConn,count *atomic.Int32)error{
  peers:=map[string]nativePeer{}
- var buf [512]byte
+ world:=map[uint64]WorldEntity{}
+ var worldSnapshotSequence uint32
+ var buf [1200]byte
  for {
   _=c.SetReadDeadline(time.Now().Add(time.Second))
   n,a,e:=c.ReadFromUDP(buf[:])
   now:=time.Now()
-  for k,p:=range peers{if now.Sub(p.seen)>nativeTTL{delete(peers,k)}}
+  for k,p:=range peers{if now.Sub(p.seen)>nativeTTL{delete(peers,k);removeWorldOwner(world,p.id,now)}}
+  expireWorldEntities(world,now)
   if count!=nil{count.Store(int32(len(peers)))}
   if e!=nil{if ne,ok:=e.(net.Error);ok&&ne.Timeout(){continue};return e}
   if !localIP(a.IP.String()){continue}
+  // LLW1 carries bounded, owner-authenticated snapshots of original-world entities.
+  if n>=worldHeaderSize&&string(buf[:8])==worldMagic{
+   key:=a.String();p,ok:=peers[key];if !ok{continue}
+   seq,_,_,records,ok:=parseWorldPacket(buf[:n],p.id);if !ok{continue}
+   if p.worldSeqSeen&&seq!=p.worldSeq&&!nativeNewer(seq,p.worldSeq){continue}
+   p.worldSeq=seq;p.worldSeqSeen=true;peers[key]=p
+   for _,entity:=range records{_ = applyWorldEntity(world,entity,p.id,now)}
+   sendWorldSnapshots(c,peers,world,&worldSnapshotSequence)
+   continue
+  }
   // A nonce-based round trip proves that UDP 27890 reaches the actual relay.
   // This packet is deliberately not registered as a multiplayer peer.
   if n==24&&string(buf[:8])=="LLN3PING"{
@@ -101,6 +116,7 @@ func nativeServeCount(c *net.UDPConn,count *atomic.Int32)error{
   copy(p.data[:],buf[:n]);copy(p.data[:8],nativeDown);acceptPassenger(&p,peers);peers[key]=p
   if count!=nil{count.Store(int32(len(peers)))}
   for _,q:=range peers{_,_=c.WriteToUDP(q.data[:],a)}
+  sendWorldSnapshots(c,peers,world,&worldSnapshotSequence)
  }
 }
 func nativeDiscoveryReply(q []byte,host net.IP,port,count int)[]byte{
