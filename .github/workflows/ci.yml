@@ -28,7 +28,7 @@ on:
   workflow_dispatch:
     inputs:
       build_hosted_platforms:
-        description: 'Also run macOS and Linux hosted builds (uses GitHub Actions minutes)'
+        description: 'Also run macOS builds on the self-hosted Apple Silicon runner and the Linux server build on GitHub-hosted Linux.'
         required: false
         type: boolean
         default: false
@@ -277,9 +277,9 @@ jobs:
           if-no-files-found: error
 
   macos:
-    if: github.event_name == 'workflow_dispatch' && inputs.build_hosted_platforms
-    name: macOS launcher and server
-    runs-on: macos-15
+    if: github.event_name == 'push' || (github.event_name == 'workflow_dispatch' && inputs.build_hosted_platforms)
+    name: macOS launcher and server (self-hosted Apple Silicon)
+    runs-on: [self-hosted, macOS, ARM64, llmp-native-mac]
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-go@v5
@@ -310,8 +310,8 @@ jobs:
           if-no-files-found: error
 
   linux-server:
-    if: github.event_name == 'workflow_dispatch' && inputs.build_hosted_platforms
-    name: Linux dedicated server
+    if: github.event_name == 'push' || (github.event_name == 'workflow_dispatch' && inputs.build_hosted_platforms)
+    name: Linux dedicated server (GitHub-hosted)
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -336,9 +336,9 @@ jobs:
           if-no-files-found: error
 
   native-mac-checks:
-    if: github.event_name == 'workflow_dispatch' && inputs.build_hosted_platforms
-    name: Native Mac source checks
-    runs-on: macos-15
+    if: github.event_name == 'push' || (github.event_name == 'workflow_dispatch' && inputs.build_hosted_platforms)
+    name: Native Mac source checks (self-hosted Apple Silicon)
+    runs-on: [self-hosted, macOS, ARM64, llmp-native-mac]
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
