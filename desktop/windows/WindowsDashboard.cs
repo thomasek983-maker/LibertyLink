@@ -12,11 +12,14 @@ internal sealed partial class Launcher
     private Label pageTitleLabel = new();
     private Label pageSubtitleLabel = new();
     private Label? overviewStatus;
-    private Label? sidebarClientStatusValue;
+    private Label? libraryStatus;
     private DashboardMetricTile? gameMetric;
     private DashboardMetricTile? serverMetric;
     private DashboardMetricTile? hostMetric;
     private DashboardStatusPill? dashboardTopStatus;
+    private ListBox? jumpInServers;
+    private Label? jumpInEmpty;
+    private DashboardButton? jumpInJoin;
 
     private void BuildDashboard(bool cz)
     {
@@ -134,10 +137,10 @@ internal sealed partial class Launcher
         // Explicit click/Enter is a user selection, not a discovery-list refresh.
         // Ignore the second mouse-up of a double click; Play also guards reentry.
         long lastUserJoin = -1000;
-        void JoinSelected()
+        void JoinServer(Server? selected)
         {
             if (working) return;
-            if (servers.SelectedItem is not Server selected)
+            if (selected is null)
             {
                 Append(cz ? "Nejdřív vyber LAN server." : "Select a LAN server first.");
                 return;
@@ -149,6 +152,7 @@ internal sealed partial class Launcher
             port.Text = selected.Port.ToString();
             Play();
         }
+        void JoinSelected() => JoinServer(servers.SelectedItem as Server);
         var joinSelected = MakeButton(cz ? "Připojit vybraný" : "Join selected", JoinSelected, DashboardButtonKind.Primary, 156);
 
         servers.Dock = DockStyle.Fill;
@@ -157,7 +161,7 @@ internal sealed partial class Launcher
         servers.BorderStyle = BorderStyle.None;
         servers.Font = new Font("Segoe UI", 10);
         servers.IntegralHeight = false;
-        servers.ItemHeight = 28;
+        StyleServerList(servers);
         servers.SelectedIndexChanged += (_, _) =>
         {
             if (servers.SelectedItem is Server selected)
@@ -279,7 +283,7 @@ internal sealed partial class Launcher
             Padding = new Padding(0),
             BackColor = DashboardTheme.Background
         };
-        shell.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute, 250));
+        shell.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute, 82));
         shell.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100));
         Controls.Add(shell);
 
@@ -287,7 +291,7 @@ internal sealed partial class Launcher
         {
             Dock = DockStyle.Fill,
             BackColor = DashboardTheme.Sidebar,
-            Padding = new Padding(18, 22, 18, 18)
+            Padding = new Padding(10, 14, 10, 14)
         };
         shell.Controls.Add(sidebar, 0, 0);
 
@@ -295,58 +299,18 @@ internal sealed partial class Launcher
         {
             Dock = DockStyle.Fill,
             ColumnCount = 1,
-            RowCount = 5,
+            RowCount = 3,
             Margin = new Padding(0),
             Padding = new Padding(0),
             BackColor = DashboardTheme.Sidebar
         };
-        sideLayout.RowStyles.Add(new RowStyle(SizeType.Absolute, 86));
-        sideLayout.RowStyles.Add(new RowStyle(SizeType.Absolute, 30));
+        sideLayout.RowStyles.Add(new RowStyle(SizeType.Absolute, 70));
         sideLayout.RowStyles.Add(new RowStyle(SizeType.Percent, 100));
-        sideLayout.RowStyles.Add(new RowStyle(SizeType.Absolute, 104));
-        sideLayout.RowStyles.Add(new RowStyle(SizeType.Absolute, 44));
+        sideLayout.RowStyles.Add(new RowStyle(SizeType.Absolute, 38));
         sidebar.Controls.Add(sideLayout);
 
-        var brand = new Panel { Dock = DockStyle.Fill, BackColor = DashboardTheme.Sidebar };
-        var mark = new Label
-        {
-            Text = "LL",
-            BackColor = DashboardTheme.Accent,
-            ForeColor = DashboardTheme.Background,
-            Font = new Font("Segoe UI", 19, FontStyle.Bold),
-            TextAlign = ContentAlignment.MiddleCenter,
-            Bounds = new Rectangle(0, 5, 48, 48)
-        };
-        var brandTitle = new Label
-        {
-            Text = "LIBERTY",
-            ForeColor = DashboardTheme.Text,
-            Font = new Font("Segoe UI", 15, FontStyle.Bold),
-            Bounds = new Rectangle(60, 3, 150, 25)
-        };
-        var brandSub = new Label
-        {
-            Text = "LINK  /  LIBERTY CITY",
-            ForeColor = DashboardTheme.Accent,
-            Font = new Font("Cascadia Mono", 7.5f, FontStyle.Bold),
-            Bounds = new Rectangle(60, 29, 160, 20)
-        };
-        brand.Controls.Add(mark);
-        brand.Controls.Add(brandTitle);
-        brand.Controls.Add(brandSub);
+        var brand = new DashboardBrandMark { Dock = DockStyle.Fill, Margin = new Padding(4, 3, 4, 15) };
         sideLayout.Controls.Add(brand, 0, 0);
-
-        var sectionLabel = new Label
-        {
-            Text = cz ? "HLAVNÍ MENU" : "WORKSPACE",
-            Dock = DockStyle.Fill,
-            ForeColor = DashboardTheme.Muted,
-            Font = new Font("Segoe UI", 8.5f, FontStyle.Bold),
-            TextAlign = ContentAlignment.MiddleLeft,
-            Padding = new Padding(3, 0, 0, 0)
-        };
-        sideLayout.Controls.Add(sectionLabel, 0, 1);
-
         var nav = new FlowLayoutPanel
         {
             Dock = DockStyle.Fill,
@@ -354,61 +318,17 @@ internal sealed partial class Launcher
             WrapContents = false,
             AutoScroll = true,
             BackColor = DashboardTheme.Sidebar,
-            Padding = new Padding(0, 4, 0, 4),
+            Padding = new Padding(0, 3, 0, 0),
             Margin = new Padding(0)
         };
-        sideLayout.Controls.Add(nav, 0, 2);
-
-        var clientStatus = new DashboardCard
+        sideLayout.Controls.Add(nav, 0, 1);
+        var railVersion = new Label
         {
-            Dock = DockStyle.Fill,
-            Padding = new Padding(13),
-            Margin = new Padding(0, 8, 0, 8),
-            BackColor = DashboardTheme.Panel
-        };
-        var clientStatusTitle = new Label
-        {
-            Text = cz ? "STAV KLIENTA" : "CLIENT STATUS",
-            ForeColor = DashboardTheme.Muted,
-            Font = new Font("Segoe UI", 8, FontStyle.Bold),
-            Dock = DockStyle.Top,
-            Height = 22
-        };
-        sidebarClientStatusValue = new Label
-        {
-            Text = cz ? "Kontrola instalace…" : "Checking installation…",
-            ForeColor = DashboardTheme.Text,
-            Font = new Font("Segoe UI", 9, FontStyle.Regular),
-            Dock = DockStyle.Top,
-            Height = 24
-        };
-        var clientVersion = new Label
-        {
-            Text = "0.4.0  ·  DEVELOPMENT",
-            ForeColor = DashboardTheme.Muted,
-            Font = new Font("Cascadia Mono", 7.5f, FontStyle.Bold),
-            Dock = DockStyle.Top,
-            Height = 18
-        };
-        clientStatus.Controls.Add(clientVersion);
-        clientStatus.Controls.Add(sidebarClientStatusValue);
-        clientStatus.Controls.Add(clientStatusTitle);
-        sideLayout.Controls.Add(clientStatus, 0, 3);
-
-        var languageRow = new Panel { Dock = DockStyle.Fill, BackColor = DashboardTheme.Sidebar };
-        var languageLabel = new Label
-        {
-            Text = "◎",
-            ForeColor = DashboardTheme.Accent,
-            Font = new Font("Segoe UI Symbol", 13),
-            Dock = DockStyle.Left,
-            Width = 28,
+            Text = "0.4.0", Dock = DockStyle.Fill,
+            ForeColor = DashboardTheme.Muted, Font = new Font("Cascadia Mono", 7.5f),
             TextAlign = ContentAlignment.MiddleCenter
         };
-        language.Dock = DockStyle.Fill;
-        languageRow.Controls.Add(language);
-        languageRow.Controls.Add(languageLabel);
-        sideLayout.Controls.Add(languageRow, 0, 4);
+        sideLayout.Controls.Add(railVersion, 0, 2);
 
         var main = new TableLayoutPanel
         {
@@ -419,7 +339,7 @@ internal sealed partial class Launcher
             Margin = new Padding(0),
             Padding = new Padding(0)
         };
-        main.RowStyles.Add(new RowStyle(SizeType.Absolute, 86));
+        main.RowStyles.Add(new RowStyle(SizeType.Absolute, 72));
         main.RowStyles.Add(new RowStyle(SizeType.Percent, 100));
         main.RowStyles.Add(new RowStyle(SizeType.Absolute, 42));
         shell.Controls.Add(main, 1, 0);
@@ -427,8 +347,8 @@ internal sealed partial class Launcher
         var topbar = new Panel
         {
             Dock = DockStyle.Fill,
-            BackColor = DashboardTheme.Background,
-            Padding = new Padding(28, 15, 28, 12)
+            BackColor = DashboardTheme.Topbar,
+            Padding = new Padding(22, 10, 22, 6)
         };
         pageTitleLabel = new Label
         {
@@ -446,7 +366,7 @@ internal sealed partial class Launcher
             Dock = DockStyle.Top,
             Height = 32
         };
-        var heading = new Panel { Dock = DockStyle.Left, Width = 570, BackColor = DashboardTheme.Background };
+        var heading = new Panel { Dock = DockStyle.Fill, BackColor = DashboardTheme.Topbar };
         heading.Controls.Add(pageSubtitleLabel);
         heading.Controls.Add(pageTitleLabel);
         dashboardTopStatus = new DashboardStatusPill
@@ -458,8 +378,19 @@ internal sealed partial class Launcher
             Height = 34,
             Margin = new Padding(0, 8, 0, 0)
         };
-        topbar.Controls.Add(dashboardTopStatus);
+        var topActions = new TableLayoutPanel { Dock = DockStyle.Right, ColumnCount = 4, RowCount = 1, Width = 550, Padding = new Padding(0), Margin = new Padding(0), BackColor = DashboardTheme.Topbar };
+        topActions.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute, 204));
+        topActions.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute, 76));
+        topActions.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute, 125));
+        topActions.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100));
+        topActions.Controls.Add(dashboardTopStatus, 0, 0);
+        var platform = new Label { Text = "WIN · x64", Dock = DockStyle.Fill, Font = new Font("Cascadia Mono", 8), ForeColor = DashboardTheme.Muted, TextAlign = ContentAlignment.MiddleCenter };
+        topActions.Controls.Add(platform, 1, 0);
+        language.Dock = DockStyle.Fill;
+        language.Margin = new Padding(5, 6, 0, 6);
+        topActions.Controls.Add(language, 2, 0);
         topbar.Controls.Add(heading);
+        topbar.Controls.Add(topActions);
         main.Controls.Add(topbar, 0, 0);
 
         var pageHost = new Panel { Dock = DockStyle.Fill, BackColor = DashboardTheme.Background, Padding = new Padding(0) };
@@ -508,21 +439,34 @@ internal sealed partial class Launcher
             ("Settings", "Settings", "Nastavení", "⚙", "PREFERENCES", "PŘEDVOLBY")
         };
 
+        var railTips = new ToolTip { InitialDelay = 250, ReshowDelay = 100, AutoPopDelay = 4000, ShowAlways = true };
+        FormClosed += (_, _) => railTips.Dispose();
         foreach (var item in pageNames)
         {
             var button = new DashboardNavButton
             {
                 Text = cz ? item.Cz : item.En,
                 IconText = item.Icon,
-                Width = 212,
-                Height = 42,
-                Margin = new Padding(0, 2, 0, 2),
+                Width = 54,
+                Height = 49,
+                IconOnly = true,
+                AccessibleName = cz ? item.Cz : item.En,
+                Margin = new Padding(1, 2, 1, 2),
                 Cursor = Cursors.Hand
             };
             button.Click += (_, _) => ShowPage(item.Key);
             navButtons[item.Key] = button;
+            railTips.SetToolTip(button, cz ? item.Cz : item.En);
             nav.Controls.Add(button);
         }
+
+        var profile = MakeButton("", () => ShowPage("Multiplayer"), DashboardButtonKind.Secondary, 120);
+        profile.Dock = DockStyle.Fill;
+        profile.AccessibleName = cz ? "Upravit přezdívku" : "Edit nickname";
+        void UpdateProfile() { profile.Text = "♙  " + (string.IsNullOrWhiteSpace(nickname.Text) ? (cz ? "Hráč" : "Player") : nickname.Text); }
+        nickname.TextChanged += (_, _) => UpdateProfile();
+        UpdateProfile();
+        topActions.Controls.Add(profile, 3, 0);
 
         FlowLayoutPanel CreatePage(string key)
         {
@@ -533,7 +477,7 @@ internal sealed partial class Launcher
                 FlowDirection = FlowDirection.TopDown,
                 WrapContents = false,
                 AutoScroll = true,
-                Padding = new Padding(28, 22, 28, 28),
+                Padding = new Padding(24, 18, 24, 24),
                 BackColor = DashboardTheme.Background,
                 Margin = new Padding(0)
             };
@@ -561,7 +505,7 @@ internal sealed partial class Launcher
                 Width = 860,
                 Height = height,
                 Margin = new Padding(0, 0, 0, 15),
-                Padding = new Padding(20)
+                Padding = new Padding(18)
             };
             var layout = new TableLayoutPanel
             {
@@ -577,11 +521,11 @@ internal sealed partial class Launcher
             var header = new Panel { Dock = DockStyle.Fill, BackColor = DashboardTheme.Panel };
             var titleLabel = new Label
             {
-                Text = title.ToUpperInvariant(),
-                ForeColor = DashboardTheme.Accent,
-                Font = new Font("Segoe UI", 8.5f, FontStyle.Bold),
+                Text = title,
+                ForeColor = DashboardTheme.Text,
+                Font = new Font("Segoe UI", 13f, FontStyle.Bold),
                 Dock = DockStyle.Top,
-                Height = 20
+                Height = 25
             };
             var detailLabel = new Label
             {
@@ -589,7 +533,7 @@ internal sealed partial class Launcher
                 ForeColor = DashboardTheme.Muted,
                 Font = new Font("Segoe UI", 8.5f),
                 Dock = DockStyle.Top,
-                Height = 25,
+                Height = 22,
                 AutoEllipsis = true
             };
             header.Controls.Add(detailLabel);
@@ -630,10 +574,39 @@ internal sealed partial class Launcher
         }
 
         var home = CreatePage("Home");
+        var jumpIn = Card(home, cz ? "Připojit se" : "Jump in",
+            cz ? "Živé relace v důvěryhodné lokální síti." : "Live sessions on your trusted local network.", 270);
+        var homeRefresh = MakeButton(cz ? "Obnovit" : "Refresh", () => _ = Discover(), DashboardButtonKind.Secondary, 126);
+        scan.EnabledChanged += (_, _) => homeRefresh.Enabled = scan.Enabled;
+        jumpInJoin = MakeButton(cz ? "Připojit se" : "Join session",
+            () => JoinServer(jumpInServers?.SelectedItem as Server), DashboardButtonKind.Primary, 145);
+        jumpInJoin.Enabled = false;
+        Add(jumpIn, Row(homeRefresh, jumpInJoin,
+            MakeButton(cz ? "Všechny servery" : "All servers", () => ShowPage("Servers"), DashboardButtonKind.Secondary, 152)), 44);
+        var joinListHost = new Panel { Dock = DockStyle.Fill, BackColor = DashboardTheme.Panel };
+        jumpInServers = new ListBox { Dock = DockStyle.Fill, BackColor = DashboardTheme.Panel, ForeColor = DashboardTheme.Text,
+            BorderStyle = BorderStyle.None, IntegralHeight = false, Visible = false, AccessibleName = cz ? "Dostupné LAN relace" : "Available LAN sessions" };
+        StyleServerList(jumpInServers);
+        jumpInServers.SelectedIndexChanged += (_, _) => { if (jumpInJoin != null) jumpInJoin.Enabled = jumpInServers.SelectedItem is Server && play.Enabled; };
+        play.EnabledChanged += (_, _) => { if(jumpInJoin != null) jumpInJoin.Enabled = jumpInServers?.SelectedItem is Server && play.Enabled; };
+        jumpInServers.MouseUp += (_, e) =>
+        {
+            if (e.Button == MouseButtons.Left && jumpInServers.IndexFromPoint(e.Location) != ListBox.NoMatches)
+                JoinServer(jumpInServers.SelectedItem as Server);
+        };
+        jumpInServers.KeyDown += (_, e) =>
+        {
+            if(e.KeyCode == Keys.Enter) { e.Handled = true; e.SuppressKeyPress = true; JoinServer(jumpInServers.SelectedItem as Server); }
+        };
+        jumpInEmpty = new Label { Dock = DockStyle.Fill, Text = cz ? "Zatím žádná relace. Spusť LAN relay na druhém PC nebo obnov vyhledávání." : "No sessions found. Start a LAN relay on another PC or refresh discovery.",
+            TextAlign = ContentAlignment.MiddleCenter, ForeColor = DashboardTheme.Muted, Font = new Font("Segoe UI", 9.5f) };
+        joinListHost.Controls.Add(jumpInServers); joinListHost.Controls.Add(jumpInEmpty);
+        Add(jumpIn, joinListHost, 132);
+
         var hero = new DashboardHeroPanel
         {
             Width = 860,
-            Height = 246,
+            Height = 240,
             Margin = new Padding(0, 0, 0, 16),
             Padding = new Padding(28)
         };
@@ -648,7 +621,7 @@ internal sealed partial class Launcher
         };
         var heroKicker = new Label
         {
-            Text = "━  ORIGINAL LIBERTY CITY",
+            Text = cz ? "KNIHOVNA  /  LIBERTY CITY" : "LIBRARY  /  LIBERTY CITY",
             ForeColor = DashboardTheme.Accent,
             Font = new Font("Cascadia Mono", 8.5f, FontStyle.Bold),
             AutoSize = true,
@@ -656,7 +629,7 @@ internal sealed partial class Launcher
         };
         var heroTitle = new Label
         {
-            Text = cz ? "Město čeká." : "The city is waiting.",
+            Text = "Grand Theft Auto IV",
             ForeColor = DashboardTheme.Text,
             Font = new Font("Segoe UI", 27, FontStyle.Bold),
             AutoSize = true,
@@ -664,7 +637,7 @@ internal sealed partial class Launcher
         };
         var heroSubtitle = new Label
         {
-            Text = cz ? "Připoj se do původního světa GTA IV se svou partou." : "Join the original GTA IV world with your crew.",
+            Text = cz ? "Vlastní herní instalace • Ověření a lokální záloha před spuštěním" : "Your own game installation • Verified preflight and local save snapshot",
             ForeColor = DashboardTheme.Muted,
             Font = new Font("Segoe UI", 10),
             AutoSize = true,
@@ -678,13 +651,17 @@ internal sealed partial class Launcher
             BackColor = Color.Transparent,
             Margin = new Padding(-4, 0, 0, 0)
         };
-        var homePlay = MakeButton(cz ? "▶  HRÁT" : "▶  PLAY", Play, DashboardButtonKind.Primary, 142);
-        var homeJoin = MakeButton(cz ? "◎  MULTIPLAYER" : "◎  MULTIPLAYER", () => ShowPage("Multiplayer"), DashboardButtonKind.Secondary, 166);
+        var homePlay = MakeButton(cz ? "▶  HRÁT / PŘIPOJIT" : "▶  PLAY / JOIN", Play, DashboardButtonKind.Primary, 180);
+        play.EnabledChanged += (_, _) => homePlay.Enabled = play.Enabled;
+        var homeJoin = MakeButton(cz ? "Spravovat hru" : "Manage game", () => ShowPage("Game setup"), DashboardButtonKind.Secondary, 166);
         heroActions.Controls.Add(homePlay);
         heroActions.Controls.Add(homeJoin);
         heroContent.Controls.Add(heroKicker);
         heroContent.Controls.Add(heroTitle);
         heroContent.Controls.Add(heroSubtitle);
+        libraryStatus = new Label { Text = cz ? "Kontrola instalace…" : "Checking installation…", ForeColor = DashboardTheme.Muted,
+            Font = new Font("Cascadia Mono", 8.5f, FontStyle.Bold), AutoSize = true, Margin = new Padding(0, 0, 0, 4) };
+        heroContent.Controls.Add(libraryStatus);
         heroContent.Controls.Add(heroActions);
         hero.Controls.Add(heroContent);
         home.Controls.Add(hero);
@@ -710,7 +687,7 @@ internal sealed partial class Launcher
         metrics.Controls.Add(hostMetric, 2, 0);
         home.Controls.Add(metrics);
 
-        var overview = Card(home, cz ? "STAV INSTALACE" : "INSTALLATION STATUS",
+        var overview = Card(home, cz ? "Začínáme · Stav instalace" : "Getting started · Installation status",
             cz ? "Aktuální kontrola kompatibility a herního modulu." : "Live compatibility and game-module validation.", 130);
         overviewStatus = new Label
         {
@@ -837,7 +814,7 @@ internal sealed partial class Launcher
         Add(storySettings, new Label
         {
             Text = cz
-                ? "Hostitel používá běžný profil a před spuštěním vytváří ověřenou zálohu. LAN host používá vlastní běžné savy; hra i cloud je mohou změnit. Izolace ani synchronizace nejsou ověřeny."
+                ? "Hostitel používá běžný profil a před spuštěním vytváří ověřenou zálohu. Připojený hráč používá vlastní běžné savy; hra i cloud je mohou změnit. Izolace ani synchronizace nejsou ověřeny."
                 : "The host uses the normal profile with a verified pre-launch snapshot. A LAN guest uses their own normal saves; the game and cloud may change them. Isolation and synchronization are not verified.",
             ForeColor = DashboardTheme.Muted,
             Font = new Font("Segoe UI", 9),
@@ -859,6 +836,37 @@ internal sealed partial class Launcher
         ShowPage("Home");
     }
 
+    private static void StyleServerList(ListBox list)
+    {
+        list.DrawMode = DrawMode.OwnerDrawFixed;
+        list.ItemHeight = 62;
+        list.DrawItem += (_, e) =>
+        {
+            if (e.Index < 0 || e.Index >= list.Items.Count || list.Items[e.Index] is not Server item) return;
+            e.Graphics.SmoothingMode = SmoothingMode.AntiAlias;
+            using var background = new SolidBrush(DashboardTheme.Panel);
+            e.Graphics.FillRectangle(background, e.Bounds);
+            var card = Rectangle.Inflate(e.Bounds, -3, -3);
+            if (card.Width <= 0 || card.Height <= 0) return;
+            using var path = DashboardTheme.RoundedRectangle(card, 11);
+            bool selected = (e.State & DrawItemState.Selected) != 0;
+            using var fill = new SolidBrush(selected ? DashboardTheme.Selected : DashboardTheme.Surface);
+            using var border = new Pen(selected ? DashboardTheme.Green : DashboardTheme.Line);
+            e.Graphics.FillPath(fill, path); e.Graphics.DrawPath(border, path);
+            using var icon = new SolidBrush(Color.FromArgb(52, 69, 61));
+            e.Graphics.FillEllipse(icon, card.X + 11, card.Y + 9, 36, 36);
+            TextRenderer.DrawText(e.Graphics, "◎", list.Font, new Rectangle(card.X+11, card.Y+9, 36, 36), DashboardTheme.Green, TextFormatFlags.HorizontalCenter | TextFormatFlags.VerticalCenter);
+            using var titleFont = new Font("Segoe UI", 9, FontStyle.Bold);
+            using var smallFont = new Font("Cascadia Mono", 8, FontStyle.Regular);
+            var left = card.X + 60;
+            var infoWidth = Math.Max(1, card.Width - 210);
+            TextRenderer.DrawText(e.Graphics, "Liberty City session", titleFont, new Rectangle(left, card.Y+5, infoWidth, 20), DashboardTheme.Text, TextFormatFlags.EndEllipsis | TextFormatFlags.SingleLine);
+            TextRenderer.DrawText(e.Graphics, $"{item.Ip}:{item.Port}", smallFont, new Rectangle(left, card.Y+28, infoWidth, 17), DashboardTheme.Muted, TextFormatFlags.EndEllipsis | TextFormatFlags.SingleLine);
+            TextRenderer.DrawText(e.Graphics, $"{item.Players}/{item.Cap}   ·   {item.PingMs} ms", smallFont, new Rectangle(card.Right-150, card.Y+4, 140, card.Height-8), DashboardTheme.Green, TextFormatFlags.Right | TextFormatFlags.VerticalCenter | TextFormatFlags.EndEllipsis | TextFormatFlags.SingleLine);
+            if (selected && (e.State & DrawItemState.Focus) != 0) e.DrawFocusRectangle();
+        };
+    }
+
     private void SetDashboardGameStatus(string message)
     {
         bool ready = message.StartsWith("Current module verified", StringComparison.OrdinalIgnoreCase);
@@ -873,10 +881,11 @@ internal sealed partial class Launcher
         }
         state.Text = display;
         if (overviewStatus != null) overviewStatus.Text = display;
-        if (sidebarClientStatusValue != null)
-            sidebarClientStatusValue.Text = ready ? (dashboardCzech ? "Nativní build nalezen" : "Native build detected") :
-                update ? (dashboardCzech ? "Vyžaduje aktualizaci" : "Update required") :
-                (dashboardCzech ? "Vyžaduje nastavení" : "Setup required");
+        if (libraryStatus != null)
+        {
+            libraryStatus.Text = display;
+            libraryStatus.ForeColor = ready ? DashboardTheme.Green : DashboardTheme.Accent;
+        }
         if (gameMetric != null)
             gameMetric.Value = ready ? (dashboardCzech ? "PŘIPRAVENO" : "READY") :
                 update ? (dashboardCzech ? "AKTUALIZACE" : "UPDATE") :
@@ -886,6 +895,21 @@ internal sealed partial class Launcher
     private void SetDashboardServerCount(int count)
     {
         if (serverMetric != null) serverMetric.Value = count.ToString();
+        if (jumpInServers != null && jumpInEmpty != null)
+        {
+            jumpInServers.BeginUpdate();
+            try
+            {
+                // Copy current discovery results only. Reset selection: refresh must never join.
+                jumpInServers.Items.Clear();
+                jumpInServers.Items.AddRange(servers.Items.Cast<Server>().Take(4).Cast<object>().ToArray());
+                jumpInServers.ClearSelected();
+                jumpInServers.Visible = jumpInServers.Items.Count > 0;
+                jumpInEmpty.Visible = jumpInServers.Items.Count == 0;
+                if (jumpInJoin != null) jumpInJoin.Enabled = false;
+            }
+            finally { jumpInServers.EndUpdate(); }
+        }
     }
 
     private void SetDashboardHostStatus(string value, bool online)
@@ -911,14 +935,18 @@ internal enum DashboardButtonKind { Primary, Secondary, Ghost }
 
 internal static class DashboardTheme
 {
-    internal static readonly Color Background = Color.FromArgb(14, 16, 18);
-    internal static readonly Color Sidebar = Color.FromArgb(11, 12, 14);
-    internal static readonly Color Panel = Color.FromArgb(24, 27, 30);
-    internal static readonly Color Surface = Color.FromArgb(37, 40, 44);
-    internal static readonly Color Accent = Color.FromArgb(250, 186, 61);
-    internal static readonly Color Text = Color.FromArgb(243, 243, 237);
-    internal static readonly Color Muted = Color.FromArgb(143, 151, 160);
-    internal static readonly Color Green = Color.FromArgb(69, 190, 125);
+    // Tomáš's Modrinth-inspired charcoal/green palette. Gold is kept for the LibertyLink identity.
+    internal static readonly Color Background = Color.FromArgb(28, 30, 34);
+    internal static readonly Color Sidebar = Color.FromArgb(23, 25, 29);
+    internal static readonly Color Topbar = Color.FromArgb(32, 35, 41);
+    internal static readonly Color Panel = Color.FromArgb(37, 41, 47);
+    internal static readonly Color Surface = Color.FromArgb(44, 48, 55);
+    internal static readonly Color Selected = Color.FromArgb(41, 54, 47);
+    internal static readonly Color Line = Color.FromArgb(56, 61, 69);
+    internal static readonly Color Accent = Color.FromArgb(244, 189, 78);
+    internal static readonly Color Text = Color.FromArgb(241, 243, 245);
+    internal static readonly Color Muted = Color.FromArgb(164, 172, 181);
+    internal static readonly Color Green = Color.FromArgb(53, 208, 127);
 
     internal static GraphicsPath RoundedRectangle(Rectangle bounds, int radius)
     {
@@ -966,6 +994,28 @@ internal sealed class DashboardCard : Panel
     }
 }
 
+internal sealed class DashboardBrandMark : Control
+{
+    public DashboardBrandMark()
+    {
+        SetStyle(ControlStyles.UserPaint | ControlStyles.AllPaintingInWmPaint | ControlStyles.OptimizedDoubleBuffer | ControlStyles.ResizeRedraw, true);
+        BackColor = DashboardTheme.Sidebar;
+        AccessibleName = "LibertyLink";
+        Font = new Font("Segoe UI", 16, FontStyle.Bold);
+    }
+    protected override void OnPaint(PaintEventArgs e)
+    {
+        e.Graphics.SmoothingMode = SmoothingMode.AntiAlias;
+        int side = Math.Min(44, Math.Min(Width-2, Height-2));
+        if(side <= 0) return;
+        var rect = new Rectangle((Width-side)/2,(Height-side)/2,side,side);
+        using var p = DashboardTheme.RoundedRectangle(rect, 12);
+        using var fill = new SolidBrush(DashboardTheme.Accent);
+        e.Graphics.FillPath(fill,p);
+        TextRenderer.DrawText(e.Graphics,"LL",Font,rect,DashboardTheme.Sidebar,TextFormatFlags.HorizontalCenter|TextFormatFlags.VerticalCenter);
+    }
+}
+
 internal sealed class DashboardHeroPanel : Panel
 {
     public DashboardHeroPanel()
@@ -979,13 +1029,21 @@ internal sealed class DashboardHeroPanel : Panel
         e.Graphics.SmoothingMode = SmoothingMode.AntiAlias;
         using var path = DashboardTheme.RoundedRectangle(ClientRectangle, 22);
         using var brush = new LinearGradientBrush(ClientRectangle,
-            Color.FromArgb(54, 43, 25), DashboardTheme.Panel, LinearGradientMode.ForwardDiagonal);
+            Color.FromArgb(38, 48, 44), DashboardTheme.Panel, LinearGradientMode.ForwardDiagonal);
         e.Graphics.FillPath(brush, path);
         var graphicsState = e.Graphics.Save();
         e.Graphics.SetClip(path);
-        using var ringPen = new Pen(Color.FromArgb(34, DashboardTheme.Accent), 1.2f);
-        e.Graphics.DrawEllipse(ringPen, Width - 245, -115, 300, 300);
-        e.Graphics.DrawEllipse(ringPen, Width - 205, -75, 220, 220);
+        // Original geometric city silhouette, not bundled Rockstar artwork.
+        int cityStart = Math.Max(Width - 340, Width * 2 / 3);
+        using var cityBrush = new SolidBrush(Color.FromArgb(72, 10, 18, 15));
+        using var topBrush = new SolidBrush(Color.FromArgb(24, DashboardTheme.Green));
+        int[] heights = { 34, 72, 47, 105, 61, 86, 38, 115, 75, 53 };
+        for (int i=0; i<heights.Length; ++i)
+        {
+            int x = cityStart + i*31, h = heights[i];
+            e.Graphics.FillRectangle(cityBrush,x,Height-h,25,h);
+            e.Graphics.FillRectangle(topBrush,x+2,Height-h,21,2);
+        }
         e.Graphics.Restore(graphicsState);
         using var border = new Pen(Color.FromArgb(45, 255, 255, 255), 1);
         e.Graphics.DrawPath(border, path);
@@ -1020,11 +1078,11 @@ internal sealed class DashboardButton : Button
     {
         e.Graphics.SmoothingMode = SmoothingMode.AntiAlias;
         var bounds = new Rectangle(0, 0, Width - 1, Height - 1);
-        Color fill = Kind == DashboardButtonKind.Primary ? DashboardTheme.Accent :
+        Color fill = Kind == DashboardButtonKind.Primary ? DashboardTheme.Green :
             Kind == DashboardButtonKind.Ghost ? Color.Transparent : DashboardTheme.Surface;
         if (!Enabled) fill = Color.FromArgb(45, fill);
         else if (pressed) fill = ControlPaint.Dark(fill, 0.12f);
-        else if (hover && Kind == DashboardButtonKind.Primary) fill = Color.FromArgb(255, 204, 104);
+        else if (hover && Kind == DashboardButtonKind.Primary) fill = Color.FromArgb(85, 225, 151);
         else if (hover && Kind == DashboardButtonKind.Secondary) fill = Color.FromArgb(51, 56, 62);
 
         using var path = DashboardTheme.RoundedRectangle(bounds, 10);
@@ -1054,6 +1112,7 @@ internal sealed class DashboardNavButton : Button
     private bool hover;
     private bool selected;
     public string IconText { get; set; } = "•";
+    public bool IconOnly { get; set; }
     public bool Selected { get => selected; set { selected = value; Invalidate(); } }
 
     public DashboardNavButton()
@@ -1079,19 +1138,25 @@ internal sealed class DashboardNavButton : Button
         if (Selected || hover)
         {
             using var path = DashboardTheme.RoundedRectangle(bounds, 10);
-            using var brush = new SolidBrush(Selected ? Color.FromArgb(35, DashboardTheme.Accent) : Color.FromArgb(22, 255, 255, 255));
+            using var brush = new SolidBrush(Selected ? DashboardTheme.Selected : Color.FromArgb(22, 255, 255, 255));
             e.Graphics.FillPath(brush, path);
         }
         if (Selected)
         {
             using var path = DashboardTheme.RoundedRectangle(new Rectangle(0, 10, 3, Height - 20), 2);
-            using var brush = new SolidBrush(DashboardTheme.Accent);
+            using var brush = new SolidBrush(DashboardTheme.Green);
             e.Graphics.FillPath(brush, path);
         }
-        var iconRect = new Rectangle(13, 0, 25, Height);
+        var iconRect = IconOnly ? new Rectangle(0, 0, Width, Height) : new Rectangle(13, 0, 25, Height);
         TextRenderer.DrawText(e.Graphics, IconText, IconFont, iconRect,
-            Selected ? DashboardTheme.Accent : DashboardTheme.Muted,
+            Selected ? DashboardTheme.Green : DashboardTheme.Muted,
             TextFormatFlags.HorizontalCenter | TextFormatFlags.VerticalCenter | TextFormatFlags.SingleLine);
+        if (Focused && ShowFocusCues)
+        {
+            using var focusPen = new Pen(DashboardTheme.Green, 1) { DashStyle = DashStyle.Dot };
+            e.Graphics.DrawRectangle(focusPen, 4, 4, Math.Max(1, Width - 9), Math.Max(1, Height - 9));
+        }
+        if(IconOnly) return;
         var textRect = new Rectangle(47, 0, Math.Max(0, Width - 58), Height);
         TextRenderer.DrawText(e.Graphics, Text, Font, textRect,
             Selected ? DashboardTheme.Text : DashboardTheme.Muted,
@@ -1182,3 +1247,4 @@ internal sealed class DashboardStatusPill : Control
             ForeColor, TextFormatFlags.Left | TextFormatFlags.VerticalCenter | TextFormatFlags.EndEllipsis | TextFormatFlags.SingleLine);
     }
 }
+
