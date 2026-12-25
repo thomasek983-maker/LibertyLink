@@ -2,6 +2,7 @@
 using System.Diagnostics;
 using System.Security.Cryptography;
 using System.Text.Json;
+using System.Text.RegularExpressions;
 using Microsoft.Win32;
 
 namespace LibertyLink;
@@ -34,20 +35,51 @@ internal static class GameInstall
             (Registry.CurrentUser,@"Software\Valve\Steam","SteamPath")}) {
             try { using var k=hive.OpenSubKey(key); if(k?.GetValue(value) is string s) roots.Add(s); } catch { }
         }
-        foreach(var root in roots.ToArray()) {
-            try {
-                string vdf=File.ReadAllText(Path.Combine(root,"steamapps","libraryfolders.vdf"));
-                foreach(System.Text.RegularExpressions.Match m in System.Text.RegularExpressions.Regex.Matches(vdf,"\"path\"\\s*\"([^\"]+)\""))
-                    roots.Add(m.Groups[1].Value.Replace(@"\\",@"\"));
-            } catch { }
+        foreach (var programFiles in new[]{Environment.SpecialFolder.ProgramFilesX86, Environment.SpecialFolder.ProgramFiles}) {
+            var directory = Environment.GetFolderPath(programFiles);
+            if (!string.IsNullOrEmpty(directory)) roots.Add(Path.Combine(directory, "Steam"));
         }
-        foreach(string root in roots) {
-            var p=Normalize(Path.Combine(root,"steamapps","common","Grand Theft Auto IV"));
-            if(File.Exists(Path.Combine(p,"GTAIV.exe"))) return p;
-        }
+        var steamGame = DetectSteamGame(roots);
+        if (steamGame is not null) return steamGame;
         foreach(var p in new[]{Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ProgramFiles),"Rockstar Games","Grand Theft Auto IV"),
                 Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ProgramFilesX86),"Rockstar Games","Grand Theft Auto IV")}) {
             var q=Normalize(p); if(File.Exists(Path.Combine(q,"GTAIV.exe"))) return q;
+        }
+        return null;
+    }
+    internal static string? DetectSteamGame(IEnumerable<string> steamRoots) {
+        var libraries = new HashSet<string>(steamRoots, StringComparer.OrdinalIgnoreCase);
+        foreach (string root in libraries.ToArray()) {
+            var index = Path.Combine(root, "steamapps", "libraryfolders.vdf");
+            if (!File.Exists(index)) continue;
+            try {
+                foreach (Match entry in Regex.Matches(File.ReadAllText(index), "\"path\"[ \\t]+\"([^\"\\r\\n]+)\""))
+                    libraries.Add(entry.Groups[1].Value.Replace(@"\\", @"\"));
+            } catch (IOException) { }
+              catch (UnauthorizedAccessException) { }
+        }
+
+        foreach (string library in libraries) {
+            string apps = Path.Combine(library, "steamapps");
+            string manifest = Path.Combine(apps, "appmanifest_12210.acf");
+            if (!File.Exists(manifest)) continue;
+            try {
+                var entry = Regex.Match(File.ReadAllText(manifest), "\"installdir\"[ \\t]+\"([^\"\\r\\n]+)\"");
+                if (!entry.Success) continue;
+                var folder = entry.Groups[1].Value;
+                if (folder.Trim() != folder || folder is "." or ".." ||
+                    folder.IndexOfAny(new[]{'/', '\\', ':', '*', '?', '<', '>', '|', '\0'}) >= 0)
+                    continue;
+                var game = Normalize(Path.Combine(apps, "common", folder));
+                if (File.Exists(Path.Combine(game, "GTAIV.exe"))) return game;
+            } catch (IOException) { }
+              catch (UnauthorizedAccessException) { }
+        }
+
+        // Keep detection for older, imported Steam libraries without a manifest.
+        foreach (string library in libraries) {
+            var game = Normalize(Path.Combine(library, "steamapps", "common", "Grand Theft Auto IV"));
+            if (File.Exists(Path.Combine(game, "GTAIV.exe"))) return game;
         }
         return null;
     }
@@ -132,6 +164,8 @@ internal static class GameInstall
             foreach(var e in pending) {
                 var bytes=File.ReadAllBytes(e.Source);
                 var hash=Convert.ToHexString(SHA256.HashData(bytes)).ToLowerInvariant();
+                if(e.Relative=="plugins/iv-coop.asi" && !hash.Equals(expected,StringComparison.OrdinalIgnoreCase))
+                    throw new IOException("ASI payload changed during installation.");
                 if(e.Relative=="dinput8.dll") {
                     string loaderHash=File.ReadAllText(Path.Combine(payload,"LOADER-SHA256.txt")).Split((char[]?)null,StringSplitOptions.RemoveEmptyEntries)[0];
                     if(!hash.Equals(loaderHash,StringComparison.OrdinalIgnoreCase)) throw new IOException("Loader checksum mismatch.");
