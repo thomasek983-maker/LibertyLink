@@ -1,5 +1,14 @@
 # Changelog
 
+## 0.4.0 RC5 — tested native relay milestones (prerelease)
+
+- Refined remote motion with bounded planar prediction and task cadence; Windows player-tasks mode isolates locomotion from weapon/health/fire calls. Safe mode remains the default.
+- Superseded the earlier multi-peer ambient-ped adoption path: optional host-authoritative free-roam visual pedestrians only, no takeover of existing local NPCs; bounded lifetime, noncolliding replicas, automatic cleanup.
+- Added optional Mac-host LLS6 GPS route hints for audited early Roman scripts; Windows receives cosmetic markers. No mission script execution, progression, save transfer or outcome synchronization.
+- The Mac route hook requires a fresh local engine build. Both native translation units, Go race tests and real C++↔Go UDP fixtures passed locally; only an isolated Mac gameplay smoke test of the movement/pedestrian branch has been performed. Cross-platform mission gameplay remains unverified.
+- Added CI coverage for the native pedestrian and route integration fixtures, building both current-platform artifacts.
+
+
 ## 0.4.0 — original-world sync foundation
 
 - Kept the original GTA IV Liberty City instance and ambient/mission systems; no second map or story-save changes.
