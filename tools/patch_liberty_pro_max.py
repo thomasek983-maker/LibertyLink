@@ -2,8 +2,12 @@
 """Opt-in native port. Apply to separate clean GPL-3.0 source checkout only."""
 from pathlib import Path
 import subprocess,sys,re
+
+TOOLS_DIR=Path(__file__).resolve().parent
+if str(TOOLS_DIR) not in sys.path:
+    sys.path.insert(0,str(TOOLS_DIR))
 from verify_upstream import verify
-ROOT=Path(__file__).resolve().parents[1]
+ROOT=TOOLS_DIR.parent
 ADAPTER=ROOT/'game-adapters/liberty-pro-max'
 def once(s,a,b):
     if s.count(a)!=1: raise ValueError(f'Unsupported trainer source: expected one {a!r}')
