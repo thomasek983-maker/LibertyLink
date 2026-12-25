@@ -54,8 +54,8 @@ concurrency:
 
 
 jobs:
-  # Detect which platform actually needs rebuilding. Workflow-only changes
-  # must not waste the already-working Windows runner/build.
+  # Detect which platform actually needs rebuilding. CI workflow changes are
+  # included in both platform filters so runner and release changes are tested.
   changes:
     name: Detect changed platform files (self-hosted Windows)
     runs-on: [self-hosted, Windows, X64]
@@ -351,7 +351,7 @@ jobs:
   macos:
     needs: changes
     if: needs.changes.outputs.macos == 'true' || (github.event_name == 'workflow_dispatch' && inputs.build_macos)
-    name: macOS ARM64 legacy + Tauri launcher, server and native adapter checks
+    name: macOS ARM64 SwiftUI launcher, server and native adapter checks
     runs-on: [self-hosted, macOS, ARM64, libertylink-mac-build]
     timeout-minutes: 75
     steps:
@@ -495,7 +495,7 @@ jobs:
 
   linux-server:
     needs: changes
-    # Avoid consuming hosted minutes on PRs; build on main or by explicit opt-in.
+    # Linux is manual opt-in only; the RC2 release requires self-hosted Windows and Mac builds.
     if: github.event_name == 'workflow_dispatch' && inputs.build_linux
     name: Linux dedicated server (GitHub-hosted)
     runs-on: ubuntu-latest
