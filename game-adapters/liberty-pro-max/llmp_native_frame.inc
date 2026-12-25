@@ -13,11 +13,14 @@ void LLMPNativeFrame() {
       erase=0x0E3B49BF, heading=0x46B5523B, freeze=0x20266A86, collision=0x2A7413EB,
       block=0x76247429, move=0x57C758F0, is_ped=0x0E2438E5, get_model=0x0A3D60CE;
     constexpr uint32_t car_exists=0x67A42263,car_model=0x5FF84497,car_coords=0x2D432EAB,car_heading=0x46803CFA,driver=0x22457083,delete_car=0x7F71342D,car_freeze=0x295C4C52,car_collision=0x6A9033B3,car_move=0x12D64378;
-    static bool checked=false, ready=false, cars_ready=false;
-    if(!checked){checked=true;ready=true;for(uint32_t h:{coords,exists,create,erase,heading,freeze,collision,block,move,is_ped,get_model,uint32_t(GET_CHAR_HEADING),uint32_t(IS_MODEL_IN_CDIMAGE),uint32_t(REQUEST_MODEL),uint32_t(HAS_MODEL_LOADED),uint32_t(MARK_MODEL_AS_NO_LONGER_NEEDED),uint32_t(SET_CHAR_INVINCIBLE)})if(!natives::Find(*g_c,h)){ready=false;WarnF("LLMP: missing native %08X; disabled\n",h);}}
+    static bool ready=false, cars_ready=false;
+    static auto last_probe=Clock::time_point{};
+    static bool first=true;
+    if(first){first=false;WarnF("LLMP: native crossplay frame active (LLN3)\n");}
+    if(!ready){auto t=Clock::now();if(last_probe!=Clock::time_point{}&&t-last_probe<std::chrono::seconds(2))return;last_probe=t;ready=true;for(uint32_t h:{coords,exists,create,erase,heading,freeze,collision,block,move,is_ped,get_model,uint32_t(GET_CHAR_HEADING),uint32_t(IS_MODEL_IN_CDIMAGE),uint32_t(REQUEST_MODEL),uint32_t(HAS_MODEL_LOADED),uint32_t(MARK_MODEL_AS_NO_LONGER_NEEDED),uint32_t(SET_CHAR_INVINCIBLE)})if(!natives::Find(*g_c,h)){ready=false;WarnF("LLMP: missing native %08X; retrying\n",h);}}
     if(!ready||!B(exists,{g.ped}))return;
-    static bool cars_checked=false;
-    if(!cars_checked){cars_checked=true;cars_ready=vehicles_enabled();if(cars_ready)for(uint32_t h:{car_exists,car_model,car_coords,car_heading,driver,delete_car,car_freeze,car_collision,car_move,uint32_t(CREATE_CAR),uint32_t(SET_CAR_HEADING),uint32_t(WARP_CHAR_INTO_CAR),uint32_t(SET_CAR_CAN_BE_DAMAGED),uint32_t(IS_CHAR_IN_ANY_CAR),uint32_t(GET_CAR_CHAR_IS_USING),0x172376FEu,0x6A77506Au,0x1BDA0DA5u,0x554014F1u,0x5E756B51u})if(!natives::Find(*g_c,h)){cars_ready=false;WarnF("LLMP: vehicle native missing %08X; car replication disabled\n",h);}}
+    static auto last_cars_probe=Clock::time_point{};
+    if(!cars_ready&&vehicles_enabled()&&(last_cars_probe==Clock::time_point{}||Clock::now()-last_cars_probe>=std::chrono::seconds(5))){last_cars_probe=Clock::now();cars_ready=true;if(cars_ready)for(uint32_t h:{car_exists,car_model,car_coords,car_heading,driver,delete_car,car_freeze,car_collision,car_move,uint32_t(CREATE_CAR),uint32_t(SET_CAR_HEADING),uint32_t(WARP_CHAR_INTO_CAR),uint32_t(SET_CAR_CAN_BE_DAMAGED),uint32_t(IS_CHAR_IN_ANY_CAR),uint32_t(GET_CAR_CHAR_IS_USING),0x172376FEu,0x6A77506Au,0x1BDA0DA5u,0x554014F1u,0x5E756B51u})if(!natives::Find(*g_c,h)){cars_ready=false;WarnF("LLMP: vehicle native missing %08X; car replication disabled\n",h);}}
     for(int i=0;i<4;i++)Wr32(Out(i),Bits(0));
     N(coords,{g.ped,Out(0),Out(1),Out(2)});
     N(GET_CHAR_HEADING,{g.ped,Out(3)});
@@ -30,6 +33,7 @@ void LLMPNativeFrame() {
       if(!replica&&OutVal(5)==g.ped){uint32_t kind=car_id(get_car_model(local_car));if(kind){for(int i=0;i<4;i++)Wr32(Out(i),0);N(car_coords,{local_car,Out(0),Out(1),Out(2)});N(car_heading,{local_car,Out(3)});own={Float(OutVal(0)),Float(OutVal(1)),Float(OutVal(2)),Float(OutVal(3)),kind};}}
     }
     auto now=Clock::now();
+    if(!valid(own)){static auto warned=Clock::time_point{};if(warned==Clock::time_point{}||now-warned>std::chrono::seconds(5)){warned=now;WarnF("LLMP: waiting for valid player position\n");}return;}
     auto max_seats=[&](uint32_t car){Wr32(Out(6),0);N(0x554014F1,{car,Out(6)});return std::min(OutVal(6),8u);};
     auto seat_free=[&](uint32_t car,uint32_t seat){return B(0x1BDA0DA5,{car,seat});};
     auto seat_of=[&](uint32_t car,uint32_t ped)->uint32_t{
@@ -46,6 +50,8 @@ void LLMPNativeFrame() {
     }
     if(own.seat){if(riding!=own.owner){riding=own.owner;ride_since=now;}}else riding=0;
     client.tick(own,now);
+    static auto last_wait=Clock::time_point{};
+    if(!client.connected(now)&&(last_wait==Clock::time_point{}||now-last_wait>=std::chrono::seconds(5))){last_wait=now;WarnF("LLMP: awaiting LAN server %s\n",std::getenv("LLMP_NATIVE_HOST"));}
     bool denied=own.seat&&client.acknowledged_at>ride_since+std::chrono::milliseconds(400)&&(client.acknowledged.owner!=own.owner||client.acknowledged.seat!=own.seat);
     if(denied){Pose p=own;p.x+=2.5f;p.z+=.2f;exit_car(g.ped,p);riding=0;}
     bool connected=client.connected(now);if(connected!=last_connected){WarnF("LLMP native: %s\n",connected?"server acknowledged":"server timed out");last_connected=connected;}

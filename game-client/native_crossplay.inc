@@ -21,6 +21,7 @@ const std::string& llmp_native_host(){return llmp_native_config().host;}
 void llmp_native_tick() {
   using namespace llmp_native;
   if(llmp_native_host().empty()){static bool logged=false;if(!logged){logged=true;log::error("LLMP: native mode selected but configuration is invalid");}return;}
+  static bool entered=false;if(!entered){entered=true;log::info("LLMP: native crossplay frame active (LLN3), server {}",llmp_native_host());}
   if(!n::available())return;
   static Client client;
   struct Avatar {uint64_t id=0;n::Ped ped=0;n::Vehicle car=0;uint32_t car_kind=0;Pose current{};Clock::time_point applied{};};
@@ -31,7 +32,7 @@ void llmp_native_tick() {
   static bool ready=false;
   static Clock::time_point last_probe{};
   if(!ready){const auto probe_now=Clock::now();if(last_probe!=Clock::time_point{}&&probe_now-last_probe<std::chrono::seconds(2))return;last_probe=probe_now;}
-  if(!ready)ready=[] {for(uint32_t h:{0x62E319C6u,0x08274BA4u,0x511454A9u,0x46531797u,0x2B5C06E6u,0x057A3AC7u,0x68FF7165u,0x0A3D60CEu,0x0E2438E5u,0x771C2838u,0x502B5185u,0x4E61480Au,0x00FA0E33u,0x4A673763u,0x0E3B49BFu,0x76247429u,0x20266A86u,0x2A7413EBu,0x2A58578Bu,0x57C758F0u,0x46B5523Bu})if(!n::handler(h))return false;return true;}();
+  if(!ready)ready=[] {for(uint32_t h:{0x62E319C6u,0x08274BA4u,0x511454A9u,0x46531797u,0x2B5C06E6u,0x057A3AC7u,0x68FF7165u,0x0A3D60CEu,0x0E2438E5u,0x771C2838u,0x502B5185u,0x4E61480Au,0x00FA0E33u,0x4A673763u,0x0E3B49BFu,0x76247429u,0x20266A86u,0x2A7413EBu,0x2A58578Bu,0x57C758F0u,0x46B5523Bu})if(!n::handler(h)){log::warn("LLMP: missing player native {} (retrying)",h);return false;}return true;}();
   if(!ready)return;
   static const bool cars_ready=[] {if(!llmp_native_config().cars)return false;for(uint32_t h:{0x71184DA3u,0x21CC647Fu,0x67A42263u,0x22457083u,0x5FF84497u,0x2D432EABu,0x46803CFAu,0x295C4C52u,0x6A9033B3u,0x394E733Eu,0x7F71342Du,0x2F1D6843u,0x73D3504Au,0x12D64378u,0x75E40528u,0x172376FEu,0x6A77506Au,0x1BDA0DA5u,0x554014F1u,0x5E756B51u})if(!n::handler(h)){log::error("LLMP: missing vehicle native {}",h);return false;}return true;}();
   const auto player=n::GetPlayerId();
@@ -62,6 +63,7 @@ void llmp_native_tick() {
     if(riding!=own.owner){riding=own.owner;ride_since=now;}
   }else riding=0;
   client.tick(own,now,llmp_native_host().c_str(),llmp_native_config().port);
+  static auto last_wait=Clock::time_point{};if(!client.connected(now)&&(last_wait==Clock::time_point{}||now-last_wait>=std::chrono::seconds(5))){last_wait=now;log::info("LLMP: awaiting LAN server {}",llmp_native_host());}
   const bool denied=own.seat&&client.acknowledged_at>ride_since+std::chrono::milliseconds(400)&&
     (client.acknowledged.owner!=own.owner||client.acknowledged.seat!=own.seat);
   if(denied){n::WarpCharFromCarToCoord(me,{own.x+2.5f,own.y,own.z+0.2f});riding=0;}

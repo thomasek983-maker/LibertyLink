@@ -3,6 +3,7 @@
 package main
 import (
  "encoding/binary"
+ "encoding/json"
  "errors"
  "flag"
  "fmt"
@@ -112,6 +113,8 @@ func nativeDiscoveryServe(c *net.UDPConn,host net.IP,port int,count *atomic.Int3
  }
 }
 func run(args []string)error{
+ if len(args)>0&&args[0]=="discover"{return discover(args[1:])}
+ if len(args)==1&&args[0]=="interfaces"{a,_:=interfaceAddresses();return json.NewEncoder(os.Stdout).Encode(a)}
  fs:=flag.NewFlagSet("native-server",flag.ContinueOnError)
  bind:=fs.String("bind","127.0.0.1","explicit private IPv4 address")
  port:=fs.Int("port",nativePort,"native position UDP port")
