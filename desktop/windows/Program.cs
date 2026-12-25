@@ -30,6 +30,8 @@ internal sealed class Launcher:Form {
     readonly string payload=Path.Combine(AppContext.BaseDirectory,"payload");
     record Server(string Ip,int Port,int Players,int Cap,long PingMs) {public override string ToString()=>$"Liberty City      {Ip}:{Port}       {Players}/{Cap} players      {PingMs} ms";}
     record InterfaceAddress(string Name,string Ip){public override string ToString()=>$"{Ip} — {Name}";}
+    record PortDiagnostic(bool Ok,long LatencyMs,string? Error);
+    record NetworkDiagnostic(string Protocol,PortDiagnostic GamePort,PortDiagnostic DiscoveryPort,bool Success,string[]? Recommendations);
     static readonly JsonSerializerOptions JsonOptions=new(){PropertyNameCaseInsensitive=true};
     static readonly Color Bg=Color.FromArgb(17,21,29), Surface=Color.FromArgb(28,35,47), Ink=Color.FromArgb(230,235,243), Accent=Color.FromArgb(34,107,186);
     public Launcher() {
@@ -63,9 +65,9 @@ internal sealed class Launcher:Form {
         bind.Dock=DockStyle.Fill;bind.BackColor=Surface;bind.ForeColor=Ink;
         root.Controls.Add(Row(bind,start,stop));
         scan=Btn("Find LAN servers",()=>_ = Discover());
-        var help=new Label{Text="Local and virtual LAN • Double-click a server to join. Global directory not connected.",Dock=DockStyle.Fill,TextAlign=ContentAlignment.MiddleLeft};
+        var help=new Label{Text="Local / virtual LAN • Select a server to run preflight and auto-join. Global directory not connected.",Dock=DockStyle.Fill,TextAlign=ContentAlignment.MiddleLeft};
         root.Controls.Add(Row(help,scan));
-        servers.Dock=DockStyle.Fill;servers.BackColor=Surface;servers.ForeColor=Ink;servers.SelectedIndexChanged+=(_,_)=>{if(servers.SelectedItem is Server s){host.Text=s.Ip;port.Text=s.Port.ToString();}};
+        servers.Dock=DockStyle.Fill;servers.BackColor=Surface;servers.ForeColor=Ink;servers.SelectedIndexChanged+=(_,_)=>{if(servers.SelectedItem is Server s){host.Text=s.Ip;port.Text=s.Port.ToString();Play();}};
         servers.DoubleClick+=(_,_)=>{if(servers.SelectedItem is Server s){host.Text=s.Ip;port.Text=s.Port.ToString();try{Play();}catch(Exception e){Append(e.Message);}}};
         root.Controls.Add(servers);
         log.Multiline=true;log.ReadOnly=true;log.ScrollBars=ScrollBars.Vertical;log.Dock=DockStyle.Fill;log.BackColor=Surface;log.ForeColor=Ink;log.Font=new Font("Consolas",10);
@@ -108,7 +110,8 @@ internal sealed class Launcher:Form {
     void RefreshState() {
         try {
             string hash=GameInstall.Check(game.Text);
-            state.Text=GameInstall.Current(game.Text,payload)?"Current module verified":GameInstall.Installed(game.Text)?"Update required — old module":"Compatible game — install required";
+            bool protocolReady=File.Exists(Path.Combine(payload,"LibertyLink-Version.txt")) && File.ReadAllText(Path.Combine(payload,"LibertyLink-Version.txt")).Contains("LibertyLink=0.4.0") && File.ReadAllText(Path.Combine(payload,"LibertyLink-Version.txt")).Contains("Protocol=LLN3");
+            state.Text=GameInstall.Current(game.Text,payload)&&protocolReady?"Current module verified — LLN3":GameInstall.Installed(game.Text)?"Update required — old module/protocol":"Compatible game — install required";
             Append("GTAIV.exe SHA-256: "+hash);
         } catch(Exception e){state.Text="No verified install";Append(e.Message);}
     }
@@ -126,10 +129,13 @@ internal sealed class Launcher:Form {
         return(ip.ToString(),n);
     }
     void StartServer() {
-        if(bind.SelectedItem is InterfaceAddress local)host.Text=local.Ip;
+        if(bind.SelectedItem is not InterfaceAddress local || IPAddress.IsLoopback(IPAddress.Parse(local.Ip)))
+            throw new IOException("Choose an eligible non-loopback local IPv4 interface before hosting.");
+        host.Text=local.Ip;
         var(ip,n)=Endpoint();StartServerAt(ip,n);
     }
     void StartServerAt(string ip,int n) {
+        if(IPAddress.IsLoopback(IPAddress.Parse(ip)))throw new IOException("Loopback cannot be used for Host LAN.");
         string address=$"{ip}:{n}";
         if(server is {HasExited:false}){if(serverEndpoint!=address)throw new IOException("Another local server is already running on "+serverEndpoint);return;}
         var psi=new ProcessStartInfo(Path.Combine(AppContext.BaseDirectory,"LibertyLink-Server.exe")){UseShellExecute=false,CreateNoWindow=true,RedirectStandardOutput=true,RedirectStandardError=true};
@@ -142,24 +148,59 @@ internal sealed class Launcher:Form {
         serverEndpoint=address;
         server.BeginOutputReadLine();server.BeginErrorReadLine();
         _=Discover();
+        _=VerifyServerAsync(ip,n);
     }
     void StopServer(){try{if(server is {HasExited:false})server.Kill(true);}catch(Exception e){Append(e.Message);} }
-    void Play() {
-        if(working)return;GameInstall.EnsureClosed();
-        var(ip,n)=Endpoint();string folder=GameInstall.Normalize(game.Text);
-        if(!GameInstall.Current(folder,payload)){Append("Updating game module before launch.");GameInstall.Install(folder,payload);}
-        if(!GameInstall.Current(folder,payload))throw new IOException("Current game module not verified; launch cancelled.");
-        Append("Verified current ASI SHA-256: "+GameInstall.Hash(Path.Combine(folder,"plugins/iv-coop.asi")));
-        ClearGameRequest();
-        string token=Guid.NewGuid().ToString("N");
-        string localBind=(bind.SelectedItem as InterfaceAddress)?.Ip??"127.0.0.1";
-        GameInstall.Configure(folder,ip,n,localBind,token);
-        requestToken=token;requestBind=localBind;requestPort=n;
-        requestPath=Path.Combine(folder,"plugins","llmp-menu-request-"+token+".txt");
-        var launcher=Path.Combine(folder,"PlayGTAIV.exe");
-        if(!File.Exists(launcher)) launcher=Path.Combine(folder,"GTAIV.exe");
-        Process.Start(new ProcessStartInfo(launcher){UseShellExecute=true,WorkingDirectory=folder});
-        Append("Game requested through original launcher. Load into Story Mode, then press F10 for the menu or F11 for direct join in the playable world. Check plugins/iv-coop.log for connection.");
+    async Task<NetworkDiagnostic> Diagnose(string ip,int port,int timeoutMs=1200) {
+        string json=await Query("diagnose","--target",ip,"--port",port.ToString(),"--discovery-port","27891","--timeout-ms",timeoutMs.ToString());
+        return JsonSerializer.Deserialize<NetworkDiagnostic>(json,JsonOptions)??throw new IOException("Invalid diagnostics response.");
+    }
+    void ShowDiagnostics(NetworkDiagnostic report) {
+        Append("Protocol: "+report.Protocol);
+        Append($"UDP 27890: {(report.GamePort.Ok?"PASS":"FAIL")}"+(report.GamePort.Ok?$" — {report.GamePort.LatencyMs} ms":" — "+(report.GamePort.Error??"unknown error")));
+        Append($"UDP 27891: {(report.DiscoveryPort.Ok?"PASS":"FAIL")}"+(report.DiscoveryPort.Ok?$" — {report.DiscoveryPort.LatencyMs} ms":" — "+(report.DiscoveryPort.Error??"unknown error")));
+        foreach(string item in report.Recommendations??[])Append("Repair: "+item);
+    }
+    async Task VerifyServerAsync(string ip,int port) {
+        for(int attempt=1;attempt<=3;attempt++) {
+            try {
+                var report=await Diagnose(ip,port,500);ShowDiagnostics(report);
+                if(report.Success&&report.Protocol=="LLN3"){Append("Host LAN verified on both UDP ports.");return;}
+            } catch(Exception e){Append($"Host verification attempt {attempt}: {e.Message}");}
+            if(attempt<3)await Task.Delay(300);
+        }
+        Append("Host started, but UDP verification failed. Check the firewall and Diagnostics.");
+    }
+    async void Play() {
+        if(working)return;
+        working=true;play.Enabled=false;
+        try {
+            GameInstall.EnsureClosed();
+            var(ip,n)=Endpoint();string folder=GameInstall.Normalize(game.Text);
+            if(!GameInstall.Current(folder,payload)){Append("Updating game module before launch.");GameInstall.Install(folder,payload);}
+            if(!GameInstall.Current(folder,payload))throw new IOException("Current game module not verified; launch cancelled.");
+            string manifest=Path.Combine(payload,"LibertyLink-Version.txt");
+            if(!File.Exists(manifest)||!File.ReadAllText(manifest).Contains("LibertyLink=0.4.0")||!File.ReadAllText(manifest).Contains("Protocol=LLN3"))
+                throw new IOException("Launcher payload is missing the current LibertyLink LLN3 protocol manifest. Update the launcher package.");
+            Append("Verified GTA IV Steam 1.2.0.59 and current ASI payload.");
+            var report=await Diagnose(ip,n);
+            ShowDiagnostics(report);
+            if(!report.Success||report.Protocol!="LLN3")throw new IOException("Preflight failed. GTA IV was not started; fix the diagnostics above and retry.");
+            if(bind.SelectedItem is not InterfaceAddress local||IPAddress.IsLoopback(IPAddress.Parse(local.Ip)))
+                throw new IOException("No eligible local IPv4 interface is selected. Refresh the interface list and retry.");
+            string localBind=local.Ip;
+            Append("Preflight passed. Preparing automatic join after the story world is stable.");
+            ClearGameRequest();
+            string token=Guid.NewGuid().ToString("N");
+            GameInstall.Configure(folder,ip,n,localBind,token);
+            requestToken=token;requestBind=localBind;requestPort=n;
+            requestPath=Path.Combine(folder,"plugins","llmp-menu-request-"+token+".txt");
+            var launcher=Path.Combine(folder,"PlayGTAIV.exe");
+            if(!File.Exists(launcher)) launcher=Path.Combine(folder,"GTAIV.exe");
+            Process.Start(new ProcessStartInfo(launcher){UseShellExecute=true,WorkingDirectory=folder});
+            Append("Game launched. LibertyLink will auto-join once the playable story world is stable. F10 opens multiplayer; F11 is the manual join shortcut.");
+        } catch(Exception e){Append("PLAY cancelled: "+e.Message);}
+        finally {working=false;play.Enabled=true;}
     }
     void ClearGameRequest(){
         if(!string.IsNullOrEmpty(requestPath)){try{if(File.Exists(requestPath))File.Delete(requestPath);}catch(Exception e){Append(e.Message);}}
@@ -194,6 +235,7 @@ internal sealed class Launcher:Form {
             var addresses=JsonSerializer.Deserialize<InterfaceAddress[]>(await Query("interfaces"),JsonOptions)??[];
             bind.Items.Clear();bind.Items.AddRange(addresses);
             if(bind.Items.Count>0)bind.SelectedIndex=0;
+            else Append("No eligible non-loopback local IPv4 interface found; Host LAN is disabled.");
         }catch(Exception e){Append("Network detection: "+e.Message);}
     }
     async Task Discover() {

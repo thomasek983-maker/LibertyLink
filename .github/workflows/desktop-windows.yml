@@ -27,6 +27,7 @@ jobs:
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           New-Item -ItemType Directory -Force dist-windows/portable/payload | Out-Null
           Copy-Item dist/game-client/* dist-windows/portable/payload/
+          Copy-Item VERSION dist-windows/portable/payload/LibertyLink-Version.txt
           Push-Location dedicated-server
           go build -trimpath -o ../dist-windows/portable/LibertyLink-Server.exe .
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }

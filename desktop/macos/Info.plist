@@ -5,7 +5,7 @@
 <key>CFBundleIdentifier</key><string>org.libertylink.launcher</string>
 <key>CFBundleName</key><string>LibertyLink</string>
 <key>CFBundlePackageType</key><string>APPL</string>
-<key>CFBundleShortVersionString</key><string>0.3.2</string>
+<key>CFBundleShortVersionString</key><string>0.4.0</string>
 <key>CFBundleVersion</key><string>1</string>
 <key>LSMinimumSystemVersion</key><string>15.0</string>
 <key>NSLocalNetworkUsageDescription</key><string>Find and connect to GTA IV LAN multiplayer servers.</string>
