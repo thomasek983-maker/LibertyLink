@@ -138,16 +138,32 @@ inline bool parse_host_story(const uint8_t* b,size_t n,HostStoryState& s){
  s.id=get64(b+8);s.epoch=0;for(size_t i=16;i<20;++i)s.epoch=(s.epoch<<8)|b[i];
  s.active=b[20]==1;return (!s.id&&!s.active)||(s.id&&s.epoch);
 }
+inline constexpr size_t waypoint_size=36;
+struct HostWaypoint {uint64_t id=0;uint32_t seq=0;bool present=false;Pose pose{};Clock::time_point seen{};};
+inline std::array<uint8_t,waypoint_size> waypoint_sample(uint64_t id,uint32_t seq,bool present,Pose p){
+ std::array<uint8_t,waypoint_size> b{};std::memcpy(b.data(),"LLS2UP00",8);put64(b.data()+8,id);
+ for(int i=0;i<4;++i)b[16+i]=uint8_t(seq>>(24-8*i));b[20]=present?1:0;
+ if(present){for(int i=0;i<3;++i){uint32_t bits=fbits(i==0?p.x:i==1?p.y:p.z);for(int j=0;j<4;++j)b[24+i*4+j]=uint8_t(bits>>(24-8*j));}}
+ return b;
+}
+inline bool parse_host_waypoint(const uint8_t* b,size_t n,HostWaypoint& w){
+ if(n!=waypoint_size||std::memcmp(b,"LLS2DN00",8)||b[20]>1||b[21]||b[22]||b[23])return false;
+ w={};w.id=get64(b+8);for(int i=16;i<20;++i)w.seq=(w.seq<<8)|b[i];w.present=b[20]==1;
+ if(w.present&&!w.id)return false;
+ float coords[3];for(int i=0;i<3;++i){uint32_t x=0;for(int j=0;j<4;++j)x=(x<<8)|b[24+i*4+j];coords[i]=unbits(x);if(!std::isfinite(coords[i])||std::abs(coords[i])>10000||(!w.present&&coords[i]!=0))return false;}
+ w.pose={coords[0],coords[1],coords[2],0};return true;
+}
 class Client {
  Socket fd=invalid;uint64_t own=0;
 #ifdef _WIN32
  bool winsock=false;
 #endif
- uint32_t seq=0,ack_seq=0,world_seq=0;Clock::time_point sent{},attempt{},ack{},world_sent{},nickname_sent{},story_sent{};
+ uint32_t seq=0,ack_seq=0,world_seq=0;Clock::time_point sent{},attempt{},ack{},world_sent{},nickname_sent{},story_sent{},waypoint_sent{};
  std::string nickname_=configured_nickname();
  std::unordered_map<uint64_t,WorldEntity> world_map;
  WorldChunkWindow snapshot_window;
  HostStoryState host_story{};
+ HostWaypoint host_waypoint{};uint32_t waypoint_seq=0;
  struct LocalTrack {uint64_t id=0;uint8_t kind=0,missed=0;uint32_t handle=0;bool seen=false;WorldEntity last{};};
  std::unordered_map<uint64_t,LocalTrack> local_tracks;
  uint32_t local_entity_sequence=1;
@@ -162,12 +178,21 @@ class Client {
  int ping_ms()const{return rtt;}
  HostStoryState story(Clock::time_point now)const{return host_story.seen!=Clock::time_point{}&&now>=host_story.seen&&now-host_story.seen<std::chrono::seconds(3)?host_story:HostStoryState{};}
  void send_story_sample(bool active,Clock::time_point now){if(fd==invalid||!own||!connected(now)||(story_sent!=Clock::time_point{}&&now-story_sent<std::chrono::milliseconds(500)))return;auto b=story_sample(own,active);(void)send(fd,reinterpret_cast<const char*>(b.data()),static_cast<int>(b.size()),0);story_sent=now;}
+ HostWaypoint waypoint(Clock::time_point now)const {
+  const auto current=story(now);return current.id&&host_waypoint.id==current.id&&host_waypoint.seen!=Clock::time_point{}&&now>=host_waypoint.seen&&now-host_waypoint.seen<std::chrono::seconds(3)?host_waypoint:HostWaypoint{};
+ }
+ void send_waypoint(bool present,Pose p,Clock::time_point now){
+  if(fd==invalid||!own||!connected(now)||(waypoint_sent!=Clock::time_point{}&&now-waypoint_sent<std::chrono::milliseconds(500)))return;
+  if(!valid(p)||story(now).id!=own)present=false;
+  auto b=waypoint_sample(own,++waypoint_seq,present,p);(void)send(fd,reinterpret_cast<const char*>(b.data()),static_cast<int>(b.size()),0);waypoint_sent=now;
+ }
+ bool waypoint_due(Clock::time_point now)const{return waypoint_sent==Clock::time_point{}||now-waypoint_sent>=std::chrono::milliseconds(500);}
  bool set_nickname(const std::string& value){if(!valid_nickname(value))return false;nickname_=value;nickname_sent={};return true;}
  const std::string& nickname()const{return nickname_;}
  std::string peer_nickname(uint64_t id)const{for(const auto& p:peers)if(p.id==id&&Clock::now()-p.named_at<std::chrono::seconds(4))return p.nickname;return {};}
  void disconnect(){
   if(fd!=invalid){close_socket(fd);fd=invalid;}
-  own=0;seq=ack_seq=world_seq=0;sent=attempt=ack=world_sent=nickname_sent=story_sent={};host_story={};peers={};world_map.clear();snapshot_window={};world_entities.clear();local_tracks.clear();local_entity_sequence=1;acknowledged={};acknowledged_at={};history={};rtt=-1;
+  own=0;seq=ack_seq=world_seq=0;sent=attempt=ack=world_sent=nickname_sent=story_sent=waypoint_sent={};host_story={};host_waypoint={};waypoint_seq=0;peers={};world_map.clear();snapshot_window={};world_entities.clear();local_tracks.clear();local_entity_sequence=1;acknowledged={};acknowledged_at={};history={};rtt=-1;
  }
  Client()=default;Client(const Client&)=delete;Client& operator=(const Client&)=delete;
  ~Client(){if(fd!=invalid)close_socket(fd);
@@ -252,6 +277,11 @@ class Client {
   if(valid(p)&&(sent==Clock::time_point{}||now-sent>=milliseconds(50))){auto b=packet(own,++seq,p);history[seq%history.size()]={seq,now};(void)send(fd,reinterpret_cast<const char*>(b.data()),static_cast<int>(b.size()),0);sent=now;}
   if(connected(now)&&(nickname_sent==Clock::time_point{}||now-nickname_sent>=seconds(1))){auto b=nickname_packet(own,nickname_);(void)send(fd,reinterpret_cast<const char*>(b.data()),static_cast<int>(b.size()),0);nickname_sent=now;}
   for(int i=0;i<32;++i){std::array<uint8_t,1200> data{};auto n=recv(fd,reinterpret_cast<char*>(data.data()),static_cast<int>(data.size()),0);if(n<0)break;
+   if(n==static_cast<decltype(n)>(waypoint_size)&&std::memcmp(data.data(),"LLS2DN00",8)==0){
+    HostWaypoint w{};if(!parse_host_waypoint(data.data(),size_t(n),w))continue;
+    if(host_waypoint.id==w.id&&host_waypoint.seen!=Clock::time_point{}&&int32_t(w.seq-host_waypoint.seq)<0&&now-host_waypoint.seen<std::chrono::seconds(3))continue;
+    w.seen=now;host_waypoint=w;continue;
+   }
    if(n==static_cast<decltype(n)>(story_packet_size)&&std::memcmp(data.data(),"LLS1DN00",8)==0){
     HostStoryState state{};if(!parse_host_story(data.data(),size_t(n),state))continue;
     if(host_story.epoch&&int32_t(state.epoch-host_story.epoch)<0&&now-host_story.seen<std::chrono::seconds(3))continue;

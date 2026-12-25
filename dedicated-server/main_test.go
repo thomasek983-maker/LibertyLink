@@ -230,3 +230,16 @@ func TestHostStoryAuthority(t *testing.T){
  if id,active,ok:=parseStoryUp(up);!ok||id!=1||!active{t.Fatal("story sample rejected")}
  up[23]=1;if _,_,ok:=parseStoryUp(up);ok{t.Fatal("invalid reserved field accepted")}
 }
+
+func TestHostWaypointAuthority(t *testing.T){
+ now:=time.Now();host:=storyHost{id:1,seen:now};p:=nativePeer{id:1,seen:now}
+ var w hostWaypoint;in:=hostWaypoint{id:1,seq:1,present:true,x:10,y:20,z:30}
+ decoded,ok:=parseWaypoint(waypointPacket(in,"LLS2UP00"),"LLS2UP00");if !ok||decoded!=in{t.Fatal("waypoint codec")}
+ if applyHostWaypoint(&w,in,host,nativePeer{id:2,seen:now},now){t.Fatal("guest waypoint accepted")}
+ if !applyHostWaypoint(&w,in,host,p,now)||!w.present{t.Fatal("host waypoint rejected")}
+ if applyHostWaypoint(&w,in,host,p,now.Add(time.Second)){t.Fatal("replay accepted")}
+ clear:=hostWaypoint{id:1,seq:2}
+ if !applyHostWaypoint(&w,clear,host,p,now.Add(time.Second))||w.present{t.Fatal("waypoint removal lost")}
+ invalid:=in;invalid.x=float32(math.NaN());if _,ok:=parseWaypoint(waypointPacket(invalid,"LLS2UP00"),"LLS2UP00");ok{t.Fatal("NaN accepted")}
+ flag:=waypointPacket(in,"LLS2UP00");flag[21]=1;if _,ok:=parseWaypoint(flag,"LLS2UP00");ok{t.Fatal("reserved bytes accepted")}
+}

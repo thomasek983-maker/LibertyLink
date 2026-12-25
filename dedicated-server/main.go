@@ -137,12 +137,36 @@ func updateStoryHost(h *storyHost,local net.IP,p nativePeer,id uint64,active boo
  if h.id!=id||h.active!=active{h.epoch++;if h.epoch==0{h.epoch=1}}
  h.id,h.active,h.seen=id,active,now;return true
 }
+// Host waypoint snapshots (coordinates only, never remote game handles).
+const waypointSize=36
+type hostWaypoint struct {id uint64;seq uint32;present bool;x,y,z float32;seen time.Time}
+func parseWaypoint(b []byte,magic string)(hostWaypoint,bool){
+ var w hostWaypoint
+ if len(b)!=waypointSize||string(b[:8])!=magic||b[20]>1||b[21]!=0||b[22]!=0||b[23]!=0{return w,false}
+ w.id=binary.BigEndian.Uint64(b[8:16]);w.seq=binary.BigEndian.Uint32(b[16:20]);w.present=b[20]==1
+ w.x=math.Float32frombits(binary.BigEndian.Uint32(b[24:28]));w.y=math.Float32frombits(binary.BigEndian.Uint32(b[28:32]));w.z=math.Float32frombits(binary.BigEndian.Uint32(b[32:36]))
+ if (magic=="LLS2UP00"&&w.id==0)||(w.present&&w.id==0){return w,false}
+ for _,f:=range []float32{w.x,w.y,w.z}{if math.IsNaN(float64(f))||math.IsInf(float64(f),0)||math.Abs(float64(f))>10000||!w.present&&f!=0{return w,false}}
+ return w,true
+}
+func waypointPacket(w hostWaypoint,magic string)[]byte{
+ b:=make([]byte,waypointSize);copy(b,magic);binary.BigEndian.PutUint64(b[8:16],w.id);binary.BigEndian.PutUint32(b[16:20],w.seq)
+ if w.present{b[20]=1}
+ for i,v:=range []float32{w.x,w.y,w.z}{binary.BigEndian.PutUint32(b[24+4*i:28+4*i],math.Float32bits(v))}
+ return b
+}
+func applyHostWaypoint(w *hostWaypoint,in hostWaypoint,host storyHost,p nativePeer,now time.Time)bool{
+ if host.id==0||host.id!=p.id||in.id!=p.id||now.Sub(host.seen)>nativeTTL||now.Sub(p.seen)>nativeTTL{return false}
+ if w.id==in.id&&!w.seen.IsZero()&&(!nativeNewer(in.seq,w.seq)||now.Sub(w.seen)<250*time.Millisecond){return false}
+ in.seen=now;*w=in;return true
+}
 func nativeServe(c *net.UDPConn)error{return nativeServeCount(c,nil)}
 func nativeServeCount(c *net.UDPConn,count *atomic.Int32)error{
  peers:=map[string]nativePeer{}
  world:=map[uint64]WorldEntity{}
  var worldSnapshotSequence uint32
  var hostStory storyHost
+ var waypoint hostWaypoint
  var buf [1200]byte
  for {
   _=c.SetReadDeadline(time.Now().Add(time.Second))
@@ -151,6 +175,7 @@ func nativeServeCount(c *net.UDPConn,count *atomic.Int32)error{
   for k,p:=range peers{if now.Sub(p.seen)>nativeTTL{delete(peers,k);removeWorldOwner(world,p.id,now)}}
   expireWorldEntities(world,now)
   if hostStory.id!=0&&now.Sub(hostStory.seen)>nativeTTL{hostStory.id=0;hostStory.active=false}
+  if waypoint.id!=hostStory.id||!waypoint.seen.IsZero()&&now.Sub(waypoint.seen)>nativeTTL{waypoint=hostWaypoint{}}
   if count!=nil{count.Store(int32(len(peers)))}
   if e!=nil{if ne,ok:=e.(net.Error);ok&&ne.Timeout(){continue};return e}
   if !localIP(a.IP.String()){continue}
@@ -170,6 +195,13 @@ func nativeServeCount(c *net.UDPConn,count *atomic.Int32)error{
    _=updateStoryHost(&hostStory,c.LocalAddr().(*net.UDPAddr).IP,p,id,active,now)
    if priorHost!=hostStory.id&&hostStory.id!=0{restrictAmbientToHost(world,hostStory.id,now)}
    _,_=c.WriteToUDP(storyStatePacket(hostStory),a)
+   continue
+  }
+  if n==waypointSize&&string(buf[:8])=="LLS2UP00"{
+   sample,valid:=parseWaypoint(buf[:n],"LLS2UP00");p,registered:=peers[a.String()]
+   if !valid||!registered||p.id!=sample.id||now.Sub(p.seen)>nativeTTL{continue}
+   _=applyHostWaypoint(&waypoint,sample,hostStory,p,now)
+   _,_=c.WriteToUDP(waypointPacket(waypoint,"LLS2DN00"),a)
    continue
   }
   // LLW1 carries bounded, owner-authenticated snapshots of original-world entities.

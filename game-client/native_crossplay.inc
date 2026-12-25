@@ -436,6 +436,14 @@ void llmp_native_tick() {
   }else riding=0;
   if(menu.active())client.tick(own,now,menu.target().ip.c_str(),menu.target().port);
   if(menu.active()&&n::handler(0x2BC64736u))client.send_story_sample(n::invoke<bool>(0x2BC64736u),now);
+  if(menu.active()&&client.waypoint_due(now)){
+    Pose wp{};bool present=false;
+    if(client.story(now).id==client.identity()&&n::handler(0x3BD729E9u)&&n::handler(0x590A6FF4u)&&n::handler(0x4C1E75DBu)){
+      const uint32_t handle=n::invoke<uint32_t>(0x3BD729E9,8);
+      if(handle&&n::invoke<bool>(0x590A6FF4,handle)){n::Vector3 v{};n::invoke(0x4C1E75DB,handle,&v);wp={v.x,v.y,v.z,0};present=valid(wp);}
+    }
+    client.send_waypoint(present,wp,now);
+  }
   if(menu.active()&&client.identity()){
     const auto velocity=n::GetCharVelocity(me);
     const float speed=std::sqrt(velocity.x*velocity.x+velocity.y*velocity.y+velocity.z*velocity.z);
@@ -491,6 +499,15 @@ void llmp_native_tick() {
   if(blip_natives)peer_map.tick(client.peers,connected&&menu.active(),now,
     [&](const Pose& p)->uint32_t{int handle=0;n::invoke(0x3E7D3074,p.x,p.y,p.z,&handle);if(handle<=0)return 0;
       n::invoke(0x3ACC1794,handle,2);n::invoke(0x6A90123D,handle,6);n::invoke(0x2ED90276,handle,false);return uint32_t(handle);},
+    [&](uint32_t h,const Pose& p){n::invoke(0x3D91564E,h,p.x,p.y,p.z);},
+    [&](uint32_t h){n::invoke(0x7BBF3625,h);},
+    [&](uint32_t h){return h&&n::invoke<bool>(0x590A6FF4,h);});
+  static PeerMapMarkers waypoint_marks;
+  std::array<Remote,1> waypoint_peers{};const auto shared_waypoint=client.waypoint(now);
+  if(shared_waypoint.present&&shared_waypoint.id!=client.identity()){waypoint_peers[0].id=shared_waypoint.id;waypoint_peers[0].goal=shared_waypoint.pose;waypoint_peers[0].seen=shared_waypoint.seen;}
+  if(blip_natives)waypoint_marks.tick(waypoint_peers,connected&&menu.active(),now,
+    [&](const Pose& p)->uint32_t{int handle=0;n::invoke(0x3E7D3074,p.x,p.y,p.z,&handle);if(handle<=0)return 0;
+      n::invoke(0x3ACC1794,handle,2);n::invoke(0x6A90123D,handle,8);n::invoke(0x2ED90276,handle,false);return uint32_t(handle);},
     [&](uint32_t h,const Pose& p){n::invoke(0x3D91564E,h,p.x,p.y,p.z);},
     [&](uint32_t h){n::invoke(0x7BBF3625,h);},
     [&](uint32_t h){return h&&n::invoke<bool>(0x590A6FF4,h);});

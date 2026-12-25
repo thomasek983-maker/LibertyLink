@@ -58,6 +58,9 @@ int main(){
  assert(parse_host_story(state.data(),state.size(),story)&&story.id==123&&story.epoch==2&&story.active);
  state[21]=1;assert(!parse_host_story(state.data(),state.size(),story));
  auto sample=story_sample(123,true);assert(get64(sample.data()+8)==123&&sample[16]==1);
+ auto wp=waypoint_sample(123,1,true,Pose{10.f,20.f,30.f,0.f});std::memcpy(wp.data(),"LLS2DN00",8);HostWaypoint mark{};
+ assert(parse_host_waypoint(wp.data(),wp.size(),mark)&&mark.id==123&&mark.present&&mark.pose.x==10.f);
+ wp[21]=1;assert(!parse_host_waypoint(wp.data(),wp.size(),mark));
  WorldChunkWindow chunks;assert(chunks.accept(0xffffffffu,1,2));assert(chunks.accept(0xffffffffu,0,2));assert(!chunks.accept(0xffffffffu,0,2));assert(!chunks.accept(0xffffffffu,0,3));assert(chunks.accept(0,0,1));assert(!chunks.accept(0xffffffffu,1,2));assert(!chunks.accept(1,0,41));assert(chunks.accept(1,0,1));
  // Coordinate markers survive distant avatars and are removed on stale/disconnect.
  PeerMapMarkers markers;std::array<Remote,4> remote{};auto now=Clock::now();

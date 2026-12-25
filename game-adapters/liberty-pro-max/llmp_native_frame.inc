@@ -105,6 +105,14 @@ void LLMPNativeFrame() {
     if(own.seat){if(riding!=own.owner){riding=own.owner;ride_since=now;}}else riding=0;
     if(menu.active())client.tick(own,now,menu.target().ip.c_str(),menu.target().port);
     if(menu.active()&&natives::Find(*g_c,0x2BC64736u))client.send_story_sample(B(0x2BC64736u,{}),now);
+    if(menu.active()&&client.waypoint_due(now)){
+      Pose wp{};bool present=false;
+      if(client.story(now).id==client.identity()&&natives::Find(*g_c,0x3BD729E9u)&&natives::Find(*g_c,0x590A6FF4u)&&natives::Find(*g_c,0x4C1E75DBu)){
+        const uint32_t handle=N(0x3BD729E9,{8});
+        if(handle&&B(0x590A6FF4,{handle})){for(int i=0;i<3;++i)Wr32(Out(i),0);N(0x4C1E75DB,{handle,Out(0)});wp={Float(OutVal(0)),Float(OutVal(1)),Float(OutVal(2)),0};present=valid(wp);}
+      }
+      client.send_waypoint(present,wp,now);
+    }
     if(menu.active()&&client.identity()){
       for(int i=0;i<3;i++)Wr32(Out(i),0);
       N(0x3B977FD4,{g.ped,Out(0),Out(1),Out(2)});
@@ -169,6 +177,15 @@ void LLMPNativeFrame() {
     if(blip_natives)peer_map.tick(client.peers,connected&&menu.active(),now,
       [&](const Pose& p)->uint32_t{Wr32(Out(0),0);N(0x3E7D3074,{Bits(p.x),Bits(p.y),Bits(p.z),Out(0)});const uint32_t h=OutVal(0);
         if(h){N(0x3ACC1794,{h,2});N(0x6A90123D,{h,6});N(0x2ED90276,{h,0});}return h;},
+      [&](uint32_t h,const Pose& p){N(0x3D91564E,{h,Bits(p.x),Bits(p.y),Bits(p.z)});},
+      [&](uint32_t h){N(0x7BBF3625,{h});},
+      [&](uint32_t h){return h&&B(0x590A6FF4,{h});});
+    static PeerMapMarkers waypoint_marks;
+    std::array<Remote,1> waypoint_peers{};const auto shared_waypoint=client.waypoint(now);
+    if(shared_waypoint.present&&shared_waypoint.id!=client.identity()){waypoint_peers[0].id=shared_waypoint.id;waypoint_peers[0].goal=shared_waypoint.pose;waypoint_peers[0].seen=shared_waypoint.seen;}
+    if(blip_natives)waypoint_marks.tick(waypoint_peers,connected&&menu.active(),now,
+      [&](const Pose& p)->uint32_t{Wr32(Out(0),0);N(0x3E7D3074,{Bits(p.x),Bits(p.y),Bits(p.z),Out(0)});const uint32_t h=OutVal(0);
+        if(h){N(0x3ACC1794,{h,2});N(0x6A90123D,{h,8});N(0x2ED90276,{h,0});}return h;},
       [&](uint32_t h,const Pose& p){N(0x3D91564E,{h,Bits(p.x),Bits(p.y),Bits(p.z)});},
       [&](uint32_t h){N(0x7BBF3625,{h});},
       [&](uint32_t h){return h&&B(0x590A6FF4,{h});});
