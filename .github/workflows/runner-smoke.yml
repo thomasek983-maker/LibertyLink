@@ -1,0 +1,35 @@
+name: LibertyLink runner smoke check
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - '.github/workflows/runner-smoke.yml'
+
+permissions:
+  contents: read
+
+jobs:
+  windows-runner:
+    name: Windows self-hosted runner availability
+    runs-on: [self-hosted, Windows, X64]
+    steps:
+      - name: Confirm Windows runner
+        shell: powershell
+        run: |
+          Write-Host "WINDOWS_RUNNER_OK"
+          Write-Host "Runner: $env:RUNNER_NAME"
+          Get-Date -Format o
+  macos-runner:
+    name: macOS Apple Silicon self-hosted runner availability
+    runs-on: [self-hosted, macOS, ARM64, libertylink-mac-build]
+    steps:
+      - name: Confirm Apple Silicon runner
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$(uname -s)" = Darwin
+          test "$(uname -m)" = arm64
+          echo "MACOS_ARM64_RUNNER_OK"
+          echo "Runner: ${RUNNER_NAME}"
+          date -u
