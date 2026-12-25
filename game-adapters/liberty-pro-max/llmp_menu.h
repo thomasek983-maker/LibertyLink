@@ -181,13 +181,13 @@ class Menu {
   const float slide=(1.f-e)*.065f;
   const float x=.052f-slide,y=.075f+(1.f-e)*.018f,w=.525f,h=.735f;
   const auto alpha=[&](float value){return unsigned(std::clamp(value*e,0.f,255.f));};
-  rect(x-.004f,y-.004f,w+.008f,h+.008f,2,6,12,alpha(125));
-  rect(x,y,w,h,11,17,27,alpha(247));
-  rect(x,y,w,.112f,19,36,52,alpha(255));
-  rect(x,y,.006f,h,38,190,225,alpha(255));
-  rect(x,y+.109f,w,.003f,38,190,225,alpha(190));
-  text(x+.026f,y+.018f,"LIBERTYLINK",.53f,247,251,255);
-  text(x+.027f,y+.067f,"ORIGINAL LIBERTY CITY  /  CO-OP",.25f,156,194,218);
+  rect(x-.004f,y-.004f,w+.008f,h+.008f,10,10,12,alpha(125));
+  rect(x,y,w,h,22,23,25,alpha(247));
+  rect(x,y,w,.112f,36,38,41,alpha(255));
+  rect(x,y,.006f,h,250,189,64,alpha(255));
+  rect(x,y+.109f,w,.003f,250,189,64,alpha(190));
+  text(x+.026f,y+.018f,"LL / LIBERTYLINK",.48f,247,251,255);
+  text(x+.027f,y+.067f,"ORIGINAL LIBERTY CITY  /  CO-OP",.25f,196,192,181);
 
   const std::string status=connected?"SESSION ONLINE":active_?"CONNECTING TO HOST":"NOT CONNECTED";
   const unsigned sr=connected?72u:active_?242u:154u,sg=connected?218u:active_?181u:169u,sb=connected?157u:active_?82u:184u;
@@ -195,13 +195,13 @@ class Menu {
   text(x+.385f,y+.022f,status,.245f,sr,sg,sb);
   const std::string ping=connected&&client.ping_ms()>=0?std::to_string(client.ping_ms())+" ms":"--";
   unsigned count=connected?1u:0u;if(connected)for(const auto& p:client.peers)if(p.id&&now-p.seen<std::chrono::seconds(3))++count;
-  text(x+.027f,y+.135f,"PLAYERS  "+std::to_string(count)+" / 4",.30f,220,232,242);
-  text(x+.335f,y+.135f,"RTT  "+ping,.28f,139,205,232);
-  rect(x+.027f,y+.173f,w-.054f,.002f,56,76,94,alpha(150));
+  text(x+.027f,y+.135f,"PLAYERS  "+std::to_string(count)+" / 4",.30f,245,245,240);
+  text(x+.335f,y+.135f,"RTT  "+ping,.28f,250,189,64);
+  rect(x+.027f,y+.173f,w-.054f,.002f,74,72,65,alpha(150));
 
   const char* page_name=page==Home?"OVERVIEW":page==Servers?"SERVER BROWSER":page==Players?"PLAYERS":page==Settings?"SETTINGS":"INVITES";
-  text(x+.027f,y+.190f,page_name,.30f,91,207,235);
-  text(x+.027f,y+.219f,subtitle,.235f,155,177,194);
+  text(x+.027f,y+.190f,page_name,.30f,250,189,64);
+  text(x+.027f,y+.219f,subtitle,.235f,191,188,179);
   constexpr size_t visible=7;
   const size_t first=cursor>=visible?cursor-visible+1:0;
   const float row_top=y+.258f,row_height=.054f;
@@ -209,18 +209,18 @@ class Menu {
   for(size_t i=first;i<rows.size()&&i<first+visible;++i){
    const float ry=row_top+float(i-first)*row_height;
    if(i==cursor){
-    rect(x+.018f,ry-.003f,w-.036f,.049f,27,70,91,alpha(215));
-    rect(x+.018f,ry-.003f,.004f,.049f,45,190,226,alpha(255));
-    rect(x+.023f,ry+.044f,(w-.046f)*(.18f+.12f*pulse),.002f,45,190,226,alpha(210));
+    rect(x+.018f,ry-.003f,w-.036f,.049f,84,62,27,alpha(215));
+    rect(x+.018f,ry-.003f,.004f,.049f,250,189,64,alpha(255));
+    rect(x+.023f,ry+.044f,(w-.046f)*(.18f+.12f*pulse),.002f,250,189,64,alpha(210));
    }else{
-    rect(x+.026f,ry+.047f,w-.052f,.001f,48,62,76,alpha(90));
+    rect(x+.026f,ry+.047f,w-.052f,.001f,64,63,59,alpha(90));
    }
    text(x+.035f,ry+.002f,rows[i].title,.315f,246,249,253);
-   text(x+.035f,ry+.025f,rows[i].detail,.225f,i==cursor?178u:130u,i==cursor?207u:151u,i==cursor?224u:171u);
+   text(x+.035f,ry+.025f,rows[i].detail,.225f,i==cursor?244u:189u,i==cursor?225u:186u,i==cursor?182u:177u);
   }
-  rect(x+.027f,y+.672f,w-.054f,.002f,56,76,94,alpha(150));
-  text(x+.027f,y+.688f,"UP/DOWN  NAVIGATE    ENTER  SELECT    BACKSPACE  BACK",.205f,170,191,207);
-  text(x+.027f,y+.713f,"F10  MULTIPLAYER MENU   /   F4  TRAINER",.205f,105,194,220);
+  rect(x+.027f,y+.672f,w-.054f,.002f,74,72,65,alpha(150));
+  text(x+.027f,y+.688f,"UP/DOWN  NAVIGATE    ENTER  SELECT    BACKSPACE  BACK",.205f,193,192,186);
+  text(x+.027f,y+.713f,"F10  MULTIPLAYER MENU   /   F4  TRAINER",.205f,250,189,64);
   if(!notice_.empty())text(x+.027f,y+.644f,notice_,.22f,244,190,106);
  }
 };

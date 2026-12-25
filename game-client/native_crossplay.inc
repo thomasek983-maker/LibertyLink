@@ -278,26 +278,26 @@ struct WindowsTrainer {
    const float e=std::clamp(animation,0.f,1.f),slide=(1.f-e)*.06f;
    const float x=.625f+slide,y=.12f+(1.f-e)*.018f,w=.335f,h=.72f;
    const auto alpha=[&](float v){return unsigned(std::clamp(v*e,0.f,255.f));};
-   rect(x-.004f,y-.004f,w+.008f,h+.008f,2,6,12,alpha(125));
-   rect(x,y,w,h,11,17,27,alpha(247));rect(x,y,w,.105f,19,36,52,alpha(255));
-   rect(x,y,.005f,h,38,190,225,alpha(255));rect(x,y+.102f,w,.003f,38,190,225,alpha(190));
-   text(x+.020f,y+.018f,"LIBERTYLINK TRAINER",.38f,247,251,255);
+   rect(x-.004f,y-.004f,w+.008f,h+.008f,10,10,12,alpha(125));
+   rect(x,y,w,h,22,23,25,alpha(247));rect(x,y,w,.105f,36,38,41,alpha(255));
+   rect(x,y,.005f,h,250,189,64,alpha(255));rect(x,y+.102f,w,.003f,250,189,64,alpha(190));
+   text(x+.020f,y+.018f,"LL / LIBERTYLINK TRAINER",.36f,247,251,255);
    text(x+.020f,y+.064f,connected?"LOCKED IN CO-OP":"SINGLE PLAYER",.22f,connected?244u:104u,connected?174u:216u,connected?103u:162u);
    const char* page_name=page==Home?"TRAINER HOME":page==Player?"PLAYER":page==Wanted?"WANTED LEVEL":page==Vehicles?"SPAWN VEHICLE":page==VehicleOptions?"MY VEHICLE":page==Weapons?"WEAPONS":page==World?"WORLD":"CHAOS";
-   text(x+.020f,y+.128f,page_name,.28f,91,207,235);
+   text(x+.020f,y+.128f,page_name,.28f,250,189,64);
    const size_t visible=9,first=cursor>=visible?cursor-visible+1:0;
    for(size_t i=first;i<items.size()&&i<first+visible;++i){
     const float ry=y+.174f+float(i-first)*.050f;
-    if(i==cursor){rect(x+.012f,ry-.002f,w-.024f,.046f,27,70,91,alpha(215));rect(x+.012f,ry-.002f,.003f,.046f,45,190,226,alpha(255));}
+    if(i==cursor){rect(x+.012f,ry-.002f,w-.024f,.046f,84,62,27,alpha(215));rect(x+.012f,ry-.002f,.003f,.046f,250,189,64,alpha(255));}
     text(x+.026f,ry+.002f,items[i].title,.275f,246,249,253);
-    text(x+.026f,ry+.024f,items[i].detail,.205f,i==cursor?178u:130u,i==cursor?207u:151u,i==cursor?224u:171u);
+    text(x+.026f,ry+.024f,items[i].detail,.205f,i==cursor?244u:189u,i==cursor?225u:186u,i==cursor?182u:177u);
    }
    text(x+.020f,y+.648f,connected?"Disconnect to use local trainer actions":"UP/DOWN SELECT  LEFT/RIGHT ADJUST  ENTER APPLY",.19f,connected?244u:170u,connected?174u:191u,connected?103u:207u);
-   text(x+.020f,y+.682f,"F4 CLOSE    BACKSPACE BACK",.19f,105,194,220);
+   text(x+.020f,y+.682f,"F4 CLOSE    BACKSPACE BACK",.19f,250,189,64);
    if(!notice.empty())text(x+.020f,y+.615f,notice,.20f,244,190,106);
   }else if(animation>0.f){
    const float e=std::clamp(animation,0.f,1.f),x=.625f+(1.f-e)*.06f,y=.12f+(1.f-e)*.018f,w=.335f,h=.72f;
-   rect(x,y,w,h,11,17,27,unsigned(247*e));rect(x,y,w,.105f,19,36,52,unsigned(255*e));
+   rect(x,y,w,h,22,23,25,unsigned(247*e));rect(x,y,w,.105f,36,38,41,unsigned(255*e));
   }
  }
 };
@@ -553,7 +553,7 @@ void llmp_native_tick() {
       char label[32]{};std::snprintf(label,sizeof label,"PLAYER %04X",unsigned(a.id&0xffffu));
       const float left=std::clamp(sx-.045f,.01f,.89f),top=std::clamp(sy-.064f,.02f,.91f);
       draw_rect(left,top,.09f,.027f,8,15,24,210);
-      draw_rect(left,top,.003f,.027f,45,190,226,255);
+      draw_rect(left,top,.003f,.027f,250,189,64,255);
       draw_text(left+.008f,top+.004f,label,.235f,245,249,255);
     }
   }

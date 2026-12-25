@@ -440,31 +440,39 @@ struct ContentView: View {
     @StateObject private var model = Installer()
     @State private var installConfirm = false
     @State private var page = "Servers"
-    private let accent = Color(red: 0.34, green: 0.74, blue: 1.0)
-    private let panel = Color(red: 0.09, green: 0.12, blue: 0.16)
+    private let accent = Color(red: 250.0/255, green: 189.0/255, blue: 64.0/255)
+    private let panel = Color(red: 36.0/255, green: 38.0/255, blue: 41.0/255)
     var body: some View {
         HStack(spacing: 0) {
             VStack(alignment: .leading, spacing: 16) {
-                Text("LIBERTY").font(.system(size: 24, weight: .black))
-                Text("LINK").font(.system(size: 24, weight: .black)).foregroundStyle(accent).padding(.top,-20)
-                Text("CROSSPLAY").font(.caption.monospaced()).foregroundStyle(.secondary)
+                HStack(alignment: .center, spacing: 10) {
+                    Text("LL").font(.system(size: 23, weight: .black, design: .monospaced))
+                        .foregroundStyle(Color.black).frame(width: 44, height: 44)
+                        .background(accent, in: RoundedRectangle(cornerRadius: 2))
+                        .accessibilityHidden(true)
+                    VStack(alignment: .leading, spacing: 0) {
+                        Text("LIBERTY").font(.system(size: 20, weight: .black))
+                        Text("LINK").font(.system(size: 20, weight: .black)).foregroundStyle(accent)
+                    }
+                }.accessibilityLabel("LibertyLink")
+                Text("/// LIBERTY CITY / CO-OP").font(.system(size: 10, weight: .semibold, design: .monospaced)).foregroundStyle(.secondary)
                 Divider()
                 ForEach(["Servers", "Game setup", "Diagnostics"], id: \.self) { item in
                     Button { page = item } label: {
-                        HStack { Image(systemName: item == "Servers" ? "network" : item == "Game setup" ? "gamecontroller" : "terminal"); Text(item); Spacer() }
-                            .padding(12).background(page == item ? accent.opacity(0.18) : Color.clear).clipShape(RoundedRectangle(cornerRadius: 8))
+                        HStack { Image(systemName: item == "Servers" ? "network" : item == "Game setup" ? "gamecontroller" : "terminal"); Text(item).fontWeight(page == item ? .semibold : .regular); Spacer(); if page == item { Rectangle().fill(accent).frame(width: 3,height: 16) } }
+                            .padding(12).background(page == item ? accent.opacity(0.18) : Color.clear).clipShape(RoundedRectangle(cornerRadius: 3))
                     }.buttonStyle(.plain)
                 }
                 Spacer()
                 HStack { Circle().fill(model.installed ? .green : .orange).frame(width: 8,height: 8); Text(model.installed ? "Game built locally" : "Setup required").font(.caption) }
                 Text("0.4.0 • development").font(.caption2).foregroundStyle(.secondary)
-            }.padding(24).frame(width: 215).background(Color(red: 0.045, green: 0.065, blue: 0.09))
+            }.padding(24).frame(width: 215).background(Color(red: 14.0/255, green: 15.0/255, blue: 16.0/255))
             VStack(alignment: .leading, spacing: 18) {
                 if page == "Servers" { serverPage }
                 else if page == "Game setup" { gamePage }
                 else { diagnosticsPage }
             }.padding(28).frame(maxWidth: .infinity,maxHeight: .infinity,alignment: .topLeading)
-        }.background(Color(red: 0.06, green: 0.08, blue: 0.11))
+        }.background(Color(red: 22.0/255, green: 23.0/255, blue: 25.0/255)).tint(accent)
         .frame(minWidth: 970, minHeight: 610)
         .onAppear { model.refresh(); model.loadInterfaces(); model.discover() }
         .alert("Install local native game?", isPresented: $installConfirm) {
@@ -476,7 +484,7 @@ struct ContentView: View {
         VStack(alignment: .leading, spacing: 16) {
             HStack {
                 VStack(alignment: .leading,spacing:4) {
-                    Text("Server browser").font(.system(size: 30, weight: .bold))
+                    Text("Server browser").font(.system(size: 30, weight: .black))
                     Text("Select a server to run diagnostics, launch GTA IV and auto-join the story world.").foregroundStyle(.secondary)
                 }
                 Spacer()

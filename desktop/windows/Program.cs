@@ -34,7 +34,7 @@ internal sealed class Launcher:Form {
     record PortDiagnostic(bool Ok,long LatencyMs,string? Error);
     record NetworkDiagnostic(string Protocol,PortDiagnostic GamePort,PortDiagnostic DiscoveryPort,bool Success,string[]? Recommendations);
     static readonly JsonSerializerOptions JsonOptions=new(){PropertyNameCaseInsensitive=true};
-    static readonly Color Bg=Color.FromArgb(17,21,29), Surface=Color.FromArgb(28,35,47), Ink=Color.FromArgb(230,235,243), Accent=Color.FromArgb(34,107,186);
+    static readonly Color Bg=Color.FromArgb(22,23,25), Surface=Color.FromArgb(36,38,41), Ink=Color.FromArgb(245,245,240), Accent=Color.FromArgb(250,189,64);
     public Launcher() {
         Text="LibertyLink"; Width=970; Height=750; MinimumSize=new Size(850,650); BackColor=Bg; ForeColor=Ink; Font=new Font("Segoe UI",10);
         var root=new TableLayoutPanel {Dock=DockStyle.Fill,Padding=new Padding(24),ColumnCount=1,RowCount=9};
@@ -48,8 +48,17 @@ internal sealed class Launcher:Form {
         root.RowStyles.Add(new RowStyle(SizeType.Percent,58));
         root.RowStyles.Add(new RowStyle(SizeType.Absolute,44));
         Controls.Add(root);
-        var title=new Label{Text="LIBERTYLINK  /  SERVER BROWSER",Font=new Font("Segoe UI",23,FontStyle.Bold),Dock=DockStyle.Fill};
-        root.Controls.Add(title);
+        var header=new TableLayoutPanel{Dock=DockStyle.Fill,ColumnCount=2,RowCount=2,Margin=new Padding(0),BackColor=Bg};
+        header.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute,64));
+        header.ColumnStyles.Add(new ColumnStyle(SizeType.Percent,100));
+        header.RowStyles.Add(new RowStyle(SizeType.Percent,65));
+        header.RowStyles.Add(new RowStyle(SizeType.Percent,35));
+        var mark=new Label{Text="LL",BackColor=Accent,ForeColor=Bg,Font=new Font("Consolas",24,FontStyle.Bold),TextAlign=ContentAlignment.MiddleCenter,Dock=DockStyle.Fill,Margin=new Padding(0,6,12,8),AccessibleName="LibertyLink logo"};
+        header.Controls.Add(mark,0,0);header.SetRowSpan(mark,2);
+        var title=new Label{Text="LIBERTYLINK",ForeColor=Ink,Font=new Font("Segoe UI",24,FontStyle.Bold),Dock=DockStyle.Fill,TextAlign=ContentAlignment.BottomLeft,Margin=new Padding(0)};
+        var strap=new Label{Text="/// LIBERTY CITY / CO-OP   •   SERVER BROWSER",ForeColor=Accent,Font=new Font("Consolas",10,FontStyle.Bold),Dock=DockStyle.Fill,Margin=new Padding(0)};
+        header.Controls.Add(title,1,0);header.Controls.Add(strap,1,1);
+        root.Controls.Add(header);
         game.Dock=DockStyle.Fill; game.BackColor=Surface; game.ForeColor=Ink; game.PlaceholderText="GTA IV game folder";
         browse=Btn("Browse",()=>{using var f=new FolderBrowserDialog();if(f.ShowDialog()==DialogResult.OK){game.Text=GameInstall.Normalize(f.SelectedPath);RefreshState();}});
         detect=Btn("Detect",()=>{game.Text=GameInstall.Detect()??"";RefreshState();});
@@ -61,7 +70,7 @@ internal sealed class Launcher:Form {
         host.Text="127.0.0.1"; host.Dock=DockStyle.Fill; host.BackColor=Surface; host.ForeColor=Ink;
         port.Text="27890";port.Width=90;port.BackColor=Surface;port.ForeColor=Ink;
         start=Btn("Host LAN",StartServer);stop=Btn("Stop LAN",StopServer);
-        play=Btn("PLAY",Play);play.BackColor=Accent;
+        play=Btn("PLAY",Play);play.BackColor=Accent;play.ForeColor=Bg;play.FlatAppearance.BorderSize=0;play.Font=new Font(Font,FontStyle.Bold);play.FlatAppearance.MouseOverBackColor=Color.FromArgb(255,209,111);play.FlatAppearance.MouseDownBackColor=Color.FromArgb(219,155,42);
         cancel=Btn("Cancel",CancelPlay);cancel.Enabled=false;
         root.Controls.Add(Row(host,port,play,cancel));
         bind.Dock=DockStyle.Fill;bind.BackColor=Surface;bind.ForeColor=Ink;
@@ -96,6 +105,10 @@ internal sealed class Launcher:Form {
     }
     Button Btn(string name,Action a) {
         var b=new Button{Text=name,AutoSize=true,MinimumSize=new Size(100,34),FlatStyle=FlatStyle.Flat,BackColor=Surface,ForeColor=Ink,Margin=new Padding(4)};
+        b.UseVisualStyleBackColor=false;
+        b.FlatAppearance.BorderColor=Color.FromArgb(85,82,75);
+        b.FlatAppearance.MouseOverBackColor=Color.FromArgb(79,66,42);
+        b.FlatAppearance.MouseDownBackColor=Color.FromArgb(104,82,43);
         b.Click+=(_,_)=>{try{a();}catch(Exception e){Append(e.Message);}};return b;
     }
     TableLayoutPanel Row(params Control[] c) {
