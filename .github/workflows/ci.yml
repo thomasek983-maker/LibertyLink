@@ -52,8 +52,8 @@ jobs:
   # Detect which platform actually needs rebuilding. Workflow-only changes
   # must not waste the already-working Windows runner/build.
   changes:
-    name: Detect changed platform files on the Windows runner
-    runs-on: [self-hosted, Windows, X64]
+    name: Detect changed platform files on Apple Silicon
+    runs-on: macos-26
     outputs:
       windows: ${{ steps.filter.outputs.windows }}
       macos: ${{ steps.filter.outputs.macos }}
