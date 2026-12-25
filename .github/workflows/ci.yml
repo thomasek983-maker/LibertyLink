@@ -45,7 +45,7 @@ concurrency:
 jobs:
   windows:
     name: Windows client, installer and server
-    runs-on: [self-hosted, Windows, X64, libertylink-windows]
+    runs-on: [self-hosted, Windows, X64]
     timeout-minutes: 90
     steps:
       - uses: actions/checkout@v4
