@@ -288,11 +288,25 @@ internal sealed partial class Launcher:Form {
         if (confirmation != DialogResult.Yes) return;
         SetWorking(true);
         try {
-            var draft=await Task.Run(()=>WindowsGuestSession.PrepareForCurrentUser(true));
+            string gameFolder=game.Text;
+            var result=await Task.Run(()=>{
+                var draft=WindowsGuestSession.PrepareForCurrentUser(true);
+                // Read-only assessment of the user's selected, still-owned executable.
+                // Any failure only limits the candidate isolation preflight.
+                WindowsSaveImportAssessment? audit=null;
+                if(!string.IsNullOrWhiteSpace(gameFolder)){
+                    try{GameInstall.Check(gameFolder);audit=WindowsSaveImportAudit.InspectFile(Path.Combine(GameInstall.Normalize(gameFolder),"GTAIV.exe"));}
+                    catch(Exception){/* No reliable audit, never claim isolation. */}
+                }
+                return(draft,audit);
+            });
+            var draft=result.draft;
+            string auditText=result.audit?.Describe(cz)??(cz?"Statický audit není dostupný.":"Static import audit unavailable.");
             MessageBox.Show(this,
-                (cz ? $"Ověřená kopie ({draft.SlotCount} savů). Hra kopii automaticky nepoužívá.\n"
-                    : $"Verified copy ({draft.SlotCount} saves). The game does not automatically use this copy.\n")+draft.Directory,
-                cz ? "Kopie připravena" : "Guest copy prepared");
+                (cz ? $"Ověřená oddělená složka Documents ({draft.SlotCount} savů). Hra ji zatím nepoužívá. Běžné připojení stále používá vaše místní savy.\n"
+                    : $"Verified separate Documents tree ({draft.SlotCount} saves). The game does not yet use it. Ordinary joining still uses your local saves.\n")+
+                draft.DocumentsDirectory+"\n\n"+auditText,
+                cz ? "Příprava izolované složky" : "Guest isolation preflight");
         } catch(Exception e) { structuredDiagnostics?.ReportFailure(ReportPhase.SaveSnapshot);Append(e.Message); }
         finally { SetWorking(false); }
     }

@@ -8,8 +8,15 @@ namespace LibertyLink;
 
 internal static class WindowsGuestSession
 {
-    internal record Draft(string Directory, int SlotCount);
+    internal sealed record Draft(string Directory, int SlotCount) {
+        internal string DocumentsDirectory => Path.Combine(Directory,"Documents");
+        internal string ProfilesDirectory => Path.Combine(DocumentsDirectory,"Rockstar Games","GTA IV","Profiles");
+    }
     private record Entry(string Profile, string Slot, long Bytes, string Sha256);
+    private record Manifest(int Schema, Entry[] Slots);
+    private const int ManifestSchema = 2;
+    private const long MaxManifestBytes = 64 * 1024;
+    private static readonly Regex SessionName = new(@"^[0-9a-f]{32}\z", RegexOptions.CultureInvariant);
     private const int MaxSlots = 128;
     private const long MaxSlotBytes = 32 * 1024 * 1024;
     private const long MaxTotalBytes = 128 * 1024 * 1024;
@@ -23,7 +30,7 @@ internal static class WindowsGuestSession
         ownLocalRelay
             ? (cz ? "Hostitel: hra používá vaše místní savy. Před spuštěním se vytvoří záloha."
                   : "Host: the game uses your local saves. A snapshot is created before launch.")
-            : (cz ? "LAN host: hra používá vaše vlastní místní savy; hra i cloud je mohou změnit. Izolace ani synchronizace nejsou ověřeny. Doporučujeme vypnout cloudové savy ručně."
+            : (cz ? "LAN host (připojený hráč): hra používá vaše vlastní místní savy; hra i cloud je mohou změnit. Izolace ani synchronizace nejsou ověřeny. Doporučujeme vypnout cloudové savy ručně."
                   : "LAN guest: the game uses your own local saves; the game and cloud may change them. Isolation and synchronization are not verified. Disable cloud saves manually if desired.");
 
 
@@ -139,8 +146,16 @@ internal static class WindowsGuestSession
             Directory.CreateDirectory(pending);
             RequireDirectory(pending);
             var entries = new List<Entry>();
+            var pendingDraft=new Draft(pending,slots.Count);
+            // Mirror the game's known Documents layout under a new session.
+            // No registry/environment redirection or game launch is performed.
+            string draftDocuments=pendingDraft.DocumentsDirectory;
+            string draftRockstar=Path.Combine(draftDocuments,"Rockstar Games");
+            string draftGame=Path.Combine(draftRockstar,"GTA IV");
+            foreach(string path in new[]{draftDocuments,draftRockstar,draftGame,pendingDraft.ProfilesDirectory})
+                EnsureChildDirectory(path);
             foreach (var slot in slots.OrderBy(s => s.Profile, StringComparer.Ordinal).ThenBy(s => s.Slot, StringComparer.Ordinal)) {
-                string folder = Path.Combine(pending, "Profiles", slot.Profile);
+                string folder = Path.Combine(pendingDraft.ProfilesDirectory, slot.Profile);
                 Directory.CreateDirectory(folder);
                 RequireDirectory(folder);
                 string output = Path.Combine(folder, slot.Slot);
@@ -155,17 +170,19 @@ internal static class WindowsGuestSession
 
             string manifest = Path.Combine(pending, "manifest.json");
             using (var stream = new FileStream(manifest, FileMode.CreateNew, FileAccess.Write, FileShare.None)) {
-                JsonSerializer.Serialize(stream, entries);
+                JsonSerializer.Serialize(stream, new Manifest(ManifestSchema,entries.ToArray()));
                 stream.Flush(true);
             }
             ensureClosed();
             RequireDirectory(pending);
             RequireFile(manifest);
-            using (var stream = File.OpenRead(manifest))
-                if (!(JsonSerializer.Deserialize<Entry[]>(stream) ?? []).SequenceEqual(entries))
+            using (var stream = File.OpenRead(manifest)) {
+                var reread=JsonSerializer.Deserialize<Manifest>(stream);
+                if (reread?.Schema!=ManifestSchema || !reread.Slots.SequenceEqual(entries))
                     throw new IOException("The guest draft manifest could not be verified.");
+            }
             foreach (var entry in entries) {
-                string profilesCopy = Path.Combine(pending,"Profiles");
+                string profilesCopy = pendingDraft.ProfilesDirectory;
                 string profileCopy = Path.Combine(profilesCopy,entry.Profile);
                 RequireDirectory(profilesCopy);
                 RequireDirectory(profileCopy);
@@ -175,12 +192,84 @@ internal static class WindowsGuestSession
                 if (verified.Length != entry.Bytes || Convert.ToHexString(SHA256.HashData(verified)) != entry.Sha256)
                     throw new IOException("The guest draft did not verify against the source save.");
             }
+            foreach (var slot in slots) {
+                var entry=entries.Single(e=>e.Profile==slot.Profile&&e.Slot==slot.Slot);
+                slot.Input.Position=0;
+                if(slot.Input.Length!=entry.Bytes || Convert.ToHexString(SHA256.HashData(slot.Input))!=entry.Sha256)
+                    throw new IOException("A source save changed during guest draft preparation.");
+            }
             // A crash or verification failure leaves the staging directory
             // intact. No recovery operation replaces or removes source files.
             Directory.Move(pending, ready);
-            return new Draft(ready, entries.Count);
+            return VerifyReadyDraft(ready,docs,local);
         } finally {
             foreach (var slot in slots) slot.Input.Dispose();
         }
+    }
+
+    // Revalidate a NEW, untouched draft immediately before a future native
+    // isolated launch. Do not repair, overwrite, guess or accept old drafts.
+    internal static Draft VerifyReadyDraft(string directory,string documents,string localAppData)
+    {
+        string docs=LocalDirectory(documents), local=LocalDirectory(localAppData);
+        string root=Path.Combine(local,"LibertyLink","guest-sessions");
+        string sourceRockstar=Path.Combine(docs,"Rockstar Games");
+        string sourceGame=Path.Combine(sourceRockstar,"GTA IV");
+        string source=Path.Combine(sourceGame,"Profiles");
+        foreach(string path in new[]{sourceRockstar,sourceGame,source})RequireDirectory(path);
+        string candidate=LocalDirectory(directory);
+        if(!SessionName.IsMatch(Path.GetFileName(candidate)) ||
+           !string.Equals(Path.GetDirectoryName(candidate),root,StringComparison.OrdinalIgnoreCase) ||
+           ContainsPath(source,candidate) || ContainsPath(candidate,source))
+            throw new IOException("Not an isolated LibertyLink ready guest session.");
+        string manifestPath=Path.Combine(candidate,"manifest.json");
+        RequireFile(manifestPath);
+        using var manifestFile=File.OpenRead(manifestPath);
+        if(manifestFile.Length<=0||manifestFile.Length>MaxManifestBytes)throw new IOException("Invalid guest manifest size.");
+        Manifest? manifest;
+        try{manifest=JsonSerializer.Deserialize<Manifest>(manifestFile);}
+        catch(JsonException error){throw new IOException("Invalid guest draft manifest.",error);}
+        if(manifest?.Schema!=ManifestSchema||manifest.Slots is null||manifest.Slots.Length==0||manifest.Slots.Length>MaxSlots)
+            throw new IOException("Guest draft schema unsupported; prepare a new session.");
+        var draft=new Draft(candidate,manifest.Slots.Length);
+        foreach (var path in new[]{draft.DocumentsDirectory,Path.Combine(draft.DocumentsDirectory,"Rockstar Games"),
+                Path.Combine(draft.DocumentsDirectory,"Rockstar Games","GTA IV"),draft.ProfilesDirectory})RequireDirectory(path);
+        foreach(var pair in new[]{
+            (draft.DocumentsDirectory,"Rockstar Games"),
+            (Path.Combine(draft.DocumentsDirectory,"Rockstar Games"),"GTA IV"),
+            (Path.Combine(draft.DocumentsDirectory,"Rockstar Games","GTA IV"),"Profiles")}){
+            string[] children=Directory.EnumerateFileSystemEntries(pair.Item1).Take(2).ToArray();
+            if(children.Length!=1||!Path.GetFileName(children[0]).Equals(pair.Item2,StringComparison.OrdinalIgnoreCase))
+                throw new IOException("Unexpected file or directory in the isolated Documents tree.");
+        }
+        var seen=new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        long total=0;
+        foreach(var entry in manifest.Slots){
+            if(entry is null||entry.Profile is null||entry.Slot is null||entry.Sha256 is null||
+                !ProfileName.IsMatch(entry.Profile)||!SlotName.IsMatch(entry.Slot)||
+                entry.Bytes<=0||entry.Bytes>MaxSlotBytes||(total+=entry.Bytes)>MaxTotalBytes||
+                entry.Sha256.Length!=64||entry.Sha256.Any(c=>!Uri.IsHexDigit(c))||
+                !seen.Add(entry.Profile+"/"+entry.Slot))throw new IOException("Invalid guest slot manifest entry.");
+            string folder=Path.Combine(draft.ProfilesDirectory,entry.Profile);
+            RequireDirectory(folder);
+            string file=Path.Combine(folder,entry.Slot);
+            RequireFile(file);
+            using var input=File.OpenRead(file);
+            if(input.Length!=entry.Bytes||!Convert.ToHexString(SHA256.HashData(input)).Equals(entry.Sha256,StringComparison.OrdinalIgnoreCase))
+                throw new IOException("Guest draft slot failed verification; prepare a fresh session.");
+        }
+        // Reject unrecorded profile directories and extra files or directory links.
+        foreach(string profile in Directory.EnumerateFileSystemEntries(draft.ProfilesDirectory)){
+            RequireDirectory(profile);
+            string name=Path.GetFileName(profile);
+            if(!ProfileName.IsMatch(name)||!manifest.Slots.Any(e=>e.Profile.Equals(name,StringComparison.OrdinalIgnoreCase)))
+                throw new IOException("Guest draft has an unrecorded profile.");
+            foreach(string entry in Directory.EnumerateFileSystemEntries(profile)){
+                RequireFile(entry);
+                if(!seen.Contains(name+"/"+Path.GetFileName(entry)))
+                    throw new IOException("Guest draft has an unrecorded file.");
+            }
+        }
+        return draft;
     }
 }

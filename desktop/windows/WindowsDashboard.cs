@@ -693,7 +693,7 @@ internal sealed partial class Launcher
         Add(gameCard, Row(state, install, remove), 48);
 
         var guestCard = Card(gamePage, cz ? "KOPIE ULOŽENÝCH POZIC" : "GUEST SAVE COPY",
-            cz ? "Připraví ověřenou místní kopii. Nespustí hru ani nezmění původní savy." : "Prepare a verified local copy. Does not launch GTA IV or change original saves.", 140);
+            cz ? "Připraví oddělenou složku Documents a statický audit; hra se nespustí." : "Prepare a separate Documents tree and static audit; does not launch GTA IV.", 140);
         guestCopyButton=MakeButton(cz ? "Připravit kopii savů" : "Prepare guest save copy",
             () => PrepareGuestSaves(cz), DashboardButtonKind.Secondary,190);
         Add(guestCard,Row(guestCopyButton),48);

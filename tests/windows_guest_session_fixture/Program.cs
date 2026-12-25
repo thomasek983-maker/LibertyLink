@@ -53,10 +53,29 @@ try {
     Check(!Directory.Exists(Path.Combine(local,"LibertyLink")),"Game-running refusal created a destination.");
 
     var draft = WindowsGuestSession.Prepare(docs,local,true,EnsureClosed);
-    string draftSlot = Path.Combine(draft.Directory,"Profiles","12345678","SGTA412");
+    string draftSlot = Path.Combine(draft.ProfilesDirectory,"12345678","SGTA412");
+    Check(draft.DocumentsDirectory==Path.Combine(draft.Directory,"Documents"),"Documents-shaped draft missing.");
+    Check(WindowsGuestSession.VerifyReadyDraft(draft.Directory,docs,local)==draft,"Fresh ready manifest did not revalidate.");
+    string originalProfiles=Path.Combine(docs,"Rockstar Games","GTA IV","Profiles");
+    var route=GuestSavePathPolicy.Assess(originalProfiles,draft.ProfilesDirectory,slot);
+    Check(route.Kind==GuestSaveRouteKind.RedirectSlot&&route.Destination==draftSlot,"Known slot route does not point inside copy.");
+    Check(GuestSavePathPolicy.Assess(originalProfiles,draft.ProfilesDirectory,Path.Combine(originalProfiles,"12345678","SGTA499")).Kind==GuestSaveRouteKind.RedirectSlot,"Fresh slot route missing.");
+    Check(GuestSavePathPolicy.Assess(originalProfiles,draft.ProfilesDirectory,Path.Combine(originalProfiles,"12345678","cfg.dat")).Kind==GuestSaveRouteKind.Refuse,"Unsupported profile file routed.");
+    Check(GuestSavePathPolicy.Assess(originalProfiles,draft.ProfilesDirectory,slot+":stream").Kind==GuestSaveRouteKind.Refuse,"Alternate data stream routed.");
+    Check(GuestSavePathPolicy.Assess(originalProfiles,draft.ProfilesDirectory,originalProfiles+Path.DirectorySeparatorChar+".."+Path.DirectorySeparatorChar+"SGTA412").Kind==GuestSaveRouteKind.Refuse,"Traversal routed.");
+    Check(GuestSavePathPolicy.Assess(originalProfiles,draft.ProfilesDirectory,"SGTA412").Kind==GuestSaveRouteKind.Refuse,"Relative path accepted.");
+    Check(GuestSavePathPolicy.Assess(originalProfiles,originalProfiles,slot).Kind==GuestSaveRouteKind.Refuse,"Overlapping destination accepted.");
+    Check(GuestSavePathPolicy.Assess(originalProfiles,draft.ProfilesDirectory,Path.Combine(docs,"unrelated.txt")).Kind==GuestSaveRouteKind.OutsideProfiles,"Outside path unexpectedly redirected.");
+    Block(()=>WindowsGuestSession.VerifyReadyDraft(docs,docs,local),"Not an isolated");
     Check(closureChecks==2 && draft.SlotCount==1 && File.ReadAllText(draftSlot)=="original slot", "Ready copy or final process gate did not verify.");
     Check(File.Exists(Path.Combine(draft.Directory,"manifest.json")),"Ready copy missing manifest.");
-    File.WriteAllText(draftSlot,"guest progress");
+    string extra=Path.Combine(draft.DocumentsDirectory,"unrecorded.dat");
+    File.WriteAllText(extra,"synthetic");
+    Block(()=>WindowsGuestSession.VerifyReadyDraft(draft.Directory,docs,local),"Unexpected file");
+    File.Delete(extra);
+    Check(WindowsGuestSession.VerifyReadyDraft(draft.Directory,docs,local)==draft,"Removing synthetic extra restores fresh validation.");
+    File.WriteAllText(route.Destination!,"guest progress");
+    Block(()=>WindowsGuestSession.VerifyReadyDraft(draft.Directory,docs,local),"failed verification");
     Check(File.ReadAllText(slot)=="original slot","Guest writes changed the source.");
     Check(WindowsGuestSession.DescribeSaveMode(false,false).Contains("cloud"),"Guest notice must disclose cloud risk.");
 
@@ -79,7 +98,7 @@ try {
     int verifyCalls = 0;
     Block(()=>WindowsGuestSession.Prepare(vd,vl,true,()=>{
         if (++verifyCalls==2) {
-            string badCopy = Path.Combine(Directory.GetDirectories(vr).Single(),"Profiles","12345678","SGTA412");
+            string badCopy = Path.Combine(Directory.GetDirectories(vr).Single(),"Documents","Rockstar Games","GTA IV","Profiles","12345678","SGTA412");
             File.WriteAllText(badCopy,"changed during preparation");
         }
     }),"did not verify");
@@ -114,3 +133,4 @@ try {
     foreach (string link in links) Directory.Delete(link);
     Directory.Delete(workspace,true);
 }
+
