@@ -373,15 +373,26 @@ void llmp_native_tick() {
     n::invoke(0x75363BB5,0);n::invoke(0x15585A65,1);n::invoke(0x02C069E5,scale*.66f,scale);n::invoke(0x19C967B5,r,g,b,255);n::invoke(0x58F5023F,1,0,0,0,200);
     n::invoke(0x661B239A,x,y,"STRING",dest.data());
   };
+  // GTA HUD text settings are global and other scripts can leave alignment,
+  // background or GXT colour modes enabled. Reset them once before each LLMP
+  // panel/nameplate batch so our normalized coordinates stay left-aligned.
+  auto reset_text_state=[] {
+    n::invoke(0x768F5140,false); // SET_TEXT_BACKGROUND
+    n::invoke(0x52CE650B,false); // SET_TEXT_TO_USE_TEXT_FILE_COLOURS
+    n::invoke(0x204A6AA4,false); // SET_TEXT_CENTRE
+    n::invoke(0x049D23F9,false); // SET_TEXT_JUSTIFY
+    n::invoke(0x748B78B6,false); // SET_TEXT_RIGHT_JUSTIFY
+    n::invoke(0x2D7A725D,0,0,0,0,255); // SET_TEXT_EDGE
+  };
   static bool draw_ready=false;
   static Clock::time_point last_draw_probe{};
   const auto frame_now=Clock::now();
   if(!draw_ready&&(last_draw_probe==Clock::time_point{}||frame_now-last_draw_probe>=std::chrono::seconds(2))){
     last_draw_probe=frame_now;draw_ready=true;
-    for(uint32_t hash:{0x3B2526E3u,0x75363BB5u,0x15585A65u,0x02C069E5u,0x19C967B5u,0x58F5023Fu,0x661B239Au})
-      if(!n::handler(hash)){draw_ready=false;break;}
+    for(uint32_t hash:{0x3B2526E3u,0x75363BB5u,0x15585A65u,0x02C069E5u,0x19C967B5u,0x58F5023Fu,0x661B239Au,0x768F5140u,0x52CE650Bu,0x204A6AA4u,0x049D23F9u,0x748B78B6u,0x2D7A725Du})
+      if(!n::handler(hash)){draw_ready=false;log::warn("LLMP: missing menu text/draw native {}",hash);break;}
   }
-  if(draw_ready)menu.frame(client,frame_now,key,draw_rect,draw_text);
+  if(draw_ready){reset_text_state();menu.frame(client,frame_now,key,draw_rect,draw_text);}
   else {static bool logged=false;if(!logged){logged=true;log::warn("LLMP: menu draw natives not ready yet; retrying");}}
   static bool ever_joined=false;
   if(menu.active())ever_joined=true;
@@ -418,7 +429,7 @@ void llmp_native_tick() {
   trainer_input.sample([&](int vk){return input::pressed(vk,trainer_keys[vk]);});
   auto trainer_key=[&](int vk){return trainer_input.pressed(vk);};
   auto trainer_text=[&](float x,float y,const std::string& value,float scale,unsigned r,unsigned g,unsigned b){draw_text(x,y,ui_text(value),scale,r,g,b);};
-  if(draw_ready)trainer.frame(client,menu,me,player,now,trainer_key,draw_rect,trainer_text);
+  if(draw_ready){reset_text_state();trainer.frame(client,menu,me,player,now,trainer_key,draw_rect,trainer_text);}
   if(!ever_joined)return;
   static bool radar_native=false,blip_natives=false,tag_native=false;
   static Clock::time_point last_hud_probe{};
@@ -609,11 +620,11 @@ void llmp_native_tick() {
     if(a.car&&retire_vehicle_replica(cars_ready,r.goal,a.car_kind,car_ours(a)))release_car(a);
     if(!a.ped){needs_model=true;if(!n::IsModelInCdimage(remote_model)||!n::IsThisModelAPed(remote_model))continue;
       n::RequestModel(remote_model);model_requested=true;if(!n::HasModelLoaded(remote_model))continue;
-      n::Ped ped=0;n::invoke(0x4A673763,4,remote_model,r.goal.x,r.goal.y,r.goal.z,&ped,true);
+      n::Ped ped=0;n::invoke(0x4A673763,4,remote_model,r.goal.x,r.goal.y,r.goal.z,&ped,replica_register_with_gta_network);
       if(!ped||ped==me||!n::DoesCharExist(ped)||n::GetCharModel(ped)!=remote_model)continue;
       a={r.id,ped,0,0,r.goal,now,remote_model,0,{}};
       n::SetBlockingOfNonTemporaryEvents(ped,true);n::FreezeCharPosition(ped,safe_replica);n::SetCharCollision(ped,full_replica);n::SetCharInvincible(ped,true);
-      log::info("LLMP native: remote player ped created with replicated model");
+      log::info("LLMP native: local-only remote player ped created (GTA network registration disabled), id={} model=0x{:08X} handle=0x{:08X}",r.id,remote_model,uint32_t(ped));
     }
     if(!r.goal.seat||!cars_ready)
       a.seat_hold.set(false,[&](bool hold){n::FreezeCharPosition(a.ped,hold);});
@@ -664,7 +675,9 @@ void llmp_native_tick() {
       if(!a.car&&n::IsModelInCdimage(hash)){
         car_needed[r.goal.car-1]=true;car_requested[r.goal.car-1]=true;n::RequestModel(hash);
         if(n::HasModelLoaded(hash)){
-          a.car=n::CreateCar(hash,{a.current.x,a.current.y,a.current.z});a.car_kind=r.goal.car;
+          n::Vehicle created_car=0;
+          n::invoke(0x2F1D6843,hash,a.current.x,a.current.y,a.current.z,&created_car,replica_register_with_gta_network);
+          a.car=created_car;a.car_kind=r.goal.car;
           if(car_ours(a)){n::FreezeCarPosition(a.car,true);n::SetCarCollision(a.car,false);n::SetCarCanBeDamaged(a.car,false);n::FreezeCharPosition(a.ped,false);n::WarpCharIntoCar(a.ped,a.car);log::info("LLMP: remote driver replica created");}
           else {a.car=0;a.car_kind=0;}
         }
@@ -678,6 +691,7 @@ void llmp_native_tick() {
     }
   }
   if(menu.active()&&tag_native&&draw_ready){
+    reset_text_state();
     int viewport=0;n::invoke(0x25271044,&viewport);
     for(const auto& a:avatars)if(ours(a)&&a.id){
       const auto pos=n::GetCharCoordinates(a.ped);
@@ -699,7 +713,7 @@ void llmp_native_tick() {
       if(!n::IsModelInCdimage(e.model)||!n::IsThisModelAPed(e.model))return 0;
       const float dx=e.x-own.x,dy=e.y-own.y,dz=e.z-own.z;if(dx*dx+dy*dy+dz*dz>120.f*120.f)return 0;
       n::RequestModel(e.model);if(!n::HasModelLoaded(e.model))return 0;
-      const auto h=n::CreateChar(n::kPedTypeCivMale,e.model,{e.x,e.y,e.z});n::MarkModelAsNoLongerNeeded(e.model);
+      n::Ped h=0;n::invoke(0x4A673763,n::kPedTypeCivMale,e.model,e.x,e.y,e.z,&h,replica_register_with_gta_network);n::MarkModelAsNoLongerNeeded(e.model);
       if(!current_ped_model(h,e.model))return 0;
       n::SetBlockingOfNonTemporaryEvents(h,true);n::FreezeCharPosition(h,true);n::SetCharCollision(h,false);n::SetCharInvincible(h,true);return h;
     },
@@ -710,7 +724,7 @@ void llmp_native_tick() {
     [&](const WorldEntity& e)->uint32_t{
       if(!n::IsModelInCdimage(e.model))return 0;
       n::RequestModel(e.model);if(!n::HasModelLoaded(e.model))return 0;
-      const auto h=n::CreateCar(e.model,{e.x,e.y,e.z});n::MarkModelAsNoLongerNeeded(e.model);
+      n::Vehicle h=0;n::invoke(0x2F1D6843,e.model,e.x,e.y,e.z,&h,replica_register_with_gta_network);n::MarkModelAsNoLongerNeeded(e.model);
       if(!h||!n::DoesVehicleExist(h)||n::GetCarModel(h)!=e.model)return 0;
       n::FreezeCarPosition(h,true);n::SetCarCollision(h,false);n::SetCarCanBeDamaged(h,false);return h;
     },
