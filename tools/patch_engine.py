@@ -2,8 +2,15 @@
 """Apply LLMP to a clean checkout of the pinned, MIT-licensed DanOSG/iv-coop revision. Abort on source drift."""
 from pathlib import Path
 import sys, re, subprocess
+
+# Resolve sibling imports explicitly. This also works when Python is launched
+# through Windows runner shims or with a restricted/safe import path.
+TOOLS_DIR = Path(__file__).resolve().parent
+if str(TOOLS_DIR) not in sys.path:
+    sys.path.insert(0, str(TOOLS_DIR))
 from verify_upstream import verify
-ROOT=Path(__file__).resolve().parents[1]
+
+ROOT=TOOLS_DIR.parent
 def once(text, old, new):
     if text.count(old)!=1: raise ValueError(f'Expected exactly one occurrence of {old!r}')
     return text.replace(old,new,1)
