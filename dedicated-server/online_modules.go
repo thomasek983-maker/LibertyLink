@@ -3,15 +3,16 @@ package main
 
 import (
 	"encoding/binary"
+	"libertylink/dedicated-server/jobs"
 	"math"
 	"time"
 )
 
-// LLM1 v6 is a closed, typed module API; it never loads arbitrary guest code.
+// LLM1 v7 is a closed, typed module API; it never loads arbitrary guest code.
 // Legacy clients keep LLN3/LLS2 unchanged. Module clients explicitly poll.
 const (
 	modPacket                  = 128
-	modVersion                 = 6
+	modVersion                 = 7
 	modGPS              uint16 = 1
 	modParty            uint16 = 2
 	modRace             uint16 = 4
@@ -20,7 +21,8 @@ const (
 	modVIP              uint16 = 32
 	modZombie           uint16 = 64
 	modJobs             uint16 = 128
-	modSupported               = modGPS | modParty | modRace | modTrial | modCops | modVIP | modZombie | modJobs
+	modCargo            uint16 = 256
+	modSupported               = modGPS | modParty | modRace | modTrial | modCops | modVIP | modZombie | modJobs | modCargo
 	modPoll             byte   = 0
 	modConfigure        byte   = 1
 	modStart            byte   = 2
@@ -43,6 +45,7 @@ const (
 	modAbortJob         byte   = 19
 	modJobPoint         byte   = 20
 	modJobClear         byte   = 21
+	modStartCargo       byte   = 22
 	modZombieTotal             = 18
 	modZombieDuration          = 180 * time.Second
 	modVIPDuration             = 180 * time.Second
@@ -107,11 +110,12 @@ type onlineModules struct {
 	zombieObservers map[string]bool
 	job             *onlineJob
 	jobRoute        []modPoint
+	cargoProofs     map[string]cargoProof
 }
 
 func parseModRequest(b []byte) (modRequest, bool) {
 	var r modRequest
-	if len(b) != modPacket || string(b[:8]) != "LLM1UP00" || b[8] != modVersion || b[9] > modJobClear {
+	if len(b) != modPacket || string(b[:8]) != "LLM1UP00" || b[8] != modVersion || b[9] > modStartCargo {
 		return r, false
 	}
 	r.action = b[9]
@@ -210,6 +214,7 @@ func (m *onlineModules) sync(h storyHost, peers map[string]nativePeer, now time.
 		m.stop()
 		m.mask = 0
 		m.jobRoute = nil
+		m.cargoProofs = nil
 		m.host = h.id
 		m.epoch = h.epoch
 		m.bump()
@@ -238,9 +243,16 @@ func (m *onlineModules) sync(h storyHost, peers map[string]nativePeer, now time.
 	}
 	if h.id == 0 || h.active || now.Sub(h.seen) > nativeTTL {
 		m.jobRoute = nil
+		m.cargoProofs = nil
 	}
 	if h.id == 0 || h.active || now.Sub(h.seen) > nativeTTL || !m.start.IsZero() && now.Sub(m.start) > modTimeout {
 		m.stop()
+	}
+	for k, q := range m.cargoProofs {
+		p, ok := peers[k]
+		if !ok || p.id != q.id || now.Sub(p.seen) > nativeTTL {
+			delete(m.cargoProofs, k)
+		}
 	}
 	if m.job != nil {
 		changed, remove := m.job.sync(peers, now)
@@ -380,7 +392,7 @@ func (m *onlineModules) apply(h storyHost, peers map[string]nativePeer, key stri
 		return true
 	}
 	if r.action == modAcceptJob || r.action == modCompleteJob || r.action == modAbortJob {
-		if m.job != nil && m.job.command(key, p, r.action, now) {
+		if m.job != nil && m.job.command(key, p, m.cargoProofs[key], r.action, now) {
 			m.bump()
 		}
 		return true
@@ -415,6 +427,9 @@ func (m *onlineModules) apply(h storyHost, peers map[string]nativePeer, key stri
 			m.bump()
 			if m.mask&modJobs == 0 {
 				m.jobRoute = nil
+			}
+			if m.mask&(modJobs|modCargo) != (modJobs | modCargo) {
+				m.cargoProofs = nil
 			}
 			for k, q := range m.clients {
 				if q.role > 0 && (q.role <= 2 && m.mask&modCops == 0 || q.role >= 3 && m.mask&modVIP == 0) {
@@ -541,7 +556,11 @@ func (m *onlineModules) apply(h storyHost, peers map[string]nativePeer, key stri
 		}
 		point, ok := modDriverPosition(p)
 		if !ok {
-			return true
+			sample, proof := jobCargoSample(p, m.cargoProofs[key], now)
+			if !proof {
+				return true
+			}
+			point = modPoint{float32(sample.Pos.X), float32(sample.Pos.Y), float32(sample.Pos.Z)}
 		}
 		if len(m.jobRoute) == 1 {
 			distance := modDistance(point, m.jobRoute[0])
@@ -556,7 +575,7 @@ func (m *onlineModules) apply(h storyHost, peers map[string]nativePeer, key stri
 			m.jobRoute = nil
 			m.bump()
 		}
-	case modStartJob:
+	case modStartJob, modStartCargo:
 		if !m.start.IsZero() || m.mask&modJobs == 0 || len(m.jobRoute) != 2 {
 			return true
 		}
@@ -564,7 +583,14 @@ func (m *onlineModules) apply(h storyHost, peers map[string]nativePeer, key stri
 		if token == 0 {
 			token = 1
 		}
-		job, ok := newOnlineJob(key, p, m.jobRoute, token, now)
+		kind := jobs.KindTaxi
+		if r.action == modStartCargo {
+			if m.mask&(modJobs|modCargo) != (modJobs | modCargo) {
+				return true
+			}
+			kind = jobs.KindCargo
+		}
+		job, ok := newOnlineJob(key, p, m.jobRoute, token, kind, now)
 		if ok {
 			m.job = job
 			m.start = now

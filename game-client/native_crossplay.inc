@@ -564,11 +564,13 @@ void llmp_native_tick() {
   const auto modules=online_connected?client.modules(now):ModuleState{};
   const auto local_online_access=(mini.open()||online_race_marker().engaged()||modules.supported)?LLMPMiniAccess(false,me):MiniAccess::Unavailable;
   const bool online_allowed=online_connected&&local_online_access==MiniAccess::Ready;
+ const bool cargo_driver=online_allowed&&local_driver_wire_capable&&driver_capture.handle&&cargo_model_allowed(driver_capture.model)&&own.car==0;
+ if(menu.active())client.send_cargo_driver(cargo_driver?driver_capture.handle:0,cargo_driver?driver_capture.model:0,now);
   const bool driver_pose=local_driver_wire_capable&&driver_capture.reportable&&driving(own)&&valid(own);
   if(draw_ready&&(menu.active()||client.connected(now))){
    reset_text_state();
    mini.frame_online(now,local_online_access,modules,client.identity(),local_driver_wire_capable,driver_pose,{own.x,own.y,own.z},mini_input,f3,
-    [&](ModuleCommand cmd,uint16_t mask,uint8_t laps,const std::vector<ModulePoint>& points){return client.send_module(cmd,now,mask,laps,points);},draw_rect,draw_text);
+    [&](ModuleCommand cmd,uint16_t mask,uint8_t laps,const std::vector<ModulePoint>& points){return client.send_module(cmd,now,mask,laps,points);},draw_rect,draw_text,cargo_driver);
   }
   LLMPRaceMarkerFrame(modules,online_allowed,now);
   if(draw_ready&&online_allowed&&!menu.open()&&!trainer.shown&&!f4&&!mini.open()){

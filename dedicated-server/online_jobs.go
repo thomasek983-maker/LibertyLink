@@ -10,7 +10,7 @@ import (
 )
 
 // LLN3 model ID 8 is the exact taxi model (car_models[7] in both native
-// adapters). No cargo truck is in LLN3's negotiated model set. All samples
+// adapters). Cargo uses separate LLJ1 accepted-pose claims, never LLN3 model IDs. All samples
 // come from the relay's accepted driver-seat stream, never job datagrams.
 // LLN3 identifies model and driver, not a particular native car handle. A
 // loss of the observed taxi-driver stream aborts; an unsampled direct swap
@@ -41,7 +41,7 @@ func jobTaxiSample(p nativePeer, now time.Time) (jobs.PositionSample, bool) {
 	}
 	return jobs.PositionSample{Pos: jobs.Vec3{X: float64(pos.x), Y: float64(pos.y), Z: float64(pos.z)}, SampledAt: p.seen, Seq: p.seq, VehicleID: p.id, VehicleKind: jobs.KindTaxi}, true
 }
-func newOnlineJob(key string, p nativePeer, route []modPoint, token uint32, now time.Time) (*onlineJob, bool) {
+func newOnlineJob(key string, p nativePeer, route []modPoint, token uint32, kind jobs.Kind, now time.Time) (*onlineJob, bool) {
 	if len(route) != 2 || token == 0 {
 		return nil, false
 	}
@@ -55,14 +55,14 @@ func newOnlineJob(key string, p nativePeer, route []modPoint, token uint32, now 
 	if _, err = e.SetModeActive(true, now); err != nil {
 		return nil, false
 	}
-	req := jobs.CreateJobRequest{ID: 1, Kind: jobs.KindTaxi, TimeLimit: jobTimeLimit, Route: jobs.Route{Pickup: jobs.Vec3{X: float64(route[0].x), Y: float64(route[0].y), Z: float64(route[0].z)}, Destination: jobs.Vec3{X: float64(route[1].x), Y: float64(route[1].y), Z: float64(route[1].z)}}}
+	req := jobs.CreateJobRequest{ID: 1, Kind: kind, TimeLimit: jobTimeLimit, Route: jobs.Route{Pickup: jobs.Vec3{X: float64(route[0].x), Y: float64(route[0].y), Z: float64(route[0].z)}, Destination: jobs.Vec3{X: float64(route[1].x), Y: float64(route[1].y), Z: float64(route[1].z)}}}
 	if _, err = e.CreateJob(jobActor(key, p), req, now); err != nil {
 		return nil, false
 	}
 	return &onlineJob{engine: e, token: token}, true
 }
 func (j *onlineJob) snapshot() jobs.Job { q, _ := j.engine.Job(1); return q }
-func (j *onlineJob) command(key string, p nativePeer, action byte, now time.Time) bool {
+func (j *onlineJob) command(key string, p nativePeer, proof cargoProof, action byte, now time.Time) bool {
 	var events []jobs.Event
 	q := j.snapshot()
 	a := jobActor(key, p)
@@ -71,7 +71,7 @@ func (j *onlineJob) command(key string, p nativePeer, action byte, now time.Time
 		if q.State != jobs.StateOffered {
 			return false
 		}
-		s, ok := jobTaxiSample(p, now)
+		s, ok := j.sample(p, proof, now)
 		if !ok {
 			return false
 		}
@@ -91,7 +91,7 @@ func (j *onlineJob) command(key string, p nativePeer, action byte, now time.Time
 		if key != j.driver {
 			return false
 		}
-		s, ok := jobTaxiSample(p, now)
+		s, ok := j.sample(p, proof, now)
 		if !ok {
 			return false
 		}
@@ -107,8 +107,37 @@ func (j *onlineJob) command(key string, p nativePeer, action byte, now time.Time
 	}
 	return len(events) > 0
 }
+func (j *onlineJob) sample(p nativePeer, proof cargoProof, now time.Time) (jobs.PositionSample, bool) {
+	if j.snapshot().Kind == jobs.KindCargo {
+		return jobCargoSample(p, proof, now)
+	}
+	return jobTaxiSample(p, now)
+}
+func (j *onlineJob) cargoPose(key string, p nativePeer, proof cargoProof, now time.Time) bool {
+	if key != j.driver || j.snapshot().Kind != jobs.KindCargo || !j.snapshot().State.Active() {
+		return false
+	}
+	s, ok := jobCargoSample(p, proof, now)
+	if !ok || s.VehicleID != j.latest.VehicleID {
+		events, _ := j.engine.InvalidateDriver(jobs.PlayerID(p.id), now)
+		return len(events) > 0
+	}
+	events, err := j.engine.ReportPosition(jobActor(key, p), 1, s, now)
+	if err == nil {
+		j.latest = s
+	}
+	return len(events) > 0
+}
 func (j *onlineJob) pose(key string, p nativePeer, now time.Time) bool {
 	if key != j.driver || !j.snapshot().State.Active() {
+		return false
+	}
+	if j.snapshot().Kind == jobs.KindCargo {
+		car, owner, seat := vehicle(p.data[:])
+		if car != 0 || owner != 0 || seat != 0 {
+			events, _ := j.engine.InvalidateDriver(jobs.PlayerID(p.id), now)
+			return len(events) > 0
+		}
 		return false
 	}
 	s, ok := jobTaxiSample(p, now)
@@ -126,7 +155,7 @@ func (j *onlineJob) sync(peers map[string]nativePeer, now time.Time) (changed, r
 	q := j.snapshot()
 	if q.State.Active() {
 		p, ok := peers[j.driver]
-		if !ok || p.id != uint64(q.DriverID) || now.Sub(p.seen) > 2*time.Second {
+		if !ok || p.id != uint64(q.DriverID) || now.Sub(p.seen) > 2*time.Second || q.Kind == jobs.KindCargo && now.Sub(j.latest.SampledAt) > cargoProofLoss {
 			events, _ := j.engine.InvalidateDriver(q.DriverID, now)
 			changed = len(events) > 0
 		}
@@ -142,6 +171,7 @@ func (j *onlineJob) sync(peers map[string]nativePeer, now time.Time) (changed, r
 func (j *onlineJob) packet(b []byte, key string, now time.Time) {
 	q := j.snapshot()
 	b[9] = 6
+	b[14] = byte(q.Kind)
 	b[46] = byte(q.State)
 	binary.BigEndian.PutUint32(b[60:64], j.token)
 	if q.DriverID != 0 {

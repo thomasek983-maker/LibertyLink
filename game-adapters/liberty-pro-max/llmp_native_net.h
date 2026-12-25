@@ -541,16 +541,23 @@ inline bool accept_mission_route(HostMissionRoute& v,HostMissionRoute n,const Ho
 // LLM1: opt-in capability/control transport for separate online modules.
 // No module action is sent automatically; only bounded read-only polls.
 inline constexpr size_t modules_wire_size=128;
-inline constexpr uint8_t module_version=6;
-inline constexpr uint16_t module_gps=1,module_party=2,module_race=4,module_trial=8,module_cops=16,module_vip=32,module_zombie=64,module_jobs=128,module_supported=255;
-enum class ModuleCommand:uint8_t { Poll=0, Configure=1, StartRace=2, StopRace=3, JoinParty=4, StartTrial=5, RolePolice=6, RoleRunner=7, RoleLeave=8, StartCops=9, RoleVIP=10, RoleEscort=11, StartVIP=12, StartZombie=13, ObserveZombie=14, ZombieReport=15, StartJob=16, AcceptJob=17, CompleteJob=18, AbortJob=19, JobPoint=20, JobClear=21 };
+inline constexpr uint8_t module_version=7;
+inline constexpr uint16_t module_gps=1,module_party=2,module_race=4,module_trial=8,module_cops=16,module_vip=32,module_zombie=64,module_jobs=128,module_cargo=256,module_supported=511;
+enum class ModuleCommand:uint8_t { Poll=0, Configure=1, StartRace=2, StopRace=3, JoinParty=4, StartTrial=5, RolePolice=6, RoleRunner=7, RoleLeave=8, StartCops=9, RoleVIP=10, RoleEscort=11, StartVIP=12, StartZombie=13, ObserveZombie=14, ZombieReport=15, StartJob=16, AcceptJob=17, CompleteJob=18, AbortJob=19, JobPoint=20, JobClear=21, StartCargo=22 };
 struct ModulePoint {float x=0,y=0,z=0;};
 inline bool valid_module_point(ModulePoint p){return std::isfinite(p.x)&&std::isfinite(p.y)&&std::isfinite(p.z)&&std::abs(p.x)<=10000&&std::abs(p.y)<=10000&&std::abs(p.z)<=10000;}
 inline uint32_t module_get32(const uint8_t* b){uint32_t v=0;for(int i=0;i<4;i++)v=(v<<8)|b[i];return v;}
 inline void module_put32(uint8_t* b,uint32_t v){for(int i=0;i<4;i++)b[i]=uint8_t(v>>(24-i*8));}
 using ModulePacket=std::array<uint8_t,modules_wire_size>;
+inline constexpr size_t cargo_proof_wire_size=40;
+using CargoProofPacket=std::array<uint8_t,cargo_proof_wire_size>;
+inline bool cargo_model_allowed(uint32_t hash){return hash==model_hash("mule")||hash==model_hash("yankee")||hash==model_hash("boxville");}
+inline bool cargo_proof_packet(CargoProofPacket& out,uint64_t sender,uint32_t pose_seq,uint32_t epoch,uint32_t hash,uint32_t generation){
+ if(!sender||!pose_seq||!epoch||(hash?(!cargo_model_allowed(hash)||!generation):generation!=0))return false;
+ out={};std::memcpy(out.data(),"LLJ1UP00",8);out[8]=1;out[9]=hash?1:0;put64(out.data()+12,sender);module_put32(out.data()+20,pose_seq);module_put32(out.data()+24,epoch);module_put32(out.data()+28,hash);module_put32(out.data()+32,generation);return true;
+}
 inline bool module_request(ModulePacket& out,uint64_t id,uint32_t seq,uint32_t epoch,ModuleCommand cmd,uint16_t mask,uint8_t laps,const std::vector<ModulePoint>& points){
- if(!id||!seq||uint8_t(cmd)>21||(mask&~module_supported)||(cmd!=ModuleCommand::Configure&&mask))return false;
+ if(!id||!seq||uint8_t(cmd)>22||(mask&~module_supported)||(cmd!=ModuleCommand::Configure&&mask))return false;
  if(cmd==ModuleCommand::StartRace||cmd==ModuleCommand::StartTrial||cmd==ModuleCommand::StartVIP){
   if(laps<1||laps>3||(cmd==ModuleCommand::StartVIP&&laps!=1)||points.size()<2||points.size()>8)return false;
   for(size_t i=0;i<points.size();++i){auto a=points[i];if(!valid_module_point(a))return false;
@@ -561,15 +568,15 @@ inline bool module_request(ModulePacket& out,uint64_t id,uint32_t seq,uint32_t e
 }
 struct ModuleStanding {uint64_t id=0;uint8_t lap=0,checkpoint=0;uint32_t finish_ms=0;uint8_t role=0;bool captured=false;};
 struct ModuleState {
- uint16_t supported=0,enabled=0;uint64_t host=0;uint32_t epoch=0,revision=0,finish_ms=0,elapsed_ms=0;bool race_active=false,trial_active=false,joined=false,cops_active=false,cops_finished=false,vip_active=false,vip_finished=false,vip_won=false,zombie_active=false,zombie_finished=false,zombie_won=false;uint32_t zombie_token=0;uint8_t zombie_count=0;bool job_active=false;uint8_t job_state=0,job_draft=0;uint32_t job_token=0,job_points=0;
+ uint16_t supported=0,enabled=0;uint64_t host=0;uint32_t epoch=0,revision=0,finish_ms=0,elapsed_ms=0;bool race_active=false,trial_active=false,joined=false,cops_active=false,cops_finished=false,vip_active=false,vip_finished=false,vip_won=false,zombie_active=false,zombie_finished=false,zombie_won=false;uint32_t zombie_token=0;uint8_t zombie_count=0;bool job_active=false;uint8_t job_state=0,job_draft=0,job_kind=0;uint32_t job_token=0,job_points=0;
  uint8_t checkpoint=0,lap=0,laps=0,point_kind=0,count=0,role=0;ModulePoint point{};std::array<ModuleStanding,4> standings{};Clock::time_point seen{};
 };
 inline bool parse_module_state(const uint8_t* b,size_t n,ModuleState& out){
- if(n!=modules_wire_size||std::memcmp(b,"LLM1DN00",8)||b[8]!=module_version||b[9]>6||b[14]||b[15]||b[32]>1||(b[9]==5?b[33]>18:b[33]>7)||b[34]>3||b[35]>3||b[44]>2||b[45]>4||b[46]>8||b[47]>4||(b[9]!=5&&b[9]!=6&&b[9]!=0&&(b[60]||b[61]||b[62]||b[63])))return false;
- ModuleState s{};s.race_active=b[9]!=0;s.trial_active=b[9]==2;s.cops_active=b[9]==3;s.cops_finished=s.cops_active&&b[46]==2;s.vip_active=b[9]==4;s.vip_finished=s.vip_active&&b[46]>=2;s.vip_won=s.vip_active&&b[46]==2;s.zombie_active=b[9]==5;s.zombie_finished=s.zombie_active&&b[46]>=2;s.zombie_won=s.zombie_active&&b[46]==2;s.zombie_token=s.zombie_active?module_get32(b+60):0;s.job_active=b[9]==6;s.job_state=s.job_active?b[46]:0;s.job_token=s.job_active?module_get32(b+60):0;s.zombie_count=s.zombie_active?b[33]:0;s.role=b[47];s.supported=get16(b+10);s.enabled=get16(b+12);s.host=get64(b+16);s.epoch=module_get32(b+24);s.revision=module_get32(b+28);s.joined=b[32]!=0;s.checkpoint=s.zombie_active?0:b[33];s.lap=b[34];s.laps=b[35];s.finish_ms=s.job_active?0:module_get32(b+36);s.job_points=s.job_active?module_get32(b+36):0;s.elapsed_ms=module_get32(b+40);s.point_kind=b[44];s.count=b[45];
+ if(n!=modules_wire_size||std::memcmp(b,"LLM1DN00",8)||b[8]!=module_version||b[9]>6||(b[9]==6?(b[14]<1||b[14]>2):b[14]!=0)||b[15]||b[32]>1||(b[9]==5?b[33]>18:b[33]>7)||b[34]>3||b[35]>3||b[44]>2||b[45]>4||b[46]>8||b[47]>4||(b[9]!=5&&b[9]!=6&&b[9]!=0&&(b[60]||b[61]||b[62]||b[63])))return false;
+ ModuleState s{};s.race_active=b[9]!=0;s.trial_active=b[9]==2;s.cops_active=b[9]==3;s.cops_finished=s.cops_active&&b[46]==2;s.vip_active=b[9]==4;s.vip_finished=s.vip_active&&b[46]>=2;s.vip_won=s.vip_active&&b[46]==2;s.zombie_active=b[9]==5;s.zombie_finished=s.zombie_active&&b[46]>=2;s.zombie_won=s.zombie_active&&b[46]==2;s.zombie_token=s.zombie_active?module_get32(b+60):0;s.job_active=b[9]==6;s.job_state=s.job_active?b[46]:0;s.job_kind=s.job_active?b[14]:0;s.job_token=s.job_active?module_get32(b+60):0;s.zombie_count=s.zombie_active?b[33]:0;s.role=b[47];s.supported=get16(b+10);s.enabled=get16(b+12);s.host=get64(b+16);s.epoch=module_get32(b+24);s.revision=module_get32(b+28);s.joined=b[32]!=0;s.checkpoint=s.zombie_active?0:b[33];s.lap=b[34];s.laps=b[35];s.finish_ms=s.job_active?0:module_get32(b+36);s.job_points=s.job_active?module_get32(b+36):0;s.elapsed_ms=module_get32(b+40);s.point_kind=b[44];s.count=b[45];
  const auto draft=!s.race_active?module_get32(b+60):0;if(draft>2||(draft&&!(s.enabled&module_jobs)))return false;s.job_draft=uint8_t(draft);
  if((s.supported&~module_supported)||(s.enabled&~s.supported)||(!s.host&&(s.enabled||s.race_active||s.joined||s.count))||s.finish_ms>600000||s.elapsed_ms>600000||s.lap>s.laps||
-    (s.role&&!(s.enabled&(s.role<=2?module_cops:module_vip)))||(s.job_active?(!s.job_state||!(s.enabled&module_jobs)||!s.job_token||s.count>1||s.checkpoint||s.lap||s.laps||s.elapsed_ms>180000||s.job_points>10000||(s.job_state==5)!=(s.job_points>0)||(s.joined&&!s.count)||(s.job_state>=2&&s.job_state<=6&&!s.count)||(s.job_state==1&&s.count)||(s.point_kind==1&&(!s.joined||s.job_state<2||s.job_state>4))):s.zombie_active?(!b[46]||b[46]>3||!(s.enabled&module_zombie)||!s.zombie_token||!s.count||s.lap||s.laps||s.finish_ms||s.elapsed_ms>180000||s.point_kind==1||s.zombie_won!=(s.zombie_count==18)):s.vip_active?(!b[46]||!(s.enabled&module_vip)||s.count<2||s.laps!=1||s.elapsed_ms>180000||(s.vip_finished&&s.point_kind==1)||(!s.joined&&(s.checkpoint||s.lap||s.finish_ms))||(s.joined&&s.vip_won!=(s.lap==1&&s.finish_ms>0))):s.cops_active?(!b[46]||b[46]>2||!(s.enabled&module_cops)||s.count<2||s.checkpoint||s.lap||s.laps||s.finish_ms||s.elapsed_ms>90000||s.point_kind==1):b[46]!=0)||
+    (s.role&&!(s.enabled&(s.role<=2?module_cops:module_vip)))||(s.job_active?(!s.job_state||!(s.enabled&module_jobs)||(s.job_kind==2&&!(s.enabled&module_cargo))||!s.job_token||s.count>1||s.checkpoint||s.lap||s.laps||s.elapsed_ms>180000||s.job_points>10000||(s.job_state==5)!=(s.job_points>0)||(s.joined&&!s.count)||(s.job_state>=2&&s.job_state<=6&&!s.count)||(s.job_state==1&&s.count)||(s.point_kind==1&&(!s.joined||s.job_state<2||s.job_state>4))):s.zombie_active?(!b[46]||b[46]>3||!(s.enabled&module_zombie)||!s.zombie_token||!s.count||s.lap||s.laps||s.finish_ms||s.elapsed_ms>180000||s.point_kind==1||s.zombie_won!=(s.zombie_count==18)):s.vip_active?(!b[46]||!(s.enabled&module_vip)||s.count<2||s.laps!=1||s.elapsed_ms>180000||(s.vip_finished&&s.point_kind==1)||(!s.joined&&(s.checkpoint||s.lap||s.finish_ms))||(s.joined&&s.vip_won!=(s.lap==1&&s.finish_ms>0))):s.cops_active?(!b[46]||b[46]>2||!(s.enabled&module_cops)||s.count<2||s.checkpoint||s.lap||s.laps||s.finish_ms||s.elapsed_ms>90000||s.point_kind==1):b[46]!=0)||
     (!s.job_active&&!s.zombie_active&&!s.vip_active&&!s.cops_active&&(s.race_active?(!s.laps||(s.trial_active?(!(s.enabled&module_trial)||s.count!=1):((s.enabled&(module_party|module_race))!=(module_party|module_race)))):(s.checkpoint||s.lap||s.laps||s.finish_ms||s.elapsed_ms)))||
     (s.trial_active&&!s.joined&&(s.checkpoint||s.lap||s.finish_ms))||
     (s.point_kind==1&&(!s.race_active||!s.joined||s.finish_ms))||(s.point_kind==2&&!(s.enabled&module_gps)))return false;
@@ -645,6 +652,7 @@ class Client {
  HostMissionCue host_mission_cue{};uint32_t cue_seq=0;Clock::time_point cue_sent{};
  HostWaypoint host_waypoint{};uint32_t waypoint_seq=0;
  ModuleState modules_{};uint32_t modules_seq=0;Clock::time_point modules_sent{};
+ uint32_t cargo_handle_=0,cargo_model_=0,cargo_generation_=0,cargo_sent_seq_=0;bool cargo_announced_=false;
  ACLState acl_{};uint32_t acl_seq=0;Clock::time_point acl_sent{};
  MissionResult host_result{};Clock::time_point result_sent{};
  HostMissionRoute host_route{};uint32_t route_seq=0;Clock::time_point route_sent{};
@@ -722,12 +730,25 @@ class Client {
  bool send_module(ModuleCommand cmd,Clock::time_point now,uint16_t mask=0,uint8_t laps=0,const std::vector<ModulePoint>& points={}){
   const auto h=story(now);const auto m=modules(now);
   if(fd==invalid||!own||!connected(now)||!h.id||(modules_sent!=Clock::time_point{}&&now-modules_sent<std::chrono::milliseconds(100)))return false;
-  if(cmd!=ModuleCommand::Poll&&(h.active||!m.supported||((cmd==ModuleCommand::Configure||cmd==ModuleCommand::StartRace||cmd==ModuleCommand::StartTrial||cmd==ModuleCommand::StartCops||cmd==ModuleCommand::StartVIP||cmd==ModuleCommand::RoleVIP||cmd==ModuleCommand::StartZombie||cmd==ModuleCommand::ZombieReport||cmd==ModuleCommand::StartJob||cmd==ModuleCommand::JobPoint||cmd==ModuleCommand::JobClear||cmd==ModuleCommand::StopRace)&&h.id!=own)))return false;
-  if(mask&~m.supported||(cmd==ModuleCommand::StartTrial&&!(m.supported&module_trial))||(uint8_t(cmd)>=6&&uint8_t(cmd)<=9&&cmd!=ModuleCommand::RoleLeave&&!(m.supported&module_cops))||(uint8_t(cmd)>=10&&uint8_t(cmd)<=12&&!(m.supported&module_vip))||(uint8_t(cmd)>=13&&uint8_t(cmd)<=15&&!(m.supported&module_zombie))||(uint8_t(cmd)>=16&&!(m.supported&module_jobs))||(cmd==ModuleCommand::RoleLeave&&!(m.supported&(module_cops|module_vip))))return false;
+  if(cmd!=ModuleCommand::Poll&&(h.active||!m.supported||((cmd==ModuleCommand::Configure||cmd==ModuleCommand::StartRace||cmd==ModuleCommand::StartTrial||cmd==ModuleCommand::StartCops||cmd==ModuleCommand::StartVIP||cmd==ModuleCommand::RoleVIP||cmd==ModuleCommand::StartZombie||cmd==ModuleCommand::ZombieReport||cmd==ModuleCommand::StartJob||cmd==ModuleCommand::StartCargo||cmd==ModuleCommand::JobPoint||cmd==ModuleCommand::JobClear||cmd==ModuleCommand::StopRace)&&h.id!=own)))return false;
+  if(mask&~m.supported||(cmd==ModuleCommand::StartTrial&&!(m.supported&module_trial))||(uint8_t(cmd)>=6&&uint8_t(cmd)<=9&&cmd!=ModuleCommand::RoleLeave&&!(m.supported&module_cops))||(uint8_t(cmd)>=10&&uint8_t(cmd)<=12&&!(m.supported&module_vip))||(uint8_t(cmd)>=13&&uint8_t(cmd)<=15&&!(m.supported&module_zombie))||(uint8_t(cmd)>=16&&!(m.supported&module_jobs))||(cmd==ModuleCommand::StartCargo&&!(m.supported&module_cargo))||(cmd==ModuleCommand::RoleLeave&&!(m.supported&(module_cops|module_vip))))return false;
   ModulePacket b{};uint32_t sequence=modules_seq+1;if(!sequence)sequence=1;
   if(!module_request(b,own,sequence,h.epoch,cmd,mask,laps,points))return false;
   if(send(fd,reinterpret_cast<const char*>(b.data()),static_cast<int>(b.size()),0)!=static_cast<int>(b.size()))return false;
   modules_seq=sequence;modules_sent=now;return true;
+ }
+ // Input is from the guarded native read-only driver proof. The actual
+ // native handle is never transmitted. New generations distinguish observed
+ // handle/model changes; no new legacy vehicle replication IDs are created.
+ bool send_cargo_driver(uint32_t handle,uint32_t model,Clock::time_point now){
+  if(!handle||!cargo_model_allowed(model)){handle=0;model=0;}
+  if(handle!=cargo_handle_||model!=cargo_model_){cargo_handle_=handle;cargo_model_=model;if(++cargo_generation_==0)++cargo_generation_;}
+  const auto h=story(now);const auto m=modules(now);
+  if(fd==invalid||!own||!connected(now)||!h.id||h.active||(m.enabled&(module_jobs|module_cargo))!=(module_jobs|module_cargo)||!seq||seq==cargo_sent_seq_||sent==Clock::time_point{}||now<sent||now-sent>=std::chrono::milliseconds(500))return false;
+  if(!model&&!cargo_announced_)return false;
+  CargoProofPacket b{};if(!cargo_proof_packet(b,own,seq,h.epoch,model,model?cargo_generation_:0))return false;
+  if(send(fd,reinterpret_cast<const char*>(b.data()),static_cast<int>(b.size()),0)!=static_cast<int>(b.size()))return false;
+  cargo_sent_seq_=seq;cargo_announced_=model!=0;return true;
  }
  ACLState host_permissions(Clock::time_point now)const {
   const auto h=story(now);const auto& a=acl_;
@@ -751,7 +772,7 @@ class Client {
  std::string peer_nickname(uint64_t id)const{for(const auto& p:peers)if(p.id==id&&Clock::now()-p.named_at<std::chrono::seconds(4))return p.nickname;return {};}
  void disconnect(){
   if(fd!=invalid){close_socket(fd);fd=invalid;}
-  own=0;seq=ack_seq=world_seq=story_seq=0;sent=attempt=ack=world_sent=nickname_sent=story_sent=mission_sent=waypoint_sent=environment_sent={};host_environment={};environment_seq=0;modules_={};modules_seq=0;modules_sent={};acl_={};acl_seq=0;acl_sent={};host_story={};host_mission_candidate={};mission_seq=0;host_mission_cue={};cue_seq=0;cue_sent={};host_waypoint={};waypoint_seq=0;host_route={};route_seq=0;route_sent={};host_result={};result_sent={};peers={};world_map.clear();snapshot_window={};world_entities.clear();local_tracks.clear();local_entity_sequence=1;acknowledged={};acknowledged_at={};history={};rtt=-1;
+  own=0;seq=ack_seq=world_seq=story_seq=0;sent=attempt=ack=world_sent=nickname_sent=story_sent=mission_sent=waypoint_sent=environment_sent={};host_environment={};environment_seq=0;modules_={};modules_seq=0;modules_sent={};cargo_handle_=cargo_model_=cargo_generation_=cargo_sent_seq_=0;cargo_announced_=false;acl_={};acl_seq=0;acl_sent={};host_story={};host_mission_candidate={};mission_seq=0;host_mission_cue={};cue_seq=0;cue_sent={};host_waypoint={};waypoint_seq=0;host_route={};route_seq=0;route_sent={};host_result={};result_sent={};peers={};world_map.clear();snapshot_window={};world_entities.clear();local_tracks.clear();local_entity_sequence=1;acknowledged={};acknowledged_at={};history={};rtt=-1;
  }
  Client()=default;Client(const Client&)=delete;Client& operator=(const Client&)=delete;
  ~Client(){if(fd!=invalid)close_socket(fd);

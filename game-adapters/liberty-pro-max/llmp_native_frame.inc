@@ -193,12 +193,13 @@ void LLMPNativeFrame(bool trainer_toggle) {
     N(coords,{g.ped,Out(0),Out(1),Out(2)});
     N(GET_CHAR_HEADING,{g.ped,Out(3)});
     Pose own{Float(OutVal(0)),Float(OutVal(1)),Float(OutVal(2)),Float(OutVal(3))};
-    uint32_t local_car=cars_ready?CurrentCar():0;
+    uint32_t cargo_handle=0,cargo_model=0;
+ uint32_t local_car=cars_ready?CurrentCar():0;
     auto get_car_model=[&](uint32_t v){Wr32(Out(5),0);N(car_model,{v,Out(5)});return OutVal(5);};
     if(local_car&&B(car_exists,{local_car})){
       Wr32(Out(5),0);N(driver,{local_car,Out(5)});
       bool replica=false;for(const auto& a:avatars)if(a.car==local_car)replica=true;
-      if(!replica&&OutVal(5)==g.ped){uint32_t kind=car_id(get_car_model(local_car));if(kind){for(int i=0;i<4;i++)Wr32(Out(i),0);N(car_coords,{local_car,Out(0),Out(1),Out(2)});N(car_heading,{local_car,Out(3)});own={Float(OutVal(0)),Float(OutVal(1)),Float(OutVal(2)),Float(OutVal(3)),kind};}}
+      if(!replica&&OutVal(5)==g.ped){const auto model=get_car_model(local_car);uint32_t kind=car_id(model);if(cargo_model_allowed(model)&&!parked_visuals.uses(local_car)&&CurrentCar()==local_car&&B(car_exists,{local_car})){Wr32(Out(5),0);N(driver,{local_car,Out(5)});if(OutVal(5)==g.ped&&get_car_model(local_car)==model&&B(car_exists,{local_car})){cargo_handle=local_car;cargo_model=model;}}if(kind){for(int i=0;i<4;i++)Wr32(Out(i),0);N(car_coords,{local_car,Out(0),Out(1),Out(2)});N(car_heading,{local_car,Out(3)});own={Float(OutVal(0)),Float(OutVal(1)),Float(OutVal(2)),Float(OutVal(3)),kind};}}
     }
     auto now=Clock::now();
     static bool radar_native=false,blip_natives=false,tag_native=false;
@@ -237,10 +238,12 @@ void LLMPNativeFrame(bool trainer_toggle) {
     const auto modules=online_connected?client.modules(now):ModuleState{};
     const auto local_online_access=(mini.open()||online_race_marker().engaged()||modules.supported)?LLMPMiniAccess(false):MiniAccess::Unavailable;
     const bool online_allowed=online_connected&&local_online_access==MiniAccess::Ready;
+ const bool cargo_driver=online_allowed&&cargo_handle&&cargo_model_allowed(cargo_model)&&own.car==0;
+ if(menu.active())client.send_cargo_driver(cargo_driver?cargo_handle:0,cargo_driver?cargo_model:0,now);
     const bool driver_pose=cars_ready&&driving(own)&&valid(own);
     if(draw_ready&&!mini_local_rendered&&(menu.active()||client.connected(now))){
       mini.frame_online(now,local_online_access,modules,client.identity(),cars_ready,driver_pose,{own.x,own.y,own.z},mini_input,f3,
-       [&](ModuleCommand cmd,uint16_t mask,uint8_t laps,const std::vector<ModulePoint>& points){return client.send_module(cmd,now,mask,laps,points);},rect,text);
+       [&](ModuleCommand cmd,uint16_t mask,uint8_t laps,const std::vector<ModulePoint>& points){return client.send_module(cmd,now,mask,laps,points);},rect,text,cargo_driver);
     }
     LLMPRaceMarkerFrame(modules,online_allowed,now);
     if(draw_ready&&online_allowed&&!menu.open()&&!g.menu&&!trainer_toggle&&!mini.open())

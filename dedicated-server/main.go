@@ -361,6 +361,9 @@ func nativeServeCount(c *net.UDPConn,count *atomic.Int32)error{
    request,valid:=parseACL(buf[:n]); if !valid||!permissions.apply(hostStory,peers,a.String(),request,!modules.start.IsZero(),now){continue}
    _,_=c.WriteToUDP(permissions.packet(request.id,peers,now),a);continue
   }
+  if n==cargoProofSize && string(buf[:8])=="LLJ1UP00"{
+   proof,valid:=parseCargoProof(buf[:n]);if valid{modules.applyCargoProof(hostStory,peers,a.String(),proof,now)};continue
+  }
   if n==modPacket && string(buf[:8])=="LLM1UP00"{
    request,valid:=parseModRequest(buf[:n]); if !valid||!modules.apply(hostStory,peers,a.String(),request,now){continue}
    _,_=c.WriteToUDP(modules.packet(a.String(),now,waypoint),a);continue

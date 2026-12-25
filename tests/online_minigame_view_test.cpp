@@ -9,17 +9,17 @@ int main(){
  auto& mini=minigames_menu();MiniGameKeyFrame key;
  unsigned sent=0;ModuleCommand last=ModuleCommand::Poll;uint16_t mask=0;uint8_t laps=0;std::vector<ModulePoint> course;
  auto sender=[&](ModuleCommand c,uint16_t m,uint8_t l,const std::vector<ModulePoint>& p){++sent;last=c;mask=m;laps=l;course=p;return true;};
- std::vector<std::string> displayed;
+ std::vector<std::string> displayed;bool cargo_driver=false;
  auto rect=[](float,float,float,float,unsigned,unsigned,unsigned,unsigned){};
  auto text=[&](float,float,const std::string& value,float,unsigned,unsigned,unsigned){displayed.push_back(value);};
- auto frame=[&](uint64_t self,MiniAccess access,bool vehicle,bool driver,int vk=0,ModulePoint pos={500,500,20},Clock::time_point time={}){key.hit.fill(false);if(vk)key.hit[vk]=true;mini.frame_online(time==Clock::time_point{}?now:time,access,s,self,vehicle,driver,pos,key,false,sender,rect,text);};
+ auto frame=[&](uint64_t self,MiniAccess access,bool vehicle,bool driver,int vk=0,ModulePoint pos={500,500,20},Clock::time_point time={}){key.hit.fill(false);if(vk)key.hit[vk]=true;mini.frame_online(time==Clock::time_point{}?now:time,access,s,self,vehicle,driver,pos,key,false,sender,rect,text,cargo_driver);};
  auto choose=[&](size_t row,uint64_t self,MiniAccess access,bool vehicle,bool driver,ModulePoint pos={500,500,20},Clock::time_point time={}){mini.close_immediate();mini.toggle();for(size_t i=0;i<row;++i)frame(self,access,vehicle,driver,0x28,pos,time);frame(self,access,vehicle,driver,0x0d,pos,time);};
  choose(0,11,MiniAccess::Story,true,true);assert(sent==0);
  choose(0,11,MiniAccess::Ready,true,true);assert(sent==1&&last==ModuleCommand::Configure&&mask==module_gps);
  s.enabled=module_gps;
  choose(1,11,MiniAccess::Ready,true,true);assert(sent==2&&last==ModuleCommand::Configure&&mask==(module_gps|module_party|module_race));
  s.enabled=module_gps|module_party|module_race;
- choose(2,11,MiniAccess::Ready,true,true);assert(sent==3&&last==ModuleCommand::Configure&&mask==(module_supported&~(module_cops|module_vip|module_zombie|module_jobs)));
+ choose(2,11,MiniAccess::Ready,true,true);assert(sent==3&&last==ModuleCommand::Configure&&mask==(module_supported&~(module_cops|module_vip|module_zombie|module_jobs|module_cargo)));
  s.enabled=module_supported;
  choose(8,11,MiniAccess::Ready,true,true);assert(sent==4&&last==ModuleCommand::JoinParty);
  s.joined=true;s.count=2;
@@ -120,6 +120,14 @@ int main(){
  s.job_state=4;choose(27,22,MiniAccess::Ready,true,true);assert(sent==19&&last==ModuleCommand::CompleteJob);
  mini.close_immediate();s.point_kind=1;s.point={100,200,30};s.seen=now;tick(true);assert(marker.engaged());s.job_state=5;s.job_points=250;s.point_kind=0;tick(true);assert(!marker.engaged());
  displayed.clear();draw_online_minigame_hud(s,22,true,true,now,[](uint64_t id){return std::to_string(id);},rect,text);assert(std::any_of(displayed.begin(),displayed.end(),[](auto& v){return v.find("250")!=std::string::npos;}));
+ s.job_active=false;s.race_active=false;s.enabled=module_jobs;s.job_draft=2;s.job_points=0;s.job_kind=0;s.joined=false;
+ choose(29,22,MiniAccess::Ready,false,false);assert(sent==19);
+ choose(29,11,MiniAccess::Ready,false,false);assert(sent==20&&last==ModuleCommand::Configure&&mask==(module_jobs|module_cargo));
+ s.enabled|=module_cargo;choose(30,11,MiniAccess::Ready,false,false);assert(sent==21&&last==ModuleCommand::StartCargo);
+ s.job_active=true;s.job_kind=2;s.job_state=1;s.race_active=true;choose(26,22,MiniAccess::Ready,false,false);assert(sent==21);
+ cargo_driver=true;choose(26,22,MiniAccess::Ready,true,false);assert(sent==22&&last==ModuleCommand::AcceptJob);
+ s.joined=true;s.job_state=4;choose(27,22,MiniAccess::Ready,true,false);assert(sent==23&&last==ModuleCommand::CompleteJob);
+ mini.close_immediate();displayed.clear();draw_online_minigame_hud(s,22,true,false,now,[](uint64_t id){return std::to_string(id);},rect,text);assert(std::find(displayed.begin(),displayed.end(),"CARGO CHECKPOINT JOB")!=displayed.end()||czech_ui());
  assert(!minigame_active()); // online never starts local zombie/checkpoint
  suspend_minigames();assert(race_marker_reset_requested&&!minigame_menu_open);
 }

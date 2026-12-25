@@ -26,7 +26,11 @@ static void proof_fixture(){
  assert(capture.pose.x==500&&capture.pose.h==90&&op.pose_reads==1);
  op.hash=model_hash("unsupported_vehicle");capture=read_local_driver(true,op.me,op);
  assert(capture.handle==op.car&&!capture.reportable&&op.pose_reads==1); // local trainer proof independent of wire model whitelist
- op.hash=model_hash("admiral");op.driver_id=99;capture=read_local_driver(true,op.me,op);
+ op.hash=model_hash("mule");capture=read_local_driver(true,op.me,op);
+ assert(capture.handle==op.car&&capture.model==op.hash&&cargo_model_allowed(capture.model)&&!capture.reportable&&op.pose_reads==1);
+ op.driver_id=99;capture=read_local_driver(true,op.me,op);assert(!capture.handle&&!capture.model);
+ op.driver_id=op.me;op.remote=true;capture=read_local_driver(true,op.me,op);assert(!capture.handle&&!capture.model);
+ op.remote=false;op.hash=model_hash("admiral");op.driver_id=99;capture=read_local_driver(true,op.me,op);
  assert(!capture.handle&&!capture.reportable&&op.pose_reads==1); // passenger is never reported as a driver
  op.driver_id=op.me;op.remote=true;capture=read_local_driver(true,op.me,op);
  assert(!capture.handle&&!capture.reportable&&op.pose_reads==1); // remote avatar/parked visual excluded

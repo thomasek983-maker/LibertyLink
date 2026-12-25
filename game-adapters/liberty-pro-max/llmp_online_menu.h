@@ -3,8 +3,8 @@
 // Separate F3 online-mode controller. No native calls or save mutations.
 #include "llmp_native_net.h"
 namespace llmp_native {
-enum class OnlineMiniAction:uint8_t {GToggle,PartyToggle,TrialToggle,CopsToggle,Police,Runner,LeaveRole,StartCops,VIPToggle,VIPDriver,Escort,StartVIP,ZombieToggle,StartZombie,ObserveZombie,JobToggle,JobPoint,JobClear,StartJob,AcceptJob,CompleteJob,AbortJob,Join,AddPoint,ClearCourse,Laps,Start,StartTrial,Stop,Close};
-enum class OnlineMiniResult:uint8_t {RequestSent,CourseChanged,Closed,Unavailable,HostOnly,NeedTwoPoints,NeedParty,NeedTrial,NeedTeams,NeedConvoy,NeedJobRoute,NeedTaxi,NeedSafePosition,TooClose,Full,Busy,Retry};
+enum class OnlineMiniAction:uint8_t {GToggle,PartyToggle,TrialToggle,CopsToggle,Police,Runner,LeaveRole,StartCops,VIPToggle,VIPDriver,Escort,StartVIP,ZombieToggle,StartZombie,ObserveZombie,JobToggle,JobPoint,JobClear,StartJob,AcceptJob,CompleteJob,AbortJob,CargoToggle,StartCargo,Join,AddPoint,ClearCourse,Laps,Start,StartTrial,Stop,Close};
+enum class OnlineMiniResult:uint8_t {RequestSent,CourseChanged,Closed,Unavailable,HostOnly,NeedTwoPoints,NeedParty,NeedTrial,NeedTeams,NeedConvoy,NeedJobRoute,NeedTaxi,NeedCargo,NeedSafePosition,TooClose,Full,Busy,Retry};
 struct OnlineMiniController{
  uint64_t host=0;uint32_t epoch=0;std::vector<ModulePoint> course;uint8_t laps=1;
  void sync(const ModuleState& s,bool local_free_roam){
@@ -38,7 +38,7 @@ struct OnlineMiniController{
    if(action==OnlineMiniAction::AcceptJob&&s.job_state!=1)return OnlineMiniResult::Busy;
    if(action==OnlineMiniAction::CompleteJob&&(!s.joined||s.job_state!=4))return OnlineMiniResult::Unavailable;
    if(action==OnlineMiniAction::AbortJob&&(!s.joined||s.job_state<2||s.job_state>4))return OnlineMiniResult::Unavailable;
-   if(action!=OnlineMiniAction::AbortJob&&!position_valid)return OnlineMiniResult::NeedTaxi;
+   if(action!=OnlineMiniAction::AbortJob&&!position_valid)return s.job_kind==2?OnlineMiniResult::NeedCargo:OnlineMiniResult::NeedTaxi;
    auto cmd=action==OnlineMiniAction::AcceptJob?ModuleCommand::AcceptJob:action==OnlineMiniAction::CompleteJob?ModuleCommand::CompleteJob:ModuleCommand::AbortJob;
    return send(cmd,0,0,{})?OnlineMiniResult::RequestSent:OnlineMiniResult::Retry;
   }
@@ -84,7 +84,14 @@ struct OnlineMiniController{
    return send(ModuleCommand::StartZombie,0,0,{})?OnlineMiniResult::RequestSent:OnlineMiniResult::Retry;
   case OnlineMiniAction::JobToggle:
    if(!(s.supported&module_jobs))return OnlineMiniResult::Unavailable;
-   return send(ModuleCommand::Configure,s.enabled^module_jobs,0,{})?OnlineMiniResult::RequestSent:OnlineMiniResult::Retry;
+   return send(ModuleCommand::Configure,uint16_t(s.enabled&module_jobs?s.enabled&~(module_jobs|module_cargo):s.enabled|module_jobs),0,{})?OnlineMiniResult::RequestSent:OnlineMiniResult::Retry;
+  case OnlineMiniAction::CargoToggle:
+   if(!(s.supported&module_cargo)||!(s.enabled&module_jobs))return OnlineMiniResult::Unavailable;
+   return send(ModuleCommand::Configure,s.enabled^module_cargo,0,{})?OnlineMiniResult::RequestSent:OnlineMiniResult::Retry;
+  case OnlineMiniAction::StartCargo:
+   if((s.enabled&(module_jobs|module_cargo))!=(module_jobs|module_cargo))return OnlineMiniResult::Unavailable;
+   if(s.job_draft!=2)return OnlineMiniResult::NeedJobRoute;
+   return send(ModuleCommand::StartCargo,0,0,{})?OnlineMiniResult::RequestSent:OnlineMiniResult::Retry;
   case OnlineMiniAction::JobPoint:
    if(!(s.enabled&module_jobs))return OnlineMiniResult::Unavailable;
    if(!position_valid||!valid_module_point(pos))return OnlineMiniResult::NeedSafePosition;
@@ -132,6 +139,7 @@ inline std::string online_mini_status(OnlineMiniResult result,bool cs){
  case OnlineMiniResult::NeedConvoy:return cs?"Hostitel VIP; nejmene jeden doprovod":"Host VIP and at least one escort";
  case OnlineMiniResult::NeedJobRoute:return cs?"Hostitel musi zaznamenat 2 body":"Host must capture 2 route points";
  case OnlineMiniResult::NeedTaxi:return cs?"Je nutne ridit skutecne taxi":"Drive an actual taxi";
+ case OnlineMiniResult::NeedCargo:return cs?"Je nutne ridit overeny nakladni vuz":"Drive a supported cargo vehicle";
  case OnlineMiniResult::NeedSafePosition:return cs?"Vyber bezpecne venkovni misto":"Choose a safe outdoor position";
  case OnlineMiniResult::TooClose:return cs?"Checkpointy min. 36 m od sebe":"Separate checkpoints by 36 m";
  case OnlineMiniResult::Full:return cs?"Maximalne 8 checkpointu":"Maximum 8 checkpoints";
