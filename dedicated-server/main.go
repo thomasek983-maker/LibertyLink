@@ -336,6 +336,8 @@ func nativeServeCount(c *net.UDPConn,count *atomic.Int32)error{
  var environment environmentState
  var waypoint hostWaypoint
  var modules onlineModules
+ // No exact native non-replica garage effect registry; nil provider remains disabled.
+ var garageRuntime garageRelay
  var permissions hostPermissions
  chat:=NewChatRelay(ChatConfig{DisableSelfRegistration:true,AllowKnownCapability:true,PlayerTTL:nativeTTL})
  chat.SetTransport(c)
@@ -357,6 +359,7 @@ func nativeServeCount(c *net.UDPConn,count *atomic.Int32)error{
   expireStoryHost(&hostStory,peers,now)
   if priorStoryHost!=hostStory.id{restrictParkedVehicles(world,hostStory,now);snapshotClock.request()}
   modules.sync(hostStory,peers,now)
+  garageRuntime.sync(hostStory,peers,world,!modules.start.IsZero(),now)
   permissions.sync(hostStory,peers,!modules.start.IsZero(),now)
   syncMissionCandidate(&missionCandidate,hostStory,now)
   syncMissionCue(&missionCue,hostStory,now)
@@ -390,6 +393,7 @@ func nativeServeCount(c *net.UDPConn,count *atomic.Int32)error{
   }
   if n==modPacket && string(buf[:8])=="LLM1UP00"{
    request,valid:=parseModRequest(buf[:n]); if !valid||!modules.apply(hostStory,peers,a.String(),request,now){continue}
+   garageRuntime.sync(hostStory,peers,world,!modules.start.IsZero(),now)
    _,_=c.WriteToUDP(modules.packet(a.String(),now,waypoint),a);continue
   }
   if n==nicknamePacketSize&&string(buf[:8])=="LLP1NAMU"{
@@ -410,6 +414,7 @@ func nativeServeCount(c *net.UDPConn,count *atomic.Int32)error{
    priorHost,priorActive:=hostStory.id,hostStory.active
    if applyStorySample(&hostStory,c.LocalAddr().(*net.UDPAddr).IP,&p,id,active,sequence,sequenced,now){peers[key]=p}
    modules.sync(hostStory,peers,now)
+  garageRuntime.sync(hostStory,peers,world,!modules.start.IsZero(),now)
    permissions.sync(hostStory,peers,!modules.start.IsZero(),now)
    if priorHost!=hostStory.id&&hostStory.id!=0{restrictAmbientToHost(world,hostStory.id,now)}
    if priorHost!=hostStory.id||priorActive!=hostStory.active{restrictParkedVehicles(world,hostStory,now);snapshotClock.request();flushWorld(now)}
@@ -540,6 +545,7 @@ func nativeServeCount(c *net.UDPConn,count *atomic.Int32)error{
   clearOrphanPassengerClaims(peers)
   clearReservedPassengerClaims(peers,world,now)
   modules.pose(key,peers[key],now)
+  garageRuntime.sync(hostStory,peers,world,!modules.start.IsZero(),now)
   modules.copsPose(peers,now)
   modules.vipPose(peers,now)
   if count!=nil{count.Store(int32(len(peers)))}
