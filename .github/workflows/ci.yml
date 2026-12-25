@@ -342,37 +342,34 @@ jobs:
       - name: Test dedicated server
         working-directory: dedicated-server
         run: go test -count=1 ./...
-      - name: Build native launcher, ARM64 server and DMG
+      - name: Build native launcher, ARM64 server and app archive
         run: bash desktop/macos/package.sh
-      - name: Verify DMG, app bundle, signatures and ARM64 executables
+      - name: Verify app bundle, signatures, archive and ARM64 executables
         shell: bash
         run: |
           set -euo pipefail
           app="dist-mac/LibertyLink.app"
-          dmg="dist-mac/LibertyLink-arm64.dmg"
+          archive="dist-mac/LibertyLink-macOS-arm64.zip"
           launcher="$app/Contents/MacOS/LibertyLink"
           server="$app/Contents/Resources/project/bin/LibertyLink-Server"
           test -d "$app"
           test -x "$launcher"
           test -x "$server"
-          test -s "$dmg"
+          test -s "$archive"
           test "$(lipo -archs "$launcher")" = arm64
           test "$(lipo -archs "$server")" = arm64
           codesign --verify --deep --strict "$app"
           plutil -lint "$app/Contents/Info.plist"
           /usr/libexec/PlistBuddy -c 'Print :CFBundleShortVersionString' "$app/Contents/Info.plist" | grep -Fx '0.4.0'
-          hdiutil verify "$dmg"
           (cd dist-mac && shasum -a 256 -c SHA256SUMS.txt)
-          mount="$RUNNER_TEMP/libertylink-dmg"
-          mkdir -p "$mount"
-          hdiutil attach -readonly -nobrowse -mountpoint "$mount" "$dmg"
-          trap 'hdiutil detach "$mount" -quiet || true' EXIT
-          test -d "$mount/LibertyLink.app"
-          test "$(lipo -archs "$mount/LibertyLink.app/Contents/MacOS/LibertyLink")" = arm64
-          test "$(lipo -archs "$mount/LibertyLink.app/Contents/Resources/project/bin/LibertyLink-Server")" = arm64
-          codesign --verify --deep --strict "$mount/LibertyLink.app"
-          hdiutil detach "$mount" -quiet
-          trap - EXIT
+          extract="$RUNNER_TEMP/libertylink-mac-zip"
+          mkdir -p "$extract"
+          ditto -x -k "$archive" "$extract"
+          unpacked="$extract/LibertyLink.app"
+          test -x "$unpacked/Contents/MacOS/LibertyLink"
+          test "$(lipo -archs "$unpacked/Contents/MacOS/LibertyLink")" = arm64
+          test "$(lipo -archs "$unpacked/Contents/Resources/project/bin/LibertyLink-Server")" = arm64
+          codesign --verify --deep --strict "$unpacked"
       - name: Prepare and verify standalone macOS ARM64 server artifact
         shell: bash
         run: |
@@ -387,7 +384,7 @@ jobs:
         with:
           name: LibertyLink-macOS-launcher-development
           path: |
-            dist-mac/LibertyLink-arm64.dmg
+            dist-mac/LibertyLink-macOS-arm64.zip
             dist-mac/SHA256SUMS.txt
           if-no-files-found: error
           retention-days: 30
@@ -523,7 +520,7 @@ jobs:
           copy_required 'LibertyLink-Windows-installer-development/LibertyLink-Setup.exe' 'LibertyLink-Windows-Setup.exe'
           copy_required 'LibertyLink-Windows-installer-development/LibertyLink-portable.zip' 'LibertyLink-Windows-portable.zip'
           copy_required 'LibertyLink-Windows-installer-development/SHA256SUMS.txt' 'SHA256SUMS-Windows-build.txt'
-          copy_required 'LibertyLink-macOS-launcher-development/LibertyLink-arm64.dmg' 'LibertyLink-macOS-arm64.dmg'
+          copy_required 'LibertyLink-macOS-launcher-development/LibertyLink-macOS-arm64.zip' 'LibertyLink-macOS-arm64.zip'
           copy_required 'LibertyLink-macOS-launcher-development/SHA256SUMS.txt' 'SHA256SUMS-macOS-build.txt'
           copy_required 'LibertyLink-server-windows-x64-development/LibertyLink-Server.exe' 'LibertyLink-Server-Windows-x64.exe'
           copy_required 'LibertyLink-server-windows-x64-development/SHA256SUMS.txt' 'SHA256SUMS-Server-Windows.txt'
@@ -558,7 +555,7 @@ jobs:
 
             Included:
             - Windows native launcher installer and portable package.
-            - macOS ARM64 DMG with the SwiftUI dashboard and local save protection.
+            - macOS Apple Silicon ZIP containing the SwiftUI .app bundle and local save protection.
             - Windows and macOS standalone LAN relay binaries.
             - Windows game-client payload and SHA-256 checksums.
 
@@ -568,7 +565,7 @@ jobs:
             - The original GTA IV Liberty City remains the only game world. Story saves are not synchronized or merged.
             - The relay is for trusted LAN/private virtual LAN use only. Do not expose it directly to the public internet.
             - This is not a complete campaign co-op release. Mission progression, traffic, police, damage and full vehicle/world synchronization are not claimed as complete.
-            - The Mac DMG is ad-hoc signed and not notarized; the Windows installer is not Authenticode-signed. Operating-system security warnings may appear.
+            - The Mac app is ad-hoc signed and not notarized; the Windows installer is not Authenticode-signed. Operating-system security warnings may appear.
             - The experimental Tauri launcher is intentionally not bundled in this RC because its game-launch path does not yet use the same verified save-protection flow.
 
   linux-server:
