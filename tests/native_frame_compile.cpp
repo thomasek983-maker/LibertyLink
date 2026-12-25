@@ -1,6 +1,7 @@
 // Compile-only fixture for our source inclusion; not the actual LPM engine or a gameplay test.
 #include "../game-adapters/liberty-pro-max/llmp_menu.h"
 #include "../game-adapters/liberty-pro-max/llmp_zombie.h"
+#include "../game-adapters/liberty-pro-max/llmp_minigames.h"
 #include <initializer_list>
 #include <cstdarg>
 #include <cstdio>

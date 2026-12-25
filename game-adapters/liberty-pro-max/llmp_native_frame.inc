@@ -1,17 +1,29 @@
 // SPDX-License-Identifier: GPL-3.0-only
 // Included inside Liberty Pro Max trainer.cpp's anonymous namespace, immediately before Frame().
 // All game native calls run on the original script WAIT hook, not a network thread.
-// The zombie controller is deliberately separate from LLN3: no replicated AI,
+// The minigame controllers are deliberately separate from LLN3: no replicated AI,
 // no mission ped edits, no global relationship changes.
+llmp_native::MiniAccess LLMPMiniAccess(bool network_active) {
+ using namespace llmp_native;
+ if(network_active)return MiniAccess::Network;
+ for(uint32_t h:{0x46531797u,0x6A6B4F18u,0x2BC64736u,0x028227F7u,0x59EE3A11u,0x71184DA3u})
+  if(!natives::Find(*g_c,h))return MiniAccess::Unavailable;
+ if(!g.ped||!B(0x46531797u,{g.ped})||B(0x6A6B4F18u,{g.ped})||B(0x59EE3A11u,{}))return MiniAccess::Unavailable;
+ if(B(0x2BC64736u,{}))return MiniAccess::Story;
+ Wr32(Out(6),0xffffffffu);N(0x028227F7u,{g.ped,Out(6)});
+ return OutVal(6)==0?MiniAccess::Ready:MiniAccess::Indoor;
+}
+
 void LLMPZombieFrame(bool network_active){
  using namespace llmp_native;
  static ZombieMode mode;
- if(!zombie_mode_on()&&!mode.has_work()){zombie_mode_reset_pending=false;return;}
+ if(!mode.has_work())zombie_mode_reset_pending=false;
+ if(!zombie_mode_on()&&!mode.has_work()&&!checkpoint_rush().running())return;
  // GTA IV 1.0.8.0 native registrations, checked before the first gameplay call.
- for(uint32_t h:{0x46531797u,0x0A3D60CEu,0x6A6B4F18u,0x2B5C06E6u,0x771C2838u,0x0E2438E5u,0x502B5185u,0x4E61480Au,0x00FA0E33u,0x5D877285u,0x4A673763u,0x0E3B49BFu,0x76247429u,0x6BA520F0u,0x575E2880u,0x1F157FD3u,0x2BC64736u,0x028227F7u,0x59EE3A11u}){
-  if(!natives::Find(*g_c,h)){suspend_zombie_mode();return;}
+ for(uint32_t h:{0x46531797u,0x0A3D60CEu,0x6A6B4F18u,0x2B5C06E6u,0x771C2838u,0x0E2438E5u,0x502B5185u,0x4E61480Au,0x00FA0E33u,0x5D877285u,0x4A673763u,0x0E3B49BFu,0x76247429u,0x6BA520F0u,0x575E2880u,0x1F157FD3u,0x2BC64736u,0x028227F7u,0x59EE3A11u,0x71184DA3u}){
+  if(!natives::Find(*g_c,h)){suspend_minigames();return;}
  }
- if(B(0x59EE3A11u,{})){suspend_zombie_mode();return;}
+ if(B(0x59EE3A11u,{})){suspend_minigames();return;}
  auto position=[](uint32_t ped){
   for(int j=0;j<3;++j)Wr32(Out(j),0x7fc00000u);
   N(0x2B5C06E6u,{ped,Out(0),Out(1),Out(2)});
@@ -38,11 +50,36 @@ void LLMPZombieFrame(bool network_active){
   [](uint32_t ped){Wr32(Out(4),ped);N(0x0E3B49BFu,{Out(4)});}
  };
  const bool playable=exists(g.ped)&&!B(0x6A6B4F18u,{g.ped});
- bool outdoor=false;
- if(playable&&!network_active&&!B(0x2BC64736u,{})){
-  Wr32(Out(6),0xffffffffu);N(0x028227F7u,{g.ped,Out(6)});outdoor=OutVal(6)==0;
- }
- mode.tick(outdoor,g.ped,playable?position(g.ped):Pose{},Clock::now(),ops);
+ const bool allowed=LLMPMiniAccess(network_active)==MiniAccess::Ready;
+ const Pose pose=playable?position(g.ped):Pose{};
+ const auto now=Clock::now();
+ if(zombie_mode_on()||mode.has_work())mode.tick(allowed,g.ped,pose,now,ops);
+ checkpoint_rush().tick(allowed,playable&&!B(0x71184DA3u,{g.ped}),g.ped,pose,now,ops.safe_position);
+}
+
+// F3 also works with the native LPM trainer when LLN3 is disabled.
+void LLMPMiniGamesOfflineFrame(bool trainer_toggle) {
+ using namespace llmp_native;
+ auto& mini=minigames_menu();
+ MiniGameKeyFrame input;
+ static MenuKeyEdges edges;
+ input.sample([&](int vk){return edges.pressed(vk,recomp::g_key_down[uint8_t(vk)].load(std::memory_order_relaxed)!=0);});
+ const bool f3=input.pressed(0x72)&&!trainer_toggle;
+ minigame_input_owned=!trainer_toggle&&(mini.open()||f3);
+ if(trainer_toggle)mini.close_immediate();
+ bool draw_ready=true;
+ for(uint32_t h:{0x3B2526E3u,0x75363BB5u,0x15585A65u,0x02C069E5u,0x19C967B5u,0x58F5023Fu,0x661B239Au})
+  if(!natives::Find(*g_c,h)){draw_ready=false;break;}
+ if(f3&&draw_ready){if(g.menu)OpenMenu(false);mini.toggle();}
+ if(draw_ready&&!g.menu&&!trainer_toggle&&(mini.needs_draw()||minigame_active()||Clock::now()<checkpoint_rush().result_until)){
+  g_bank^=1;g_line=0;
+  auto rect=[](float x,float y,float w,float h,unsigned r,unsigned gr,unsigned b,unsigned a){Rect(x,y,w,h,r,gr,b,a);};
+  auto text=[](float x,float y,const std::string& value,float s,unsigned r,unsigned gr,unsigned b){Text(x,y,value,s,r,gr,b);};
+  const auto access=mini.open()?LLMPMiniAccess(false):MiniAccess::Unavailable;
+  mini.frame(Clock::now(),access,access==MiniAccess::Ready&&!B(0x71184DA3u,{g.ped}),input,f3,rect,text);
+  LLMPZombieFrame(false);
+  if(!mini.open())draw_minigame_hud(Clock::now(),rect,text);
+ }else LLMPZombieFrame(false);
 }
 
 void LLMPNativeFrame(bool trainer_toggle) {
@@ -57,15 +94,22 @@ void LLMPNativeFrame(bool trainer_toggle) {
       const char* path=std::getenv("LLMP_MENU_REQUEST"),*token=std::getenv("LLMP_MENU_TOKEN");
       if(path&&token)menu.controls(bind,port,std::filesystem::path(path),token);
     }
-    static MenuKeyEdges llmp_keys;
+    static MenuKeyEdges llmp_keys,mini_keys;
+    MiniGameKeyFrame mini_input;
+    mini_input.sample([&](int vk){return mini_keys.pressed(vk,recomp::g_key_down[uint8_t(vk)].load(std::memory_order_relaxed)!=0);});
+    auto& mini=minigames_menu();
+    const bool f10=llmp_keys.pressed(0x79,recomp::g_key_down[0x79].load(std::memory_order_relaxed)!=0);
+    const bool f3=mini_input.pressed(0x72)&&!trainer_toggle&&!f10;
+    minigame_input_owned=!trainer_toggle&&!f10&&(mini.open()||f3);
+    if(trainer_toggle||f10)mini.close_immediate();
     if(trainer_toggle&&menu.open())menu.toggle();
     auto key=[&](int vk){
-      const bool hit=llmp_keys.pressed(vk,recomp::g_key_down[uint8_t(vk)].load(std::memory_order_relaxed)!=0);
+      const bool hit=vk==0x79?f10:llmp_keys.pressed(vk,recomp::g_key_down[uint8_t(vk)].load(std::memory_order_relaxed)!=0);
       if(menu_toggle_key(vk)&&hit){
-        if(trainer_toggle)return false; // F4 wins simultaneous F4/F10.
+        if(trainer_toggle)return false;
         if(g.menu)OpenMenu(false);
       }
-      return !g.menu&&!trainer_toggle&&hit;
+      return !g.menu&&!trainer_toggle&&!mini.open()&&!f3&&hit;
     };
     auto rect=[](float x,float y,float w,float h,unsigned r,unsigned gr,unsigned b,unsigned a){Rect(x,y,w,h,r,gr,b,a);};
     auto text=[](float x,float y,const std::string& value,float s,unsigned r,unsigned gr,unsigned b){Text(x,y,value,s,r,gr,b);};
@@ -76,8 +120,11 @@ void LLMPNativeFrame(bool trainer_toggle) {
         if(!natives::Find(*g_c,h)){draw_ready=false;break;}
     }
     if(draw_ready){
+      if(f3){if(g.menu)OpenMenu(false);if(menu.open())menu.toggle();mini.toggle();}
       g_bank^=1;g_line=0;
       menu.frame(client,Clock::now(),key,rect,text);
+      const auto access=mini.open()?LLMPMiniAccess(menu.active()||client.connected(Clock::now())):MiniAccess::Unavailable;
+      mini.frame(Clock::now(),access,access==MiniAccess::Ready&&!B(0x71184DA3u,{g.ped}),mini_input,f3,rect,text);
     }
     multiplayer_menu_open=menu.open();
     static bool auto_joined=false;
@@ -93,6 +140,7 @@ void LLMPNativeFrame(bool trainer_toggle) {
     }
     trainer_network_active=menu.active();
     LLMPZombieFrame(menu.active()||client.connected(Clock::now()));
+    if(draw_ready&&!menu.open()&&!g.menu&&!trainer_toggle&&!mini.open())draw_minigame_hud(Clock::now(),rect,text);
     static bool ever_joined=false;if(menu.active())ever_joined=true;if(!ever_joined)return;
     struct Avatar {uint64_t id=0;uint32_t ped=0,car=0,car_kind=0;Pose current{};Clock::time_point applied{};uint32_t model=0,weapon=0;Clock::time_point last_task{};uint32_t blip=0; RemotePassengerHold seat_hold;RemoteTaskCadence motion;};
     static std::array<Avatar,3> avatars{};
