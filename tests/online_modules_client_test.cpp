@@ -7,7 +7,7 @@ int main(int argc,char** argv){
  ModulePacket p{};
  assert(module_request(p,42,1,1,ModuleCommand::StartRace,0,1,{{0,0,0},{100,0,0}}));
  assert(!module_request(p,42,1,1,ModuleCommand::StartRace,0,1,{{0,0,0},{1,0,0}}));
- assert(!module_request(p,42,1,1,ModuleCommand::Configure,128,0,{}));
+ assert(!module_request(p,42,1,1,ModuleCommand::Configure,256,0,{}));
  assert(module_request(p,42,1,1,ModuleCommand::StartTrial,0,1,{{0,0,0},{100,0,0}})&&p[8]==module_version&&p[9]==5);
  assert(!module_request(p,42,1,1,ModuleCommand::StartTrial,0,1,{{0,0,0},{1,0,0}}));
  ModulePacket state{};std::memcpy(state.data(),"LLM1DN00",8);state[8]=module_version;state[9]=2;

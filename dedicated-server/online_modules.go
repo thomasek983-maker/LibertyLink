@@ -7,11 +7,11 @@ import (
 	"time"
 )
 
-// LLM1 v5 is a closed, typed module API; it never loads arbitrary guest code.
+// LLM1 v6 is a closed, typed module API; it never loads arbitrary guest code.
 // Legacy clients keep LLN3/LLS2 unchanged. Module clients explicitly poll.
 const (
 	modPacket                  = 128
-	modVersion                 = 5
+	modVersion                 = 6
 	modGPS              uint16 = 1
 	modParty            uint16 = 2
 	modRace             uint16 = 4
@@ -19,7 +19,8 @@ const (
 	modCops             uint16 = 16
 	modVIP              uint16 = 32
 	modZombie           uint16 = 64
-	modSupported               = modGPS | modParty | modRace | modTrial | modCops | modVIP | modZombie
+	modJobs             uint16 = 128
+	modSupported               = modGPS | modParty | modRace | modTrial | modCops | modVIP | modZombie | modJobs
 	modPoll             byte   = 0
 	modConfigure        byte   = 1
 	modStart            byte   = 2
@@ -36,6 +37,12 @@ const (
 	modStartZombie      byte   = 13
 	modObserveZombie    byte   = 14
 	modZombieReport     byte   = 15
+	modStartJob         byte   = 16
+	modAcceptJob        byte   = 17
+	modCompleteJob      byte   = 18
+	modAbortJob         byte   = 19
+	modJobPoint         byte   = 20
+	modJobClear         byte   = 21
 	modZombieTotal             = 18
 	modZombieDuration          = 180 * time.Second
 	modVIPDuration             = 180 * time.Second
@@ -98,11 +105,13 @@ type onlineModules struct {
 	zombieFinished  time.Time
 	zombieElapsed   time.Duration
 	zombieObservers map[string]bool
+	job             *onlineJob
+	jobRoute        []modPoint
 }
 
 func parseModRequest(b []byte) (modRequest, bool) {
 	var r modRequest
-	if len(b) != modPacket || string(b[:8]) != "LLM1UP00" || b[8] != modVersion || b[9] > modZombieReport {
+	if len(b) != modPacket || string(b[:8]) != "LLM1UP00" || b[8] != modVersion || b[9] > modJobClear {
 		return r, false
 	}
 	r.action = b[9]
@@ -163,6 +172,7 @@ func (m *onlineModules) stop() {
 		m.bump()
 	}
 	m.start = time.Time{}
+	m.job = nil
 	m.cops = false
 	m.copsFinished = time.Time{}
 	m.copsElapsed = 0
@@ -199,6 +209,7 @@ func (m *onlineModules) sync(h storyHost, peers map[string]nativePeer, now time.
 	if m.host != h.id || m.epoch != h.epoch {
 		m.stop()
 		m.mask = 0
+		m.jobRoute = nil
 		m.host = h.id
 		m.epoch = h.epoch
 		m.bump()
@@ -225,8 +236,20 @@ func (m *onlineModules) sync(h storyHost, peers map[string]nativePeer, now time.
 			m.bump()
 		}
 	}
+	if h.id == 0 || h.active || now.Sub(h.seen) > nativeTTL {
+		m.jobRoute = nil
+	}
 	if h.id == 0 || h.active || now.Sub(h.seen) > nativeTTL || !m.start.IsZero() && now.Sub(m.start) > modTimeout {
 		m.stop()
+	}
+	if m.job != nil {
+		changed, remove := m.job.sync(peers, now)
+		if changed {
+			m.bump()
+		}
+		if remove {
+			m.stop()
+		}
 	}
 	if m.zombieKey != "" {
 		c, ok := m.clients[m.zombieKey]
@@ -356,6 +379,12 @@ func (m *onlineModules) apply(h storyHost, peers map[string]nativePeer, key stri
 		}
 		return true
 	}
+	if r.action == modAcceptJob || r.action == modCompleteJob || r.action == modAbortJob {
+		if m.job != nil && m.job.command(key, p, r.action, now) {
+			m.bump()
+		}
+		return true
+	}
 	if r.action == modObserveZombie {
 		if m.zombieKey != "" && key != m.zombieKey {
 			if m.zombieObservers[key] {
@@ -384,6 +413,9 @@ func (m *onlineModules) apply(h storyHost, peers map[string]nativePeer, key stri
 			m.stop()
 			m.mask = r.mask
 			m.bump()
+			if m.mask&modJobs == 0 {
+				m.jobRoute = nil
+			}
 			for k, q := range m.clients {
 				if q.role > 0 && (q.role <= 2 && m.mask&modCops == 0 || q.role >= 3 && m.mask&modVIP == 0) {
 					q.role = 0
@@ -503,6 +535,41 @@ func (m *onlineModules) apply(h storyHost, peers map[string]nativePeer, key stri
 			m.zombieFinished = now
 			m.zombieElapsed = now.Sub(m.start)
 		}
+	case modJobPoint:
+		if !m.start.IsZero() || m.mask&modJobs == 0 || len(m.jobRoute) >= 2 || now.Sub(p.seen) > modCopsFresh {
+			return true
+		}
+		point, ok := modDriverPosition(p)
+		if !ok {
+			return true
+		}
+		if len(m.jobRoute) == 1 {
+			distance := modDistance(point, m.jobRoute[0])
+			if distance < 50 || distance > 6000 {
+				return true
+			}
+		}
+		m.jobRoute = append(m.jobRoute, point)
+		m.bump()
+	case modJobClear:
+		if m.start.IsZero() && m.mask&modJobs != 0 {
+			m.jobRoute = nil
+			m.bump()
+		}
+	case modStartJob:
+		if !m.start.IsZero() || m.mask&modJobs == 0 || len(m.jobRoute) != 2 {
+			return true
+		}
+		token := m.revision + 1
+		if token == 0 {
+			token = 1
+		}
+		job, ok := newOnlineJob(key, p, m.jobRoute, token, now)
+		if ok {
+			m.job = job
+			m.start = now
+			m.bump()
+		}
 	case modStop:
 		m.stop()
 	}
@@ -512,6 +579,12 @@ func (m *onlineModules) apply(h storyHost, peers map[string]nativePeer, key stri
 // Progress is measured only from newer LLN3 poses accepted by the relay.
 // This is authoritative ordering for a trusted LAN, not an anti-cheat claim.
 func (m *onlineModules) pose(key string, p nativePeer, now time.Time) {
+	if m.job != nil {
+		if m.job.pose(key, p, now) {
+			m.bump()
+		}
+		return
+	}
 	if m.vipKey != "" || m.start.IsZero() || len(m.points) == 0 {
 		return
 	}
@@ -709,6 +782,13 @@ func (m *onlineModules) packet(key string, now time.Time, waypoint hostWaypoint)
 	binary.BigEndian.PutUint64(b[16:24], m.host)
 	binary.BigEndian.PutUint32(b[24:28], m.epoch)
 	binary.BigEndian.PutUint32(b[28:32], m.revision)
+	if m.job != nil {
+		m.job.packet(b, key, now)
+		return b
+	}
+	if m.start.IsZero() && m.mask&modJobs != 0 {
+		binary.BigEndian.PutUint32(b[60:64], uint32(len(m.jobRoute)))
+	}
 	c := m.clients[key]
 	participant := m.participating(key, c)
 	b[47] = c.role

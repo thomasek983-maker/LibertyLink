@@ -19,7 +19,7 @@ int main(){
  s.enabled=module_gps;
  choose(1,11,MiniAccess::Ready,true,true);assert(sent==2&&last==ModuleCommand::Configure&&mask==(module_gps|module_party|module_race));
  s.enabled=module_gps|module_party|module_race;
- choose(2,11,MiniAccess::Ready,true,true);assert(sent==3&&last==ModuleCommand::Configure&&mask==(module_supported&~(module_cops|module_vip|module_zombie)));
+ choose(2,11,MiniAccess::Ready,true,true);assert(sent==3&&last==ModuleCommand::Configure&&mask==(module_supported&~(module_cops|module_vip|module_zombie|module_jobs)));
  s.enabled=module_supported;
  choose(8,11,MiniAccess::Ready,true,true);assert(sent==4&&last==ModuleCommand::JoinParty);
  s.joined=true;s.count=2;
@@ -108,6 +108,18 @@ int main(){
  choose(21,22,MiniAccess::Ready,false,false);assert(sent==15&&last==ModuleCommand::ObserveZombie);
  mini.close_immediate();s.joined=true;displayed.clear();draw_online_minigame_hud(s,22,false,false,now,[](uint64_t id){return std::to_string(id);},rect,text);
  assert(std::find(displayed.begin(),displayed.end(),"Observer: score only")!=displayed.end()||czech_ui());
+ s.zombie_active=false;s.race_active=false;s.zombie_finished=false;s.enabled=module_jobs;s.job_draft=0;s.joined=false;
+ choose(23,22,MiniAccess::Ready,true,true);assert(sent==15); // guests cannot capture host route
+ choose(23,11,MiniAccess::Ready,true,true);assert(sent==16&&last==ModuleCommand::JobPoint&&course.empty());
+ choose(25,11,MiniAccess::Ready,true,true);assert(sent==16); // incomplete draft
+ s.job_draft=2;choose(25,11,MiniAccess::Ready,true,true);assert(sent==17&&last==ModuleCommand::StartJob&&course.empty());
+ s.job_active=true;s.job_state=1;s.race_active=true;
+ choose(26,22,MiniAccess::Ready,false,false);assert(sent==17);
+ choose(26,22,MiniAccess::Ready,true,true);assert(sent==18&&last==ModuleCommand::AcceptJob);
+ s.joined=true;s.job_state=3;choose(27,22,MiniAccess::Ready,true,true);assert(sent==18);
+ s.job_state=4;choose(27,22,MiniAccess::Ready,true,true);assert(sent==19&&last==ModuleCommand::CompleteJob);
+ mini.close_immediate();s.point_kind=1;s.point={100,200,30};s.seen=now;tick(true);assert(marker.engaged());s.job_state=5;s.job_points=250;s.point_kind=0;tick(true);assert(!marker.engaged());
+ displayed.clear();draw_online_minigame_hud(s,22,true,true,now,[](uint64_t id){return std::to_string(id);},rect,text);assert(std::any_of(displayed.begin(),displayed.end(),[](auto& v){return v.find("250")!=std::string::npos;}));
  assert(!minigame_active()); // online never starts local zombie/checkpoint
  suspend_minigames();assert(race_marker_reset_requested&&!minigame_menu_open);
 }
