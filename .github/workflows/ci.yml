@@ -72,13 +72,25 @@ jobs:
         with:
           dotnet-version: '8.0.x'
       - name: Install verified portable Go 1.27.5
+        timeout-minutes: 8
         shell: powershell
         run: |
+          $ErrorActionPreference = 'Stop'
+          $ProgressPreference = 'SilentlyContinue'
           $zip = Join-Path $env:RUNNER_TEMP 'go1.27.5.windows-amd64.zip'
           $installDir = Join-Path $env:RUNNER_TEMP 'go1.27.5'
-          Invoke-WebRequest 'https://go.dev/dl/go1.27.5.windows-amd64.zip' -OutFile $zip
+          $url = 'https://go.dev/dl/go1.27.5.windows-amd64.zip'
           $expected = 'd32fac0b088b92c35df5c230fd5e8a71f3b68c5196c5c53dd349cbcb989e1847'
-          if ((Get-FileHash $zip -Algorithm SHA256).Hash.ToLowerInvariant() -ne $expected) { throw 'Go archive checksum mismatch.' }
+          $curl = Get-Command curl.exe -ErrorAction SilentlyContinue
+          if (!$curl) { throw 'curl.exe is required on the Windows runner.' }
+          Write-Host 'Downloading official Go 1.27.5 Windows x64 archive (about 76 MB)...'
+          & $curl.Source --fail --location --show-error --retry 3 --retry-all-errors --connect-timeout 20 --max-time 240 --progress-bar --output $zip $url
+          if ($LASTEXITCODE -ne 0) { throw "Go download failed; curl exit code: $LASTEXITCODE" }
+          if (!(Test-Path $zip) -or (Get-Item $zip).Length -lt 70000000) { throw 'Go archive download is missing or unexpectedly small.' }
+          Write-Host "Download complete: $((Get-Item $zip).Length) bytes. Verifying SHA-256..."
+          $actual = (Get-FileHash $zip -Algorithm SHA256).Hash.ToLowerInvariant()
+          if ($actual -ne $expected) { throw "Go archive checksum mismatch: $actual" }
+          Write-Host 'SHA-256 verified. Extracting Go...'
           if (Test-Path $installDir) { Remove-Item $installDir -Recurse -Force }
           New-Item -ItemType Directory -Force $installDir | Out-Null
           Expand-Archive -LiteralPath $zip -DestinationPath $installDir -Force
@@ -91,6 +103,7 @@ jobs:
           $env:GOROOT = $goRoot
           $env:PATH = "$goBin;$env:PATH"
           & $goExe version
+          if ($LASTEXITCODE -ne 0) { throw 'Portable Go verification failed.' }
       - name: Test dedicated server
         working-directory: dedicated-server
         shell: powershell
