@@ -1,5 +1,16 @@
 # Changelog
 
+## 0.4.0 RC5.1 — trainer, survival and story result observation (prerelease)
+
+- Modernized functional Windows launcher using Tomáš's Modrinth-inspired design; verified original preflight, save protection and launch logic retained.
+- Unified F4/F10 visual theme and animated selection, native UI fonts and graphite/orange styling on both platforms.
+- Added peer avatar selection without replacing the local story character; six optional visual models plus story character fallback.
+- Added five local free-roam trainer actions: stop vehicle, equip unarmed, noon, midnight and normal time speed.
+- Added optional outdoor local zombie survival: bounded eight NPCs, cleanup on unsafe states, defeat count; not shared across peers.
+- Added optional Mac-host LLS7 explicit mission result observations for audited Roman scripts; both platforms receive a HUD result. No reward, script execution or save progression changes.
+- Local-only replica registration and Windows text-state resets; the new version activates the pinned upstream bounded render-copy guard for the observed crash. Real Windows gameplay is still required.
+- Both native TUs and integrated Go race, native menu/frame, zombie lifecycle and real C++↔Go mission result fixture passed locally. Full campaign, shared combat and save progression remain unverified.
+
 ## 0.4.0 RC5 — tested native relay milestones (prerelease)
 
 - Refined remote motion with bounded planar prediction and task cadence; Windows player-tasks mode isolates locomotion from weapon/health/fire calls. Safe mode remains the default.

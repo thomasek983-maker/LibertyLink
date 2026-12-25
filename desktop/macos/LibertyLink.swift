@@ -77,6 +77,10 @@ struct DiagnosticIssuePayload: Encodable {
         return url
     }
     var installed: Bool { nativeApp != nil }
+    var currentNativeRevision: Bool {
+        guard let app = nativeApp, let marker = try? String(contentsOf: app.appendingPathComponent("Contents/Resources/LibertyLink-Version.txt"), encoding: .utf8) else { return false }
+        return marker.split(whereSeparator: { $0.isNewline }).contains("AdapterRevision=rc5.1")
+    }
     var gameRunning: Bool { gameProcess?.isRunning == true }
     var serverRunning: Bool { server?.isRunning == true }
     func select() {
@@ -100,7 +104,7 @@ struct DiagnosticIssuePayload: Encodable {
         log += text
         if log.count > 80000 { log = String(log.suffix(60000)) }
     }
-    func refresh() { status = installed ? "Local native build present" : "Not installed" }
+    func refresh() { status = installed ? (currentNativeRevision ? "Local RC5.1 native build present" : "Older native build: rebuild for RC5.1 features") : "Not installed" }
     func install() {
         guard !busy && !gameRunning && !game.isEmpty else { return }
         save()
@@ -369,12 +373,14 @@ struct DiagnosticIssuePayload: Encodable {
                     }
                     self.networkMessage = "Preflight passed — launching and waiting for the playable story world…"
                 }
+                if !self.currentNativeRevision { self.append("Older native build: RC5.1 trainer, avatars, zombie mode and mission-result hooks require Game setup → Rebuild native game. Existing LLN3 compatibility remains available.\n") }
                 self.save()
                 let p = Process(), pipe = Pipe()
                 p.executableURL = app.appendingPathComponent("Contents/MacOS/gtaiv")
                 p.arguments = ["--no-launcher", "--game-dir", self.game]
                 var env = ProcessInfo.processInfo.environment
                 env["LLMP_NICKNAME"] = self.nickname
+                env["GTAIV_TRAINER"] = "1"
                 // --no-launcher skips Liberty Pro Max's renderer selection.
                 // Its native Metal path preserves destination alpha for the round radar.
                 env["LLMP_UI_LANGUAGE"] = UserDefaults.standard.string(forKey:"LLMP_UI_LANGUAGE") ?? (Locale.current.language.languageCode?.identifier == "cs" ? "cs" : "en")
@@ -628,6 +634,9 @@ struct ContentView: View {
             }
             Text(cz ? "Hostitel spuštěný z launcheru používá běžné savy po vytvoření zálohy. Hosté hrají v oddělené místní kopii. Společný postup misí zatím není synchronizován." : "A host started from this launcher uses the normal saves after backup. Guests use a separate local copy. Shared mission progress is not synchronized yet.")
                 .font(.caption).foregroundStyle(.secondary)
+            if model.installed && !model.currentNativeRevision {
+                Text(cz ? "Je nainstalovaný starší engine. Pro nové funkce RC5.1 zvol Znovu sestavit hru; předchozí instalace zůstane zachována." : "An older engine is installed. Rebuild the native game for RC5.1 features; the previous installation is retained.").font(.caption).foregroundStyle(.orange)
+            }
             Text(model.status).foregroundStyle(.secondary)
             Spacer()
         }
