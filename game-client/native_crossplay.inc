@@ -335,6 +335,22 @@ static llmp_native::MiniAccess LLMPMiniAccess(bool network_active,n::Ped me){
 }
 
 // Local-only survival mode, independent of the LLN3 replica pipeline.
+static void LLMPRaceMarkerFrame(const llmp_native::ModuleState& state,bool allowed,llmp_native::Clock::time_point now){
+ using namespace llmp_native;
+ auto& marker=online_race_marker();
+ if(!marker.engaged()&&(!allowed||!state.race_active||state.point_kind!=1)){race_marker_reset_requested=false;return;}
+ for(uint32_t h:{0x3E7D3074u,0x3D91564Eu,0x590A6FF4u,0x7BBF3625u,0x3ACC1794u,0x2ED90276u,0x59EE3A11u,0x5DE43980u,0x4ECE1AD2u})
+  if(!n::handler(h)){race_marker_reset_requested=true;return;}
+ if(n::invoke<bool>(0x59EE3A11u)||(n::invoke<bool>(0x5DE43980u)&&!n::invoke<bool>(0x4ECE1AD2u))){race_marker_reset_requested=true;return;}
+ auto exists=[](uint32_t h){return h&&n::invoke<bool>(0x590A6FF4u,h);};
+ auto remove=[](uint32_t h){n::invoke(0x7BBF3625u,h);};
+ if(race_marker_reset_requested){marker.clear(remove,exists);race_marker_reset_requested=false;}
+ marker.tick(allowed,state,now,
+  [](ModulePoint p)->uint32_t{int h=0;n::invoke(0x3E7D3074u,p.x,p.y,p.z,&h);if(h<=0)return 0;
+   n::invoke(0x3ACC1794u,h,2);n::invoke(0x2ED90276u,h,false);if(n::handler(0x1D8800E3u))n::invoke(0x1D8800E3u,h,5);return uint32_t(h);},
+  [](uint32_t h,ModulePoint p){n::invoke(0x3D91564Eu,h,p.x,p.y,p.z);},remove,exists);
+}
+
 static void LLMPZombieFrame(bool network_active,n::Ped me,llmp_native::Clock::time_point now){
  using namespace llmp_native;
  static ZombieMode mode;
@@ -472,7 +488,7 @@ void llmp_native_tick() {
   const n::Ped me=n::GetPlayerChar(player);
   if(!me||!n::DoesCharExist(me)){suspend_minigames();return;}
   auto p=n::GetCharCoordinates(me);Pose own{p.x,p.y,p.z,n::GetCharHeading(me)};
-  if(!valid(own)){suspend_minigames();return;}
+  if(!valid(own)){suspend_minigames();LLMPRaceMarkerFrame({},false,Clock::now());return;}
   const auto local_car=cars_ready&&n::IsCharInAnyCar(me)?n::StoreCarCharIsInNoSave(me):0;
   if(local_car&&n::DoesVehicleExist(local_car)&&n::GetDriverOfCar(local_car)==me){
     bool replica=false;for(const auto& a:avatars)if(a.car==local_car)replica=true;
@@ -482,11 +498,14 @@ void llmp_native_tick() {
   auto trainer_key=[&](int vk){return !mini.open()&&!f3&&trainer_input.pressed(vk);};
   auto trainer_text=[&](float x,float y,const std::string& value,float scale,unsigned r,unsigned g,unsigned b){draw_text(x,y,ui_text(value),scale,r,g,b);};
   if(draw_ready){reset_text_state();trainer.frame(client,menu,me,player,now,trainer_key,draw_rect,trainer_text);
-   const auto access=mini.open()?LLMPMiniAccess(menu.active()||client.connected(now),me):MiniAccess::Unavailable;
-   mini.frame(now,access,access==MiniAccess::Ready&&!n::IsCharInAnyCar(me),mini_input,f3,draw_rect,draw_text);
+   if(!menu.active()&&!client.connected(now)){
+    const auto access=mini.open()?LLMPMiniAccess(false,me):MiniAccess::Unavailable;
+    mini.frame(now,access,access==MiniAccess::Ready&&!n::IsCharInAnyCar(me),mini_input,f3,draw_rect,draw_text);
+   }
   }
   LLMPZombieFrame(menu.active()||client.connected(now),me,now);
-  if(draw_ready&&!menu.open()&&!trainer.shown&&!f4&&!mini.open())draw_minigame_hud(now,draw_rect,draw_text);
+  if(!menu.active()||!client.connected(now))LLMPRaceMarkerFrame({},false,now);
+  if(draw_ready&&!menu.active()&&!client.connected(now)&&!menu.open()&&!trainer.shown&&!f4&&!mini.open())draw_minigame_hud(now,draw_rect,draw_text);
   if(!ever_joined)return;
   static bool radar_native=false,blip_natives=false,tag_native=false;
   static Clock::time_point last_hud_probe{};
@@ -515,6 +534,25 @@ void llmp_native_tick() {
     if(riding!=own.owner){riding=own.owner;ride_since=now;}
   }else riding=0;
   if(menu.active())client.tick(own,now,menu.target().ip.c_str(),menu.target().port);
+  // No unsafe full-replica activation here: only the existing supported
+  // driver pose path can choose or advance race checkpoints.
+  const bool online_connected=menu.active()&&client.connected(now);
+  const auto modules=online_connected?client.modules(now):ModuleState{};
+  const auto local_online_access=(mini.open()||online_race_marker().engaged()||modules.supported)?LLMPMiniAccess(false,me):MiniAccess::Unavailable;
+  const bool online_allowed=online_connected&&local_online_access==MiniAccess::Ready;
+  const bool driver_pose=cars_ready&&driving(own)&&valid(own);
+  if(draw_ready&&(menu.active()||client.connected(now))){
+   reset_text_state();
+   mini.frame_online(now,local_online_access,modules,client.identity(),cars_ready,driver_pose,{own.x,own.y,own.z},mini_input,f3,
+    [&](ModuleCommand cmd,uint16_t mask,uint8_t laps,const std::vector<ModulePoint>& points){return client.send_module(cmd,now,mask,laps,points);},draw_rect,draw_text);
+  }
+  LLMPRaceMarkerFrame(modules,online_allowed,now);
+  if(draw_ready&&online_allowed&&!menu.open()&&!trainer.shown&&!f4&&!mini.open()){
+   reset_text_state();
+   draw_online_minigame_hud(modules,client.identity(),cars_ready,driver_pose,now,[&](uint64_t id){return client.peer_nickname(id);},draw_rect,draw_text);
+  }
+  static ModuleGpsGate module_gps_gate;
+  const bool module_gps_allowed=module_gps_gate.allow(online_connected,client.identity(),modules,local_online_access==MiniAccess::Ready,now);
   static MissionCueTrace trace;
   if (mission_diagnostics_enabled()) {
     const auto event=trace.sample(client.identity(),client.story(now).id,menu.active()&&client.connected(now),[] {
@@ -645,7 +683,7 @@ void llmp_native_tick() {
   static PeerMapMarkers waypoint_marks;
   std::array<Remote,1> waypoint_peers{};const auto shared_waypoint=client.waypoint(now);
   if(shared_waypoint.present&&shared_waypoint.id!=client.identity()){waypoint_peers[0].id=shared_waypoint.id;waypoint_peers[0].goal=shared_waypoint.pose;waypoint_peers[0].seen=shared_waypoint.seen;}
-  if(blip_natives)waypoint_marks.tick(waypoint_peers,connected&&menu.active(),now,
+  if(blip_natives)waypoint_marks.tick(waypoint_peers,connected&&menu.active()&&module_gps_allowed,now,
     [&](const Pose& p)->uint32_t{int handle=0;n::invoke(0x3E7D3074,p.x,p.y,p.z,&handle);if(handle<=0)return 0;
       n::invoke(0x3ACC1794,handle,2);n::invoke(0x6A90123D,handle,8);n::invoke(0x2ED90276,handle,false);return uint32_t(handle);},
     [&](uint32_t h,const Pose& p){n::invoke(0x3D91564E,h,p.x,p.y,p.z);},

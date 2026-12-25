@@ -3,6 +3,7 @@
 // F3 local minigame menu, shared between both native GTA IV adapters.
 #include "llmp_menu.h"
 #include "llmp_zombie.h"
+#include "llmp_online_menu.h"
 namespace llmp_native {
 inline std::string mini_label(const char* en,const char* cs){return czech_ui()?cs:en;}
 enum class MiniAccess { Ready, Network, Story, Indoor, Unavailable };
@@ -74,6 +75,57 @@ inline bool minigame_active(){return zombie_mode_on()||checkpoint_rush().running
 inline bool minigame_menu_open=false;
 // Modal menu input remains owned on the frame that a selection closes F3.
 inline bool minigame_input_owned=false;
+// LLM1 freshness/authority is decided by Client::modules; the view also
+// bounds its presentation state so stale snapshots cannot leave native blips.
+inline bool fresh_online_modules(const ModuleState& s,Clock::time_point now){
+ return s.host&&s.supported&&s.seen!=Clock::time_point{}&&now>=s.seen&&now-s.seen<std::chrono::seconds(3);
+}
+inline std::string online_elapsed(uint32_t ms){
+ char b[24]{};std::snprintf(b,sizeof b,"%u:%02u.%01u",unsigned(ms/60000),unsigned((ms/1000)%60),unsigned((ms/100)%10));return b;
+}
+inline std::vector<ModuleStanding> online_standings(const ModuleState& s){
+ std::vector<ModuleStanding> rows;
+ for(size_t i=0;i<std::min<size_t>(s.count,s.standings.size());++i)if(s.standings[i].id)rows.push_back(s.standings[i]);
+ std::stable_sort(rows.begin(),rows.end(),[](const auto& a,const auto& b){
+  if(bool(a.finish_ms)!=bool(b.finish_ms))return bool(a.finish_ms);
+  if(a.finish_ms&&b.finish_ms&&a.finish_ms!=b.finish_ms)return a.finish_ms<b.finish_ms;
+  if(a.lap!=b.lap)return a.lap>b.lap;
+  if(a.checkpoint!=b.checkpoint)return a.checkpoint>b.checkpoint;
+  return a.id<b.id;
+ });return rows;
+}
+struct ModuleGpsGate {
+ uint64_t session=0;bool negotiated=false;
+ bool allow(bool connected,uint64_t self,const ModuleState& s,bool exterior_free_roam,Clock::time_point now){
+  if(!connected||!self){session=0;negotiated=false;return false;}
+  if(session!=self){session=self;negotiated=false;}
+  if(fresh_online_modules(s,now)&&(s.supported&module_gps))negotiated=true;
+  // Old relays retain the original LLS2 waypoint behavior. After negotiation
+  // a stale/missing state cannot silently re-enable a disabled GPS module.
+  return !negotiated||(exterior_free_roam&&fresh_online_modules(s,now)&&(s.enabled&module_gps));
+ }
+};
+class OnlineRaceMarker {
+ uint32_t handle=0,epoch=0;uint64_t host=0;
+ ModulePoint target{};
+ public:
+ bool engaged()const{return handle!=0;}
+ template<class Remove,class Exists> void clear(Remove remove,Exists exists){
+  if(handle&&exists(handle))remove(handle);
+  handle=epoch=0;host=0;target={};
+ }
+ template<class Create,class Move,class Remove,class Exists>
+ void tick(bool allowed,const ModuleState& s,Clock::time_point now,Create create,Move move,Remove remove,Exists exists){
+  const bool active=allowed&&fresh_online_modules(s,now)&&s.race_active&&s.joined&&!s.finish_ms&&s.point_kind==1&&valid_module_point(s.point)&&(s.enabled&module_race);
+  if(!active){clear(remove,exists);return;}
+  if(handle&&(host!=s.host||epoch!=s.epoch||!exists(handle)))clear(remove,exists);
+  if(!handle){handle=create(s.point);if(handle){host=s.host;epoch=s.epoch;target=s.point;}return;}
+  if(target.x!=s.point.x||target.y!=s.point.y||target.z!=s.point.z){move(handle,s.point);target=s.point;}
+ }
+};
+inline bool race_marker_reset_requested=false;
+inline OnlineRaceMarker& online_race_marker(){static OnlineRaceMarker marker;return marker;}
+
 struct MiniGameKeyFrame {
  std::array<bool,256> hit{};
  template<class Edge> void sample(Edge edge){hit.fill(false);for(int vk:{0x72,0x26,0x28,0x0d,0x08})hit[vk]=edge(vk);}
@@ -85,12 +137,17 @@ class MiniGamesMenu {
  float animation=0;
  Clock::time_point last_frame{};
  std::string notice;
+ bool online_view=false;
+ OnlineMiniController online;
+ void select_view(bool on){if(online_view!=on){online_view=on;cursor=0;notice.clear();}}
  public:
  bool open()const{return shown;}
  bool needs_draw()const{return shown||animation>.004f;}
  void close_immediate(){shown=false;animation=0;minigame_menu_open=false;}
+ void reset_online(){online.sync({},false);online_view=false;cursor=0;notice.clear();}
  void toggle(){shown=!shown;cursor=0;notice.clear();minigame_menu_open=shown;}
  template<class Rect,class Text> void frame(Clock::time_point now,MiniAccess access,bool on_foot,const MiniGameKeyFrame& input,bool toggled,Rect rect,Text text){
+  select_view(false);online.sync({},false);
   const float dt=last_frame==Clock::time_point{}?.016f:std::clamp(std::chrono::duration<float>(now-last_frame).count(),0.f,.10f);
   last_frame=now;animation+=((shown?1.f:0.f)-animation)*(1.f-std::exp(-dt*14.f));
   if(!shown&&animation<.004f){animation=0;return;}
@@ -131,9 +188,62 @@ class MiniGamesMenu {
   text(x+.025f,y+.515f,mini_label("UP/DOWN  SELECT  ENTER  START","NAHORU/DOLU  VYBER  ENTER  START"),.19f,195,192,185);
   text(x+.025f,y+.548f,mini_label("F3 / BACKSPACE  CLOSE","F3 / BACKSPACE  ZAVRIT"),.21f,232,141,58);
  }
+ // Online view never calls local cheats or survival. Explicit host actions,
+ // server-accepted status, never an automatic race start.
+ template<class Send,class Rect,class Text> void frame_online(Clock::time_point now,MiniAccess access,const ModuleState& received,uint64_t self,bool vehicle_supported,bool driver_pose,ModulePoint pos,const MiniGameKeyFrame& input,bool toggled,Send send,Rect rect,Text text){
+  select_view(true);
+  const bool compatible=fresh_online_modules(received,now)&&self;
+  const ModuleState state=compatible?received:ModuleState{};
+  const bool local_free=access==MiniAccess::Ready;
+  online.sync(state,local_free&&compatible);
+  const float dt=last_frame==Clock::time_point{}?.016f:std::clamp(std::chrono::duration<float>(now-last_frame).count(),0.f,.10f);
+  last_frame=now;animation+=((shown?1.f:0.f)-animation)*(1.f-std::exp(-dt*14.f));
+  if(!shown&&animation<.004f){animation=0;return;}
+  enum {Gps,Party,JoinParty,AddCheckpoint,ClearCheckpoints,LapCount,StartRace,StopRace,Close,Rows};
+  if(shown&&!toggled){
+   if(input.pressed(0x26))cursor=(cursor+Rows-1)%Rows;
+   if(input.pressed(0x28))cursor=(cursor+1)%Rows;
+   if(input.pressed(0x08)|| (input.pressed(0x0d)&&cursor==Close)){shown=false;minigame_menu_open=false;}
+   else if(input.pressed(0x0d)){
+    static constexpr OnlineMiniAction actions[]={OnlineMiniAction::GToggle,OnlineMiniAction::PartyToggle,OnlineMiniAction::Join,OnlineMiniAction::AddPoint,OnlineMiniAction::ClearCourse,OnlineMiniAction::Laps,OnlineMiniAction::Start,OnlineMiniAction::Stop};
+    const bool requires_driver=cursor==AddCheckpoint||cursor==StartRace;
+    if(local_free&&compatible&&state.host==self&&requires_driver&&(!vehicle_supported||!driver_pose))
+     notice=mini_label("Use a supported driver vehicle","Pouzij podporovane vozidlo jako ridic");
+    else if(cursor<Rows-1){
+     const auto result=online.act(actions[cursor],state,self,local_free&&compatible,vehicle_supported&&driver_pose,pos,send);
+     notice=online_mini_status(result,czech_ui());
+    }
+   }
+  }
+  const float e=std::clamp(animation,0.f,1.f);
+  const float x=.28f,y=.10f+(1.f-e)*.06f,w=.44f,h=.72f;
+  HudTheme::panel_frame(rect,x,y,w,h,e);
+  if(!shown)return;
+  text(x+.023f,y+.018f,"LIBERTYLINK",.43f,245,245,241);
+  text(x+.023f,y+.064f,mini_label("ONLINE MINIGAMES / F3","ONLINE MINIHRY / F3"),.25f,232,141,58);
+  const auto status=!local_free?mini_access_label(access):!compatible?mini_label("Waiting for compatible relay","Cekam na kompatibilni server"):state.host==self?mini_label("HOST / PARTY CONTROL","HOSTITEL / OVLADANI PARTY"):mini_label("PLAYER / PARTY","HRAC / PARTY");
+  text(x+.023f,y+.128f,status,.245f,local_free&&compatible?104u:240u,local_free&&compatible?216u:178u,local_free&&compatible?162u:102u);
+  const auto onoff=[&](uint16_t option){return (state.enabled&option)==option?mini_label("ON","ZAP"):mini_label("OFF","VYP");};
+  const auto host_detail=[&](std::string value){return compatible&&state.host==self?value:mini_label("Host only","Pouze hostitel");};
+  const auto vehicle_detail=vehicle_supported?driver_pose?mini_label("Driver pose ready","Ridic pripraven"):mini_label("Enter supported car as driver","Nastup do podporovaneho vozu jako ridic"):mini_label("Vehicle replication unavailable","Synchronizace vozidel nedostupna");
+  const std::string titles[]={mini_label("Shared GPS","Sdilena GPS"),mini_label("Party and racing","Party a zavody"),mini_label("Join party","Pripojit do party"),mini_label("Add checkpoint here","Pridat checkpoint zde"),mini_label("Clear course","Smazat trasu"),mini_label("Number of laps","Pocet kol"),mini_label("Start race","Spustit zavod"),mini_label("Stop race","Ukoncit zavod"),mini_label("Close menu","Zavrit menu")};
+  const std::string details[]={host_detail(onoff(module_gps)),host_detail(onoff(module_party|module_race)),(state.joined?mini_label("Joined / players: ","Pripojeno / hraci: "):mini_label("Players: ","Hraci: "))+std::to_string(state.count)+"/4",host_detail(vehicle_detail),host_detail(std::to_string(online.course.size())+"/8  "+mini_label("checkpoints","checkpointu")),host_detail(std::to_string(online.laps)+"/3"),host_detail(state.race_active?mini_label("Race in progress","Zavod probiha"):mini_label("2+ joined players / 2+ points","2+ hraci / 2+ checkpointy")),host_detail(state.race_active?mini_label("Race in progress","Zavod probiha"):mini_label("No race active","Zavod neprobiha")),mini_label("Return to game","Zpet do hry")};
+  constexpr size_t visible=7;
+  const size_t first=cursor>=visible?cursor-visible+1:0;
+  for(size_t i=first;i<Rows&&i<first+visible;++i){
+   const float ry=y+.172f+float(i-first)*.066f;
+   if(i==cursor)HudTheme::selection(rect,x+.013f,ry-.002f,w-.026f,.06f,e,.5f+.5f*std::sin(std::chrono::duration<float>(now.time_since_epoch()).count()*3.8f));
+   text(x+.029f,ry+.002f,titles[i],.30f,246,249,253);
+   text(x+.029f,ry+.030f,details[i],.215f,207,206,197);
+  }
+  if(!notice.empty())text(x+.025f,y+.65f,notice,.20f,244,190,106);
+  else if(compatible&&!vehicle_supported)text(x+.025f,y+.65f,mini_label("Vehicle sync unavailable: race progress disabled","Synchronizace vozidel nedostupna: zavod nelze merit"),.18f,242,160,91);
+  text(x+.025f,y+.69f,mini_label("F3 / BACKSPACE CLOSE  |  ENTER SELECT","F3 / BACKSPACE ZAVRIT  |  ENTER VYBER"),.19f,232,141,58);
+ }
+
 };
 inline MiniGamesMenu& minigames_menu(){static MiniGamesMenu m;return m;}
-inline void suspend_minigames(){suspend_zombie_mode();checkpoint_rush().clear();minigames_menu().close_immediate();}
+inline void suspend_minigames(){suspend_zombie_mode();checkpoint_rush().clear();minigames_menu().close_immediate();minigames_menu().reset_online();race_marker_reset_requested=true;}
 template<class Rect,class Text> void draw_minigame_hud(Clock::time_point now,Rect rect,Text text){
  if(minigame_menu_open)return;
  const auto& rush=checkpoint_rush();
@@ -150,6 +260,27 @@ template<class Rect,class Text> void draw_minigame_hud(Clock::time_point now,Rec
    text(.713f,.203f,std::to_string(rush.reached)+"/5   |   "+std::to_string(rush.seconds_left(now))+"s",.25f,232,141,58);
    text(.713f,.228f,mini_label("Target: ","Cil: ")+rush.target_label(),.22f,245,245,241);
   }else text(.713f,.203f,rush.result,.22f,232,141,58);
+ }
+}
+template<class Nickname,class Rect,class Text>
+void draw_online_minigame_hud(const ModuleState& state,uint64_t self,bool vehicle_supported,bool driver_pose,Clock::time_point now,Nickname nickname,Rect rect,Text text){
+ if(minigame_menu_open||!fresh_online_modules(state,now)||!state.race_active||!state.joined)return;
+ const auto rows=online_standings(state);
+ const float height=.12f+.028f*float(rows.size());
+ rect(.67f,.14f,.295f,height,21,21,21,230);
+ rect(.67f,.14f,.295f,.003f,232,141,58,255);
+ text(.683f,.153f,mini_label("LAN RACE","LAN ZAVOD"),.26f,245,245,241);
+ const auto progress=state.finish_ms?mini_label("Finished: ","Dokonceno: ")+online_elapsed(state.finish_ms):
+  mini_label("Lap ","Kolo ")+std::to_string(std::min<unsigned>(state.lap+1,state.laps))+"/"+std::to_string(state.laps)+" | "+mini_label("CP ","CP ")+std::to_string(unsigned(state.checkpoint)+1)+" | "+online_elapsed(state.elapsed_ms);
+ text(.683f,.181f,progress,.225f,232,141,58);
+ if(!state.finish_ms&&(!vehicle_supported||!driver_pose))text(.683f,.206f,mini_label("Supported driver pose required","Vyzadovano podporovane vozidlo / ridic"),.18f,242,160,91);
+ else text(.683f,.206f,mini_label("RELAY STANDINGS","PORADI ZE SERVERU"),.20f,245,245,241);
+ for(size_t i=0;i<rows.size();++i){
+  auto r=rows[i];auto name=r.id==self?mini_label("You","Ty"):nickname(r.id);
+  if(name.empty()){char fallback[24]{};std::snprintf(fallback,sizeof fallback,"Player %04X",unsigned(r.id&0xffff));name=fallback;}
+  if(name.size()>16)name.resize(16);
+  const std::string value=r.finish_ms?online_elapsed(r.finish_ms):"L"+std::to_string(unsigned(r.lap)+1)+" CP"+std::to_string(unsigned(r.checkpoint)+1);
+  text(.683f,.238f+float(i)*.027f,std::to_string(i+1)+". "+name+"  "+value,.22f,245,245,241);
  }
 }
 }

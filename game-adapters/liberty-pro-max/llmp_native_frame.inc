@@ -14,6 +14,22 @@ llmp_native::MiniAccess LLMPMiniAccess(bool network_active) {
  return OutVal(6)==0?MiniAccess::Ready:MiniAccess::Indoor;
 }
 
+void LLMPRaceMarkerFrame(const llmp_native::ModuleState& state,bool allowed,llmp_native::Clock::time_point now){
+ using namespace llmp_native;
+ auto& marker=online_race_marker();
+ if(!marker.engaged()&&(!allowed||!state.race_active||state.point_kind!=1)){race_marker_reset_requested=false;return;}
+ for(uint32_t h:{0x3E7D3074u,0x3D91564Eu,0x590A6FF4u,0x7BBF3625u,0x3ACC1794u,0x2ED90276u,0x59EE3A11u})
+  if(!natives::Find(*g_c,h)){race_marker_reset_requested=true;return;}
+ if(B(0x59EE3A11u,{})){race_marker_reset_requested=true;return;}
+ auto exists=[](uint32_t h){return h&&B(0x590A6FF4u,{h});};
+ auto remove=[](uint32_t h){N(0x7BBF3625u,{h});};
+ if(race_marker_reset_requested){marker.clear(remove,exists);race_marker_reset_requested=false;}
+ marker.tick(allowed,state,now,
+  [](ModulePoint p)->uint32_t{Wr32(Out(0),0);N(0x3E7D3074u,{Bits(p.x),Bits(p.y),Bits(p.z),Out(0)});const auto h=OutVal(0);
+   if(h){N(0x3ACC1794u,{h,2});N(0x2ED90276u,{h,0});if(natives::Find(*g_c,0x1D8800E3u))N(0x1D8800E3u,{h,5});}return h;},
+  [](uint32_t h,ModulePoint p){N(0x3D91564Eu,{h,Bits(p.x),Bits(p.y),Bits(p.z)});},remove,exists);
+}
+
 void LLMPZombieFrame(bool network_active){
  using namespace llmp_native;
  static ZombieMode mode;
@@ -60,6 +76,7 @@ void LLMPZombieFrame(bool network_active){
 // F3 also works with the native LPM trainer when LLN3 is disabled.
 void LLMPMiniGamesOfflineFrame(bool trainer_toggle) {
  using namespace llmp_native;
+ LLMPRaceMarkerFrame({},false,Clock::now());
  auto& mini=minigames_menu();
  MiniGameKeyFrame input;
  static MenuKeyEdges edges;
@@ -119,12 +136,16 @@ void LLMPNativeFrame(bool trainer_toggle) {
       for(uint32_t h:{0x3B2526E3u,0x75363BB5u,0x15585A65u,0x02C069E5u,0x19C967B5u,0x58F5023Fu,0x661B239Au})
         if(!natives::Find(*g_c,h)){draw_ready=false;break;}
     }
+    bool mini_local_rendered=false;
     if(draw_ready){
       if(f3){if(g.menu)OpenMenu(false);if(menu.open())menu.toggle();mini.toggle();}
       g_bank^=1;g_line=0;
       menu.frame(client,Clock::now(),key,rect,text);
-      const auto access=mini.open()?LLMPMiniAccess(menu.active()||client.connected(Clock::now())):MiniAccess::Unavailable;
-      mini.frame(Clock::now(),access,access==MiniAccess::Ready&&!B(0x71184DA3u,{g.ped}),mini_input,f3,rect,text);
+      if(!menu.active()&&!client.connected(Clock::now())){
+       mini_local_rendered=true;
+       const auto access=mini.open()?LLMPMiniAccess(false):MiniAccess::Unavailable;
+       mini.frame(Clock::now(),access,access==MiniAccess::Ready&&!B(0x71184DA3u,{g.ped}),mini_input,f3,rect,text);
+      }
     }
     multiplayer_menu_open=menu.open();
     static bool auto_joined=false;
@@ -140,7 +161,8 @@ void LLMPNativeFrame(bool trainer_toggle) {
     }
     trainer_network_active=menu.active();
     LLMPZombieFrame(menu.active()||client.connected(Clock::now()));
-    if(draw_ready&&!menu.open()&&!g.menu&&!trainer_toggle&&!mini.open())draw_minigame_hud(Clock::now(),rect,text);
+    if(!menu.active()||!client.connected(Clock::now()))LLMPRaceMarkerFrame({},false,Clock::now());
+    if(draw_ready&&!menu.active()&&!client.connected(Clock::now())&&!menu.open()&&!g.menu&&!trainer_toggle&&!mini.open())draw_minigame_hud(Clock::now(),rect,text);
     static bool ever_joined=false;if(menu.active())ever_joined=true;if(!ever_joined)return;
     struct Avatar {uint64_t id=0;uint32_t ped=0,car=0,car_kind=0;Pose current{};Clock::time_point applied{};uint32_t model=0,weapon=0;Clock::time_point last_task{};uint32_t blip=0; RemotePassengerHold seat_hold;RemoteTaskCadence motion;};
     static std::array<Avatar,3> avatars{};
@@ -160,7 +182,7 @@ void LLMPNativeFrame(bool trainer_toggle) {
     static bool first=true;
     if(first){first=false;WarnF("LLMP: native crossplay frame active (LLN3)\n");}
     if(!ready){auto t=Clock::now();if(last_probe!=Clock::time_point{}&&t-last_probe<std::chrono::seconds(2))return;last_probe=t;ready=true;for(uint32_t h:{coords,exists,create,erase,heading,freeze,collision,block,move,is_ped,get_model,uint32_t(GET_CHAR_HEADING),uint32_t(IS_MODEL_IN_CDIMAGE),uint32_t(REQUEST_MODEL),uint32_t(HAS_MODEL_LOADED),uint32_t(MARK_MODEL_AS_NO_LONGER_NEEDED),uint32_t(SET_CHAR_INVINCIBLE),0x3B977FD4u,0x4B6C2256u,0x5AB8289Fu,0x324D1594u,0x3E251ADEu,0x665F6BB7u,0x12AE0E27u,0x19591255u,0x4AB470F3u,0x0AA202B0u,0x25BB7D67u,0x03E90416u,0x6CF44DD6u,0x6BA520F0u,0x575E2880u,0x0F4B0239u})if(!natives::Find(*g_c,h)){ready=false;WarnF("LLMP: missing native %08X; retrying\n",h);}}
-    if(!ready||!B(exists,{g.ped}))return;
+    if(!ready||!B(exists,{g.ped})){race_marker_reset_requested=true;return;}
     static auto last_cars_probe=Clock::time_point{};
     if(!car_natives&&menu.vehicles()&&(last_cars_probe==Clock::time_point{}||Clock::now()-last_cars_probe>=std::chrono::seconds(5))){last_cars_probe=Clock::now();car_natives=true;if(car_natives)for(uint32_t h:{car_exists,car_model,car_coords,car_heading,driver,delete_car,car_freeze,car_collision,car_move,uint32_t(CREATE_CAR),uint32_t(SET_CAR_HEADING),uint32_t(WARP_CHAR_INTO_CAR),uint32_t(SET_CAR_CAN_BE_DAMAGED),uint32_t(IS_CHAR_IN_ANY_CAR),uint32_t(GET_CAR_CHAR_IS_USING),0x172376FEu,0x6A77506Au,0x1BDA0DA5u,0x554014F1u,0x5E756B51u})if(!natives::Find(*g_c,h)){car_natives=false;WarnF("LLMP: vehicle native missing %08X; car replication disabled\n",h);}}
     const bool cars_ready=car_natives&&menu.vehicles();
@@ -186,7 +208,7 @@ void LLMPNativeFrame(bool trainer_toggle) {
       if(!radar_native||!blip_natives||!tag_native)WarnF("LLMP: some player HUD natives are unavailable; retrying\n");
     }
     if(menu.active()&&radar_native)N(0x17920FA7,{1});
-    if(!valid(own)){static auto warned=Clock::time_point{};if(warned==Clock::time_point{}||now-warned>std::chrono::seconds(5)){warned=now;WarnF("LLMP: waiting for valid player position\n");}return;}
+    if(!valid(own)){LLMPRaceMarkerFrame({},false,now);static auto warned=Clock::time_point{};if(warned==Clock::time_point{}||now-warned>std::chrono::seconds(5)){warned=now;WarnF("LLMP: waiting for valid player position\n");}return;}
     auto max_seats=[&](uint32_t car){Wr32(Out(6),0);N(0x554014F1,{car,Out(6)});return std::min(OutVal(6),8u);};
     auto seat_free=[&](uint32_t car,uint32_t seat){return B(0x1BDA0DA5,{car,seat});};
     auto seat_of=[&](uint32_t car,uint32_t ped)->uint32_t{
@@ -206,6 +228,22 @@ void LLMPNativeFrame(bool trainer_toggle) {
     }
     if(own.seat){if(riding!=own.owner){riding=own.owner;ride_since=now;}}else riding=0;
     if(menu.active())client.tick(own,now,menu.target().ip.c_str(),menu.target().port);
+    // Online minigames are a separate session view; only host/player actions
+    // requested explicitly in F3 can mutate LLM1 state.
+    const bool online_connected=menu.active()&&client.connected(now);
+    const auto modules=online_connected?client.modules(now):ModuleState{};
+    const auto local_online_access=(mini.open()||online_race_marker().engaged()||modules.supported)?LLMPMiniAccess(false):MiniAccess::Unavailable;
+    const bool online_allowed=online_connected&&local_online_access==MiniAccess::Ready;
+    const bool driver_pose=cars_ready&&driving(own)&&valid(own);
+    if(draw_ready&&!mini_local_rendered&&(menu.active()||client.connected(now))){
+      mini.frame_online(now,local_online_access,modules,client.identity(),cars_ready,driver_pose,{own.x,own.y,own.z},mini_input,f3,
+       [&](ModuleCommand cmd,uint16_t mask,uint8_t laps,const std::vector<ModulePoint>& points){return client.send_module(cmd,now,mask,laps,points);},rect,text);
+    }
+    LLMPRaceMarkerFrame(modules,online_allowed,now);
+    if(draw_ready&&online_allowed&&!menu.open()&&!g.menu&&!trainer_toggle&&!mini.open())
+      draw_online_minigame_hud(modules,client.identity(),cars_ready,driver_pose,now,[&](uint64_t id){return client.peer_nickname(id);},rect,text);
+    static ModuleGpsGate module_gps_gate;
+    const bool module_gps_allowed=module_gps_gate.allow(online_connected,client.identity(),modules,local_online_access==MiniAccess::Ready,now);
     static MissionCueTrace trace;
     if (mission_diagnostics_enabled()) {
       const auto event=trace.sample(client.identity(),client.story(now).id,menu.active()&&client.connected(now),[&] {
@@ -362,7 +400,7 @@ void LLMPNativeFrame(bool trainer_toggle) {
     static PeerMapMarkers waypoint_marks;
     std::array<Remote,1> waypoint_peers{};const auto shared_waypoint=client.waypoint(now);
     if(shared_waypoint.present&&shared_waypoint.id!=client.identity()){waypoint_peers[0].id=shared_waypoint.id;waypoint_peers[0].goal=shared_waypoint.pose;waypoint_peers[0].seen=shared_waypoint.seen;}
-    if(blip_natives)waypoint_marks.tick(waypoint_peers,connected&&menu.active(),now,
+    if(blip_natives)waypoint_marks.tick(waypoint_peers,connected&&menu.active()&&module_gps_allowed,now,
       [&](const Pose& p)->uint32_t{Wr32(Out(0),0);N(0x3E7D3074,{Bits(p.x),Bits(p.y),Bits(p.z),Out(0)});const uint32_t h=OutVal(0);
         if(h){N(0x3ACC1794,{h,2});N(0x6A90123D,{h,8});N(0x2ED90276,{h,0});}return h;},
       [&](uint32_t h,const Pose& p){N(0x3D91564E,{h,Bits(p.x),Bits(p.y),Bits(p.z)});},

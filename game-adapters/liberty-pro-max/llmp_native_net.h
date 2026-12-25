@@ -538,6 +538,52 @@ inline bool accept_mission_route(HostMissionRoute& v,HostMissionRoute n,const Ho
   return text+std::string(mission_script_label(r.candidate));
  }
 
+// LLM1: opt-in capability/control transport for separate online modules.
+// No module action is sent automatically; only bounded read-only polls.
+inline constexpr size_t modules_wire_size=128;
+inline constexpr uint16_t module_gps=1,module_party=2,module_race=4,module_supported=7;
+enum class ModuleCommand:uint8_t { Poll=0, Configure=1, StartRace=2, StopRace=3, JoinParty=4 };
+struct ModulePoint {float x=0,y=0,z=0;};
+inline bool valid_module_point(ModulePoint p){return std::isfinite(p.x)&&std::isfinite(p.y)&&std::isfinite(p.z)&&std::abs(p.x)<=10000&&std::abs(p.y)<=10000&&std::abs(p.z)<=10000;}
+inline uint32_t module_get32(const uint8_t* b){uint32_t v=0;for(int i=0;i<4;i++)v=(v<<8)|b[i];return v;}
+inline void module_put32(uint8_t* b,uint32_t v){for(int i=0;i<4;i++)b[i]=uint8_t(v>>(24-i*8));}
+using ModulePacket=std::array<uint8_t,modules_wire_size>;
+inline bool module_request(ModulePacket& out,uint64_t id,uint32_t seq,uint32_t epoch,ModuleCommand cmd,uint16_t mask,uint8_t laps,const std::vector<ModulePoint>& points){
+ if(!id||!seq||uint8_t(cmd)>4||(mask&~module_supported)||(cmd!=ModuleCommand::Configure&&mask))return false;
+ if(cmd==ModuleCommand::StartRace){
+  if(laps<1||laps>3||points.size()<2||points.size()>8)return false;
+  for(size_t i=0;i<points.size();++i){auto a=points[i];if(!valid_module_point(a))return false;
+   for(size_t j=0;j<i;++j){auto b=points[j];if(std::hypot(std::hypot(a.x-b.x,a.y-b.y),a.z-b.z)<36.f)return false;}}
+ }else if(laps||!points.empty())return false;
+ out={};std::memcpy(out.data(),"LLM1UP00",8);out[8]=1;out[9]=uint8_t(cmd);put16(out.data()+10,mask);put64(out.data()+12,id);module_put32(out.data()+20,seq);module_put32(out.data()+24,epoch);out[28]=laps;out[29]=uint8_t(points.size());
+ for(size_t i=0;i<points.size();++i){auto p=points[i];module_put32(out.data()+32+i*12,fbits(p.x));module_put32(out.data()+36+i*12,fbits(p.y));module_put32(out.data()+40+i*12,fbits(p.z));}return true;
+}
+struct ModuleStanding {uint64_t id=0;uint8_t lap=0,checkpoint=0;uint32_t finish_ms=0;};
+struct ModuleState {
+ uint16_t supported=0,enabled=0;uint64_t host=0;uint32_t epoch=0,revision=0,finish_ms=0,elapsed_ms=0;bool race_active=false,joined=false;
+ uint8_t checkpoint=0,lap=0,laps=0,point_kind=0,count=0;ModulePoint point{};std::array<ModuleStanding,4> standings{};Clock::time_point seen{};
+};
+inline bool parse_module_state(const uint8_t* b,size_t n,ModuleState& out){
+ if(n!=modules_wire_size||std::memcmp(b,"LLM1DN00",8)||b[8]!=1||b[9]>1||b[14]||b[15]||b[32]>1||b[33]>7||b[34]>3||b[35]>3||b[44]>2||b[45]>4||b[46]||b[47]||b[60]||b[61]||b[62]||b[63])return false;
+ ModuleState s{};s.race_active=b[9]!=0;s.supported=get16(b+10);s.enabled=get16(b+12);s.host=get64(b+16);s.epoch=module_get32(b+24);s.revision=module_get32(b+28);s.joined=b[32]!=0;s.checkpoint=b[33];s.lap=b[34];s.laps=b[35];s.finish_ms=module_get32(b+36);s.elapsed_ms=module_get32(b+40);s.point_kind=b[44];s.count=b[45];
+ if((s.supported&~module_supported)||(s.enabled&~s.supported)||(!s.host&&(s.enabled||s.race_active||s.joined||s.count))||s.finish_ms>600000||s.elapsed_ms>600000||s.lap>s.laps||
+    (s.race_active?(!s.laps||((s.enabled&(module_party|module_race))!=(module_party|module_race))):(s.checkpoint||s.lap||s.laps||s.finish_ms||s.elapsed_ms))||
+    (s.point_kind==1&&(!s.race_active||!s.joined||s.finish_ms))||(s.point_kind==2&&!(s.enabled&module_gps)))return false;
+ s.point={unbits(module_get32(b+48)),unbits(module_get32(b+52)),unbits(module_get32(b+56))};
+ if(!valid_module_point(s.point)||(!s.point_kind&&(s.point.x||s.point.y||s.point.z)))return false;
+ uint64_t prior=0;for(size_t i=0;i<4;++i){const auto* a=b+64+i*16;if(i>=s.count){for(size_t j=0;j<16;++j)if(a[j])return false;continue;}
+  auto& r=s.standings[i];r={get64(a),a[8],a[9],module_get32(a+12)};
+  if(!r.id||r.id<=prior||a[10]||a[11]||r.lap>s.laps||r.checkpoint>7||r.finish_ms>600000||(!s.race_active&&(r.lap||r.checkpoint||r.finish_ms)))return false;
+  prior=r.id;
+ }out=s;return true;
+}
+inline bool accept_module_state(ModuleState& current,ModuleState next,HostStoryState host,Clock::time_point now){
+ if(next.host!=host.id||next.epoch!=host.epoch||(host.active&&(next.race_active||next.enabled||next.joined)))return false;
+ if(current.host==next.host&&current.epoch==next.epoch&&current.seen!=Clock::time_point{}&&
+   (int32_t(next.revision-current.revision)<0||(next.revision==current.revision&&next.elapsed_ms<current.elapsed_ms)))return false;
+ next.seen=now;current=next;return true;
+}
+
 class Client {
  Socket fd=invalid;uint64_t own=0;
 #ifdef _WIN32
@@ -551,6 +597,7 @@ class Client {
  HostMissionCandidate host_mission_candidate{};uint32_t mission_seq=0;
  HostMissionCue host_mission_cue{};uint32_t cue_seq=0;Clock::time_point cue_sent{};
  HostWaypoint host_waypoint{};uint32_t waypoint_seq=0;
+ ModuleState modules_{};uint32_t modules_seq=0;Clock::time_point modules_sent{};
  MissionResult host_result{};Clock::time_point result_sent{};
  HostMissionRoute host_route{};uint32_t route_seq=0;Clock::time_point route_sent{};
  EnvironmentState host_environment{};uint32_t environment_seq=0;
@@ -620,12 +667,26 @@ class Client {
   auto b=waypoint_sample(own,++waypoint_seq,present,p);(void)send(fd,reinterpret_cast<const char*>(b.data()),static_cast<int>(b.size()),0);waypoint_sent=now;
  }
  bool waypoint_due(Clock::time_point now)const{return waypoint_sent==Clock::time_point{}||now-waypoint_sent>=std::chrono::milliseconds(500);}
+ ModuleState modules(Clock::time_point now)const {
+  const auto h=story(now);const auto& m=modules_;
+  return h.id&&h.id==m.host&&h.epoch==m.epoch&&!h.active&&m.seen!=Clock::time_point{}&&now>=m.seen&&now-m.seen<std::chrono::seconds(3)?m:ModuleState{};
+ }
+ bool send_module(ModuleCommand cmd,Clock::time_point now,uint16_t mask=0,uint8_t laps=0,const std::vector<ModulePoint>& points={}){
+  const auto h=story(now);const auto m=modules(now);
+  if(fd==invalid||!own||!connected(now)||!h.id||(modules_sent!=Clock::time_point{}&&now-modules_sent<std::chrono::milliseconds(100)))return false;
+  if(cmd!=ModuleCommand::Poll&&(h.active||!m.supported||((cmd==ModuleCommand::Configure||cmd==ModuleCommand::StartRace||cmd==ModuleCommand::StopRace)&&h.id!=own)))return false;
+  if(mask&~m.supported)return false;
+  ModulePacket b{};uint32_t sequence=modules_seq+1;if(!sequence)sequence=1;
+  if(!module_request(b,own,sequence,h.epoch,cmd,mask,laps,points))return false;
+  if(send(fd,reinterpret_cast<const char*>(b.data()),static_cast<int>(b.size()),0)!=static_cast<int>(b.size()))return false;
+  modules_seq=sequence;modules_sent=now;return true;
+ }
  bool set_nickname(const std::string& value){if(!valid_nickname(value))return false;nickname_=value;nickname_sent={};return true;}
  const std::string& nickname()const{return nickname_;}
  std::string peer_nickname(uint64_t id)const{for(const auto& p:peers)if(p.id==id&&Clock::now()-p.named_at<std::chrono::seconds(4))return p.nickname;return {};}
  void disconnect(){
   if(fd!=invalid){close_socket(fd);fd=invalid;}
-  own=0;seq=ack_seq=world_seq=story_seq=0;sent=attempt=ack=world_sent=nickname_sent=story_sent=mission_sent=waypoint_sent=environment_sent={};host_environment={};environment_seq=0;host_story={};host_mission_candidate={};mission_seq=0;host_mission_cue={};cue_seq=0;cue_sent={};host_waypoint={};waypoint_seq=0;host_route={};route_seq=0;route_sent={};host_result={};result_sent={};peers={};world_map.clear();snapshot_window={};world_entities.clear();local_tracks.clear();local_entity_sequence=1;acknowledged={};acknowledged_at={};history={};rtt=-1;
+  own=0;seq=ack_seq=world_seq=story_seq=0;sent=attempt=ack=world_sent=nickname_sent=story_sent=mission_sent=waypoint_sent=environment_sent={};host_environment={};environment_seq=0;modules_={};modules_seq=0;modules_sent={};host_story={};host_mission_candidate={};mission_seq=0;host_mission_cue={};cue_seq=0;cue_sent={};host_waypoint={};waypoint_seq=0;host_route={};route_seq=0;route_sent={};host_result={};result_sent={};peers={};world_map.clear();snapshot_window={};world_entities.clear();local_tracks.clear();local_entity_sequence=1;acknowledged={};acknowledged_at={};history={};rtt=-1;
  }
  Client()=default;Client(const Client&)=delete;Client& operator=(const Client&)=delete;
  ~Client(){if(fd!=invalid)close_socket(fd);
@@ -714,7 +775,11 @@ class Client {
   if(fd==invalid){if(attempt!=Clock::time_point{}&&now-attempt<seconds(2))return;attempt=now;unsigned port=explicit_port?explicit_port:27890;const char* s=std::getenv("LLMP_NATIVE_PORT");if(!explicit_port&&s&&*s){char* end=nullptr;auto v=std::strtoul(s,&end,10);if(*end||v<1024||v>65535)return;port=unsigned(v);}if(!open(host?host:std::getenv("LLMP_NATIVE_HOST"),port))return;}
   if(valid(p)&&(sent==Clock::time_point{}||now-sent>=milliseconds(50))){auto b=packet(own,++seq,p);history[seq%history.size()]={seq,now};(void)send(fd,reinterpret_cast<const char*>(b.data()),static_cast<int>(b.size()),0);sent=now;}
   if(connected(now)&&(nickname_sent==Clock::time_point{}||now-nickname_sent>=seconds(1))){auto b=nickname_packet(own,nickname_);(void)send(fd,reinterpret_cast<const char*>(b.data()),static_cast<int>(b.size()),0);nickname_sent=now;}
+  if(modules_sent==Clock::time_point{}||now-modules_sent>=milliseconds(500))send_module(ModuleCommand::Poll,now);
   for(int i=0;i<32;++i){std::array<uint8_t,1200> data{};auto n=recv(fd,reinterpret_cast<char*>(data.data()),static_cast<int>(data.size()),0);if(n<0)break;
+   if(n==static_cast<decltype(n)>(modules_wire_size)&&!std::memcmp(data.data(),"LLM1DN00",8)){
+    ModuleState value{};if(parse_module_state(data.data(),size_t(n),value))accept_module_state(modules_,value,story(now),now);continue;
+   }
    if(n==static_cast<decltype(n)>(mission_candidate_size)&&std::memcmp(data.data(),"LLS3DN00",8)==0){
     HostMissionCandidate candidate{};if(parse_host_mission_candidate(data.data(),size_t(n),candidate))accept_host_mission_candidate(host_mission_candidate,candidate,story(now),now);
     continue;
