@@ -8,10 +8,10 @@ int main(int argc,char** argv){
  if(argc!=2)return 2;
  const unsigned port=static_cast<unsigned>(std::strtoul(argv[1],nullptr,10));
  auto t=Clock::now();
- assert(mission_script_names.size()==33&&mission_script_id("ROMAN1")==1&&mission_script_id("roman14")==14);
+ assert(mission_script_names.size()==85&&mission_script_id("ROMAN1")==1&&mission_script_id("roman14")==14);
  for(size_t i=0;i<mission_script_names.size();++i)assert(mission_script_id(mission_script_label(uint8_t(i+1)))==i+1);
- assert(mission_script_id("vlad1")==15&&mission_script_id("jacob3m")==21&&mission_script_id("faustin7")==28&&mission_script_id("michelle1")==33);
- for(auto n:{"main","romanblips","jacobpool","brucie3a","brucie3_meetguy","michelle_introcalls","vlad5","vlad1.sco","faustin7extra"})assert(!mission_script_id(n));
+ assert(mission_script_id("vlad1")==15&&mission_script_id("jacob3m")==21&&mission_script_id("faustin7")==28&&mission_script_id("michelle1")==33&&mission_script_id("manny1")==34&&mission_script_id("finale2")==85);
+ for(auto n:{"main","romanblips","jacobpool","brucie3a","brucie3_meetguy","michelle_introcalls","vlad5","vlad1.sco","faustin7extra","francis2a","gerry3b","jimmy4","jimmy4a","finale1a","berniecar","packiedarts"})assert(!mission_script_id(n));
  MissionObservation o;
  assert(!o.launched("phone","vlad1",9,t));assert(!o.launched("main","vlad1",0,t));assert(!o.launched("main","romanblips",1,t));
  o.observe("roman2",t);assert(o.candidate(true,t)==2);
@@ -35,7 +35,7 @@ int main(int argc,char** argv){
   guest.tick(p,now,"127.0.0.1",port);guest.send_story_sample(false,now);guest.send_mission_candidate(0,now);
   guest.send_mission_result({},now);guest.send_mission_actors({},now);guest.send_scene_camera({},now);
  };
- for(uint8_t c:{15,21,28,33}){
+ for(uint8_t c:{15,21,28,33,34,40,43,48,53,56,60,66,69,72,75,80,84,85}){
   id=c;event={};
   assert(until([&](auto now){both(now,true);},[&](auto now){
    const auto a=guest.mission_actors(now);const auto cam=guest.scene_camera(now);
@@ -46,5 +46,5 @@ int main(int argc,char** argv){
   assert(until([&](auto now){both(now,true);},[&](auto now){auto r=guest.mission_result(now);return guest.terminal_attempt(now)&&r.candidate==id&&r.status==1;}));
   assert(until([&](auto now){both(now,false);},[&](auto now){return !host.story(now).active&&host.story(now).epoch!=epoch&&!guest.story(now).active;}));
  }
- std::cout<<"33 stable exact script IDs, guest launch exclusion, expanded candidate/actor/camera/result UDP and epoch turnover passed\n";
+ std::cout<<"85 stable exact script IDs, guest launch exclusion, expanded candidate/actor/camera/result UDP and epoch turnover passed\n";
 }

@@ -247,12 +247,19 @@ inline bool accept_host_story(HostStoryState& current, HostStoryState next, Cloc
  return true;
 }
 // Append-only wire catalog. Exact audited base-game story names only.
-inline constexpr std::array<std::string_view,33> mission_script_names{
+inline constexpr std::array<std::string_view,85> mission_script_names{
  "roman1","roman2","roman3","roman4","roman5","roman6","roman7",
  "roman8m","roman9","roman10m","roman11","roman12","roman13","roman14",
  "vlad1","vlad2","vlad3","vlad4","jacob1","jacob2","jacob3m",
  "faustin1","faustin2","faustin3","faustin4","faustin5","faustin6","faustin7",
- "brucie1","brucie2","brucie4","brucie5m","michelle1"};
+ "brucie1","brucie2","brucie4","brucie5m","michelle1",
+ "manny1","manny2","manny3","elizabeta1","elizabeta2","elizabeta3","elizabeta4",
+ "playboy2","playboy3","playboy4","dwayne1","dwayne3","packie1","packie2","packie3",
+ "francis1","francis3","francis4","francis5","francis6","derrick1","derrick2","derrick3",
+ "gerry1","gerry2","gerry4","gerry5","ray1","ray2","ray3","ray4","ray5","ray6",
+ "bernie1","bernie2","bernie3","gambetti1","gambetti2","gambetti3","jimmy1","jimmy2","jimmy3",
+ "bell2","bell3m","bell5","bell6","bell7","cia1","cia2","cia3","cia4","finale2"};
+static_assert(mission_script_names.size()<256,"mission wire candidate is one byte");
 inline bool script_name_equal(std::string_view a,std::string_view b){
  return a.size()==b.size()&&std::equal(a.begin(),a.end(),b.begin(),[](char x,char y){return (x>='A'&&x<='Z'?char(x-'A'+'a'):x)==y;});
 }

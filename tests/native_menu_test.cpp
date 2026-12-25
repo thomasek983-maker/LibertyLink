@@ -279,7 +279,7 @@ int main(){
  assert(observer.candidate(true,storyNow+std::chrono::milliseconds(1700))==3);
  assert(observer.candidate(false,storyNow+std::chrono::milliseconds(1700))==0);
  assert(observer.candidate(true,storyNow+std::chrono::milliseconds(1800))==0);
- assert(mission_script_label(8)=="roman8m"&&mission_script_label(0).empty()&&mission_script_label(15)=="vlad1"&&mission_script_label(33)=="michelle1"&&mission_script_label(34).empty());
+ assert(mission_script_label(8)=="roman8m"&&mission_script_label(0).empty()&&mission_script_label(15)=="vlad1"&&mission_script_label(33)=="michelle1"&&mission_script_label(34)=="manny1"&&mission_script_label(85)=="finale2"&&mission_script_label(86).empty());
  auto missionWire=mission_candidate_packet(123,4,0x10203040,2);
  assert(std::memcmp(missionWire.data(),"LLS3UP00",8)==0&&missionWire[19]==4&&missionWire[20]==0x10&&missionWire[23]==0x40&&missionWire[24]==2);
  std::memcpy(missionWire.data(),"LLS3DN00",8);HostMissionCandidate observed{},decodedMission{};
