@@ -21,7 +21,8 @@ internal sealed class Launcher:Form {
     readonly Label state=new();
     readonly ListBox servers=new();
     readonly ComboBox bind=new(){DropDownStyle=ComboBoxStyle.DropDownList};
-    readonly Button install, remove, play, browse, detect, scan, start, stop, diag;
+    readonly Button install, remove, play, browse, detect, scan, start, stop, diag, cancel;
+    CancellationTokenSource? launchCts;
     Process? server;
     string serverEndpoint="", requestPath="", requestToken="", requestBind="";
     int requestPort;
@@ -61,7 +62,8 @@ internal sealed class Launcher:Form {
         port.Text="27890";port.Width=90;port.BackColor=Surface;port.ForeColor=Ink;
         start=Btn("Host LAN",StartServer);stop=Btn("Stop LAN",StopServer);
         play=Btn("PLAY",Play);play.BackColor=Accent;
-        root.Controls.Add(Row(host,port,play));
+        cancel=Btn("Cancel",CancelPlay);cancel.Enabled=false;
+        root.Controls.Add(Row(host,port,play,cancel));
         bind.Dock=DockStyle.Fill;bind.BackColor=Surface;bind.ForeColor=Ink;
         root.Controls.Add(Row(bind,start,stop));
         scan=Btn("Find LAN servers",()=>_ = Discover());
@@ -89,7 +91,7 @@ internal sealed class Launcher:Form {
         root.Controls.Add(Row(new Label{Text="Development build — gameplay not verified",Dock=DockStyle.Fill,TextAlign=ContentAlignment.MiddleLeft},diag));
         game.Text=GameInstall.Detect()??"";RefreshState();
         requestTimer.Tick+=(_,_)=>PollGameRequest();requestTimer.Start();
-        FormClosing+=(_,_)=>{requestTimer.Stop();ClearGameRequest();StopServer();};
+        FormClosing+=(_,_)=>{launchCts?.Cancel();requestTimer.Stop();ClearGameRequest();StopServer();};
         Shown+=async (_,_)=>{await LoadInterfaces();await Discover();};
     }
     Button Btn(string name,Action a) {
@@ -117,10 +119,10 @@ internal sealed class Launcher:Form {
     }
     async void Run(Action operation) {
         if(working)return;
-        working=true;install.Enabled=remove.Enabled=play.Enabled=browse.Enabled=detect.Enabled=false;
+        working=true;install.Enabled=remove.Enabled=play.Enabled=browse.Enabled=detect.Enabled=false;cancel.Enabled=false;
         try {await Task.Run(operation);Append("Operation completed.");}
         catch(Exception e){Append(e.Message);}
-        finally {working=false;install.Enabled=remove.Enabled=play.Enabled=browse.Enabled=detect.Enabled=true;RefreshState();}
+        finally {working=false;install.Enabled=remove.Enabled=play.Enabled=browse.Enabled=detect.Enabled=true;cancel.Enabled=false;RefreshState();}
     }
     (string,int) Endpoint() {
         if(!IPAddress.TryParse(host.Text,out var ip)||ip.AddressFamily!=AddressFamily.InterNetwork || !int.TryParse(port.Text,out int n)||n<1024||n>65535)throw new ArgumentException("Invalid host IPv4 or port.");
@@ -151,8 +153,10 @@ internal sealed class Launcher:Form {
         _=VerifyServerAsync(ip,n);
     }
     void StopServer(){try{if(server is {HasExited:false})server.Kill(true);}catch(Exception e){Append(e.Message);} }
-    async Task<NetworkDiagnostic> Diagnose(string ip,int port,int timeoutMs=1200) {
+    async Task<NetworkDiagnostic> Diagnose(string ip,int port,int timeoutMs=1200,CancellationToken cancellationToken=default) {
+        cancellationToken.ThrowIfCancellationRequested();
         string json=await Query("diagnose","--target",ip,"--port",port.ToString(),"--discovery-port","27891","--timeout-ms",timeoutMs.ToString());
+        cancellationToken.ThrowIfCancellationRequested();
         return JsonSerializer.Deserialize<NetworkDiagnostic>(json,JsonOptions)??throw new IOException("Invalid diagnostics response.");
     }
     void ShowDiagnostics(NetworkDiagnostic report) {
@@ -171,19 +175,28 @@ internal sealed class Launcher:Form {
         }
         Append("Host started, but UDP verification failed. Check the firewall and Diagnostics.");
     }
+    void CancelPlay() {
+        if(launchCts is null)return;
+        launchCts.Cancel();
+        Append("Join cancellation requested; waiting for the current bounded UDP check to finish.");
+    }
     async void Play() {
         if(working)return;
-        working=true;play.Enabled=false;
+        working=true;play.Enabled=false;cancel.Enabled=true;
+        launchCts?.Dispose();launchCts=new CancellationTokenSource();
+        var cancellationToken=launchCts.Token;
         try {
             GameInstall.EnsureClosed();
             var(ip,n)=Endpoint();string folder=GameInstall.Normalize(game.Text);
             if(!GameInstall.Current(folder,payload)){Append("Updating game module before launch.");GameInstall.Install(folder,payload);}
             if(!GameInstall.Current(folder,payload))throw new IOException("Current game module not verified; launch cancelled.");
+            cancellationToken.ThrowIfCancellationRequested();
             string manifest=Path.Combine(payload,"LibertyLink-Version.txt");
             if(!File.Exists(manifest)||!File.ReadAllText(manifest).Contains("LibertyLink=0.4.0")||!File.ReadAllText(manifest).Contains("Protocol=LLN3"))
                 throw new IOException("Launcher payload is missing the current LibertyLink LLN3 protocol manifest. Update the launcher package.");
             Append("Verified GTA IV Steam 1.2.0.59 and current ASI payload.");
-            var report=await Diagnose(ip,n);
+            var report=await Diagnose(ip,n,1200,cancellationToken);
+            cancellationToken.ThrowIfCancellationRequested();
             ShowDiagnostics(report);
             if(!report.Success||report.Protocol!="LLN3")throw new IOException("Preflight failed. GTA IV was not started; fix the diagnostics above and retry.");
             if(bind.SelectedItem is not InterfaceAddress local||IPAddress.IsLoopback(IPAddress.Parse(local.Ip)))
@@ -199,8 +212,9 @@ internal sealed class Launcher:Form {
             if(!File.Exists(launcher)) launcher=Path.Combine(folder,"GTAIV.exe");
             Process.Start(new ProcessStartInfo(launcher){UseShellExecute=true,WorkingDirectory=folder});
             Append("Game launched. LibertyLink will auto-join once the playable story world is stable. F10 opens multiplayer; F11 is the manual join shortcut.");
-        } catch(Exception e){Append("PLAY cancelled: "+e.Message);}
-        finally {working=false;play.Enabled=true;}
+        } catch(OperationCanceledException){Append("Join attempt cancelled before GTA IV was started.");}
+        catch(Exception e){Append("PLAY cancelled: "+e.Message);}
+        finally {working=false;play.Enabled=true;cancel.Enabled=false;launchCts?.Dispose();launchCts=null;}
     }
     void ClearGameRequest(){
         if(!string.IsNullOrEmpty(requestPath)){try{if(File.Exists(requestPath))File.Delete(requestPath);}catch(Exception e){Append(e.Message);}}

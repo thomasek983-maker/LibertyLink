@@ -38,10 +38,12 @@ struct NetworkDiagnostic: Decodable {
     @Published var bind = ""
     @Published var networkMessage = "Search your local network"
     @Published var busy = false
+    @Published var launching = false
     @Published var log = "Select your own GTA IV 1.0.8.0 game folder.\n"
     @Published var status = "Not installed"
     private var server: Process?
     private var gameProcess: Process?
+    private var playTask: Task<Void,Never>?
     private var serverEndpoint = ""
     private var requestTimer: Timer?
     private var requestFile: URL?
@@ -260,9 +262,10 @@ struct NetworkDiagnostic: Decodable {
         guard !busy && !gameRunning, let app = nativeApp, !game.isEmpty else { return }
         if !offline && !endpoint() { return }
         busy = true
+        launching = true
         networkMessage = offline ? "Launching offline diagnostic…" : "Checking game, mod and both UDP ports…"
-        Task {
-            defer { self.busy = false }
+        playTask = Task {
+            defer { self.busy = false; self.launching = false; self.playTask = nil }
             do {
                 if !offline {
                     let executable = URL(fileURLWithPath: self.game).appendingPathComponent("GTAIV.exe")
@@ -270,6 +273,7 @@ struct NetworkDiagnostic: Decodable {
                         throw NSError(domain: "LibertyLink.Install", code: 1, userInfo: [NSLocalizedDescriptionKey: "GTAIV.exe was not found in the selected game folder."])
                     }
                     let digestData = try await Task.detached { try Self.query(URL(fileURLWithPath: "/usr/bin/shasum"), ["-a", "256", executable.path]) }.value
+                    try Task.checkCancellation()
                     let digest = String(data: digestData, encoding: .utf8)?.split(separator: " ").first.map(String.init) ?? ""
                     guard digest == self.expectedGameSHA else {
                         throw NSError(domain: "LibertyLink.Install", code: 2, userInfo: [NSLocalizedDescriptionKey: "Unsupported or modified GTA IV executable. This native build requires the verified 1.0.8.0 executable."])
@@ -280,6 +284,7 @@ struct NetworkDiagnostic: Decodable {
                         throw NSError(domain: "LibertyLink.Install", code: 3, userInfo: [NSLocalizedDescriptionKey: "The installed native build is outdated. Rebuild Liberty Pro Max from Game setup before joining."])
                     }
                     let report = try await self.runDiagnostics(self.host, self.port)
+                    try Task.checkCancellation()
                     self.showDiagnostics(report)
                     guard report.success && report.protocolName == "LLN3" else {
                         self.networkMessage = "Preflight failed — game was not started"
@@ -326,15 +331,26 @@ struct NetworkDiagnostic: Decodable {
                     let code = process.terminationStatus
                     Task { @MainActor in self.gameProcess = nil; self.clearGameRequest(); self.append("Game exited (\(code)).\n"); self.objectWillChange.send() }
                 }
+                try Task.checkCancellation()
                 try p.run()
                 self.gameProcess = p
                 self.objectWillChange.send()
                 self.append(offline ? "Offline game requested.\n" : "Preflight passed. LibertyLink will auto-join after the playable story world is stable. F10 opens multiplayer; F4 opens the native trainer.\n")
+            } catch is CancellationError {
+                self.networkMessage = "Join attempt cancelled"
+                self.append("Join attempt cancelled before the game started.\n")
             } catch {
                 self.networkMessage = "Launch/preflight failed"
                 self.append("Launch cancelled: \(error.localizedDescription)\n")
             }
         }
+    }
+    func cancelPlay() {
+        guard launching else { return }
+        playTask?.cancel()
+        clearGameRequest()
+        networkMessage = "Cancelling join attempt…"
+        append("Cancellation requested; no new game process will be started.\n")
     }
     func openDiagnostics() {
         try? FileManager.default.createDirectory(at: base, withIntermediateDirectories: true)
@@ -431,6 +447,7 @@ struct ContentView: View {
                     TextField("Friend's IPv4 address",text:$model.host).textFieldStyle(.roundedBorder)
                     TextField("Port",text:$model.port).frame(width:80).textFieldStyle(.roundedBorder)
                     Button("JOIN") { model.play() }.buttonStyle(.borderedProminent).tint(accent).disabled(!model.installed || model.busy || model.gameRunning)
+                    if model.launching { Button("Cancel") { model.cancelPlay() } }
                 }
                 Divider()
                 HStack {
