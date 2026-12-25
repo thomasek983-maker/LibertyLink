@@ -7,7 +7,7 @@ mkdir -p dist-mac
 app="$ROOT/dist-mac/LibertyLink.app"
 mkdir -p "$app/Contents/MacOS" "$app/Contents/Resources/project/bin"
 cp desktop/macos/Info.plist "$app/Contents/Info.plist"
-xcrun swiftc -swift-version 5 -parse-as-library -O -target arm64-apple-macos15.0 desktop/macos/LibertyLink.swift -o "$app/Contents/MacOS/LibertyLink"
+xcrun swiftc -swift-version 5 -parse-as-library -O -target arm64-apple-macos15.0 desktop/macos/LibertyLink.swift desktop/macos/LauncherDashboard.swift -o "$app/Contents/MacOS/LibertyLink"
 (cd dedicated-server && go build -trimpath -o "$app/Contents/Resources/project/bin/LibertyLink-Server" .)
 cp -R tools game-adapters "$app/Contents/Resources/project/"
 cp LICENSE VERSION "$app/Contents/Resources/project/"
