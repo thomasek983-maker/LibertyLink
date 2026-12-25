@@ -1,0 +1,66 @@
+name: LibertyLink trusted local build (manual only)
+
+on:
+  workflow_dispatch:
+    inputs:
+      platform:
+        description: Isolated runner platform
+        required: true
+        type: choice
+        options: [macos, windows]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: libertylink-local-${{ inputs.platform }}
+  cancel-in-progress: false
+
+jobs:
+  mac:
+    if: github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/integration/post-rc1-local-validation' && inputs.platform == 'macos'
+    runs-on: [self-hosted, macOS, ARM64, libertylink-mac-build]
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Validate source and build package
+        run: |
+          set -euo pipefail
+          test "$(uname -m)" = arm64
+          (cd dedicated-server && go test -race ./...)
+          clang++ -std=c++20 tests/native_menu_test.cpp -o "${RUNNER_TEMP}/ll-menu"
+          "${RUNNER_TEMP}/ll-menu"
+          LLMP_UI_LANGUAGE=cs "${RUNNER_TEMP}/ll-menu"
+          clang++ -std=c++20 tests/native_frame_compile.cpp -o "${RUNNER_TEMP}/ll-frame"
+          "${RUNNER_TEMP}/ll-frame"
+          bash desktop/macos/package.sh
+          hdiutil verify dist-mac/LibertyLink-arm64.dmg
+          echo "Local files: dist-mac/ (not uploaded)"
+  windows:
+    if: github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/integration/post-rc1-local-validation' && inputs.platform == 'windows'
+    runs-on: [self-hosted, Windows, X64, libertylink-win-build]
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Validate and compile
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          Push-Location dedicated-server
+          go test ./...
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          Pop-Location
+          ./tools/build-engine.ps1
+          dotnet publish desktop/windows/LibertyLink.csproj -c Release -o dist-windows/portable
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          New-Item -ItemType Directory -Force dist-windows/portable/payload | Out-Null
+          Copy-Item dist/game-client/* dist-windows/portable/payload/
+          Push-Location dedicated-server
+          go build -trimpath -o ../dist-windows/portable/LibertyLink-Server.exe .
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          Pop-Location
+          Write-Host 'Local launcher, ASI and relay artifacts created. Pinned loader and installer packaging remain separate.'
