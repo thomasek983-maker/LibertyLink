@@ -451,9 +451,12 @@ void llmp_native_tick() {
   static const bool car_natives=[] {for(uint32_t h:{0x71184DA3u,0x21CC647Fu,0x67A42263u,0x22457083u,0x5FF84497u,0x2D432EABu,0x46803CFAu,0x295C4C52u,0x6A9033B3u,0x394E733Eu,0x7F71342Du,0x2F1D6843u,0x73D3504Au,0x12D64378u,0x75E40528u,0x172376FEu,0x6A77506Au,0x1BDA0DA5u,0x554014F1u,0x5E756B51u})if(!n::handler(h)){log::error("LLMP: missing vehicle native {}",h);return false;}return true;}();
   const bool cars_ready=full_replica&&car_natives&&menu.vehicles();
   const auto player=n::GetPlayerId();
-  if(!n::IsPlayerPlaying(player)){suspend_zombie_mode();return;}
+  if(!n::IsPlayerPlaying(player)){client.discard_outgoing_mission_hit();suspend_zombie_mode();return;}
   const n::Ped me=n::GetPlayerChar(player);
-  if(!me||!n::DoesCharExist(me)){suspend_zombie_mode();return;}
+  if(!me||!n::DoesCharExist(me)){client.discard_outgoing_mission_hit();suspend_zombie_mode();return;}
+  const bool participation_alive=n::handler(0x12AE0E27u)&&n::handler(0x6A6B4F18u)&&!n::IsPlayerDead(player)&&!n::IsCharDead(me);
+  const bool participation_ready=participation_alive&&n::handler(0x30CD2F1Fu)&&n::invoke<bool>(0x30CD2F1Fu,player);
+  client.observe_mission_participation(participation_ready,Clock::now());
   auto p=n::GetCharCoordinates(me);Pose own{p.x,p.y,p.z,n::GetCharHeading(me)};
   if(!valid(own)){suspend_zombie_mode();return;}
   const auto local_car=cars_ready&&n::IsCharInAnyCar(me)?n::StoreCarCharIsInNoSave(me):0;
@@ -511,7 +514,7 @@ void llmp_native_tick() {
       }
       client.send_scene_camera(sample,now);
       auto apply=[&](uint32_t h,const SceneCamera& c){n::invoke(0x152F6314u,h,c.pose[0],c.pose[1],c.pose[2]);n::invoke(0x746744D1u,h,c.pose[3],c.pose[4],c.pose[5]);n::invoke(0x55D470C2u,h,c.pose[6]);};
-      scene_camera_spectator().tick(menu.active()&&client.connected(now)&&story.id&&story.id!=client.identity()&&!active&&guest_mission_gate().confirmed_guest()&&!n::IsCharInAnyCar(me),observation.local_scene(),client.scene_camera(now),own,now,
+      scene_camera_spectator().tick(menu.active()&&client.connected(now)&&story.id&&story.id!=client.identity()&&!active&&participation_alive&&guest_mission_gate().confirmed_guest()&&!n::IsCharInAnyCar(me),observation.local_scene(),client.scene_camera(now),own,now,
         [](uint32_t h){return n::invoke<bool>(0x46953225u,h);},
         [&](const SceneCamera& c){uint32_t h=0;n::invoke(0x694A0DC1u,14,&h);if(!h||!n::invoke<bool>(0x46953225u,h))return uint32_t(0);apply(h,c);n::invoke(0x43E42686u,h,true);n::invoke(0x3EBE11B9u,true,true);return h;},apply,
         [](uint32_t h,bool restore){if(restore)n::invoke(0x3EBE11B9u,false,false);n::invoke(0x43E42686u,h,false);n::invoke(0x14334EEEu,h);});
@@ -627,6 +630,7 @@ void llmp_native_tick() {
     if(n::IsPlayerTargettingAnything(player))state|=32;
     if(n::IsCharInAnyCar(me))state|=64;
     if(n::IsPlayerDead(player))state|=128;
+    if(!participation_ready)state|=world_participation_unavailable;
     WorldEntity self{};self.id=self.owner=client.identity();self.kind=WorldPlayer;self.op=WorldSpawn;
     self.model=avatar_preference.advertised(n::GetCharModel(me),[](uint32_t h){return n::IsModelInCdimage(h)&&n::IsThisModelAPed(h);});self.x=own.x;self.y=own.y;self.z=own.z;self.heading=own.h;
     self.vx=velocity.x;self.vy=velocity.y;self.vz=velocity.z;self.health=uint16_t(std::min(n::GetCharHealth(me),65535u));
@@ -720,7 +724,7 @@ void llmp_native_tick() {
    [&](uint32_t h){return h&&n::invoke<bool>(0x590A6FF4,h);});
   static PeerMapMarkers objective_marks;
   const auto objective_snapshot=client.mission_actors(now);
-  const bool objective_guest=mission_actors_enabled()&&menu.active()&&connected&&objective_snapshot.id&&objective_snapshot.id!=client.identity()&&n::handler(0x2BC64736u)&&!n::invoke<bool>(0x2BC64736u);
+  const bool objective_guest=participation_alive&&mission_actors_enabled()&&menu.active()&&connected&&objective_snapshot.id&&objective_snapshot.id!=client.identity()&&n::handler(0x2BC64736u)&&!n::invoke<bool>(0x2BC64736u);
   std::vector<Remote> objective_peers;
   if(objective_guest)for(const auto& a:objective_snapshot.actors)if(a.flags&ActorAlive){
     Remote p{};p.id=(uint64_t(objective_snapshot.epoch)<<32)|a.serial;p.goal=a.pose;p.seen=objective_snapshot.seen;objective_peers.push_back(std::move(p));
@@ -847,7 +851,7 @@ void llmp_native_tick() {
   const auto current_ped_model=[&](uint32_t h,uint32_t model){return h&&h!=uint32_t(me)&&n::DoesCharExist(h)&&n::GetCharModel(h)==model;};
   // Safe/player-tasks replica modes receive objective markers without creating
   // additional native peds or cars. Full visual replication remains opt-in.
-  const bool combat_guest=objective_guest&&full_replica&&mission_combat_enabled()&&guest_mission_gate().confirmed_guest()&&!n::IsCharInAnyCar(me)&&
+  const bool combat_guest=participation_ready&&objective_guest&&full_replica&&mission_combat_enabled()&&guest_mission_gate().confirmed_guest()&&!n::IsCharInAnyCar(me)&&
     n::handler(0x1DD624A0u)&&n::handler(0x0AB9317Bu)&&n::handler(0x440D0A91u)&&n::handler(0x6A6B4F18u);
   auto combat_snapshot=objective_snapshot;if(!combat_guest)for(auto& actor:combat_snapshot.actors)actor.flags&=uint8_t(~ActorCombat);
   objective_visuals.tick(objective_guest&&full_replica,combat_snapshot,own,now,
@@ -894,7 +898,7 @@ void llmp_native_tick() {
     int color=-1;n::invoke(0x59B425DAu,ref.blip,&color);if(color!=1)return;
     const auto pos=n::GetCharCoordinates(h);const Pose target{pos.x,pos.y,pos.z,0};
     bool hitSenderNear=false;for(const auto& r:client.peers)if(r.id==hit.sender&&now>=r.seen&&now-r.seen<std::chrono::seconds(1)&&hit_near_actor(r.goal,target)){
-      const auto* meta=client.world_entity(r.id);hitSenderNear=meta&&meta->kind==WorldPlayer&&meta->health&&now>=meta->seen&&now-meta->seen<std::chrono::seconds(1)&&!(meta->state&(16|64|128));break;
+      const auto* meta=client.world_entity(r.id);hitSenderNear=meta&&meta->kind==WorldPlayer&&meta->health&&now>=meta->seen&&now-meta->seen<std::chrono::seconds(1)&&!(meta->state&(16|64|128|world_participation_unavailable));break;
     }
     if(!hitSenderNear)return;
     n::invoke(0x6045426Eu,h,uint32_t(hit.damage),true);

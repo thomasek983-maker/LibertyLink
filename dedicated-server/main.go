@@ -351,7 +351,7 @@ func nativeServeCount(c *net.UDPConn,count *atomic.Int32)error{
   syncMissionRoute(&route,hostStory,now)
   syncMissionResult(&result,hostStory)
   syncMissionActors(&actors,hostStory,now)
-  syncMissionHits(&hits,hostStory,now)
+  pruneMissionHits(&hits,hostStory,actors,world,peers,now)
   syncSceneCamera(&camera,hostStory)
   if missionAttemptTerminal(result,hostStory){
    // Remove only LibertyLink-owned mission snapshot/interaction data, not game state.

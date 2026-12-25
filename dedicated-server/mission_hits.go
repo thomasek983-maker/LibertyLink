@@ -13,6 +13,7 @@ const missionHitSize = 40
 const missionHitMax = 40
 const missionHitTTL = 2 * time.Second
 const missionHitRate = 250 * time.Millisecond
+const worldParticipationUnavailable uint16 = 0x4000
 
 type missionHit struct {
 	sender, host       uint64
@@ -85,7 +86,7 @@ func hitActorAllowed(h storyHost, actors hostMissionActors, world map[uint64]Wor
 		return false
 	}
 	self, ok := world[p.id]
-	if !ok || self.Kind != worldPlayer || self.Owner != p.id || self.Op == worldDespawn || self.Seen.IsZero() || now.Before(self.Seen) || now.Sub(self.Seen) > time.Second || self.Health == 0 || self.State&(16|64|128) != 0 {
+	if !ok || self.Kind != worldPlayer || self.Owner != p.id || self.Op == worldDespawn || self.Seen.IsZero() || now.Before(self.Seen) || now.Sub(self.Seen) > time.Second || self.Health == 0 || self.State&(16|64|128|worldParticipationUnavailable) != 0 {
 		return false
 	}
 	for _, actor := range actors.actors {
@@ -127,10 +128,12 @@ func applyMissionHit(s *missionHitState, h storyHost, actors hostMissionActors, 
 	s.guests[event.sender] = g
 	return accepted
 }
-func nextMissionHit(s *missionHitState, h storyHost, actors hostMissionActors, world map[uint64]WorldEntity, peers map[string]nativePeer, now time.Time) (missionHit, bool) {
+
+// Retire an already accepted observation as soon as the relay observes a
+// blocked player state or missing/stale peer, even if the host is not polling.
+// Keep the sequence watermark: recovery cannot revalidate an old hit.
+func pruneMissionHits(s *missionHitState, h storyHost, actors hostMissionActors, world map[uint64]WorldEntity, peers map[string]nativePeer, now time.Time) {
 	syncMissionHits(s, h, now)
-	var next missionHit
-	var oldest time.Time
 	for id, g := range s.guests {
 		if g.pending.seq == 0 {
 			continue
@@ -145,15 +148,22 @@ func nextMissionHit(s *missionHitState, h storyHost, actors hostMissionActors, w
 		if !valid {
 			g.pending = missionHit{}
 			s.guests[id] = g
-			continue
 		}
-		if next.seq == 0 || g.accepted.Before(oldest) {
+	}
+}
+func nextMissionHit(s *missionHitState, h storyHost, actors hostMissionActors, world map[uint64]WorldEntity, peers map[string]nativePeer, now time.Time) (missionHit, bool) {
+	pruneMissionHits(s, h, actors, world, peers, now)
+	var next missionHit
+	var oldest time.Time
+	for _, g := range s.guests {
+		if g.pending.seq != 0 && (next.seq == 0 || g.accepted.Before(oldest)) {
 			next = g.pending
 			oldest = g.accepted
 		}
 	}
 	return next, next.seq != 0
 }
+
 func acknowledgeMissionHit(s *missionHitState, event missionHit) {
 	g, ok := s.guests[event.sender]
 	if ok && g.pending == event {

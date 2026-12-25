@@ -115,7 +115,11 @@ void LLMPNativeFrame(bool trainer_toggle) {
     static bool first=true;
     if(first){first=false;WarnF("LLMP: native crossplay frame active (LLN3)\n");}
     if(!ready){auto t=Clock::now();if(last_probe!=Clock::time_point{}&&t-last_probe<std::chrono::seconds(2))return;last_probe=t;ready=true;for(uint32_t h:{coords,exists,create,erase,heading,freeze,collision,block,move,is_ped,get_model,uint32_t(GET_CHAR_HEADING),uint32_t(IS_MODEL_IN_CDIMAGE),uint32_t(REQUEST_MODEL),uint32_t(HAS_MODEL_LOADED),uint32_t(MARK_MODEL_AS_NO_LONGER_NEEDED),uint32_t(SET_CHAR_INVINCIBLE),0x3B977FD4u,0x4B6C2256u,0x5AB8289Fu,0x324D1594u,0x3E251ADEu,0x665F6BB7u,0x12AE0E27u,0x19591255u,0x4AB470F3u,0x0AA202B0u,0x25BB7D67u,0x03E90416u,0x6CF44DD6u,0x6BA520F0u,0x575E2880u,0x0F4B0239u})if(!natives::Find(*g_c,h)){ready=false;WarnF("LLMP: missing native %08X; retrying\n",h);}}
-    if(!ready||!B(exists,{g.ped}))return;
+    if(!ready||!B(exists,{g.ped})){client.discard_outgoing_mission_hit();return;}
+    const uint32_t participation_player=g.player;
+    const bool participation_alive=natives::Find(*g_c,0x08274BA4u)&&natives::Find(*g_c,0x6A6B4F18u)&&B(0x08274BA4u,{participation_player})&&!B(0x12AE0E27u,{participation_player})&&!B(0x6A6B4F18u,{g.ped});
+    const bool participation_ready=participation_alive&&natives::Find(*g_c,0x30CD2F1Fu)&&B(0x30CD2F1Fu,{participation_player});
+    client.observe_mission_participation(participation_ready,Clock::now());
     static auto last_cars_probe=Clock::time_point{};
     if(!car_natives&&menu.vehicles()&&(last_cars_probe==Clock::time_point{}||Clock::now()-last_cars_probe>=std::chrono::seconds(5))){last_cars_probe=Clock::now();car_natives=true;if(car_natives)for(uint32_t h:{car_exists,car_model,car_coords,car_heading,driver,delete_car,car_freeze,car_collision,car_move,uint32_t(CREATE_CAR),uint32_t(SET_CAR_HEADING),uint32_t(WARP_CHAR_INTO_CAR),uint32_t(SET_CAR_CAN_BE_DAMAGED),uint32_t(IS_CHAR_IN_ANY_CAR),uint32_t(GET_CAR_CHAR_IS_USING),0x172376FEu,0x6A77506Au,0x1BDA0DA5u,0x554014F1u,0x5E756B51u})if(!natives::Find(*g_c,h)){car_natives=false;WarnF("LLMP: vehicle native missing %08X; car replication disabled\n",h);}}
     const bool cars_ready=car_natives&&menu.vehicles();
@@ -177,7 +181,7 @@ void LLMPNativeFrame(bool trainer_toggle) {
         }
         client.send_scene_camera(sample,now);
         auto apply=[&](uint32_t h,const SceneCamera& c){N(0x152F6314u,{h,Bits(c.pose[0]),Bits(c.pose[1]),Bits(c.pose[2])});N(0x746744D1u,{h,Bits(c.pose[3]),Bits(c.pose[4]),Bits(c.pose[5])});N(0x55D470C2u,{h,Bits(c.pose[6])});};
-        scene_camera_spectator().tick(menu.active()&&client.connected(now)&&story.id&&story.id!=client.identity()&&!active&&guest_mission_gate().confirmed_guest()&&!B(IS_CHAR_IN_ANY_CAR,{g.ped}),observation.local_scene(),client.scene_camera(now),own,now,
+        scene_camera_spectator().tick(menu.active()&&client.connected(now)&&story.id&&story.id!=client.identity()&&!active&&participation_alive&&guest_mission_gate().confirmed_guest()&&!B(IS_CHAR_IN_ANY_CAR,{g.ped}),observation.local_scene(),client.scene_camera(now),own,now,
           [&](uint32_t h){return B(0x46953225u,{h});},
           [&](const SceneCamera& c){Wr32(Out(6),0);N(0x694A0DC1u,{14,Out(6)});const auto h=OutVal(6);if(!h||!B(0x46953225u,{h}))return uint32_t(0);apply(h,c);N(0x43E42686u,{h,1});N(0x3EBE11B9u,{1,1});return h;},apply,
           [&](uint32_t h,bool restore){if(restore)N(0x3EBE11B9u,{0,0});N(0x43E42686u,{h,0});N(0x14334EEEu,{h});});
@@ -316,6 +320,7 @@ void LLMPNativeFrame(bool trainer_toggle) {
       if(B(0x665F6BB7,{player}))state|=32;
       if(B(IS_CHAR_IN_ANY_CAR,{g.ped}))state|=64;
       if(B(0x12AE0E27,{player}))state|=128;
+      if(!participation_ready)state|=world_participation_unavailable;
       Wr32(Out(5),0);N(get_model,{g.ped,Out(5)});const uint32_t player_model=OutVal(5);
       Wr32(Out(5),0);N(0x4B6C2256,{g.ped,Out(5)});const uint16_t health=uint16_t(std::min(OutVal(5),65535u));
       Wr32(Out(5),0);N(0x5AB8289F,{g.ped,Out(5)});
@@ -414,7 +419,7 @@ void LLMPNativeFrame(bool trainer_toggle) {
      [&](uint32_t h){return h&&B(0x590A6FF4,{h});});
     static PeerMapMarkers objective_marks;
     const auto objective_snapshot=client.mission_actors(now);
-    const bool objective_guest=mission_actors_enabled()&&menu.active()&&connected&&objective_snapshot.id&&objective_snapshot.id!=client.identity()&&natives::Find(*g_c,0x2BC64736u)&&!B(0x2BC64736u,{});
+    const bool objective_guest=participation_alive&&mission_actors_enabled()&&menu.active()&&connected&&objective_snapshot.id&&objective_snapshot.id!=client.identity()&&natives::Find(*g_c,0x2BC64736u)&&!B(0x2BC64736u,{});
     std::vector<Remote> objective_peers;
     if(objective_guest)for(const auto& a:objective_snapshot.actors)if(a.flags&ActorAlive){
       Remote p{};p.id=(uint64_t(objective_snapshot.epoch)<<32)|a.serial;p.goal=a.pose;p.seen=objective_snapshot.seen;objective_peers.push_back(std::move(p));
@@ -527,7 +532,7 @@ void LLMPNativeFrame(bool trainer_toggle) {
       }
     }
     const auto current_ped_model=[&](uint32_t h,uint32_t model){if(!h||h==g.ped||!B(exists,{h}))return false;Wr32(Out(5),0);N(get_model,{h,Out(5)});return OutVal(5)==model;};
-    const bool combat_guest=objective_guest&&mission_combat_enabled()&&guest_mission_gate().confirmed_guest()&&!B(IS_CHAR_IN_ANY_CAR,{g.ped})&&
+    const bool combat_guest=participation_ready&&objective_guest&&mission_combat_enabled()&&guest_mission_gate().confirmed_guest()&&!B(IS_CHAR_IN_ANY_CAR,{g.ped})&&
       natives::Find(*g_c,0x1DD624A0u)&&natives::Find(*g_c,0x0AB9317Bu)&&natives::Find(*g_c,0x440D0A91u)&&natives::Find(*g_c,0x6A6B4F18u);
     auto combat_snapshot=objective_snapshot;if(!combat_guest)for(auto& actor:combat_snapshot.actors)actor.flags&=uint8_t(~ActorCombat);
     objective_visuals.tick(objective_guest,combat_snapshot,own,now,
@@ -577,7 +582,7 @@ void LLMPNativeFrame(bool trainer_toggle) {
       for(int i=0;i<3;i++)Wr32(Out(i),0x7fc00000u);N(coords,{h,Out(0),Out(1),Out(2)});
       const Pose target{Float(OutVal(0)),Float(OutVal(1)),Float(OutVal(2)),0};
       bool hitSenderNear=false;for(const auto& r:client.peers)if(r.id==hit.sender&&now>=r.seen&&now-r.seen<std::chrono::seconds(1)&&hit_near_actor(r.goal,target)){
-        const auto* meta=client.world_entity(r.id);hitSenderNear=meta&&meta->kind==WorldPlayer&&meta->health&&now>=meta->seen&&now-meta->seen<std::chrono::seconds(1)&&!(meta->state&(16|64|128));break;
+        const auto* meta=client.world_entity(r.id);hitSenderNear=meta&&meta->kind==WorldPlayer&&meta->health&&now>=meta->seen&&now-meta->seen<std::chrono::seconds(1)&&!(meta->state&(16|64|128|world_participation_unavailable));break;
       }
       if(!hitSenderNear)return;
       N(0x6045426Eu,{h,hit.damage,1});

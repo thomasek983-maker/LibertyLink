@@ -82,6 +82,7 @@ struct WorldEntity {
  // passenger availability. Flags: kind 12..15, count 8..11, reserved 0..7.
  // Target is a nonzero local vehicle instance generation, never a game handle.
  inline constexpr uint16_t world_driver_seat_map=0x8000;
+ inline constexpr uint16_t world_participation_unavailable=0x4000;
  struct DriverSeatMap {uint32_t kind=0,serial=0;uint8_t count=0,blocked=0;};
  inline uint32_t seat_count_mask(unsigned n){return n<=8?(1u<<n)-1u:0;}
  inline bool valid_driver_seat_map(DriverSeatMap m){
@@ -901,7 +902,7 @@ class Client {
  MissionResult host_result{};Clock::time_point result_sent{};
  MissionActorSnapshot host_actors{};uint32_t actors_seq=0;Clock::time_point actors_sent{};
  MissionHit outgoing_hit{},incoming_hit{};uint64_t hit_host=0;uint32_t hit_epoch=0,hit_seq=0;
- Clock::time_point hit_sent{},hit_poll{};std::unordered_map<uint64_t,uint32_t> hit_watermark;
+ Clock::time_point participation_frame{},hit_sent{},hit_poll{};std::unordered_map<uint64_t,uint32_t> hit_watermark;
  void reset_hits(){outgoing_hit={};incoming_hit={};hit_host=0;hit_epoch=hit_seq=0;hit_sent=hit_poll={};hit_watermark.clear();}
  bool sync_hits(const HostStoryState& h){if(!h.id)return false;if(!h.active){reset_hits();return false;}
   if(hit_host!=h.id||hit_epoch!=h.epoch){reset_hits();hit_host=h.id;hit_epoch=h.epoch;}return true;}
@@ -960,6 +961,13 @@ class Client {
   if(h.id!=own||terminal_attempt(now)||!valid_scene_camera(sample))sample={};
   if(++scene_camera_seq==0)++scene_camera_seq;sample.id=own;sample.epoch=h.epoch;sample.seq=scene_camera_seq;
   auto b=scene_camera_packet("LLSCUP01",sample);(void)send(fd,reinterpret_cast<const char*>(b.data()),static_cast<int>(b.size()),0);scene_camera_sent=now;
+ }
+ // Preserve the per-epoch sequence watermark; an incapacitated guest must
+ // never retry a queued hit on their next playable frame.
+ void discard_outgoing_mission_hit(){outgoing_hit={};hit_sent={};}
+ void observe_mission_participation(bool ready,Clock::time_point now){
+  if(!ready||participation_frame==Clock::time_point{}||now<participation_frame||now-participation_frame>std::chrono::milliseconds(250))discard_outgoing_mission_hit();
+  participation_frame=now;
  }
  bool queue_mission_hit(const MissionActor& actor,uint8_t damage,Clock::time_point now){
   const auto h=story(now);if(fd==invalid||!own||!connected(now)||terminal_attempt(now)||!sync_hits(h)||h.id==own||!guest_mission_gate().confirmed_guest()||
