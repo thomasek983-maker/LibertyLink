@@ -52,10 +52,8 @@ jobs:
   # Detect which platform actually needs rebuilding. Workflow-only changes
   # must not waste the already-working Windows runner/build.
   changes:
-    name: Detect changed platform files on the Mac runner
-    runs-on:
-      group: Default
-      labels: [self-hosted, macOS, ARM64]
+    name: Detect changed platform files on the Windows runner
+    runs-on: [self-hosted, Windows, X64]
     outputs:
       windows: ${{ steps.filter.outputs.windows }}
       macos: ${{ steps.filter.outputs.macos }}
@@ -334,10 +332,8 @@ jobs:
   macos:
     needs: changes
     if: needs.changes.outputs.macos == 'true'
-    name: macOS launcher and server (self-hosted Apple Silicon)
-    runs-on:
-      group: Default
-      labels: [self-hosted, macOS, ARM64]
+    name: macOS launcher and server (GitHub-hosted Apple Silicon)
+    runs-on: macos-15
     timeout-minutes: 60
     steps:
       - uses: actions/checkout@v4
@@ -399,10 +395,8 @@ jobs:
   native-mac-checks:
     needs: changes
     if: needs.changes.outputs.macos == 'true'
-    name: Native Mac source checks (self-hosted Apple Silicon)
-    runs-on:
-      group: Default
-      labels: [self-hosted, macOS, ARM64]
+    name: Native Mac source checks (GitHub-hosted Apple Silicon)
+    runs-on: macos-15
     timeout-minutes: 45
     steps:
       - uses: actions/checkout@v4
