@@ -2,6 +2,26 @@
 
 A dependency-free, responsive static website for the LibertyLink repository.
 
+## GitHub Pages
+
+The intended public site URL is:
+
+    https://thomasek983-maker.github.io/LibertyLink/
+
+The workflow at .github/workflows/deploy-website.yml publishes the contents of this folder automatically when website/** changes on integration/1.0 or main.
+
+### One-time repository setup
+
+1. Open the repository's **Settings → Pages**.
+2. Under **Build and deployment → Source**, select **GitHub Actions**.
+3. Save the setting if GitHub presents a Save button.
+4. Merge the website and workflow PR into integration/1.0; the first deployment starts automatically.
+5. Open the workflow run under **Actions → Deploy LibertyLink website**. The environment summary contains the live URL after a successful deployment.
+
+The repository is currently private. GitHub Pages can publish from a private repository only when the owning account/organization plan supports Pages for private repositories (GitHub Pro, Team, or Enterprise). The published Pages website is public even though the source repository stays private. This project does not change repository visibility.
+
+If the account uses GitHub Free and the repository must remain private, Pages cannot publish from this repository on that plan. Do not make the entire project public just to enable Pages; use a separate public website repository or an eligible plan instead.
+
 ## Preview locally
 
 From the repository root, run:
@@ -11,11 +31,7 @@ From the repository root, run:
 
 Open http://localhost:8080.
 
-You can also use any static file server. No npm install or build step is required.
-
-## Deploy
-
-Publish the contents of this folder as the static site root. For Netlify, set the publish directory to website and leave the build command empty. For another static host, use website/ as the document root.
+No npm install or build step is required.
 
 ## Pages
 
