@@ -453,7 +453,7 @@ jobs:
             clang++ -arch arm64 -std=c++20 -Wall -Wextra -Werror "tests/$pure_fixture.cpp" -o "$RUNNER_TEMP/$pure_fixture"
             "$RUNNER_TEMP/$pure_fixture"
           done
-          for fixture in relay_host_visual_ped_integration relay_mission_route_integration relay_mission_result_integration relay_mission_actors_integration relay_mission_vehicle_seats_integration relay_mission_hits_integration online_modules_client_test host_permissions_client_test cops_robbers_client_test relay_scene_camera_integration vip_convoy_client_test lan_chat_client_test lan_social_client_test relay_terminal_lifecycle_integration; do
+          for fixture in relay_host_visual_ped_integration relay_mission_route_integration relay_mission_result_integration relay_mission_actors_integration relay_mission_vehicle_seats_integration relay_mission_hits_integration online_modules_client_test host_permissions_client_test cops_robbers_client_test relay_scene_camera_integration vip_convoy_client_test lan_chat_client_test lan_social_client_test relay_terminal_lifecycle_integration zombie_preview_client_test session_admin_client_test relay_expanded_mission_coverage_integration taxi_job_client_test; do
             clang++ -arch arm64 -std=c++20 -Wall -Wextra -Werror "tests/$fixture.cpp" -o "$RUNNER_TEMP/$fixture"
             port="$(python3 -c 'import socket; s=socket.socket(socket.AF_INET,socket.SOCK_DGRAM); s.bind(("127.0.0.1",0)); print(s.getsockname()[1]); s.close()')"
             dist-mac/LibertyLink.app/Contents/Resources/project/bin/LibertyLink-Server --bind 127.0.0.1 --port "$port" --discovery-port 0 > "$RUNNER_TEMP/$fixture-relay.log" 2>&1 &

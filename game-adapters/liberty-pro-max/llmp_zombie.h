@@ -17,7 +17,7 @@ struct ZombieMode {
  std::array<Ped,limit> peds{};
  uint32_t pending=0,player=0;
  Clock::time_point request_start{},last_scan{},next_spawn{};
- unsigned spawn_index=0;
+ unsigned spawn_index=0,confirmed_kills=0;
  bool has_work()const{return pending||player||std::any_of(peds.begin(),peds.end(),[](const Ped& p){return p.handle!=0;});}
  static float distance2(Pose a,Pose b){const float x=a.x-b.x,y=a.y-b.y,z=a.z-b.z;return x*x+y*y+z*z;}
  template<class Ops> bool owns(Ops& op,const Ped& p,uint32_t me)const{
@@ -30,24 +30,25 @@ struct ZombieMode {
  }
  // Ops are native-thread callbacks. Invalid handles and unverified spawn sites
  // never receive a gameplay task. Stop immediately when a session/mission starts.
- template<class Ops> void tick(bool allowed,uint32_t me,Pose where,Clock::time_point now,Ops& op){
-   if(zombie_mode_reset_pending){zombie_mode_reset_pending=false;stop(op,me);set_zombie_mode(false);return;}
-   if(!zombie_mode_on()||!allowed||!me||!valid(where)||!op.exists(me)||op.dead(me)){
-     stop(op,me);set_zombie_mode(false);return;
+ template<class Ops> void tick(bool allowed,uint32_t me,Pose where,Clock::time_point now,Ops& op,bool online=false,unsigned quota=0){
+   if(!online&&zombie_mode_reset_pending){zombie_mode_reset_pending=false;stop(op,me);if(!online)set_zombie_mode(false);return;}
+   if((!online&&!zombie_mode_on())||!allowed||!me||!valid(where)||!op.exists(me)||op.dead(me)){
+     stop(op,me);if(!online)set_zombie_mode(false);return;
    }
-   if(player&&player!=me){stop(op,me);set_zombie_mode(false);return;}
-   if(!player){player=me;zombie_kills=0;spawn_index=0;next_spawn=now;}
+   if(player&&player!=me){stop(op,me);if(!online)set_zombie_mode(false);return;}
+   if(!player){player=me;confirmed_kills=0;if(!online)zombie_kills=0;spawn_index=0;next_spawn=now;}
    if(last_scan==Clock::time_point{}||now-last_scan>=std::chrono::milliseconds(200)){
      last_scan=now;
      for(auto& p:peds){
        if(!p.handle)continue;
        if(!owns(op,p,me)){p={};continue;}
-       if(op.dead(p.handle)){++zombie_kills;op.erase(p.handle);p={};continue;}
+       if(op.dead(p.handle)){++confirmed_kills;if(!online)++zombie_kills;op.erase(p.handle);p={};continue;}
        const auto pos=op.position(p.handle);
        if(!valid(pos)||distance2(pos,where)>80.f*80.f){op.erase(p.handle);p={};continue;}
        if(now-p.last_task>=std::chrono::seconds(3)){op.attack(p.handle,me);p.last_task=now;}
      }
    }
+   if(online){const auto alive=std::count_if(peds.begin(),peds.end(),[](const Ped& p){return p.handle!=0;});if(confirmed_kills+alive>=quota)return;}
    auto free=std::find_if(peds.begin(),peds.end(),[](const Ped& p){return !p.handle;});
    if(free==peds.end()||now<next_spawn)return;
    if(!pending){
@@ -77,6 +78,23 @@ struct ZombieMode {
    next_spawn=now+std::chrono::milliseconds(1300);
  }
 };
+// Exact host-native owned waves only; observers never spawn or report kills.
+struct OnlineZombieWave {
+ ZombieMode mode;uint32_t token=0;uint64_t host=0;bool aborted=false;
+ bool has_work()const{return token||mode.has_work();}
+ bool owns(uint32_t ped)const{return ped&&std::any_of(mode.peds.begin(),mode.peds.end(),[&](const ZombieMode::Ped& p){return p.handle==ped;});}
+ static unsigned quota(unsigned confirmed){return confirmed<4?4:confirmed<10?10:18;}
+ template<class Ops,class Send> void tick(const ModuleState& s,uint64_t self,bool allowed,uint32_t me,Pose where,Clock::time_point now,Ops& op,Send send){
+  bool active=s.zombie_active&&s.zombie_token&&s.host==self&&self&&s.joined&&!s.zombie_finished;
+  if(!active||token!=s.zombie_token||host!=self){mode.stop(op,me);token=0;host=0;aborted=false;if(!active)return;token=s.zombie_token;host=self;mode.confirmed_kills=0;}
+  if(!allowed||!me||!valid(where)||!op.exists(me)||op.dead(me)||(mode.player&&mode.player!=me)||aborted){
+   aborted=true;mode.stop(op,me);send(ModuleCommand::StopRace,0);return;
+  }
+  mode.tick(true,me,where,now,op,true,quota(s.zombie_count));
+  if(mode.confirmed_kills>s.zombie_count)send(ModuleCommand::ZombieReport,uint8_t(s.zombie_count+1));
+ }
+};
+inline OnlineZombieWave& online_zombie_wave(){static OnlineZombieWave mode;return mode;}
 // Adapter callback collection constructed per game tick (deduced lambda types).
 template<class Exists,class Model,class Dead,class Position,class Available,class Request,class Loaded,class Release,class Safe,class Spawn,class Arm,class Attack,class Erase>
 struct ZombieOps {Exists exists;Model model;Dead dead;Position position;Available available;Request request;Loaded loaded;Release release;Safe safe_position;Spawn spawn;Arm arm;Attack attack;Erase erase;};

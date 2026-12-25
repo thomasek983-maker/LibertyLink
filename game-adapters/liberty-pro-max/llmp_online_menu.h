@@ -3,8 +3,8 @@
 // Separate F3 online-mode controller. No native calls or save mutations.
 #include "llmp_native_net.h"
 namespace llmp_native {
-enum class OnlineMiniAction:uint8_t {GToggle,PartyToggle,TrialToggle,CopsToggle,Police,Runner,LeaveRole,StartCops,VIPToggle,VIPDriver,Escort,StartVIP,Join,AddPoint,ClearCourse,Laps,Start,StartTrial,Stop,Close};
-enum class OnlineMiniResult:uint8_t {RequestSent,CourseChanged,Closed,Unavailable,HostOnly,NeedTwoPoints,NeedParty,NeedTrial,NeedTeams,NeedConvoy,NeedSafePosition,TooClose,Full,Busy,Retry};
+enum class OnlineMiniAction:uint8_t {GToggle,PartyToggle,TrialToggle,CopsToggle,Police,Runner,LeaveRole,StartCops,VIPToggle,VIPDriver,Escort,StartVIP,ZombieToggle,StartZombie,ObserveZombie,JobToggle,JobPoint,JobClear,StartJob,AcceptJob,CompleteJob,AbortJob,Join,AddPoint,ClearCourse,Laps,Start,StartTrial,Stop,Close};
+enum class OnlineMiniResult:uint8_t {RequestSent,CourseChanged,Closed,Unavailable,HostOnly,NeedTwoPoints,NeedParty,NeedTrial,NeedTeams,NeedConvoy,NeedJobRoute,NeedTaxi,NeedSafePosition,TooClose,Full,Busy,Retry};
 struct OnlineMiniController{
  uint64_t host=0;uint32_t epoch=0;std::vector<ModulePoint> course;uint8_t laps=1;
  void sync(const ModuleState& s,bool local_free_roam){
@@ -32,7 +32,17 @@ struct OnlineMiniController{
  auto cmd=action==OnlineMiniAction::VIPDriver?ModuleCommand::RoleVIP:action==OnlineMiniAction::Escort?ModuleCommand::RoleEscort:action==OnlineMiniAction::Police?ModuleCommand::RolePolice:action==OnlineMiniAction::Runner?ModuleCommand::RoleRunner:ModuleCommand::RoleLeave;
  return send(cmd,0,0,{})?OnlineMiniResult::RequestSent:OnlineMiniResult::Retry;
  }
- if(s.host!=self)return OnlineMiniResult::HostOnly;
+ if(action==OnlineMiniAction::ObserveZombie){if(!s.zombie_active||s.host==self)return OnlineMiniResult::Unavailable;return send(ModuleCommand::ObserveZombie,0,0,{})?OnlineMiniResult::RequestSent:OnlineMiniResult::Retry;}
+ if(action==OnlineMiniAction::AcceptJob||action==OnlineMiniAction::CompleteJob||action==OnlineMiniAction::AbortJob){
+   if(!s.job_active)return OnlineMiniResult::Unavailable;
+   if(action==OnlineMiniAction::AcceptJob&&s.job_state!=1)return OnlineMiniResult::Busy;
+   if(action==OnlineMiniAction::CompleteJob&&(!s.joined||s.job_state!=4))return OnlineMiniResult::Unavailable;
+   if(action==OnlineMiniAction::AbortJob&&(!s.joined||s.job_state<2||s.job_state>4))return OnlineMiniResult::Unavailable;
+   if(action!=OnlineMiniAction::AbortJob&&!position_valid)return OnlineMiniResult::NeedTaxi;
+   auto cmd=action==OnlineMiniAction::AcceptJob?ModuleCommand::AcceptJob:action==OnlineMiniAction::CompleteJob?ModuleCommand::CompleteJob:ModuleCommand::AbortJob;
+   return send(cmd,0,0,{})?OnlineMiniResult::RequestSent:OnlineMiniResult::Retry;
+  }
+  if(s.host!=self)return OnlineMiniResult::HostOnly;
   if(action==OnlineMiniAction::Stop)
    return send(ModuleCommand::StopRace,0,0,{})?OnlineMiniResult::RequestSent:OnlineMiniResult::Retry;
   if(s.race_active)return OnlineMiniResult::Busy;
@@ -66,6 +76,27 @@ struct OnlineMiniController{
    if(!position_valid||!valid_module_point(pos))return OnlineMiniResult::NeedSafePosition;
    return send(ModuleCommand::StartVIP,0,1,course)?OnlineMiniResult::RequestSent:OnlineMiniResult::Retry;
   }
+  case OnlineMiniAction::ZombieToggle:
+   if(!(s.supported&module_zombie))return OnlineMiniResult::Unavailable;
+   return send(ModuleCommand::Configure,s.enabled^module_zombie,0,{})?OnlineMiniResult::RequestSent:OnlineMiniResult::Retry;
+  case OnlineMiniAction::StartZombie:
+   if(!(s.enabled&module_zombie))return OnlineMiniResult::Unavailable;
+   return send(ModuleCommand::StartZombie,0,0,{})?OnlineMiniResult::RequestSent:OnlineMiniResult::Retry;
+  case OnlineMiniAction::JobToggle:
+   if(!(s.supported&module_jobs))return OnlineMiniResult::Unavailable;
+   return send(ModuleCommand::Configure,s.enabled^module_jobs,0,{})?OnlineMiniResult::RequestSent:OnlineMiniResult::Retry;
+  case OnlineMiniAction::JobPoint:
+   if(!(s.enabled&module_jobs))return OnlineMiniResult::Unavailable;
+   if(!position_valid||!valid_module_point(pos))return OnlineMiniResult::NeedSafePosition;
+   if(s.job_draft>=2)return OnlineMiniResult::Full;
+   return send(ModuleCommand::JobPoint,0,0,{})?OnlineMiniResult::RequestSent:OnlineMiniResult::Retry;
+  case OnlineMiniAction::JobClear:
+   if(!(s.enabled&module_jobs))return OnlineMiniResult::Unavailable;
+   return send(ModuleCommand::JobClear,0,0,{})?OnlineMiniResult::RequestSent:OnlineMiniResult::Retry;
+  case OnlineMiniAction::StartJob:
+   if(!(s.enabled&module_jobs))return OnlineMiniResult::Unavailable;
+   if(s.job_draft!=2)return OnlineMiniResult::NeedJobRoute;
+   return send(ModuleCommand::StartJob,0,0,{})?OnlineMiniResult::RequestSent:OnlineMiniResult::Retry;
   case OnlineMiniAction::AddPoint:
    if(!position_valid||!valid_module_point(pos))return OnlineMiniResult::NeedSafePosition;
    if(course.size()>=8)return OnlineMiniResult::Full;
@@ -99,6 +130,8 @@ inline std::string online_mini_status(OnlineMiniResult result,bool cs){
  case OnlineMiniResult::NeedTrial:return cs?"Nejdrive zapni casovku":"Enable Time Trial first";
  case OnlineMiniResult::NeedTeams:return cs?"Zvolte policistu a lupice":"Select police and runner roles";
  case OnlineMiniResult::NeedConvoy:return cs?"Hostitel VIP; nejmene jeden doprovod":"Host VIP and at least one escort";
+ case OnlineMiniResult::NeedJobRoute:return cs?"Hostitel musi zaznamenat 2 body":"Host must capture 2 route points";
+ case OnlineMiniResult::NeedTaxi:return cs?"Je nutne ridit skutecne taxi":"Drive an actual taxi";
  case OnlineMiniResult::NeedSafePosition:return cs?"Vyber bezpecne venkovni misto":"Choose a safe outdoor position";
  case OnlineMiniResult::TooClose:return cs?"Checkpointy min. 36 m od sebe":"Separate checkpoints by 36 m";
  case OnlineMiniResult::Full:return cs?"Maximalne 8 checkpointu":"Maximum 8 checkpoints";

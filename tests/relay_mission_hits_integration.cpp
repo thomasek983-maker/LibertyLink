@@ -9,7 +9,7 @@ int main(int argc,char** argv){
  if(argc!=2)return 2;
  const unsigned port=static_cast<unsigned>(std::strtoul(argv[1],nullptr,10));
  auto t=Clock::now();
- GuestMissionGate gate;gate.set_available(true);
+ GuestMissionGate gate;gate.set_available(true);gate.set_launch_available(true);
  gate.frame(true,true,false,0,{});assert(gate.block("main")&&!gate.block("roman1")&&!gate.confirmed_guest());
  gate.frame(true,true,true,1,{1,2,true,t});assert(!gate.block("main"));
  gate.frame(true,true,true,2,{1,2,true,t});assert(gate.block("main")&&gate.confirmed_guest());
@@ -27,7 +27,7 @@ int main(int argc,char** argv){
  assert(until(host_only,[&](auto now){auto h=host.story(now);return host.connected(now)&&h.id==host.identity()&&h.active;}));
  unsigned applied=0;
  auto both=[&](auto now,bool poll){host_only(now);guest.tick(gp,now,"127.0.0.1",port);guest.send_story_sample(false,now);guest.send_mission_actors({},now);world(guest,gp,now);
-  guest_mission_gate().set_available(true);guest_mission_gate().frame(true,true,guest.connected(now),guest.identity(),guest.story(now));
+  guest_mission_gate().set_available(true);guest_mission_gate().set_launch_available(true);guest_mission_gate().frame(true,true,guest.connected(now),guest.identity(),guest.story(now));
   if(poll)host.pump_mission_hits(now,[&](const MissionHit& hit){assert(hit.sender==guest.identity()&&hit.serial==actor.serial&&hit.damage==20);++applied;});
   guest.pump_mission_hits(now,[](const MissionHit&){assert(false);});
  };

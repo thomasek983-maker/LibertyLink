@@ -436,15 +436,16 @@ static void LLMPRaceMarkerFrame(const llmp_native::ModuleState& state,bool allow
   [](uint32_t h,ModulePoint p){n::invoke(0x3D91564Eu,h,p.x,p.y,p.z);},remove,exists);
 }
 
-static void LLMPZombieFrame(bool network_active,n::Ped me,llmp_native::Clock::time_point now){
+static void LLMPZombieFrame(bool network_active,n::Ped me,llmp_native::Clock::time_point now,llmp_native::Client* net=nullptr){
  using namespace llmp_native;
- static ZombieMode mode;
+ static ZombieMode mode;auto& wave=online_zombie_wave();const auto state=net?net->modules(now):ModuleState{};const auto self=net?net->identity():0;const bool preview=state.zombie_active&&state.host==self&&self;
+ auto send=[&](ModuleCommand cmd,uint8_t count){return net&&net->send_module(cmd,Clock::now(),0,count);};
  if(!mode.has_work())zombie_mode_reset_pending=false;
- if(!zombie_mode_on()&&!mode.has_work()&&!checkpoint_rush().running())return;
+ if(!zombie_mode_on()&&!mode.has_work()&&!checkpoint_rush().running()&&!preview&&!wave.has_work())return;
  for(uint32_t h:{0x46531797u,0x0A3D60CEu,0x6A6B4F18u,0x2B5C06E6u,0x771C2838u,0x0E2438E5u,0x502B5185u,0x4E61480Au,0x00FA0E33u,0x5D877285u,0x4A673763u,0x0E3B49BFu,0x76247429u,0x6BA520F0u,0x575E2880u,0x1F157FD3u,0x2BC64736u,0x028227F7u,0x59EE3A11u,0x5DE43980u,0x4ECE1AD2u,0x71184DA3u}){
-  if(!n::handler(h)){suspend_minigames();return;}
+  if(!n::handler(h)){suspend_minigames();if(preview)send(ModuleCommand::StopRace,0);return;}
  }
- if(n::invoke<bool>(0x59EE3A11u)||(n::invoke<bool>(0x5DE43980u)&&!n::invoke<bool>(0x4ECE1AD2u))){suspend_minigames();return;}
+ if(n::invoke<bool>(0x59EE3A11u)||(n::invoke<bool>(0x5DE43980u)&&!n::invoke<bool>(0x4ECE1AD2u))){suspend_minigames();if(preview)send(ModuleCommand::StopRace,0);return;}
  auto position=[](uint32_t ped){const auto p=n::GetCharCoordinates(ped);return Pose{p.x,p.y,p.z,0};};
  ZombieOps ops{
   [](uint32_t ped){return ped&&n::DoesCharExist(ped);},
@@ -467,7 +468,8 @@ static void LLMPZombieFrame(bool network_active,n::Ped me,llmp_native::Clock::ti
  const bool playable=me&&n::DoesCharExist(me)&&!n::IsCharDead(me);
  const bool allowed=LLMPMiniAccess(network_active,me)==MiniAccess::Ready;
  const Pose pose=playable?position(me):Pose{};
- if(zombie_mode_on()||mode.has_work())mode.tick(allowed,me,pose,now,ops);
+ if(zombie_mode_on()||mode.has_work())mode.tick(allowed&&!preview,me,pose,now,ops);
+ wave.tick(state,self,LLMPMiniAccess(false,me)==MiniAccess::Ready&&playable&&!n::IsCharInAnyCar(me),me,pose,now,ops,send);
  checkpoint_rush().tick(allowed,playable&&!n::IsCharInAnyCar(me),me,pose,now,ops.safe_position);
 }
 
@@ -495,7 +497,7 @@ void llmp_native_tick() {
   const auto& config=llmp_native_config();menu.controls(config.bind,menu.target().port,config.request,config.token);
   static bool told=false;
   if(!told){told=true;log::info("LLMP: automatic join armed; waiting for the playable story world");}
-  if(!n::available()){suspend_minigames();return;}
+  if(!n::available()){if(environment_sync_enabled())client.withdraw_environment(Clock::now());suspend_minigames();return;}
   if(!armed){
     const auto player=n::GetPlayerId();
     if(!n::IsPlayerPlaying(player)){playable_frames=0;return;}
@@ -576,11 +578,11 @@ void llmp_native_tick() {
   static const bool car_natives=[] {for(uint32_t h:{0x71184DA3u,0x21CC647Fu,0x67A42263u,0x22457083u,0x5FF84497u,0x2D432EABu,0x46803CFAu,0x295C4C52u,0x6A9033B3u,0x394E733Eu,0x7F71342Du,0x2F1D6843u,0x73D3504Au,0x12D64378u,0x75E40528u,0x172376FEu,0x6A77506Au,0x1BDA0DA5u,0x554014F1u,0x5E756B51u})if(!n::handler(h)){log::error("LLMP: missing vehicle native {}",h);return false;}return true;}();
   const bool cars_ready=full_replica&&car_natives&&menu.vehicles();
   const auto player=n::GetPlayerId();
-  if(!n::IsPlayerPlaying(player)){suspend_minigames();return;}
+  if(!n::IsPlayerPlaying(player)){if(environment_sync_enabled())client.withdraw_environment(Clock::now());suspend_minigames();return;}
   const n::Ped me=n::GetPlayerChar(player);
-  if(!me||!n::DoesCharExist(me)){suspend_minigames();return;}
+  if(!me||!n::DoesCharExist(me)){if(environment_sync_enabled())client.withdraw_environment(Clock::now());suspend_minigames();return;}
   auto p=n::GetCharCoordinates(me);Pose own{p.x,p.y,p.z,n::GetCharHeading(me)};
-  if(!valid(own)){suspend_minigames();LLMPRaceMarkerFrame({},false,Clock::now());return;}
+  if(!valid(own)){if(environment_sync_enabled())client.withdraw_environment(Clock::now());suspend_minigames();LLMPRaceMarkerFrame({},false,Clock::now());return;}
   // Keep the existing full-replica gate for passenger/remote-car operations.
   // Read-only local driver reporting may use safe mode without allowing any
   // extra remote ped/vehicle creation, movement, collision or seat warping.
@@ -622,7 +624,7 @@ void llmp_native_tick() {
    const auto access=mini.open()?LLMPMiniAccess(false,me):MiniAccess::Unavailable;
    mini.frame(now,access,access==MiniAccess::Ready&&!n::IsCharInAnyCar(me),mini_input,f3,draw_rect,draw_text);
   }
-  LLMPZombieFrame(menu.active()||client.connected(now),me,now);
+  LLMPZombieFrame(menu.active()||client.connected(now),me,now,&client);
   if(!menu.active()||!client.connected(now))LLMPRaceMarkerFrame({},false,now);
   if(draw_ready&&!menu.active()&&!client.connected(now)&&!menu.open()&&!trainer.shown&&!f4&&!mini.open())draw_minigame_hud(now,draw_rect,draw_text);
   if(!ever_joined)return;
@@ -756,18 +758,25 @@ void llmp_native_tick() {
   // Windows can receive a Mac host's observed route; does not yet capture one.
   if(route_hints_enabled()&&menu.active())client.send_mission_route(false,{},now);
   static EnvironmentFollower environment_follower;
-  static const bool env_enabled=environment_sync_enabled();
-  const bool env_natives=env_enabled&&n::handler(0x2BC64736u)&&n::handler(0x384B3876u)&&n::handler(0x52100540u)&&n::handler(0x27E421EAu)&&n::handler(0x63737D31u)&&n::handler(0x3A115D9Du);
-  if(env_natives){
-    const auto story=client.story(now);const bool local_mission=n::invoke<bool>(0x2BC64736u);
-    const bool allowed=menu.active()&&client.connected(now)&&story.id&&!story.active&&!local_mission;
-    unsigned hour=0,minute=0,weather=0;
-    const bool due=client.environment_due(now);
-    if(allowed&&due){hour=minute=weather=0xffffffffu;n::invoke(0x384B3876u,&hour,&minute);n::invoke(0x27E421EAu,&weather);
-      if(client.environment_due(now))client.send_environment(valid_environment(hour,minute,weather),hour,minute,weather,now);
+  if(environment_sync_enabled()){
+    const auto story=client.story(now);
+    bool native_ready=true;for(uint32_t h:{0x2BC64736u,0x384B3876u,0x52100540u,0x27E421EAu,0x5DE43980u,0x4ECE1AD2u,0x01399789u,0x6C4568A7u})if(!n::handler(h)){native_ready=false;break;}
+    const auto access=native_ready?LLMPMiniAccess(false,me):MiniAccess::Unavailable;
+    const bool clear_scene=native_ready&&!n::invoke<bool>(0x01399789u)&&!n::invoke<bool>(0x6C4568A7u)&&!(n::invoke<bool>(0x5DE43980u)&&!n::invoke<bool>(0x4ECE1AD2u));
+    const bool allowed=environment_allowed({menu.active()&&client.connected(now),access==MiniAccess::Ready,story.id&&!story.active,clear_scene,
+      !menu.open()&&!trainer.shown&&!f4&&trainer.weather<0,!mini.open()&&!f3&&!modules.race_active&&!minigame_active(),native_ready});
+    if(!allowed)client.withdraw_environment(now);
+    else if(client.environment_due(now)){
+      unsigned hour=0xffffffffu,minute=0xffffffffu,weather=0xffffffffu;
+      n::invoke(0x384B3876u,&hour,&minute);n::invoke(0x27E421EAu,&weather);
+      if(!valid_environment(hour,minute,weather)){client.withdraw_environment(now);client.send_environment(false,0,0,0,now);}
+      else{
+        client.send_environment(true,hour,minute,weather,now);
+        const bool weather_test=environment_weather_test_enabled()&&n::handler(0x63737D31u)&&n::handler(0x3A115D9Du);
+        environment_follower.tick(story.id!=client.identity(),client.environment(now),hour,minute,weather,now,weather_test,
+          [&](unsigned h,unsigned m){n::invoke(0x52100540u,h,m);},[&](unsigned w){n::invoke(0x63737D31u,w);},[&](){n::invoke(0x3A115D9Du);});
+      }
     }
-    if(!allowed||due)environment_follower.tick(allowed&&story.id!=client.identity(),client.environment(now),hour,minute,weather,now,
-      [&](unsigned h,unsigned m){n::invoke(0x52100540u,h,m);},[&](unsigned w){n::invoke(0x63737D31u,w);},[&](){n::invoke(0x3A115D9Du);});
   }
   const bool moving_traffic=moving_traffic_sync_enabled()&&n::handler(0x05801768u)&&n::handler(0x37C85316u);
   const bool parked_natives=(ambient_vehicle_sync_enabled()||moving_traffic)&&cars_ready&&n::handler(0x0A7E36E5u)&&n::handler(0x7A422E14u)&&n::handler(0x2AAB340Au)&&n::handler(0x2BC64736u);
@@ -823,7 +832,7 @@ void llmp_native_tick() {
         if(!n::invoke<bool>(0x0F4B0239,center.x,center.y,center.z,22.f,true,false,&candidate)||!candidate||candidate==me||!n::DoesCharExist(candidate)||n::IsCharDead(candidate)||n::IsCharInAnyCar(candidate))continue;
         if(std::find(scanned.begin(),scanned.end(),candidate)!=scanned.end())continue;
         bool replica=false;for(const auto& a:avatars)if(a.ped==candidate)replica=true;
-        if(ambient_peds.uses(candidate))replica=true;
+        if(ambient_peds.uses(candidate)||online_zombie_wave().owns(candidate))replica=true;
         if(replica)continue;
         const auto pos=n::GetCharCoordinates(candidate);const float dx=pos.x-own.x,dy=pos.y-own.y,dz=pos.z-own.z;
         if(dx*dx+dy*dy+dz*dz>95.f*95.f)continue;

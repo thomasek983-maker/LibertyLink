@@ -105,6 +105,32 @@ void f_00625750(Ctx& c) {''')
 }}
 '''
         s=once(s,'void f_00625750(Ctx& c) {',hook+'void f_00625750(Ctx& c) {')
+    # Actual script start wrappers preserve the engine's original launch
+    # and its failure/yield semantics. Never skip or manufacture a thread.
+    for address,argc in [('00625880',2),('00625900',4)]:
+        decl='void f_00625750_lifted(Ctx& c);'
+        s=once(s,decl,f'void f_{address}_lifted(Ctx& c);\n'+decl)
+        hook=f'''void f_{address}(Ctx& c) {{
+  uint32_t result=0,before=0;std::string target,caller;
+  if(llmp_native::enabled()&&llmp_native::host_story_guard_enabled()&&!g_c){{
+    const uint32_t thread=Rd32(kCurrentThread),ctx=Rd32(c.esp+4);
+    if(thread&&ctx&&Rd32(ctx+4)>={argc}){{
+      const char* name=reinterpret_cast<const char*>(GPtr(thread+0x70));caller.assign(name,strnlen(name,24));
+      if(llmp_native::script_name_equal(caller,"main")){{
+        const uint32_t args=Rd32(ctx+8);result=Rd32(ctx);
+        if(args&&result&&Rd32(args)){{
+          const char* requested=reinterpret_cast<const char*>(GPtr(Rd32(args)));
+          target.assign(requested,strnlen(requested,24));before=Rd32(result);
+        }}
+      }}
+    }}
+  }}
+  f_{address}_lifted(c);
+  if(result&&!target.empty()){{const uint32_t thread=Rd32(result);
+    if(thread&&thread!=before)llmp_native::observe_main_mission_launch(caller,target,thread,llmp_native::Clock::now());}}
+}}
+'''
+        s=once(s,'void f_00625750(Ctx& c) {',hook+'void f_00625750(Ctx& c) {')
     # CAN_PLAYER_START_MISSION is the actual game eligibility check. The
     # audited 1.0.8.0 wrapper stores its boolean into ctx->result (32 bits).
     s=once(s,'void f_00625750_lifted(Ctx& c);','void f_00B37220_lifted(Ctx& c);\nvoid f_00625750_lifted(Ctx& c);')
@@ -148,9 +174,11 @@ void f_00625750(Ctx& c) {''')
     s=once(s,'void QuickKeys() {\n  if (Pressed(VK_F5)) {','void QuickKeys(bool allow) {\n  const bool f5=Pressed(VK_F5),f6=Pressed(VK_F6),f7=Pressed(VK_F7),f8=Pressed(VK_F8),f9=Pressed(VK_F9);\n  if (!allow) return;\n  if (f5) {')
     for key in ['F6','F7','F8','F9']:
         s=once(s,'if (Pressed(VK_'+key+'))','if ('+key.lower()+')')
-    s=once(s,'if (!g.ped) return;\n  MenuFrame();\n  if (!g.menu) QuickKeys();','if (!g.ped) { llmp_native::suspend_minigames(); return; }\n  const bool trainer_toggle=Pressed(VK_F4);\n  bool multiplayer_open=false;\n  if (llmp_native::enabled()) { LLMPNativeFrame(trainer_toggle); multiplayer_open=llmp_native::multiplayer_menu_open; } else { llmp_native::trainer_network_active=false; LLMPMiniGamesOfflineFrame(trainer_toggle); }\n  multiplayer_open=multiplayer_open||llmp_native::minigame_menu_open||llmp_native::minigame_input_owned;\n  MenuFrame(trainer_toggle,!multiplayer_open);\n  QuickKeys(!g.menu&&!multiplayer_open&&!trainer_toggle);\n  if (multiplayer_open) return;')
-    s=once(s,'if (!CallGuest(c, kFindPlayerPed, {})) return;','if (!CallGuest(c, kFindPlayerPed, {})) { llmp_native::suspend_minigames(); return; }')
-    s=once(s,'if (CallGuest(c, natives::kCutsceneRunning, {}) & 0xFF) return;','if (CallGuest(c, natives::kCutsceneRunning, {}) & 0xFF) { llmp_native::suspend_minigames(); return; }')
+    s=once(s,'if (!g.ped) return;\n  MenuFrame();\n  if (!g.menu) QuickKeys();','if (!g.ped) { LLMPEnvironmentSuspend(); llmp_native::suspend_minigames(); return; }\n  const bool trainer_toggle=Pressed(VK_F4);\n  bool multiplayer_open=false;\n  if (llmp_native::enabled()) { LLMPNativeFrame(trainer_toggle); multiplayer_open=llmp_native::multiplayer_menu_open; } else { llmp_native::trainer_network_active=false; LLMPMiniGamesOfflineFrame(trainer_toggle); }\n  multiplayer_open=multiplayer_open||llmp_native::minigame_menu_open||llmp_native::minigame_input_owned;\n  MenuFrame(trainer_toggle,!multiplayer_open);\n  QuickKeys(!g.menu&&!multiplayer_open&&!trainer_toggle);\n  if (multiplayer_open) return;')
+    s=once(s,'if (!CallGuest(c, kFindPlayerPed, {})) return;','if (!CallGuest(c, kFindPlayerPed, {})) { LLMPEnvironmentSuspend(); llmp_native::suspend_minigames(); return; }')
+    s=once(s,'if (CallGuest(c, natives::kCutsceneRunning, {}) & 0xFF) return;','if (CallGuest(c, natives::kCutsceneRunning, {}) & 0xFF) { LLMPEnvironmentSuspend(); llmp_native::suspend_minigames(); return; }')
+    s=once(s,'if (!Strings()) return;','if (!Strings()) { LLMPEnvironmentSuspend(); return; }')
+    s=once(s,'if (!B(IS_PAUSE_MENU_ACTIVE, {})) Frame();','if (!B(IS_PAUSE_MENU_ACTIVE, {})) Frame(); else LLMPEnvironmentSuspend();')
     s=once(s,'PutString(at, s, kLineSize);','PutString(at, llmp_native::ui_text(s), kLineSize);')
     # Avatar choice is cosmetic on other peers; never replace the actual story ped.
     s=once(s,'kVehicleGroup0 = 100','kAvatar, kVehicleGroup0 = 100')
@@ -245,6 +273,9 @@ def patch(repo,commit):
     for address,label in [('B5D730','Active'),('B5DF80','Scripted'),('B5E240','Destroy')]:
         if re.search(r'^replace\s+0*'+address+r'\b',data,re.M|re.I):raise ValueError('Scene camera native already replaced')
         data=once(data,'replace 00625750 Native_Wait',f'replace 00{address} Native_SceneCam{label}\nreplace 00625750 Native_Wait')
+    for address,label in [('625880','NoArgs'),('625900','WithArgs')]:
+        if re.search(r'^replace\s+0*'+address+r'\b',data,re.M|re.I):raise ValueError('Script launch native already replaced')
+        data=once(data,'replace 00625750 Native_Wait',f'replace 00{address} Native_MissionLaunch{label}\nreplace 00625750 Native_Wait')
     manifest.write_text(data)
     (repo/'src/llmp_draw_guard.h').write_text((ADAPTER/'llmp_draw_guard.h').read_text())
     crt.write_text(crt_source)

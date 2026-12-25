@@ -361,7 +361,7 @@ func TestObservedMissionCandidateAuthorityAndLifetime(t *testing.T) {
 func TestObservedMissionCandidatePacket(t *testing.T) {
  b:=make([]byte,missionCandidateSize);copy(b,"LLS3UP00");binary.BigEndian.PutUint64(b[8:16],1);binary.BigEndian.PutUint32(b[16:20],2);binary.BigEndian.PutUint32(b[20:24],3);b[24]=14
  if value,ok:=parseMissionCandidate(b);!ok||value.id!=1||value.epoch!=2||value.seq!=3||value.candidate!=14{t.Fatal("valid candidate rejected")}
- b[24]=15;if _,ok:=parseMissionCandidate(b);ok{t.Fatal("unknown candidate accepted")}
+ b[24]=maxMissionCandidate+1;if _,ok:=parseMissionCandidate(b);ok{t.Fatal("unknown candidate accepted")}
  b[24]=14;b[31]=1;if _,ok:=parseMissionCandidate(b);ok{t.Fatal("reserved bytes accepted")}
  b[31]=0;clear(b[16:20]);if _,ok:=parseMissionCandidate(b);ok{t.Fatal("zero epoch accepted")}
  down:=missionCandidatePacket(hostMissionCandidate{id:1,epoch:2,revision:4,candidate:2})
@@ -438,8 +438,12 @@ func TestEnvironmentActualRelay(t *testing.T) {
  v:=environmentState{id:1,epoch:epoch,seq:1,present:true,hour:10,minute:2,weather:4}
  send(host,v,true,10)
  poll:=v;poll.id=2;poll.hour=15;send(guest,poll,true,10)
- stale:=v;stale.seq=0;stale.hour=20;send(host,stale,true,10)
- time.Sleep(260*time.Millisecond);v.seq=2;v.hour=11;send(host,v,true,11);send(guest,poll,true,11)
+ // A guest cannot withdraw the host state; a host can explicitly withdraw
+ // on a local interior/cutscene transition BEFORE the normal upload cadence.
+ guestClear:=environmentState{id:2,epoch:epoch,seq:2};send(guest,guestClear,true,10)
+ clear:=environmentState{id:1,epoch:epoch,seq:2};send(host,clear,false,0);send(guest,poll,false,0)
+ send(host,v,false,0) // delayed old present packet cannot revive the environment
+ time.Sleep(260*time.Millisecond);v.seq=3;v.hour=11;send(host,v,true,11);send(guest,poll,true,11)
  time.Sleep(260*time.Millisecond);uplink[16]=1;binary.BigEndian.PutUint32(uplink[17:21],2)
  if _,e:=host.Write(uplink);e!=nil{t.Fatal(e)};state=readMagic(host,"LLS1DN00");poll.epoch=binary.BigEndian.Uint32(state[16:20]);send(guest,poll,false,0)
 }

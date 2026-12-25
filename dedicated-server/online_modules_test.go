@@ -596,3 +596,85 @@ func TestVIPConvoyFreshSharedGatesTimeoutAndAbort(t *testing.T) {
 		t.Fatal("disconnect retained mode")
 	}
 }
+
+func TestZombiePreviewHostOnlyReportObservationAndTimeout(t *testing.T) {
+	now := time.Now()
+	a, b := "127.0.0.1:1001", "127.0.0.1:1002"
+	pa := nativePeer{id: 1, address: &net.UDPAddr{IP: net.IPv4(127, 0, 0, 1), Port: 1001}, seen: now}
+	pb := nativePeer{id: 2, address: &net.UDPAddr{IP: net.IPv4(127, 0, 0, 1), Port: 1002}, seen: now}
+	peers := map[string]nativePeer{a: pa, b: pb}
+	h := storyHost{id: 1, endpoint: a, epoch: 1, seen: now}
+	var m onlineModules
+	run := func(key string, action byte, mask uint16, count byte) {
+		now = now.Add(100 * time.Millisecond)
+		h.seen = now
+		for k, p := range peers {
+			p.seen = now
+			peers[k] = p
+		}
+		c := m.clients[key]
+		raw := modSample(peers[key].id, c.seq+1, h.epoch, action, mask, count)
+		r, ok := parseModRequest(raw)
+		if !ok {
+			t.Fatal("request fixture invalid")
+		}
+		if !m.apply(h, peers, key, r, now) {
+			t.Fatal("valid request rejected")
+		}
+	}
+	run(a, modConfigure, modZombie, 0)
+	run(b, modStartZombie, 0, 0)
+	if m.zombieKey != "" {
+		t.Fatal("guest started")
+	}
+	run(a, modStartZombie, 0, 0)
+	token := m.zombieToken
+	if token == 0 || m.zombieKey != a {
+		t.Fatal("host start")
+	}
+	run(b, modZombieReport, 0, 1)
+	run(a, modZombieReport, 0, 2)
+	if m.zombieCount != 0 {
+		t.Fatal("guest or skipped count credited")
+	}
+	run(b, modObserveZombie, 0, 0)
+	if !m.zombieObservers[b] {
+		t.Fatal("observer not enrolled")
+	}
+	for i := byte(1); i <= modZombieTotal; i++ {
+		run(a, modZombieReport, 0, i)
+	}
+	if m.zombieCount != modZombieTotal || m.zombieFinished.IsZero() {
+		t.Fatal("completion")
+	}
+	pkt := m.packet(b, now, hostWaypoint{})
+	if pkt[9] != 5 || pkt[46] != 2 || pkt[33] != 18 || binary.BigEndian.Uint32(pkt[60:64]) != token {
+		t.Fatal("bad result")
+	}
+	run(a, modStop, 0, 0)
+	run(a, modStartZombie, 0, 0)
+	if m.zombieToken == token || m.zombieCount != 0 || m.zombieObservers[b] {
+		t.Fatal("session reset")
+	}
+	now = now.Add(modZombieDuration)
+	h.seen = now
+	for k, p := range peers {
+		p.seen = now
+		peers[k] = p
+	}
+	for k, c := range m.clients {
+		c.seen = now
+		m.clients[k] = c
+	}
+	m.sync(h, peers, now)
+	if m.zombieFinished.IsZero() || m.zombieElapsed != modZombieDuration || m.zombieCount != 0 {
+		t.Fatal("timeout")
+	}
+	run(a, modStop, 0, 0)
+	run(a, modStartZombie, 0, 0)
+	delete(peers, a)
+	m.sync(h, peers, now)
+	if m.zombieKey != "" || !m.start.IsZero() {
+		t.Fatal("host disconnect")
+	}
+}
