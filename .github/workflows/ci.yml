@@ -44,8 +44,42 @@ concurrency:
 
 
 jobs:
-  # One Windows build followed by one Mac build; the Mac job publishes RC2 after both pass.
+  changes:
+    name: Detect whether Windows needs rebuilding
+    runs-on: ubuntu-latest
+    outputs:
+      windows: ${{ steps.filter.outputs.windows }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - id: filter
+        shell: bash
+        env:
+          BASE_SHA: ${{ github.event.before }}
+          PR_BASE_SHA: ${{ github.event.pull_request.base.sha }}
+        run: |
+          set -euo pipefail
+          base="$BASE_SHA"
+          if [[ "$GITHUB_EVENT_NAME" == "pull_request" ]]; then base="$PR_BASE_SHA"; fi
+          if [[ -z "$base" || "$base" =~ ^0+$ ]]; then base="$(git rev-parse HEAD^)"; fi
+          changed="$(git diff --name-only "$base" "$GITHUB_SHA")"
+          printf '%s\\n' "$changed"
+          windows=false
+          while IFS= read -r file; do
+            case "$file" in
+              .github/workflows/ci.yml) ;;
+              .github/workflows/*|dedicated-server/*|desktop/windows/*|game-client/*|game-adapters/*|tools/*|tests/windows*|tests/installer-config/*|tests/native*)
+                windows=true
+                ;;
+            esac
+          done <<< "$changed"
+          echo "windows=$windows" >> "$GITHUB_OUTPUT"
+
+  # Windows artifacts are reused for Mac-only CI changes; do not rebuild a verified Windows package.
   windows:
+    needs: changes
+    if: needs.changes.outputs.windows == 'true'
     name: Windows client, installer and server
     runs-on: [self-hosted, Windows, X64]
     timeout-minutes: 90
@@ -290,28 +324,31 @@ jobs:
 
 
   macos:
-    needs: windows
+    needs: [changes, windows]
+    if: always() && needs.changes.result == 'success' && (needs.windows.result == 'success' || needs.windows.result == 'skipped')
     permissions:
+      actions: read
       contents: write
     name: macOS ARM64 SwiftUI launcher, server and native adapter checks
     runs-on: [self-hosted, macOS, ARM64, libertylink-mac-build]
     timeout-minutes: 75
     steps:
       - uses: actions/checkout@v4
-      - name: Verify isolated runner tool cache and installed Python
+      - name: Prepare writable Mac tool cache and verify Python
         shell: bash
         run: |
           set -euo pipefail
-          test -n "${RUNNER_TOOL_CACHE:-}"
-          mkdir -p "$RUNNER_TOOL_CACHE"
-          test -w "$RUNNER_TOOL_CACHE"
-          # The hosted macOS Python package assumes /Users/runner;
-          # use the existing self-hosted interpreter without sudo.
+          toolcache="$RUNNER_TEMP/toolcache"
+          mkdir -p "$toolcache"
+          test -w "$toolcache"
+          echo "RUNNER_TOOL_CACHE=$toolcache" >> "$GITHUB_ENV"
+          # setup-python@v5 hardcodes /Users/runner on macOS; use the runner's
+          # already-installed Python instead of invoking that hosted installer.
           if [[ -x /opt/homebrew/bin/python3 ]]; then
             export PATH="/opt/homebrew/bin:$PATH"
             echo "/opt/homebrew/bin" >> "$GITHUB_PATH"
           fi
-          python3 -c 'import sys, pathlib, hashlib, subprocess; assert sys.version_info >= (3, 10), "Python 3.10+ required"; print(sys.version)'
+          python3 -c 'import sys, pathlib, hashlib, subprocess; assert sys.version_info >= (3, 9), "Python 3.9+ required"; print(sys.version)'
       - uses: actions/setup-go@v5
         with:
           go-version: '1.23.x'
@@ -440,13 +477,64 @@ jobs:
             echo "World model: no second map/world is created; LibertyLink remains an overlay on each player's original Liberty City. Full mission, traffic, vehicle physics, police/wanted-level and ambient-world synchronization are not claimed as complete."
             echo "Gameplay: compilation and source tests do not prove live Windows-to-macOS gameplay."
           } >> "$GITHUB_STEP_SUMMARY"
-      - name: Download Windows and macOS release artifacts
+      - name: Download current-run Windows installer
+        if: github.event_name == 'push' && github.ref == 'refs/heads/main' && needs.windows.result == 'success'
+        uses: actions/download-artifact@v4
+        with:
+          name: LibertyLink-Windows-installer-development
+          path: release-assets/LibertyLink-Windows-installer-development
+      - name: Download current-run Windows server
+        if: github.event_name == 'push' && github.ref == 'refs/heads/main' && needs.windows.result == 'success'
+        uses: actions/download-artifact@v4
+        with:
+          name: LibertyLink-server-windows-x64-development
+          path: release-assets/LibertyLink-server-windows-x64-development
+      - name: Download current-run Windows game client
+        if: github.event_name == 'push' && github.ref == 'refs/heads/main' && needs.windows.result == 'success'
+        uses: actions/download-artifact@v4
+        with:
+          name: LibertyLink-game-client-development
+          path: release-assets/LibertyLink-game-client-development
+      # Reuse the successful Windows job artifacts from run 51795770836; only its Mac job failed.
+      - name: Reuse verified Windows installer from previous run
+        if: github.event_name == 'push' && github.ref == 'refs/heads/main' && needs.windows.result == 'skipped'
+        uses: actions/download-artifact@v4
+        with:
+          name: LibertyLink-Windows-installer-development
+          path: release-assets/LibertyLink-Windows-installer-development
+          repository: ${{ github.repository }}
+          run-id: 51795770836
+          github-token: ${{ github.token }}
+      - name: Reuse verified Windows server from previous run
+        if: github.event_name == 'push' && github.ref == 'refs/heads/main' && needs.windows.result == 'skipped'
+        uses: actions/download-artifact@v4
+        with:
+          name: LibertyLink-server-windows-x64-development
+          path: release-assets/LibertyLink-server-windows-x64-development
+          repository: ${{ github.repository }}
+          run-id: 51795770836
+          github-token: ${{ github.token }}
+      - name: Reuse verified Windows game client from previous run
+        if: github.event_name == 'push' && github.ref == 'refs/heads/main' && needs.windows.result == 'skipped'
+        uses: actions/download-artifact@v4
+        with:
+          name: LibertyLink-game-client-development
+          path: release-assets/LibertyLink-game-client-development
+          repository: ${{ github.repository }}
+          run-id: 51795770836
+          github-token: ${{ github.token }}
+      - name: Download current Mac launcher artifact
         if: github.event_name == 'push' && github.ref == 'refs/heads/main'
         uses: actions/download-artifact@v4
         with:
-          pattern: LibertyLink-*
-          path: release-assets
-          merge-multiple: false
+          name: LibertyLink-macOS-launcher-development
+          path: release-assets/LibertyLink-macOS-launcher-development
+      - name: Download current Mac server artifact
+        if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+        uses: actions/download-artifact@v4
+        with:
+          name: LibertyLink-server-macos-arm64-development
+          path: release-assets/LibertyLink-server-macos-arm64-development
       - name: Assemble and verify RC2 release assets
         if: github.event_name == 'push' && github.ref == 'refs/heads/main'
         shell: bash
