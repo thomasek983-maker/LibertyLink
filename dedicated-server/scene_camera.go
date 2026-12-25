@@ -25,7 +25,7 @@ func parseSceneCamera(b []byte, magic string) (sceneCamera, bool) {
 	s.epoch = binary.BigEndian.Uint32(b[16:20])
 	s.seq = binary.BigEndian.Uint32(b[20:24])
 	s.candidate = b[24]
-	if s.id == 0 || s.epoch == 0 || s.seq == 0 || s.candidate > 14 {
+	if s.id == 0 || s.epoch == 0 || s.seq == 0 || s.candidate > maxMissionCandidate {
 		return s, false
 	}
 	for i := range s.pose {

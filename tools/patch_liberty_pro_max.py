@@ -103,6 +103,32 @@ void f_00625750(Ctx& c) {''')
 }}
 '''
         s=once(s,'void f_00625750(Ctx& c) {',hook+'void f_00625750(Ctx& c) {')
+    # Actual script start wrappers preserve the engine's original launch
+    # and its failure/yield semantics. Never skip or manufacture a thread.
+    for address,argc in [('00625880',2),('00625900',4)]:
+        decl='void f_00625750_lifted(Ctx& c);'
+        s=once(s,decl,f'void f_{address}_lifted(Ctx& c);\n'+decl)
+        hook=f'''void f_{address}(Ctx& c) {{
+  uint32_t result=0,before=0;std::string target,caller;
+  if(llmp_native::enabled()&&llmp_native::host_story_guard_enabled()&&!g_c){{
+    const uint32_t thread=Rd32(kCurrentThread),ctx=Rd32(c.esp+4);
+    if(thread&&ctx&&Rd32(ctx+4)>={argc}){{
+      const char* name=reinterpret_cast<const char*>(GPtr(thread+0x70));caller.assign(name,strnlen(name,24));
+      if(llmp_native::script_name_equal(caller,"main")){{
+        const uint32_t args=Rd32(ctx+8);result=Rd32(ctx);
+        if(args&&result&&Rd32(args)){{
+          const char* requested=reinterpret_cast<const char*>(GPtr(Rd32(args)));
+          target.assign(requested,strnlen(requested,24));before=Rd32(result);
+        }}
+      }}
+    }}
+  }}
+  f_{address}_lifted(c);
+  if(result&&!target.empty()){{const uint32_t thread=Rd32(result);
+    if(thread&&thread!=before)llmp_native::observe_main_mission_launch(caller,target,thread,llmp_native::Clock::now());}}
+}}
+'''
+        s=once(s,'void f_00625750(Ctx& c) {',hook+'void f_00625750(Ctx& c) {')
     # CAN_PLAYER_START_MISSION is the actual game eligibility check. The
     # audited 1.0.8.0 wrapper stores its boolean into ctx->result (32 bits).
     s=once(s,'void f_00625750_lifted(Ctx& c);','void f_00B37220_lifted(Ctx& c);\nvoid f_00625750_lifted(Ctx& c);')
@@ -241,6 +267,9 @@ def patch(repo,commit):
     for address,label in [('B5D730','Active'),('B5DF80','Scripted'),('B5E240','Destroy')]:
         if re.search(r'^replace\s+0*'+address+r'\b',data,re.M|re.I):raise ValueError('Scene camera native already replaced')
         data=once(data,'replace 00625750 Native_Wait',f'replace 00{address} Native_SceneCam{label}\nreplace 00625750 Native_Wait')
+    for address,label in [('625880','NoArgs'),('625900','WithArgs')]:
+        if re.search(r'^replace\s+0*'+address+r'\b',data,re.M|re.I):raise ValueError('Script launch native already replaced')
+        data=once(data,'replace 00625750 Native_Wait',f'replace 00{address} Native_MissionLaunch{label}\nreplace 00625750 Native_Wait')
     manifest.write_text(data)
     path.write_text(source)
     print('Applied native adapter to',commit,'; not gameplay verified')

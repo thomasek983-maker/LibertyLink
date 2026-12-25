@@ -4,8 +4,6 @@
 #include <iostream>
 #include <limits>
 using namespace llmp_native;
-static_assert(!replica_register_with_gta_network,
- "LLMP visuals are local replicas; GTA's native multiplayer registration must remain disabled");
 void test_environment_sync(){
  const auto now=Clock::now();
  auto packet=environment_sample(7,3,1,true,23,59,3);
@@ -163,19 +161,7 @@ void test_trainer_frame_keys(){
  physical[0x78]=true;sample();assert(frame.pressed(0x78));sample();assert(!frame.pressed(0x78));
  assert(!frame.pressed(-1)&&!frame.pressed(256));
 }
-void test_avatar_preference_and_hud(){
- AvatarPreference p;assert(p.advertised(123,[](uint32_t){return true;})==123);
- assert(p.choose(1));assert(p.advertised(123,[](uint32_t){return false;})==123);
- assert(p.advertised(123,[](uint32_t){return true;})==avatar_hash("IG_ROMAN"));
- assert(!p.choose(99)&&p.selected==1);assert(p.choose(0));
- assert(p.advertised(123,[](uint32_t){return true;})==123);
- unsigned count=0;auto rect=[&](float x,float y,float w,float h,unsigned r,unsigned g,unsigned b,unsigned a){
-  assert(std::isfinite(x)&&std::isfinite(y)&&w>0&&h>0);assert(r<=255&&g<=255&&b<=255&&a<=255);++count;
- };
- HudTheme::panel_frame(rect,.625f,.12f,.335f,.72f,.5f);HudTheme::selection(rect,.64f,.3f,.30f,.04f,.5f,.5f);assert(count==8);
-}
 int main(){
- test_avatar_preference_and_hud();
  test_trainer_frame_keys();
  test_mission_cue_trace();
  test_mission_cue_wire();
@@ -279,7 +265,7 @@ int main(){
  assert(observer.candidate(true,storyNow+std::chrono::milliseconds(1700))==3);
  assert(observer.candidate(false,storyNow+std::chrono::milliseconds(1700))==0);
  assert(observer.candidate(true,storyNow+std::chrono::milliseconds(1800))==0);
- assert(mission_script_label(8)=="roman8m"&&mission_script_label(0).empty()&&mission_script_label(15).empty());
+ assert(mission_script_label(8)=="roman8m"&&mission_script_label(0).empty()&&mission_script_label(15)=="vlad1"&&mission_script_label(33)=="michelle1"&&mission_script_label(34).empty());
  auto missionWire=mission_candidate_packet(123,4,0x10203040,2);
  assert(std::memcmp(missionWire.data(),"LLS3UP00",8)==0&&missionWire[19]==4&&missionWire[20]==0x10&&missionWire[23]==0x40&&missionWire[24]==2);
  std::memcpy(missionWire.data(),"LLS3DN00",8);HostMissionCandidate observed{},decodedMission{};

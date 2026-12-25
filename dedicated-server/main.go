@@ -199,10 +199,10 @@ func applyStorySample(h *storyHost,local net.IP,p *nativePeer,id uint64,active b
  p.storySeq,p.storySeqSeen,p.storySeqReceived=sequence,true,now
  return true
 }
-// LLS3 is an optional read-only observation of one audited Roman mission script.
+// LLS3 is an optional read-only observation of one audited base-game mission script (append-only candidate catalog).
 // It carries numeric candidate IDs only, never raw script data or a game pointer.
 const missionCandidateSize=32
-const maxMissionCandidate=14
+const maxMissionCandidate=33
 type missionCandidateSample struct {id uint64;epoch,seq uint32;candidate byte}
 type hostMissionCandidate struct {id uint64;epoch,revision,sequence uint32;sequenceSeen bool;candidate byte;seen time.Time}
 func parseMissionCandidate(b []byte)(missionCandidateSample,bool){

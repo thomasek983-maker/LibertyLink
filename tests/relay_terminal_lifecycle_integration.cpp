@@ -19,7 +19,7 @@ int main(int argc,char** argv){
  };
  auto tick_guest=[&](Client& c,auto now){
   c.tick(p,now,"127.0.0.1",port);c.send_story_sample(false,now);c.send_mission_candidate(0,now);c.send_mission_result({},now);c.send_mission_actors({},now);c.send_mission_route(false,{},now);c.send_scene_camera({},now);
-  guest_mission_gate().set_available(true);guest_mission_gate().frame(true,true,c.connected(now),c.identity(),c.story(now));
+  guest_mission_gate().set_available(true);guest_mission_gate().set_launch_available(true);guest_mission_gate().frame(true,true,c.connected(now),c.identity(),c.story(now));
  };
  assert(until([&](auto now){tick_host(now,true);},[&](auto now){auto h=host.story(now);return host.connected(now)&&h.id==host.identity()&&h.active;}));
  assert(until([&](auto now){tick_host(now,true);tick_guest(guest,now);},[&](auto now){return guest.mission_actors(now).actors.size()==1&&guest.mission_route(now).present&&guest.scene_camera(now).candidate==1;}));

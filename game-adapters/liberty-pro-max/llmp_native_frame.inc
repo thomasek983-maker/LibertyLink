@@ -93,7 +93,7 @@ void LLMPNativeFrame(bool trainer_toggle) {
     }
     trainer_network_active=menu.active();
     LLMPZombieFrame(menu.active()||client.connected(Clock::now()));
-    {const auto t=Clock::now();guest_mission_gate().set_available(true);guest_mission_gate().frame(host_story_guard_enabled(),menu.active(),client.connected(t),client.identity(),client.story(t));}
+    {const auto t=Clock::now();guest_mission_gate().set_available(true);guest_mission_gate().set_launch_available(true);guest_mission_gate().frame(host_story_guard_enabled(),menu.active(),client.connected(t),client.identity(),client.story(t));}
     static bool ever_joined=false;if(menu.active())ever_joined=true;if(!ever_joined)return;
     struct Avatar {uint64_t id=0;uint32_t ped=0,car=0,car_kind=0;Pose current{};Clock::time_point applied{};uint32_t model=0,weapon=0;Clock::time_point last_task{};uint32_t blip=0; RemotePassengerHold seat_hold;RemoteTaskCadence motion;uint32_t car_serial=0;};
     static std::array<Avatar,3> avatars{};

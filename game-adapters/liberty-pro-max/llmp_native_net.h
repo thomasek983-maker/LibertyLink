@@ -246,30 +246,47 @@ inline bool accept_host_story(HostStoryState& current, HostStoryState next, Cloc
  current = next;
  return true;
 }
-// Read-only bounded observer. Candidate IDs refer to the early base-game Roman
-// scripts identified in the pinned IV co-op static mission audit; zero means unknown.
-inline constexpr std::array<std::string_view,14> mission_script_names{
+// Append-only wire catalog. Exact audited base-game story names only.
+inline constexpr std::array<std::string_view,33> mission_script_names{
  "roman1","roman2","roman3","roman4","roman5","roman6","roman7",
- "roman8m","roman9","roman10m","roman11","roman12","roman13","roman14"};
+ "roman8m","roman9","roman10m","roman11","roman12","roman13","roman14",
+ "vlad1","vlad2","vlad3","vlad4","jacob1","jacob2","jacob3m",
+ "faustin1","faustin2","faustin3","faustin4","faustin5","faustin6","faustin7",
+ "brucie1","brucie2","brucie4","brucie5m","michelle1"};
+inline bool script_name_equal(std::string_view a,std::string_view b){
+ return a.size()==b.size()&&std::equal(a.begin(),a.end(),b.begin(),[](char x,char y){return (x>='A'&&x<='Z'?char(x-'A'+'a'):x)==y;});
+}
+inline uint8_t mission_script_id(std::string_view name){
+ if(name.empty()||name.size()>23)return 0;
+ for(size_t i=0;i<mission_script_names.size();++i)if(script_name_equal(name,mission_script_names[i]))return uint8_t(i+1);return 0;
+}
 inline std::string_view mission_script_label(uint8_t id){
  return id&&id<=mission_script_names.size()?mission_script_names[id-1]:std::string_view{};
 }
 class MissionObservation {
  std::array<Clock::time_point,mission_script_names.size()> seen{};
+ uint8_t launched_=0;Clock::time_point launch_seen_{};
  public:
  void observe(std::string_view script,Clock::time_point now){
-  if(script.empty()||script.size()>23)return;
-  std::array<char,24> name{};for(size_t i=0;i<script.size();++i){auto c=script[i];name[i]=c>='A'&&c<='Z'?char(c-'A'+'a'):c;}
-  const std::string_view folded(name.data(),script.size());
-  for(size_t i=0;i<mission_script_names.size();++i)if(folded==mission_script_names[i]){seen[i]=now;break;}
+  if(const auto candidate=mission_script_id(script))seen[candidate-1]=now;
+ }
+ // Only a successful original main-thread launch may corroborate a script.
+ // A launch alone is not a mission-active flag or permission to advance epoch.
+ bool launched(std::string_view caller,std::string_view target,uint32_t thread,Clock::time_point now){
+  if(!thread||!script_name_equal(caller,"main"))return false;
+  const auto candidate=mission_script_id(target);if(!candidate)return false;
+  launched_=candidate;launch_seen_=now;return true;
  }
  uint8_t candidate(bool active,Clock::time_point now){
-  if(!active){seen={};return 0;}
+  if(!active){seen={};if(launch_seen_!=Clock::time_point{}&&now-launch_seen_>std::chrono::seconds(2)){launched_=0;launch_seen_={};}return 0;}
   uint8_t answer=0;
   for(size_t i=0;i<seen.size();++i){
    if(seen[i]==Clock::time_point{}||now<seen[i]||now-seen[i]>std::chrono::milliseconds(1500))continue;
    if(answer)return 0;answer=uint8_t(i+1);
   }
+  // An unrelated surviving WAIT must not masquerade as the newly launched
+  // mission while the new script is loading. Let actual WAIT corroborate it.
+  if(launched_&&launch_seen_!=Clock::time_point{}&&now>=launch_seen_&&now-launch_seen_<=std::chrono::seconds(2)&&answer!=launched_)return 0;
   return answer;
  }
 };
@@ -591,22 +608,33 @@ inline bool accept_mission_route(HostMissionRoute& v,HostMissionRoute n,const Ho
  inline constexpr size_t mission_actor_header=28,mission_actor_record=32,mission_actor_cap=6;
  inline constexpr uint8_t ActorPed=1,ActorCar=2,ActorAlive=1,ActorVisual=2,ActorCombat=4;
  inline bool mission_combat_enabled(){const char* v=std::getenv("LLMP_SYNC_MISSION_COMBAT");return v&&std::string_view(v)=="1";}
- inline bool host_story_guard_enabled(){const char* v=std::getenv("LLMP_HOST_STORY_GUARD");const char* scene=std::getenv("LLMP_SYNC_SCENE_CAMERA");return mission_combat_enabled()||(scene&&std::string_view(scene)=="1")||(v&&std::string_view(v)=="1");}
+ inline bool host_story_guard_enabled(){
+  if(mission_results_enabled())return true;const char* v=std::getenv("LLMP_HOST_STORY_GUARD");return v&&std::string_view(v)=="1";
+ }
  inline bool mission_actors_enabled(){const char* v=std::getenv("LLMP_SYNC_MISSION_ACTORS");return mission_combat_enabled()||(v&&std::string_view(v)=="1");}
  // The menu's explicit leave clears protection. While a session is selected,
  // a missing/stale authority is never permission to start a second story.
  class GuestMissionGate {
-  bool block_=false,guest_=false,available_=false;
+  bool block_=false,guest_=false,available_=false,launch_available_=false,conflict_=false;
  public:
   void set_available(bool available){available_=available;}
+  void set_launch_available(bool available){launch_available_=available;}
   void frame(bool enabled,bool joined,bool connected,uint64_t own,const HostStoryState& h){
+   if(!enabled||!joined)conflict_=false;
    guest_=enabled&&joined&&connected&&own&&h.id&&h.id!=own;
    block_=enabled&&joined&&(!connected||!own||h.id!=own);
   }
-  bool block(std::string_view script)const{return available_&&block_&&script=="main";}
-  bool confirmed_guest()const{return available_&&guest_;}
+  bool block(std::string_view script)const{return available_&&block_&&script_name_equal(script,"main");}
+  void observed_launch(std::string_view caller,std::string_view target,uint32_t thread){
+   if(launch_available_&&block_&&thread&&script_name_equal(caller,"main")&&mission_script_id(target))conflict_=true;
+  }
+  bool independent_story_conflict()const{return conflict_;}
+  bool confirmed_guest()const{return available_&&launch_available_&&guest_&&!conflict_;}
  };
  inline GuestMissionGate& guest_mission_gate(){static GuestMissionGate v;return v;}
+ inline void observe_main_mission_launch(std::string_view caller,std::string_view target,uint32_t thread,Clock::time_point now){
+  if(mission_observation().launched(caller,target,thread,now))guest_mission_gate().observed_launch(caller,target,thread);
+ }
 
  struct MissionActor {uint32_t serial=0,model=0;uint8_t kind=0,flags=0,candidate=0;uint16_t health=0;Pose pose{};};
  inline bool valid_mission_actor(const MissionActor& a){return a.serial&&a.model&&(a.kind==ActorPed||a.kind==ActorCar)&&a.candidate&&a.candidate<=mission_script_names.size()&&
@@ -778,7 +806,7 @@ inline bool accept_scene_camera(SceneCamera& current,SceneCamera next,const Host
 }
 class SceneCameraObservation {
  bool hooks_=false,scripted_=false;uint32_t cam_=0;uint8_t candidate_=0,script_owner_=0;
- static uint8_t candidate(std::string_view name){for(size_t i=0;i<mission_script_names.size();++i)if(name.size()==mission_script_names[i].size()&&std::equal(name.begin(),name.end(),mission_script_names[i].begin(),[](char a,char b){return (a>='A'&&a<='Z'?char(a-'A'+'a'):a)==b;}))return uint8_t(i+1);return 0;}
+ static uint8_t candidate(std::string_view name){return mission_script_id(name);}
 public:
  void available(bool b){hooks_=b;}
  bool available()const{return hooks_;}
@@ -878,7 +906,7 @@ class Client {
   auto b=environment_sample(own,current.epoch,++environment_seq,present&&current.id==own,h,m,w);(void)send(fd,reinterpret_cast<const char*>(b.data()),static_cast<int>(b.size()),0);environment_sent=now;
  }
  SceneCamera scene_camera(Clock::time_point now)const{
-  const auto h=story(now);return !terminal_attempt(now)&&h.id&&h.active&&h.id==host_scene_camera.id&&h.epoch==host_scene_camera.epoch&&(!host_scene_camera.candidate||observed_host_mission(now)==host_scene_camera.candidate)&&host_scene_camera.seen!=Clock::time_point{}&&now>=host_scene_camera.seen&&now-host_scene_camera.seen<std::chrono::milliseconds(750)?host_scene_camera:SceneCamera{};
+  const auto h=story(now);return !terminal_attempt(now)&&(h.id==own||!guest_mission_gate().independent_story_conflict())&&h.id&&h.active&&h.id==host_scene_camera.id&&h.epoch==host_scene_camera.epoch&&(!host_scene_camera.candidate||observed_host_mission(now)==host_scene_camera.candidate)&&host_scene_camera.seen!=Clock::time_point{}&&now>=host_scene_camera.seen&&now-host_scene_camera.seen<std::chrono::milliseconds(750)?host_scene_camera:SceneCamera{};
  }
  void send_scene_camera(SceneCamera sample,Clock::time_point now){
   const auto h=story(now);if(fd==invalid||!own||!connected(now)||!h.id||!h.active||(scene_camera_sent!=Clock::time_point{}&&now-scene_camera_sent<std::chrono::milliseconds(50)))return;
@@ -894,7 +922,7 @@ class Client {
  }
  template<class Apply>
  void pump_mission_hits(Clock::time_point now,Apply apply){
-  const auto h=story(now);if(terminal_attempt(now)){reset_hits();return;}if(fd==invalid||!own||!connected(now)||!sync_hits(h))return;
+  const auto h=story(now);if(terminal_attempt(now)||(h.id!=own&&guest_mission_gate().independent_story_conflict())){reset_hits();return;}if(fd==invalid||!own||!connected(now)||!sync_hits(h))return;
   if(h.id==own){
    if(incoming_hit.seq&&incoming_hit.host==own&&incoming_hit.epoch==h.epoch){
     const auto event=incoming_hit;incoming_hit={};
@@ -915,7 +943,7 @@ class Client {
   }
  }
  MissionActorSnapshot mission_actors(Clock::time_point now)const{
-  const auto h=story(now);return !terminal_attempt(now)&&h.active&&h.id&&host_actors.id==h.id&&host_actors.epoch==h.epoch&&host_actors.seen!=Clock::time_point{}&&now>=host_actors.seen&&now-host_actors.seen<std::chrono::seconds(2)?host_actors:MissionActorSnapshot{};
+  const auto h=story(now);return !terminal_attempt(now)&&(h.id==own||!guest_mission_gate().independent_story_conflict())&&h.active&&h.id&&host_actors.id==h.id&&host_actors.epoch==h.epoch&&host_actors.seen!=Clock::time_point{}&&now>=host_actors.seen&&now-host_actors.seen<std::chrono::seconds(2)?host_actors:MissionActorSnapshot{};
  }
  bool actors_due(Clock::time_point now)const{return actors_sent==Clock::time_point{}||now-actors_sent>=std::chrono::milliseconds(250);}
  void send_mission_actors(const std::vector<MissionActor>& actors,Clock::time_point now){
@@ -932,7 +960,7 @@ class Client {
  }
  HostMissionRoute mission_route(Clock::time_point now)const{
   const auto h=story(now);const auto& r=host_route;
-  return !terminal_attempt(now)&&h.active&&h.id&&r.id==h.id&&r.epoch==h.epoch&&r.seen!=Clock::time_point{}&&now>=r.seen&&now-r.seen<std::chrono::seconds(3)?r:HostMissionRoute{};
+  return !terminal_attempt(now)&&(h.id==own||!guest_mission_gate().independent_story_conflict())&&h.active&&h.id&&r.id==h.id&&r.epoch==h.epoch&&r.seen!=Clock::time_point{}&&now>=r.seen&&now-r.seen<std::chrono::seconds(3)?r:HostMissionRoute{};
  }
  bool route_due(Clock::time_point now)const{return route_sent==Clock::time_point{}||now-route_sent>=std::chrono::milliseconds(500);}
  void send_mission_route(bool present,Pose p,Clock::time_point now){

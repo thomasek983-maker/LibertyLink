@@ -361,7 +361,7 @@ func TestObservedMissionCandidateAuthorityAndLifetime(t *testing.T) {
 func TestObservedMissionCandidatePacket(t *testing.T) {
  b:=make([]byte,missionCandidateSize);copy(b,"LLS3UP00");binary.BigEndian.PutUint64(b[8:16],1);binary.BigEndian.PutUint32(b[16:20],2);binary.BigEndian.PutUint32(b[20:24],3);b[24]=14
  if value,ok:=parseMissionCandidate(b);!ok||value.id!=1||value.epoch!=2||value.seq!=3||value.candidate!=14{t.Fatal("valid candidate rejected")}
- b[24]=15;if _,ok:=parseMissionCandidate(b);ok{t.Fatal("unknown candidate accepted")}
+ b[24]=maxMissionCandidate+1;if _,ok:=parseMissionCandidate(b);ok{t.Fatal("unknown candidate accepted")}
  b[24]=14;b[31]=1;if _,ok:=parseMissionCandidate(b);ok{t.Fatal("reserved bytes accepted")}
  b[31]=0;clear(b[16:20]);if _,ok:=parseMissionCandidate(b);ok{t.Fatal("zero epoch accepted")}
  down:=missionCandidatePacket(hostMissionCandidate{id:1,epoch:2,revision:4,candidate:2})
