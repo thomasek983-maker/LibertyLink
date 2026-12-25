@@ -1,0 +1,59 @@
+name: Publish requested untested release
+on:
+  push:
+    branches: [main]
+    paths: ['.github/workflows/publish-untested.yml']
+  workflow_dispatch:
+permissions:
+  contents: write
+  actions: read
+jobs:
+  publish:
+    runs-on: ubuntu-latest
+    env:
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
+    steps:
+      - name: Fetch successful artifacts from matching source revision
+        shell: bash
+        run: |
+          set -euo pipefail
+          expected=81a71e0c5daf52bfed35b06692b192d626e7761b
+          for id in 51689695448 51689695483 51689695443; do
+            test "$(gh run view "$id" --json headSha --jq .headSha)" = "$expected"
+            test "$(gh run view "$id" --json conclusion --jq .conclusion)" = success
+          done
+          mkdir -p staging/{windows,mac,server,assets}
+          gh run download 51689695448 --name LibertyLink-Windows-installer-development --dir staging/windows
+          gh run download 51689695483 --name LibertyLink-macOS-launcher-development --dir staging/mac
+          gh run download 51689695443 --pattern 'LibertyLink-server-*-development' --dir staging/server
+          (cd staging/windows && tr -d '\r' < SHA256SUMS.txt | sha256sum -c -)
+          (cd staging/mac && sha256sum -c SHA256SUMS.txt)
+          cp staging/windows/LibertyLink-Setup.exe staging/windows/LibertyLink-portable.zip staging/mac/LibertyLink-arm64.dmg staging/assets/
+          for platform in windows-x64 linux-x64 macos-arm64; do
+            dir="staging/server/LibertyLink-server-$platform-development"
+            (cd "$dir" && tr -d '\r' < SHA256SUMS.txt | sha256sum -c -)
+            (cd "$dir" && zip -q -r "../../assets/LibertyLink-server-$platform.zip" .)
+          done
+          (cd staging/assets && sha256sum * > SHA256SUMS.txt)
+      - name: Publish explicitly untested prerelease
+        shell: bash
+        run: |
+          set -euo pipefail
+          tag=v0.3.1-untested
+          if gh release view "$tag" >/dev/null 2>&1; then
+            echo "Release already exists; refusing to overwrite."
+            exit 0
+          fi
+          cat > notes.md <<'EOF'
+          **Untested development release — not LibertyLink 1.0.0.**
+          
+          Published at the owner's request before gameplay verification. Windows installer, macOS ARM64 launcher and dedicated server packages were built successfully. All assets originate from the same source revision and their checksums are verified.
+          
+          - Windows: GTA IV Complete Edition 1.2.0.59 only. The installer installs the launcher; use its Install / Repair button to install the game module.
+          - Apple Silicon: GTA IV 1.0.8.0 with the upstream Liberty Pro Max executable fingerprint. Drag the launcher into Applications. The native game must be built locally from your legally owned game files. Apple Command Line Tools and Homebrew are required. The DMG is ad-hoc signed, not notarized.
+          - Trusted LAN only. LLN3 protocol; default UDP game port 27890 and discovery port 27891. Do not mix with LLN2 builds or expose publicly.
+          
+          **Actual Windows–Mac gameplay, native game installation, shared passenger seats and full feature completeness have not been verified. NPCs, police, combat, story/game modes and wider edition support are not complete.** The newest Mac game adapter has not completed CI at publication time. Back up saves and use separate game installations for development testing. No game files are included.
+          EOF
+          gh release create "$tag" staging/assets/* --target 81a71e0c5daf52bfed35b06692b192d626e7761b --prerelease --title "LibertyLink 0.3.1 — Untested" --notes-file notes.md
