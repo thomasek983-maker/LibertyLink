@@ -152,6 +152,14 @@ func applyWorldEntity(world map[uint64]WorldEntity,e WorldEntity,peer uint64,now
  return true
 }
 
+// Current WorldPed records are ambient pedestrians, distinct from WorldPlayer.
+// Legacy sessions retain hybrid ownership until a local story host is known.
+func hostAmbientAllowed(e WorldEntity,host uint64)bool{
+ return host==0||e.Kind!=worldPed||e.Owner==host||e.Op==worldDespawn
+}
+func restrictAmbientToHost(world map[uint64]WorldEntity,host uint64,now time.Time){
+ for id,e:=range world{if !hostAmbientAllowed(e,host){e.Op=worldDespawn;e.Seen=now;world[id]=e}}
+}
 func expireWorldEntities(world map[uint64]WorldEntity,now time.Time) {
  for id,e:=range world{
   if e.Op==worldDespawn {

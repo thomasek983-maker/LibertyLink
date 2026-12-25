@@ -166,7 +166,9 @@ func nativeServeCount(c *net.UDPConn,count *atomic.Int32)error{
   if n==storyPacketSize&&string(buf[:8])=="LLS1UP00"{
    id,active,valid:=parseStoryUp(buf[:n]);p,registered:=peers[a.String()]
    if !valid||!registered||p.id!=id||now.Sub(p.seen)>nativeTTL{continue}
+   priorHost:=hostStory.id
    _=updateStoryHost(&hostStory,c.LocalAddr().(*net.UDPAddr).IP,p,id,active,now)
+   if priorHost!=hostStory.id&&hostStory.id!=0{restrictAmbientToHost(world,hostStory.id,now)}
    _,_=c.WriteToUDP(storyStatePacket(hostStory),a)
    continue
   }
@@ -176,7 +178,10 @@ func nativeServeCount(c *net.UDPConn,count *atomic.Int32)error{
    seq,chunk,chunks,records,ok:=parseWorldPacket(buf[:n],p.id);if !ok{continue}
    if !acceptWorldChunk(&p,seq,chunk,chunks){continue}
    peers[key]=p
-   for _,entity:=range records{_ = applyWorldEntity(world,entity,p.id,now)}
+   for _,entity:=range records{
+    if !hostAmbientAllowed(entity,hostStory.id){continue}
+    _ = applyWorldEntity(world,entity,p.id,now)
+   }
    sendWorldSnapshots(c,peers,world,&worldSnapshotSequence)
    continue
   }

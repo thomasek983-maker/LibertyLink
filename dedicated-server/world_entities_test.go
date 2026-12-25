@@ -128,3 +128,14 @@ func TestWorldChunkWindow(t *testing.T) {
  if acceptWorldChunk(&p,0xffffffff,0,2)||acceptWorldChunk(&p,1,0,worldMaxChunks+1){t.Fatal("stale/oversized batch accepted")}
  if !acceptWorldChunk(&p,1,0,1){t.Fatal("rejected header advanced generation")}
 }
+
+func TestHostOwnsAmbientPedestrians(t *testing.T){
+ now:=time.Now();host:=uint64(1)
+ local:=WorldEntity{ID:11,Owner:1,Kind:worldPed,Op:worldSpawn,Model:1}
+ guest:=WorldEntity{ID:12,Owner:2,Kind:worldPed,Op:worldSpawn,Model:1}
+ player:=WorldEntity{ID:2,Owner:2,Kind:worldPlayer,Op:worldSpawn,Model:1}
+ if !hostAmbientAllowed(guest,0)||hostAmbientAllowed(guest,host)||!hostAmbientAllowed(local,host)||!hostAmbientAllowed(player,host){t.Fatal("host authority incorrectly applied")}
+ world:=map[uint64]WorldEntity{11:local,12:guest,2:player}
+ restrictAmbientToHost(world,host,now)
+ if world[11].Op!=worldSpawn||world[12].Op!=worldDespawn||world[2].Op!=worldSpawn{t.Fatal("nonhost cleanup affected wrong records")}
+}
