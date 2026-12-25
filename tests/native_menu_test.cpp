@@ -52,6 +52,11 @@ int main(){
  tracker.begin_world_scan();assert(tracker.end_world_scan().empty());
  tracker.begin_world_scan();auto gone=tracker.end_world_scan();assert(gone.size()==1&&gone[0].id==stable&&gone[0].op==WorldDespawn);
  tracker.disconnect();
+ uint64_t who=0;std::string nick;auto names=nickname_packet(7,"Player_2",true);
+ assert(parse_nickname(names.data(),names.size(),true,who,nick)&&who==7&&nick=="Player_2");
+ assert(!valid_nickname("~r~")&&!valid_nickname(" leading")&&!valid_nickname(std::string(25,'a')));
+ names.back()=1;assert(!parse_nickname(names.data(),names.size(),true,who,nick));
+ assert(c.set_nickname("Martin")&&!c.set_nickname("bad\nname")&&c.nickname()=="Martin");
  c.disconnect();assert(!c.connected(Clock::now())&&c.identity()==0&&c.ping_ms()==-1);
  std::cout<<"Native menu state and discovery parser checks passed\n";
 }

@@ -30,6 +30,8 @@ type nativePeer struct {
  seen time.Time
  worldSeq uint32
  worldSeqSeen bool
+ nickname string
+ nicknameSeen time.Time
 }
 func localIP(s string) bool {
  ip:=net.ParseIP(s)
@@ -67,6 +69,36 @@ func acceptPassenger(p *nativePeer, peers map[string]nativePeer){
  }
  if !driver||conflict{clear(p.data[36:52])}
 }
+// LLP1 is optional and backward-compatible with existing LLN3 peers.
+const nicknameMax = 24
+const nicknamePacketSize = 17 + nicknameMax
+func validNickname(s string) bool {
+ if len(s)>nicknameMax{return false}
+ if len(s)==0{return true}
+ if s[0]==' '||s[len(s)-1]==' '{return false}
+ for i:=0;i<len(s);i++{c:=s[i];if !(c>='A'&&c<='Z'||c>='a'&&c<='z'||c>='0'&&c<='9'||c=='_'||c=='-'||c==' '){return false}}
+ return true
+}
+func parseNickname(b []byte,magic string)(uint64,string,bool){
+ if len(b)!=nicknamePacketSize||string(b[:8])!=magic||b[16]>nicknameMax{return 0,"",false}
+ id:=binary.BigEndian.Uint64(b[8:16]);n:=int(b[16])
+ if id==0{return 0,"",false}
+ for _,v:=range b[17+n:]{if v!=0{return 0,"",false}}
+ name:=string(b[17:17+n]);if !validNickname(name){return 0,"",false}
+ return id,name,true
+}
+func nicknamePacket(id uint64,name string,magic string)[]byte{
+ if id==0||!validNickname(name){return nil}
+ b:=make([]byte,nicknamePacketSize);copy(b,magic);binary.BigEndian.PutUint64(b[8:16],id);b[16]=byte(len(name));copy(b[17:],name);return b
+}
+// A nickname can only be updated by its currently registered source endpoint.
+// Receiving a nickname never registers/refreshes a gameplay peer. Old clients
+// never receive extra packets unless they request the optional roster.
+func applyNickname(peers map[string]nativePeer,key string,b []byte,now time.Time)bool{
+ id,name,ok:=parseNickname(b,"LLP1NAMU");if !ok{return false}
+ p,ok:=peers[key];if !ok||p.id!=id||now.Sub(p.seen)>nativeTTL||(!p.nicknameSeen.IsZero()&&now.Sub(p.nicknameSeen)<500*time.Millisecond){return false}
+ p.nickname=name;p.nicknameSeen=now;peers[key]=p;return true
+}
 func nativeNewer(a,b uint32)bool{return int32(a-b)>0}
 func nativeServe(c *net.UDPConn)error{return nativeServeCount(c,nil)}
 func nativeServeCount(c *net.UDPConn,count *atomic.Int32)error{
@@ -83,6 +115,15 @@ func nativeServeCount(c *net.UDPConn,count *atomic.Int32)error{
   if count!=nil{count.Store(int32(len(peers)))}
   if e!=nil{if ne,ok:=e.(net.Error);ok&&ne.Timeout(){continue};return e}
   if !localIP(a.IP.String()){continue}
+  if n==nicknamePacketSize&&string(buf[:8])=="LLP1NAMU"{
+   if !applyNickname(peers,a.String(),buf[:n],now){continue}
+   for _,q:=range peers{
+    if now.Sub(q.seen)<=nativeTTL&&!q.nicknameSeen.IsZero()&&now.Sub(q.nicknameSeen)<=4*time.Second{
+     _,_=c.WriteToUDP(nicknamePacket(q.id,q.nickname,"LLP1NAMD"),a)
+    }
+   }
+   continue
+  }
   // LLW1 carries bounded, owner-authenticated snapshots of original-world entities.
   if n>=worldHeaderSize&&string(buf[:8])==worldMagic{
    key:=a.String();p,ok:=peers[key];if !ok{continue}

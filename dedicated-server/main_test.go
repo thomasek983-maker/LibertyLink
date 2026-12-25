@@ -192,3 +192,24 @@ func TestPassengerAuthority(t *testing.T){
  bad:=frame(3,1,0)
  if validNativePacket(bad.data[:],nativeUp){t.Fatal("invalid owner accepted")}
 }
+
+func TestNicknamePacketAndAuthority(t *testing.T) {
+ now:=time.Now()
+ peers:=map[string]nativePeer{"a":{id:7,seen:now},"b":{id:8,seen:now}}
+ frame:=nicknamePacket(7,"Martin-7","LLP1NAMU")
+ if len(frame)!=nicknamePacketSize{t.Fatal("valid nickname not encoded")}
+ if id,name,ok:=parseNickname(frame,"LLP1NAMU");!ok||id!=7||name!="Martin-7"{t.Fatal("nickname roundtrip failed")}
+ if applyNickname(peers,"b",frame,now){t.Fatal("foreign nickname accepted")}
+ if applyNickname(peers,"unknown",frame,now){t.Fatal("unregistered endpoint accepted")}
+ if !applyNickname(peers,"a",frame,now)||peers["a"].nickname!="Martin-7"{t.Fatal("owner nickname rejected")}
+ if applyNickname(peers,"a",nicknamePacket(7,"new","LLP1NAMU"),now){t.Fatal("rate limit missing")}
+ if !applyNickname(peers,"a",nicknamePacket(7,"new","LLP1NAMU"),now.Add(time.Second)){t.Fatal("valid periodic update rejected")}
+ if applyNickname(peers,"a",frame,now.Add(4*time.Second)){t.Fatal("expired peer accepted")}
+ for _,bad:=range []string{"~r~", "a\n", " trailing ", "1234567890123456789012345"}{
+  if validNickname(bad)||nicknamePacket(7,bad,"LLP1NAMU")!=nil{t.Fatalf("invalid nickname accepted: %q",bad)}
+ }
+ invalid:=append([]byte(nil),frame...);invalid[40]=1
+ if _,_,ok:=parseNickname(invalid,"LLP1NAMU");ok{t.Fatal("nonzero padding accepted")}
+ if _,_,ok:=parseNickname(frame[:len(frame)-1],"LLP1NAMU");ok{t.Fatal("short packet accepted")}
+ if _,name,ok:=parseNickname(nicknamePacket(7,"","LLP1NAMU"),"LLP1NAMU");!ok||name!=""{t.Fatal("blank nickname fallback rejected")}
+}
