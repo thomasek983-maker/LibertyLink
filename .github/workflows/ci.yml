@@ -53,7 +53,7 @@ jobs:
   # must not waste the already-working Windows runner/build.
   changes:
     name: Detect changed platform files
-    runs-on: [self-hosted, macOS, ARM64]
+    runs-on: self-hosted
     outputs:
       windows: ${{ steps.filter.outputs.windows }}
       macos: ${{ steps.filter.outputs.macos }}
