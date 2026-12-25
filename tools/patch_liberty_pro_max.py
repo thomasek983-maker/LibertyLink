@@ -7,6 +7,7 @@ TOOLS_DIR=Path(__file__).resolve().parent
 if str(TOOLS_DIR) not in sys.path:
     sys.path.insert(0,str(TOOLS_DIR))
 from verify_upstream import verify
+from patch_mac_draw_guard import transform as transform_mac_draw_guard
 ROOT=TOOLS_DIR.parent
 ADAPTER=ROOT/'game-adapters/liberty-pro-max'
 def once(s,a,b):
@@ -150,6 +151,9 @@ def patch(repo,commit):
     if commit!=entry['commit']:raise ValueError('Commit must match the reviewed lock')
     if 'GNU GENERAL PUBLIC LICENSE' not in (repo/'LICENSE').read_text():raise ValueError('Expected upstream GPL license')
     path=repo/'src/trainer.cpp'; source=transform(path.read_text());cm=(repo/'CMakeLists.txt').read_text()
+    crt=repo/'src/crt_math.cpp'; crt_source=transform_mac_draw_guard(crt.read_bytes())
+    if (repo/'src/llmp_draw_guard.h').exists() or 'src/crt_math.cpp' not in cm:
+        raise ValueError('Unsupported Mac CRT draw-copy adapter layout')
     if 'src/trainer.cpp' not in cm:raise ValueError('Trainer not linked by this upstream build')
     for name in ['llmp_native_net.h','llmp_menu.h','llmp_zombie.h','llmp_native_frame.inc']:
         if (repo/'src'/name).exists():raise ValueError('Adapter already exists')
@@ -163,6 +167,8 @@ def patch(repo,commit):
         if re.search(r'^replace\s+0*'+address+r'\b',data,re.M|re.I):raise ValueError('Mission result native already replaced')
         data=once(data,'replace 00625750 Native_Wait',f'replace 00{address} Native_MissionResult{label}\nreplace 00625750 Native_Wait')
     manifest.write_text(data)
+    (repo/'src/llmp_draw_guard.h').write_text((ADAPTER/'llmp_draw_guard.h').read_text())
+    crt.write_text(crt_source)
     path.write_text(source)
     print('Applied native adapter to',commit,'; not gameplay verified')
 if __name__=='__main__':
