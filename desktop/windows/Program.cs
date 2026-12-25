@@ -28,6 +28,8 @@ internal sealed partial class Launcher:Form {
     string serverEndpoint="", requestPath="", requestToken="", requestBind="";
     int requestPort;
     readonly System.Windows.Forms.Timer requestTimer=new(){Interval=500};
+    readonly LauncherDiagnostics? structuredDiagnostics = LauncherDiagnostics.CreateForCurrentUser();
+    readonly System.Windows.Forms.Timer structuredDiagnosticTimer = new(){Interval=15000};
     bool working;
     readonly string payload=Path.Combine(AppContext.BaseDirectory,"payload");
     record Server(string Ip,int Port,int Players,int Cap,long PingMs) {public override string ToString()=>$"Liberty City      {Ip}:{Port}       {Players}/{Cap} players      {PingMs} ms";}
@@ -49,8 +51,10 @@ internal sealed partial class Launcher:Form {
         game.Text=GameInstall.Detect()??"";
         RefreshState();
         requestTimer.Tick+=(_,_)=>PollGameRequest();
-        FormClosing+=(_,_)=>{launchCts?.Cancel();requestTimer.Stop();ClearGameRequest();StopServer();};
-        Shown+=async (_,_)=>{await LoadInterfaces();await Discover();};
+        structuredDiagnosticTimer.Tick += async (_,_) => { if(structuredDiagnostics is not null) await structuredDiagnostics.TickAsync(); };
+        FormClosing+=(_,_)=>{launchCts?.Cancel();requestTimer.Stop();structuredDiagnosticTimer.Stop();structuredDiagnostics?.Dispose();ClearGameRequest();StopServer();};
+        FormClosed+=(_,_)=>structuredDiagnosticTimer.Dispose();
+        Shown+=async (_,_)=>{structuredDiagnosticTimer.Start();await LoadInterfaces();await Discover();};
     }
     Button Btn(string name,Action a) {
         var b=new Button{Text=name,AutoSize=true,MinimumSize=new Size(100,34),FlatStyle=FlatStyle.Flat,BackColor=Surface,ForeColor=Ink,Margin=new Padding(4)};
@@ -85,7 +89,7 @@ internal sealed partial class Launcher:Form {
         if(working)return;
         working=true;install.Enabled=remove.Enabled=play.Enabled=browse.Enabled=detect.Enabled=false;cancel.Enabled=false;
         try {await Task.Run(operation);Append("Operation completed.");}
-        catch(Exception e){Append(e.Message);}
+        catch(Exception e){structuredDiagnostics?.ReportFailure(ReportPhase.ModuleMaintenance);Append(e.Message);}
         finally {working=false;install.Enabled=remove.Enabled=play.Enabled=browse.Enabled=detect.Enabled=true;cancel.Enabled=false;RefreshState();}
     }
     (string,int) Endpoint() {
@@ -142,6 +146,7 @@ internal sealed partial class Launcher:Form {
             if(attempt<3)await Task.Delay(300);
         }
         SetDashboardHostStatus("CHECK",false);
+        structuredDiagnostics?.ReportFailure(ReportPhase.RelayVerification);
         Append("Host started, but UDP verification failed. Check the firewall and Diagnostics.");
     }
     void CancelPlay() {
@@ -164,7 +169,7 @@ internal sealed partial class Launcher:Form {
                 (cz ? $"Ověřená kopie ({draft.SlotCount} savů). Hra kopii automaticky nepoužívá.\n"
                     : $"Verified copy ({draft.SlotCount} saves). The game does not automatically use this copy.\n")+draft.Directory,
                 cz ? "Kopie připravena" : "Guest copy prepared");
-        } catch(Exception e) { Append(e.Message); }
+        } catch(Exception e) { structuredDiagnostics?.ReportFailure(ReportPhase.SaveSnapshot);Append(e.Message); }
         finally { working=false;play.Enabled=true; }
     }
 
@@ -175,13 +180,16 @@ internal sealed partial class Launcher:Form {
         working=true;play.Enabled=false;cancel.Enabled=true;
         launchCts?.Dispose();launchCts=new CancellationTokenSource();
         var cancellationToken=launchCts.Token;
+        ReportPhase reportPhase = ReportPhase.Preflight;
         try {
             if(!GameInstall.ValidNickname(nickname.Text))throw new IOException("Nickname: up to 24 ASCII letters, digits, interior spaces, - or _.");
             var(ip,n)=Endpoint();
             GameInstall.EnsureClosed();
             string folder=GameInstall.Normalize(game.Text);
+            reportPhase = ReportPhase.ModuleMaintenance;
             if(!GameInstall.Current(folder,payload)){Append("Updating game module before launch.");GameInstall.Install(folder,payload);}
             if(!GameInstall.Current(folder,payload))throw new IOException("Current game module not verified; launch cancelled.");
+            reportPhase = ReportPhase.Preflight;
             cancellationToken.ThrowIfCancellationRequested();
             string manifest=Path.Combine(payload,"LibertyLink-Version.txt");
             if(!File.Exists(manifest)||!File.ReadAllText(manifest).Contains("LibertyLink=0.4.0")||!File.ReadAllText(manifest).Contains("Protocol=LLN3"))
@@ -196,11 +204,13 @@ internal sealed partial class Launcher:Form {
             string localBind=local.Ip;
             Append("Preflight passed. Preparing automatic join after the story world is stable.");
             Append(WindowsGuestSession.DescribeSaveMode(IsLocalHost(ip,n), Environment.GetEnvironmentVariable("LLMP_UI_LANGUAGE")=="cs"));
+            reportPhase = ReportPhase.SaveSnapshot;
             GameInstall.EnsureClosed();
             var snapshot=await Task.Run(WindowsSaveBackup.CreateForCurrentUser,cancellationToken);
             cancellationToken.ThrowIfCancellationRequested();
             GameInstall.EnsureClosed();
             Append(snapshot.Count>0?$"Local story-save snapshot verified ({snapshot.Count} slots).":"No existing Complete Edition story save slots to back up.");
+            reportPhase = ReportPhase.GameLaunch;
             ClearGameRequest();
             string token=Guid.NewGuid().ToString("N");
             GameInstall.Configure(folder,ip,n,localBind,token,nickname.Text);
@@ -209,10 +219,11 @@ internal sealed partial class Launcher:Form {
             requestPath=Path.Combine(folder,"plugins","llmp-menu-request-"+token+".txt");
             var launcher=Path.Combine(folder,"PlayGTAIV.exe");
             if(!File.Exists(launcher)) launcher=Path.Combine(folder,"GTAIV.exe");
+            structuredDiagnostics?.ArmNativeLog(folder);
             Process.Start(new ProcessStartInfo(launcher){UseShellExecute=true,WorkingDirectory=folder});
             Append("Game launched. LibertyLink will auto-join once the playable story world is stable. F10 opens multiplayer; F11 is the manual join shortcut.");
         } catch(OperationCanceledException){Append("Join attempt cancelled before GTA IV was started.");}
-        catch(Exception e){Append("PLAY cancelled: "+e.Message);}
+        catch(Exception e){structuredDiagnostics?.ReportFailure(reportPhase);Append("PLAY cancelled: "+e.Message);}
         finally {working=false;play.Enabled=true;cancel.Enabled=false;launchCts?.Dispose();launchCts=null;}
     }
     void ClearGameRequest(){
@@ -249,7 +260,7 @@ internal sealed partial class Launcher:Form {
             bind.Items.Clear();bind.Items.AddRange(addresses);
             if(bind.Items.Count>0)bind.SelectedIndex=0;
             else Append("No eligible non-loopback local IPv4 interface found; Host LAN is disabled.");
-        }catch(Exception e){Append("Network detection: "+e.Message);}
+        }catch(Exception e){structuredDiagnostics?.ReportFailure(ReportPhase.NetworkDiscovery);Append("Network detection: "+e.Message);}
     }
     async Task Discover() {
         if(!scan.Enabled)return;
@@ -260,6 +271,7 @@ internal sealed partial class Launcher:Form {
             servers.Items.Clear();servers.Items.AddRange(results);
             SetDashboardServerCount(results.Length);
             Append(results.Length==0?"No reachable servers found. Check firewall or virtual LAN.":$"Found {results.Length} LAN servers.");
-        }catch(Exception e){Append(e.Message);}finally{scan.Enabled=true;}
+        }catch(Exception e){structuredDiagnostics?.ReportFailure(ReportPhase.NetworkDiscovery);Append(e.Message);}finally{scan.Enabled=true;}
     }
 }
+

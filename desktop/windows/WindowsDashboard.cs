@@ -775,6 +775,32 @@ internal sealed partial class Launcher
         }, 38);
 
         var diagnosticsPage = CreatePage("Diagnostics");
+        var autoReportsCard = Card(diagnosticsPage, cz ? "Automatické anonymizované reporty" : "Automatic sanitized reports",
+            cz ? "Pouze ověřený soukromý repozitář LibertyLink. Vyžaduje existující přihlášení GitHub CLI." :
+                 "Verified private LibertyLink repository only. Requires existing GitHub CLI authentication.", 208);
+        var reportToggle = new CheckBox {
+            Text = cz ? "Automaticky odesílat strukturované chyby" : "Automatically send structured error reports",
+            ForeColor = DashboardTheme.Text, Font = new Font("Segoe UI", 10), AutoSize = true,
+            Checked = structuredDiagnostics?.Enabled == true, Enabled = structuredDiagnostics is not null
+        };
+        bool revertingReportToggle = false;
+        reportToggle.CheckedChanged += (_, _) => {
+            if (revertingReportToggle || structuredDiagnostics is null) return;
+            if (!structuredDiagnostics.SetEnabled(reportToggle.Checked)) {
+                revertingReportToggle = true;
+                reportToggle.Checked = structuredDiagnostics.Enabled;
+                revertingReportToggle = false;
+                Append(cz ? "Nastavení reportů se nepodařilo bezpečně uložit. Zkontroluj oprávnění místní složky." :
+                    "Could not safely persist report settings. Check local folder permissions.");
+            }
+        };
+        Add(autoReportsCard, reportToggle, 38);
+        Add(autoReportsCard, new Label {
+            Text = cz ? "Posílá pouze verzi, kategorii chyby, fázi a relativní adresu v modulu. Žádné logy, IP, uživatelská jména ani savy. GitHub zaznamená účet a čas vytvoření issue. Vypnutí vymaže místní frontu." :
+                "Only build, error category, phase and module-relative offset are sent. No logs, IPs, usernames or saves. GitHub records the account and issue creation time. Turning off clears the local queue.",
+            ForeColor = DashboardTheme.Muted, Font = new Font("Segoe UI", 9),
+            Padding = new Padding(3)
+        }, 62);
         var diagnosticsCard = Card(diagnosticsPage, cz ? "SYSTÉMOVÝ PROTOKOL" : "SYSTEM LOG",
             cz ? "Výstup relay serveru, preflightu a instalace." : "Relay, preflight and installation output.", 575);
         Add(diagnosticsCard, log, 430);
@@ -1247,4 +1273,5 @@ internal sealed class DashboardStatusPill : Control
             ForeColor, TextFormatFlags.Left | TextFormatFlags.VerticalCenter | TextFormatFlags.EndEllipsis | TextFormatFlags.SingleLine);
     }
 }
+
 
