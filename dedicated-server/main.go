@@ -119,7 +119,26 @@ func acceptWorldChunk(p *nativePeer,seq uint32,chunk,chunks uint16)bool{
 // address is the only candidate host; joining clients cannot claim authority.
 // This transports an observed mission-active flag, not a save or script state.
 const storyPacketSize=24
-type storyHost struct {id uint64;epoch uint32;active bool;seen time.Time}
+type storyHost struct {
+ id uint64
+ epoch uint32
+ active bool
+ seen time.Time
+ endpoint string
+}
+
+func (h *storyHost) advanceEpoch() {
+ h.epoch++
+ if h.epoch == 0 { h.epoch = 1 }
+}
+
+func expireStoryHost(h *storyHost, peers map[string]nativePeer, now time.Time) {
+ if h.id == 0 { return }
+ peer, present := peers[h.endpoint]
+ if present && peer.id == h.id && now.Sub(h.seen) <= nativeTTL { return }
+ h.advanceEpoch()
+ *h = storyHost{epoch:h.epoch}
+}
 func parseStoryUp(b []byte)(uint64,bool,bool){
  if len(b)!=storyPacketSize||string(b[:8])!="LLS1UP00"||b[16]>1{return 0,false,false}
  for _,v:=range b[17:]{if v!=0{return 0,false,false}}
@@ -134,8 +153,8 @@ func updateStoryHost(h *storyHost,local net.IP,p nativePeer,id uint64,active boo
  if id==0||p.id!=id||p.address==nil||!p.address.IP.Equal(local)||now.Sub(p.seen)>nativeTTL{return false}
  if h.id!=0&&h.id!=id&&now.Sub(h.seen)<=nativeTTL{return false}
  if h.id==id&&!h.seen.IsZero()&&now.Sub(h.seen)<250*time.Millisecond{return false}
- if h.id!=id||h.active!=active{h.epoch++;if h.epoch==0{h.epoch=1}}
- h.id,h.active,h.seen=id,active,now;return true
+ if h.id!=id||h.active!=active{h.advanceEpoch()}
+ h.id,h.active,h.seen,h.endpoint=id,active,now,p.address.String();return true
 }
 // Host waypoint snapshots (coordinates only, never remote game handles).
 const waypointSize=36
@@ -174,7 +193,7 @@ func nativeServeCount(c *net.UDPConn,count *atomic.Int32)error{
   now:=time.Now()
   for k,p:=range peers{if now.Sub(p.seen)>nativeTTL{delete(peers,k);removeWorldOwner(world,p.id,now)}}
   expireWorldEntities(world,now)
-  if hostStory.id!=0&&now.Sub(hostStory.seen)>nativeTTL{hostStory.id=0;hostStory.active=false}
+  expireStoryHost(&hostStory,peers,now)
   if waypoint.id!=hostStory.id||!waypoint.seen.IsZero()&&now.Sub(waypoint.seen)>nativeTTL{waypoint=hostWaypoint{}}
   if count!=nil{count.Store(int32(len(peers)))}
   if e!=nil{if ne,ok:=e.(net.Error);ok&&ne.Timeout(){continue};return e}

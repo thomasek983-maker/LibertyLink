@@ -138,6 +138,18 @@ inline bool parse_host_story(const uint8_t* b,size_t n,HostStoryState& s){
  s.id=get64(b+8);s.epoch=0;for(size_t i=16;i<20;++i)s.epoch=(s.epoch<<8)|b[i];
  s.active=b[20]==1;return (!s.id&&!s.active)||(s.id&&s.epoch);
 }
+// Equal epochs are heartbeats of the same state. Keep the most recent epoch
+// even after its UI TTL, until this UDP transport is actually retired.
+inline bool accept_host_story(HostStoryState& current, HostStoryState next, Clock::time_point now) {
+ if (current.seen != Clock::time_point{}) {
+  const auto difference = int32_t(next.epoch - current.epoch);
+  if (difference < 0 || (difference == 0 && (next.id != current.id || next.active != current.active)))
+   return false;
+ }
+ next.seen = now;
+ current = next;
+ return true;
+}
 inline constexpr size_t waypoint_size=36;
 struct HostWaypoint {uint64_t id=0;uint32_t seq=0;bool present=false;Pose pose{};Clock::time_point seen{};};
 inline std::array<uint8_t,waypoint_size> waypoint_sample(uint64_t id,uint32_t seq,bool present,Pose p){
@@ -273,6 +285,9 @@ class Client {
   for(auto& q:peers)if(q.id&&now-q.seen>seconds(3))q={};
   for(auto it=world_map.begin();it!=world_map.end();){if(now-it->second.seen>seconds(3))it=world_map.erase(it);else ++it;}
   world_entities.clear();world_entities.reserve(world_map.size());for(const auto& kv:world_map)world_entities.push_back(kv.second);
+  // A relay may have restarted and lost its sequence state. Discard the
+  // old receive queue and use a new peer identity upon transport timeout.
+  if (ack != Clock::time_point{} && !connected(now)) disconnect();
   if(fd==invalid){if(attempt!=Clock::time_point{}&&now-attempt<seconds(2))return;attempt=now;unsigned port=explicit_port?explicit_port:27890;const char* s=std::getenv("LLMP_NATIVE_PORT");if(!explicit_port&&s&&*s){char* end=nullptr;auto v=std::strtoul(s,&end,10);if(*end||v<1024||v>65535)return;port=unsigned(v);}if(!open(host?host:std::getenv("LLMP_NATIVE_HOST"),port))return;}
   if(valid(p)&&(sent==Clock::time_point{}||now-sent>=milliseconds(50))){auto b=packet(own,++seq,p);history[seq%history.size()]={seq,now};(void)send(fd,reinterpret_cast<const char*>(b.data()),static_cast<int>(b.size()),0);sent=now;}
   if(connected(now)&&(nickname_sent==Clock::time_point{}||now-nickname_sent>=seconds(1))){auto b=nickname_packet(own,nickname_);(void)send(fd,reinterpret_cast<const char*>(b.data()),static_cast<int>(b.size()),0);nickname_sent=now;}
@@ -284,8 +299,9 @@ class Client {
    }
    if(n==static_cast<decltype(n)>(story_packet_size)&&std::memcmp(data.data(),"LLS1DN00",8)==0){
     HostStoryState state{};if(!parse_host_story(data.data(),size_t(n),state))continue;
-    if(host_story.epoch&&int32_t(state.epoch-host_story.epoch)<0&&now-host_story.seen<std::chrono::seconds(3))continue;
-    state.seen=now;host_story=state;continue;
+    const auto previous_host = host_story.id;
+    if (accept_host_story(host_story,state,now) && previous_host != host_story.id) host_waypoint={};
+    continue;
    }
    if(n==static_cast<decltype(n)>(nickname_packet_size)&&std::memcmp(data.data(),"LLP1NAMD",8)==0){
     uint64_t who=0;std::string name;if(!parse_nickname(data.data(),size_t(n),true,who,name)||who==own)continue;

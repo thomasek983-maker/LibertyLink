@@ -231,6 +231,33 @@ func TestHostStoryAuthority(t *testing.T){
  up[23]=1;if _,_,ok:=parseStoryUp(up);ok{t.Fatal("invalid reserved field accepted")}
 }
 
+func TestHostStoryExpirationAndReplacement(t *testing.T) {
+ now := time.Now()
+ local := net.IPv4(127, 0, 0, 1)
+ first := nativePeer{id:1, address:&net.UDPAddr{IP:local, Port:30001}, seen:now}
+ peers := map[string]nativePeer{first.address.String():first}
+ var host storyHost
+ if !updateStoryHost(&host,local,first,first.id,true,now) {
+  t.Fatal("host sample rejected")
+ }
+ expireStoryHost(&host,peers,now.Add(time.Second))
+ if host.id!=first.id || host.epoch!=1 { t.Fatal("live host was expired") }
+ delete(peers,first.address.String())
+ expireStoryHost(&host,peers,now.Add(2*time.Second))
+ if host.id!=0 || host.active || host.epoch!=2 { t.Fatal("missing versioned host removal") }
+ expireStoryHost(&host,peers,now.Add(3*time.Second))
+ if host.epoch!=2 { t.Fatal("repeated expiration advanced the epoch") }
+
+ replacement := nativePeer{id:2, address:first.address, seen:now.Add(3*time.Second)}
+ peers[first.address.String()] = replacement
+ if !updateStoryHost(&host,local,replacement,replacement.id,false,replacement.seen) ||
+  host.id!=replacement.id || host.active || host.epoch!=3 {
+  t.Fatal("replacement host was not assigned a newer epoch")
+ }
+ expireStoryHost(&host,peers,replacement.seen.Add(nativeTTL+time.Millisecond))
+ if host.id!=0 || host.epoch!=4 { t.Fatal("an expired story heartbeat remained active") }
+}
+
 func TestHostWaypointAuthority(t *testing.T){
  now:=time.Now();host:=storyHost{id:1,seen:now};p:=nativePeer{id:1,seen:now}
  var w hostWaypoint;in:=hostWaypoint{id:1,seq:1,present:true,x:10,y:20,z:30}
