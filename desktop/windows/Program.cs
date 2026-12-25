@@ -30,7 +30,12 @@ internal sealed partial class Launcher:Form {
     readonly System.Windows.Forms.Timer requestTimer=new(){Interval=500};
     readonly LauncherDiagnostics? structuredDiagnostics = LauncherDiagnostics.CreateForCurrentUser();
     readonly System.Windows.Forms.Timer structuredDiagnosticTimer = new(){Interval=15000};
-    bool working;
+    bool working, launching, scanning, loadingInterfaces, serverStopping, closing;
+    int refreshGeneration;
+    bool gameProcessRunning;
+    long launchPendingUntil, nextProcessCheck;
+    bool GameActive=>gameProcessRunning||Environment.TickCount64<launchPendingUntil;
+    readonly System.Windows.Forms.Timer gamePathTimer=new(){Interval=400};
     readonly string payload=Path.Combine(AppContext.BaseDirectory,"payload");
     record Server(string Ip,int Port,int Players,int Cap,long PingMs) {public override string ToString()=>$"Liberty City      {Ip}:{Port}       {Players}/{Cap} players      {PingMs} ms";}
     record InterfaceAddress(string Name,string Ip){public override string ToString()=>$"{Ip} — {Name}";}
@@ -48,49 +53,142 @@ internal sealed partial class Launcher:Form {
         var langFile=Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),"LibertyLink","ui-language.txt");
         try { if(File.Exists(langFile))cz=File.ReadAllText(langFile).Trim()=="cs"; } catch(IOException) {}
         BuildDashboard(cz);
-        game.Text=GameInstall.Detect()??"";
-        RefreshState();
-        requestTimer.Tick+=(_,_)=>PollGameRequest();
+        gamePathTimer.Tick+=(_,_)=>{gamePathTimer.Stop();RefreshState();};
+        game.TextChanged+=(_,_)=>{refreshGeneration++;gamePathTimer.Stop();gamePathTimer.Start();RefreshControls();};
+        host.TextChanged+=(_,_)=>RefreshControls();
+        port.TextChanged+=(_,_)=>RefreshControls();
+        nickname.TextChanged+=(_,_)=>RefreshControls();
+        bind.SelectedIndexChanged+=(_,_)=>RefreshControls();
+        requestTimer.Tick+=(_,_)=>{UpdateGameRunning();PollGameRequest();};
+        RefreshControls();
         structuredDiagnosticTimer.Tick += async (_,_) => { if(structuredDiagnostics is not null) await structuredDiagnostics.TickAsync(); };
-        FormClosing+=(_,_)=>{launchCts?.Cancel();requestTimer.Stop();structuredDiagnosticTimer.Stop();structuredDiagnostics?.Dispose();ClearGameRequest();StopServer();};
-        FormClosed+=(_,_)=>structuredDiagnosticTimer.Dispose();
-        Shown+=async (_,_)=>{structuredDiagnosticTimer.Start();await LoadInterfaces();await Discover();};
+        FormClosing+=(_,e)=>{
+            if(working){if(launching)CancelPlay();e.Cancel=true;Append("Wait for the current operation before closing.");return;}
+            closing=true;requestTimer.Stop();gamePathTimer.Stop();structuredDiagnosticTimer.Stop();
+            structuredDiagnostics?.Dispose();ClearGameRequest();StopServer();
+        };
+        FormClosed+=(_,_)=>{requestTimer.Dispose();gamePathTimer.Dispose();structuredDiagnosticTimer.Dispose();};
+        Shown+=async (_,_)=>{FitInitialWindow();requestTimer.Start();structuredDiagnosticTimer.Start();UpdateGameRunning();await DetectGameAsync();await Discover();};
     }
-    Button Btn(string name,Action a) {
-        var b=new Button{Text=name,AutoSize=true,MinimumSize=new Size(100,34),FlatStyle=FlatStyle.Flat,BackColor=Surface,ForeColor=Ink,Margin=new Padding(4)};
-        b.UseVisualStyleBackColor=false;
-        b.FlatAppearance.BorderColor=Color.FromArgb(85,82,75);
-        b.FlatAppearance.MouseOverBackColor=Color.FromArgb(79,66,42);
-        b.FlatAppearance.MouseDownBackColor=Color.FromArgb(104,82,43);
-        b.Click+=(_,_)=>{try{a();}catch(Exception e){Append(e.Message);}};return b;
+    TableLayoutPanel Row(params Control[] controls)=>LauncherLayout.Row(controls);
+    bool ValidPort => int.TryParse(port.Text,out int n)&&n>=1024&&n<=65535;
+    bool HasInterface => bind.SelectedItem is InterfaceAddress local &&
+        IPAddress.TryParse(local.Ip,out var ip)&&ip.AddressFamily==AddressFamily.InterNetwork&&!IPAddress.IsLoopback(ip);
+    bool ServerRunning {
+        get { try {return server is {HasExited:false};} catch(InvalidOperationException){return false;} }
     }
-    TableLayoutPanel Row(params Control[] c) {
-        var p=new TableLayoutPanel{Dock=DockStyle.Fill,ColumnCount=c.Length,RowCount=1,Margin=new Padding(0,4,0,4),Padding=new Padding(0),BackColor=DashboardTheme.Panel};
-        for(int i=0;i<c.Length;i++){p.ColumnStyles.Add(i==0?new ColumnStyle(SizeType.Percent,100):new ColumnStyle(SizeType.AutoSize));p.Controls.Add(c[i],i,0);}
-        return p;
+    bool ValidEndpoint { get {try {Endpoint();return true;}catch(ArgumentException){return false;}} }
+    LauncherControlAvailability Availability => new(new LauncherInputs(working,launching&&launchCts?.IsCancellationRequested!=true,closing,scanning,loadingInterfaces,
+        HasInterface,ValidPort,ValidEndpoint,!string.IsNullOrWhiteSpace(game.Text),GameInstall.ValidNickname(nickname.Text),
+        ServerRunning,serverStopping,servers.SelectedItem is Server,jumpInServers?.SelectedItem is Server,GameActive));
+    void SetWorking(bool busy,bool preparingLaunch=false){
+        working=busy;launching=busy&&preparingLaunch;RefreshControls();
+    }
+    void BrowseGame(){
+        if(!Availability.ChooseGame)return;
+        using var dialog = new FolderBrowserDialog();
+        if(dialog.ShowDialog(this)==DialogResult.OK){game.Text=GameInstall.Normalize(dialog.SelectedPath);RefreshState();}
+    }
+    async void DetectGame(){await DetectGameAsync();}
+    async Task DetectGameAsync(){
+        if(!Availability.ChooseGame)return;
+        SetWorking(true);
+        try{game.Text=await Task.Run(GameInstall.Detect)??"";RefreshState();}
+        catch(Exception e){Append("Game detection: "+e.Message);}
+        finally{SetWorking(false);}
+    }
+    void UpdateGameRunning(){
+        long now=Environment.TickCount64;
+        if(closing||now<nextProcessCheck)return;
+        nextProcessCheck=now+1000;
+        bool wasRunning=gameProcessRunning;
+        bool activeBefore=wasRunning||launchPendingUntil!=0;
+        try{
+            var processes=Process.GetProcessesByName("GTAIV");
+            gameProcessRunning=processes.Length!=0;
+            foreach(var process in processes)process.Dispose();
+        }catch{ /* EnsureClosed remains the final launch/maintenance gate. */ }
+        if(gameProcessRunning||now>=launchPendingUntil)launchPendingUntil=0;
+        if(wasRunning&&!gameProcessRunning)ClearGameRequest();
+        if(activeBefore!=GameActive)RefreshControls();
+    }
+    void InstallMod(){if(!Availability.MaintainGame)return;var folder=game.Text;Run(()=>GameInstall.Install(folder,payload));}
+    void RemoveMod(){
+        if(!Availability.MaintainGame)return;
+        if(MessageBox.Show(this,dashboardCzech?"Odebrat pouze soubory nainstalované LibertyLinkem?":"Remove only files recorded as installed by LibertyLink?",
+            "Uninstall",MessageBoxButtons.YesNo,MessageBoxIcon.Warning)!=DialogResult.Yes)return;
+        var folder=game.Text;Run(()=>GameInstall.Remove(folder));
+    }
+    void SaveLanguagePreference(bool cz){
+        var langFile=Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),"LibertyLink","ui-language.txt");
+        try{
+            Directory.CreateDirectory(Path.GetDirectoryName(langFile)!);
+            File.WriteAllText(langFile,cz?"cs":"en");
+            MessageBox.Show(this,cz?"Jazyk se změní po novém spuštění launcheru a hry.":"Restart the launcher and game to apply the language.",
+                cz?"Jazyk uložen":"Language saved",MessageBoxButtons.OK,MessageBoxIcon.Information);
+        }catch(Exception e){Append(e.Message);}
+    }
+    void ExportDiagnostics(){
+            using var dialog = new SaveFileDialog { FileName = "LibertyLink-diagnostics.txt" };
+            if (dialog.ShowDialog(this) != DialogResult.OK) return;
+            var report = new System.Text.StringBuilder(log.Text);
+            try
+            {
+                string folder = GameInstall.Normalize(game.Text);
+                report.AppendLine("Current module verified: " + GameInstall.Current(folder, payload));
+                foreach (string name in new[] { "iv-coop.asi", "iv-coop.log", "iv-coop.previous.log" })
+                {
+                    string file = Path.Combine(folder, "plugins", name);
+                    if (!File.Exists(file)) { report.AppendLine(name + ": missing"); continue; }
+                    if (name.EndsWith(".asi")) report.AppendLine(name + " SHA-256: " + GameInstall.Hash(file));
+                    else
+                    {
+                        using var stream = new FileStream(file, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete);
+                        if (stream.Length > 100000) stream.Seek(-100000, SeekOrigin.End);
+                        using var reader = new StreamReader(stream);
+                        report.AppendLine("\n--- " + name + " ---").AppendLine(reader.ReadToEnd());
+                    }
+                }
+            }
+            catch (Exception e) { report.AppendLine("Game diagnostics: " + e.Message); }
+            File.WriteAllText(dialog.FileName, report.ToString());
+            Append(dashboardCzech ? "Diagnostika exportována." : "Diagnostics exported.");
     }
     void Append(string s) {
-        if(IsDisposed)return;
-        if(InvokeRequired){BeginInvoke(new Action(()=>Append(s)));return;}
+        if(closing||IsDisposed||Disposing)return;
+        if(InvokeRequired){try{BeginInvoke(new Action(()=>Append(s)));}catch(InvalidOperationException){}return;}
         if(log.TextLength>80000)log.Text=log.Text[^60000..];
         log.AppendText(s+Environment.NewLine);
         dashboardStatus.Text=s.Length>118?s[..115]+"...":s;
     }
-    void RefreshState() {
+    async void RefreshState() {
+        int generation=++refreshGeneration;
+        string folder=game.Text;
+        if(string.IsNullOrWhiteSpace(folder)){SetDashboardGameStatus("No verified install");RefreshControls();return;}
         try {
-            string hash=GameInstall.Check(game.Text);
-            bool protocolReady=File.Exists(Path.Combine(payload,"LibertyLink-Version.txt")) && File.ReadAllText(Path.Combine(payload,"LibertyLink-Version.txt")).Contains("LibertyLink=0.4.0") && File.ReadAllText(Path.Combine(payload,"LibertyLink-Version.txt")).Contains("Protocol=LLN3");
-            state.Text=GameInstall.Current(game.Text,payload)&&protocolReady?"Current module verified — LLN3":GameInstall.Installed(game.Text)?"Update required — old module/protocol":"Compatible game — install required";
-            SetDashboardGameStatus(state.Text);
-            Append("GTAIV.exe SHA-256: "+hash);
-        } catch(Exception e){state.Text="No verified install";SetDashboardGameStatus(state.Text);Append(e.Message);}
+            var result=await Task.Run(()=>{
+                string hash=GameInstall.Check(folder);
+                string manifest=Path.Combine(payload,"LibertyLink-Version.txt");
+                string version=File.Exists(manifest)?File.ReadAllText(manifest):"";
+                bool protocolReady=LauncherRelease.MatchesManifest(version);
+                string message=GameInstall.Current(folder,payload)&&protocolReady?"Current module verified — LLN3":
+                    GameInstall.Installed(folder)?"Update required — old module/protocol":"Compatible game — install required";
+                return (hash,message);
+            });
+            if(closing||IsDisposed||generation!=refreshGeneration)return;
+            SetDashboardGameStatus(result.message);Append("GTAIV.exe SHA-256: "+result.hash);
+        } catch(Exception e){
+            if(closing||IsDisposed||generation!=refreshGeneration)return;
+            SetDashboardGameStatus("No verified install");Append(e.Message);
+        }
+        finally {if(generation==refreshGeneration&&!closing)RefreshControls();}
     }
     async void Run(Action operation) {
-        if(working)return;
-        working=true;install.Enabled=remove.Enabled=play.Enabled=browse.Enabled=detect.Enabled=false;cancel.Enabled=false;
+        if(working||closing)return;
+        SetWorking(true);
         try {await Task.Run(operation);Append("Operation completed.");}
         catch(Exception e){structuredDiagnostics?.ReportFailure(ReportPhase.ModuleMaintenance);Append(e.Message);}
-        finally {working=false;install.Enabled=remove.Enabled=play.Enabled=browse.Enabled=detect.Enabled=true;cancel.Enabled=false;RefreshState();}
+        finally {SetWorking(false);if(!closing)RefreshState();}
     }
     (string,int) Endpoint() {
         if(!IPAddress.TryParse(host.Text,out var ip)||ip.AddressFamily!=AddressFamily.InterNetwork || !int.TryParse(port.Text,out int n)||n<1024||n>65535)throw new ArgumentException("Invalid host IPv4 or port.");
@@ -99,31 +197,54 @@ internal sealed partial class Launcher:Form {
         return(ip.ToString(),n);
     }
     void StartServer() {
+        if(!Availability.Host)return;
         if(bind.SelectedItem is not InterfaceAddress local || IPAddress.IsLoopback(IPAddress.Parse(local.Ip)))
             throw new IOException("Choose an eligible non-loopback local IPv4 interface before hosting.");
         host.Text=local.Ip;
         var(ip,n)=Endpoint();StartServerAt(ip,n);
     }
+    bool CurrentRelay(Process instance)=>ReferenceEquals(server,instance)&&ServerRunning&&!serverStopping&&!closing;
+    void RelayExited(Process instance){
+        if(closing||IsDisposed||Disposing)return;
+        if(InvokeRequired){try{BeginInvoke(new Action(()=>RelayExited(instance)));}catch(InvalidOperationException){}return;}
+        if(!ReferenceEquals(server,instance))return;
+        server=null;serverEndpoint="";serverStopping=false;
+        instance.Dispose();SetDashboardHostStatus("OFFLINE",false);RefreshControls();
+        Append("LAN server stopped.");
+    }
     void StartServerAt(string ip,int n) {
+        if(closing)return;
+        if(serverStopping)throw new IOException("Local relay is still stopping; retry shortly.");
         if(IPAddress.IsLoopback(IPAddress.Parse(ip)))throw new IOException("Loopback cannot be used for Host LAN.");
         string address=$"{ip}:{n}";
-        if(server is {HasExited:false}){if(serverEndpoint!=address)throw new IOException("Another local server is already running on "+serverEndpoint);return;}
+        if(ServerRunning){if(serverEndpoint!=address)throw new IOException("Another local server is already running on "+serverEndpoint);return;}
+        server?.Dispose();server=null;serverEndpoint="";
         var psi=new ProcessStartInfo(Path.Combine(AppContext.BaseDirectory,"LibertyLink-Server.exe")){UseShellExecute=false,CreateNoWindow=true,RedirectStandardOutput=true,RedirectStandardError=true};
         psi.ArgumentList.Add("--bind");psi.ArgumentList.Add(ip);psi.ArgumentList.Add("--port");psi.ArgumentList.Add(n.ToString());
-        server=new Process{StartInfo=psi,EnableRaisingEvents=true};
-        server.OutputDataReceived+=(_,e)=>{if(e.Data!=null)Append(e.Data);};
-        server.ErrorDataReceived+=(_,e)=>{if(e.Data!=null)Append(e.Data);};
-        server.Exited+=(_,_)=>{Append("LAN server stopped.");SetDashboardHostStatus("OFFLINE",false);};
-        if(!server.Start())throw new IOException("Server did not start.");
-        serverEndpoint=address;
-        SetDashboardHostStatus("STARTING",false);
-        server.BeginOutputReadLine();server.BeginErrorReadLine();
+        var instance=new Process{StartInfo=psi,EnableRaisingEvents=true};
+        instance.OutputDataReceived+=(_,e)=>{if(e.Data!=null)Append(e.Data);};
+        instance.ErrorDataReceived+=(_,e)=>{if(e.Data!=null)Append(e.Data);};
+        instance.Exited+=(_,_)=>RelayExited(instance);
+        try{
+            if(!instance.Start())throw new IOException("Server did not start.");
+            server=instance;serverEndpoint=address;
+            SetDashboardHostStatus("STARTING",false);RefreshControls();
+            instance.BeginOutputReadLine();instance.BeginErrorReadLine();
+            if(instance.HasExited){RelayExited(instance);return;}
+        }catch{
+            if(ReferenceEquals(server,instance)){try{if(!instance.HasExited)instance.Kill(true);}catch{}server=null;serverEndpoint="";}
+            instance.Dispose();SetDashboardHostStatus("OFFLINE",false);RefreshControls();throw;
+        }
         _=Discover();
-        _=VerifyServerAsync(ip,n);
+        _=VerifyServerAsync(instance,ip,n);
     }
     void StopServer(){
-        try{if(server is {HasExited:false})server.Kill(true);}catch(Exception e){Append(e.Message);}
-        SetDashboardHostStatus("OFFLINE",false);
+        if(server is not Process instance)return;
+        try{
+            if(!ServerRunning){RelayExited(instance);return;}
+            serverStopping=true;SetDashboardHostStatus("STOPPING",false);RefreshControls();
+            instance.Kill(true);
+        }catch(Exception e){serverStopping=false;Append(e.Message);RefreshControls();}
     }
     async Task<NetworkDiagnostic> Diagnose(string ip,int port,int timeoutMs=1200,CancellationToken cancellationToken=default) {
         cancellationToken.ThrowIfCancellationRequested();
@@ -137,32 +258,35 @@ internal sealed partial class Launcher:Form {
         Append($"UDP 27891: {(report.DiscoveryPort.Ok?"PASS":"FAIL")}"+(report.DiscoveryPort.Ok?$" — {report.DiscoveryPort.LatencyMs} ms":" — "+(report.DiscoveryPort.Error??"unknown error")));
         foreach(string item in report.Recommendations??[])Append("Repair: "+item);
     }
-    async Task VerifyServerAsync(string ip,int port) {
+    async Task VerifyServerAsync(Process instance,string ip,int port) {
         for(int attempt=1;attempt<=3;attempt++) {
+            if(!CurrentRelay(instance))return;
             try {
-                var report=await Diagnose(ip,port,500);ShowDiagnostics(report);
+                var report=await Diagnose(ip,port,500);
+                if(!CurrentRelay(instance))return;
+                ShowDiagnostics(report);
                 if(report.Success&&report.Protocol=="LLN3"){SetDashboardHostStatus("ONLINE",true);Append("Host LAN verified on both UDP ports.");return;}
-            } catch(Exception e){Append($"Host verification attempt {attempt}: {e.Message}");}
+            } catch(Exception e){if(!CurrentRelay(instance))return;Append($"Host verification attempt {attempt}: {e.Message}");}
             if(attempt<3)await Task.Delay(300);
         }
+        if(!CurrentRelay(instance))return;
         SetDashboardHostStatus("CHECK",false);
         structuredDiagnostics?.ReportFailure(ReportPhase.RelayVerification);
         Append("Host started, but UDP verification failed. Check the firewall and Diagnostics.");
     }
     void CancelPlay() {
-        if(launchCts is null)return;
-        launchCts.Cancel();
+        if(launchCts is null||launchCts.IsCancellationRequested)return;
+        launchCts.Cancel();RefreshControls();
         Append("Join cancellation requested; waiting for the current bounded UDP check to finish.");
     }
     async void PrepareGuestSaves(bool cz) {
-        if (working) return;
+        if (!Availability.SaveCopy) return;
         var confirmation = MessageBox.Show(this,
             cz ? "Potvrďte až po vypnutí cloudových savů ve Steamu i Rockstar Games Launcheru. Vytvoří se jen oddělená kopie. Hra se nespustí."
                : "Confirm only after disabling cloud saves in both Steam and Rockstar Games Launcher. This prepares a separate copy and does not start GTA IV.",
             cz ? "Příprava savů hosta" : "Prepare guest saves", MessageBoxButtons.YesNo, MessageBoxIcon.Information, MessageBoxDefaultButton.Button2);
         if (confirmation != DialogResult.Yes) return;
-        working=true;
-        play.Enabled=false;
+        SetWorking(true);
         try {
             var draft=await Task.Run(()=>WindowsGuestSession.PrepareForCurrentUser(true));
             MessageBox.Show(this,
@@ -170,38 +294,43 @@ internal sealed partial class Launcher:Form {
                     : $"Verified copy ({draft.SlotCount} saves). The game does not automatically use this copy.\n")+draft.Directory,
                 cz ? "Kopie připravena" : "Guest copy prepared");
         } catch(Exception e) { structuredDiagnostics?.ReportFailure(ReportPhase.SaveSnapshot);Append(e.Message); }
-        finally { working=false;play.Enabled=true; }
+        finally { SetWorking(false); }
     }
 
-    bool IsLocalHost(string ip,int port) => server is {HasExited:false} && serverEndpoint==$"{ip}:{port}";
+    bool IsLocalHost(string ip,int port) => ServerRunning && !serverStopping && serverEndpoint==$"{ip}:{port}";
 
     async void Play() {
-        if(working)return;
-        working=true;play.Enabled=false;cancel.Enabled=true;
+        if(!Availability.Play)return;
+        SetWorking(true,true);
         launchCts?.Dispose();launchCts=new CancellationTokenSource();
         var cancellationToken=launchCts.Token;
         ReportPhase reportPhase = ReportPhase.Preflight;
+        bool requestReplaced=false;
         try {
-            if(!GameInstall.ValidNickname(nickname.Text))throw new IOException("Nickname: up to 24 ASCII letters, digits, interior spaces, - or _.");
+            string playerName=nickname.Text;
+            if(!GameInstall.ValidNickname(playerName))throw new IOException("Nickname: up to 24 ASCII letters, digits, interior spaces, - or _.");
             var(ip,n)=Endpoint();
+            if(bind.SelectedItem is not InterfaceAddress local||!HasInterface)
+                throw new IOException("No eligible local IPv4 interface is selected. Refresh the interface list and retry.");
+            string localBind=local.Ip;
             GameInstall.EnsureClosed();
             string folder=GameInstall.Normalize(game.Text);
             reportPhase = ReportPhase.ModuleMaintenance;
-            if(!GameInstall.Current(folder,payload)){Append("Updating game module before launch.");GameInstall.Install(folder,payload);}
-            if(!GameInstall.Current(folder,payload))throw new IOException("Current game module not verified; launch cancelled.");
+            await Task.Run(()=>{
+                cancellationToken.ThrowIfCancellationRequested();
+                if(!GameInstall.Current(folder,payload)){Append("Updating game module before launch.");GameInstall.Install(folder,payload);}
+                if(!GameInstall.Current(folder,payload))throw new IOException("Current game module not verified; launch cancelled.");
+            },cancellationToken);
             reportPhase = ReportPhase.Preflight;
             cancellationToken.ThrowIfCancellationRequested();
             string manifest=Path.Combine(payload,"LibertyLink-Version.txt");
-            if(!File.Exists(manifest)||!File.ReadAllText(manifest).Contains("LibertyLink=0.4.0")||!File.ReadAllText(manifest).Contains("Protocol=LLN3"))
+            if(!File.Exists(manifest)||!LauncherRelease.MatchesManifest(File.ReadAllText(manifest)))
                 throw new IOException("Launcher payload is missing the current LibertyLink LLN3 protocol manifest. Update the launcher package.");
             Append("Verified GTA IV Steam 1.2.0.59 and current ASI payload.");
             var report=await Diagnose(ip,n,1200,cancellationToken);
             cancellationToken.ThrowIfCancellationRequested();
             ShowDiagnostics(report);
             if(!report.Success||report.Protocol!="LLN3")throw new IOException("Preflight failed. GTA IV was not started; fix the diagnostics above and retry.");
-            if(bind.SelectedItem is not InterfaceAddress local||IPAddress.IsLoopback(IPAddress.Parse(local.Ip)))
-                throw new IOException("No eligible local IPv4 interface is selected. Refresh the interface list and retry.");
-            string localBind=local.Ip;
             Append("Preflight passed. Preparing automatic join after the story world is stable.");
             Append(WindowsGuestSession.DescribeSaveMode(IsLocalHost(ip,n), Environment.GetEnvironmentVariable("LLMP_UI_LANGUAGE")=="cs"));
             reportPhase = ReportPhase.SaveSnapshot;
@@ -211,27 +340,29 @@ internal sealed partial class Launcher:Form {
             GameInstall.EnsureClosed();
             Append(snapshot.Count>0?$"Local story-save snapshot verified ({snapshot.Count} slots).":"No existing Complete Edition story save slots to back up.");
             reportPhase = ReportPhase.GameLaunch;
-            ClearGameRequest();
+            ClearGameRequest();requestReplaced=true;
             string token=Guid.NewGuid().ToString("N");
-            GameInstall.Configure(folder,ip,n,localBind,token,nickname.Text);
-            try{Directory.CreateDirectory(Path.GetDirectoryName(nicknameFile)!);File.WriteAllText(nicknameFile,nickname.Text);}catch(IOException){}
+            cancellationToken.ThrowIfCancellationRequested();
+            GameInstall.Configure(folder,ip,n,localBind,token,playerName);
+            try{Directory.CreateDirectory(Path.GetDirectoryName(nicknameFile)!);File.WriteAllText(nicknameFile,playerName);}catch(IOException){}
             requestToken=token;requestBind=localBind;requestPort=n;
             requestPath=Path.Combine(folder,"plugins","llmp-menu-request-"+token+".txt");
             var launcher=Path.Combine(folder,"PlayGTAIV.exe");
             if(!File.Exists(launcher)) launcher=Path.Combine(folder,"GTAIV.exe");
             structuredDiagnostics?.ArmNativeLog(folder);
-            Process.Start(new ProcessStartInfo(launcher){UseShellExecute=true,WorkingDirectory=folder});
+            using var launchedProcess=Process.Start(new ProcessStartInfo(launcher){UseShellExecute=true,WorkingDirectory=folder});
+            launchPendingUntil=Environment.TickCount64+30000;
             Append("Game launched. LibertyLink will auto-join once the playable story world is stable. F10 opens multiplayer; F11 is the manual join shortcut.");
-        } catch(OperationCanceledException){Append("Join attempt cancelled before GTA IV was started.");}
-        catch(Exception e){structuredDiagnostics?.ReportFailure(reportPhase);Append("PLAY cancelled: "+e.Message);}
-        finally {working=false;play.Enabled=true;cancel.Enabled=false;launchCts?.Dispose();launchCts=null;}
+        } catch(OperationCanceledException){if(requestReplaced)ClearGameRequest();Append("Join attempt cancelled before GTA IV was started.");}
+        catch(Exception e){if(requestReplaced)ClearGameRequest();structuredDiagnostics?.ReportFailure(reportPhase);Append("PLAY cancelled: "+e.Message);}
+        finally {launchCts?.Dispose();launchCts=null;SetWorking(false);RefreshState();}
     }
     void ClearGameRequest(){
         if(!string.IsNullOrEmpty(requestPath)){try{if(File.Exists(requestPath))File.Delete(requestPath);}catch(Exception e){Append(e.Message);}}
         requestPath=requestToken=requestBind="";
     }
     void PollGameRequest(){
-        if(string.IsNullOrEmpty(requestPath)||!File.Exists(requestPath))return;
+        if(closing||working||string.IsNullOrEmpty(requestPath)||!File.Exists(requestPath))return;
         try{
             if(new FileInfo(requestPath).Length>512){File.Delete(requestPath);return;}
             string[] lines=File.ReadAllLines(requestPath);
@@ -255,23 +386,38 @@ internal sealed partial class Launcher:Form {
         return await output;
     }
     async Task LoadInterfaces(){
+        if(loadingInterfaces||closing||working)return;
+        loadingInterfaces=true;RefreshControls();
         try{
+            string? prior=(bind.SelectedItem as InterfaceAddress)?.Ip;
             var addresses=JsonSerializer.Deserialize<InterfaceAddress[]>(await Query("interfaces"),JsonOptions)??[];
+            if(closing||IsDisposed)return;
             bind.Items.Clear();bind.Items.AddRange(addresses);
-            if(bind.Items.Count>0)bind.SelectedIndex=0;
-            else Append("No eligible non-loopback local IPv4 interface found; Host LAN is disabled.");
+            int selected=Array.FindIndex(addresses,a=>a.Ip==prior);
+            if(bind.Items.Count>0)bind.SelectedIndex=selected>=0?selected:0;
+            else Append("No eligible non-loopback local IPv4 interface found; refresh after joining your LAN.");
         }catch(Exception e){structuredDiagnostics?.ReportFailure(ReportPhase.NetworkDiscovery);Append("Network detection: "+e.Message);}
+        finally{loadingInterfaces=false;RefreshControls();}
     }
     async Task Discover() {
-        if(!scan.Enabled)return;
-        scan.Enabled=false;
+        if(!Availability.Scan)return;
+        scanning=true;RefreshControls();
         try{
-            var(ip,_)=Endpoint();
-            var results=JsonSerializer.Deserialize<Server[]>(await Query("discover","--target",ip),JsonOptions)??[];
+            await LoadInterfaces();
+            if(closing||IsDisposed)return;
+            var args=new List<string>{"discover"};
+            if(IPAddress.TryParse(host.Text,out var target)&&target.AddressFamily==AddressFamily.InterNetwork){
+                byte[] b=target.GetAddressBytes();
+                if(b[0]==10||b[0]==127||(b[0]==172&&b[1]>=16&&b[1]<=31)||(b[0]==192&&b[1]==168)||(b[0]==169&&b[1]==254)||(b[0]==100&&b[1]>=64&&b[1]<=127))
+                    args.AddRange(new[]{"--target",target.ToString()});
+            }
+            var results=JsonSerializer.Deserialize<Server[]>(await Query(args.ToArray()),JsonOptions)??[];
+            if(closing||IsDisposed)return;
             servers.Items.Clear();servers.Items.AddRange(results);
+            servers.ClearSelected();
             SetDashboardServerCount(results.Length);
             Append(results.Length==0?"No reachable servers found. Check firewall or virtual LAN.":$"Found {results.Length} LAN servers.");
-        }catch(Exception e){structuredDiagnostics?.ReportFailure(ReportPhase.NetworkDiscovery);Append(e.Message);}finally{scan.Enabled=true;}
+        }catch(Exception e){structuredDiagnostics?.ReportFailure(ReportPhase.NetworkDiscovery);Append(e.Message);}
+        finally{scanning=false;RefreshControls();}
     }
 }
-
