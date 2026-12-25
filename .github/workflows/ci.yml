@@ -26,6 +26,17 @@ on:
       - 'VERSION'
       - 'LICENSE'
   workflow_dispatch:
+    inputs:
+      build_windows:
+        description: 'Rebuild Windows installer on the self-hosted Windows runner.'
+        required: false
+        type: boolean
+        default: false
+      build_linux:
+        description: 'Build Linux server on GitHub-hosted runner (uses Actions minutes).'
+        required: false
+        type: boolean
+        default: false
 
 permissions:
   contents: read
@@ -83,7 +94,9 @@ jobs:
 
   windows:
     needs: changes
-    if: needs.changes.outputs.windows == 'true'
+    # PRs reuse the already verified Windows artifact. Rebuild only on main pushes,
+    # explicit manual opt-in, or a PR carrying the build-windows label.
+    if: (github.event_name == 'push' && needs.changes.outputs.windows == 'true') || (github.event_name == 'workflow_dispatch' && inputs.build_windows) || (github.event_name == 'pull_request' && contains(github.event.pull_request.labels.*.name, 'build-windows'))
     name: Windows client, installer and server
     runs-on: [self-hosted, Windows, X64]
     timeout-minutes: 90
@@ -353,7 +366,8 @@ jobs:
 
   linux-server:
     needs: changes
-    if: needs.changes.outputs.linux == 'true'
+    # Avoid consuming hosted minutes on PRs; build on main or by explicit opt-in.
+    if: (github.event_name == 'push' && needs.changes.outputs.linux == 'true') || (github.event_name == 'workflow_dispatch' && inputs.build_linux) || (github.event_name == 'pull_request' && contains(github.event.pull_request.labels.*.name, 'build-linux'))
     name: Linux dedicated server (GitHub-hosted)
     runs-on: ubuntu-latest
     steps:
