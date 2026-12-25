@@ -429,6 +429,8 @@ jobs:
           "$RUNNER_TEMP/minigame_menu"
           clang++ -arch arm64 -std=c++20 -Wall -Wextra -Werror tests/online_minigame_view_test.cpp -o "$RUNNER_TEMP/online_minigame_view"
           "$RUNNER_TEMP/online_minigame_view"
+          clang++ -arch arm64 -std=c++20 -Wall -Wextra -Werror tests/local_driver_capture_test.cpp -o "$RUNNER_TEMP/local_driver_capture"
+          "$RUNNER_TEMP/local_driver_capture"
           clang++ -arch arm64 -std=c++20 -Wall -Wextra -Werror tests/native_menu_test.cpp -o "$RUNNER_TEMP/native_menu"
           file "$RUNNER_TEMP/native_menu" | grep -i arm64
           "$RUNNER_TEMP/native_menu"

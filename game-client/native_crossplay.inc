@@ -388,6 +388,7 @@ static void LLMPZombieFrame(bool network_active,n::Ped me,llmp_native::Clock::ti
 
 void llmp_native_tick() {
   using namespace llmp_native;
+  trainer_local_vehicle=0;
   if(llmp_native_host().empty()){static bool logged=false;if(!logged){logged=true;log::error("LLMP: native mode selected but configuration is invalid");}return;}
   static bool entered=false;if(!entered){entered=true;log::info("LLMP: native crossplay frame active (LLN3), server {}",llmp_native_host());}
   const auto replica_mode=llmp_replica_mode();
@@ -489,11 +490,32 @@ void llmp_native_tick() {
   if(!me||!n::DoesCharExist(me)){suspend_minigames();return;}
   auto p=n::GetCharCoordinates(me);Pose own{p.x,p.y,p.z,n::GetCharHeading(me)};
   if(!valid(own)){suspend_minigames();LLMPRaceMarkerFrame({},false,Clock::now());return;}
+  // Keep the existing full-replica gate for passenger/remote-car operations.
+  // Read-only local driver reporting may use safe mode without allowing any
+  // extra remote ped/vehicle creation, movement, collision or seat warping.
   const auto local_car=cars_ready&&n::IsCharInAnyCar(me)?n::StoreCarCharIsInNoSave(me):0;
-  if(local_car&&n::DoesVehicleExist(local_car)&&n::GetDriverOfCar(local_car)==me){
-    bool replica=false;for(const auto& a:avatars)if(a.car==local_car)replica=true;
-    if(!replica){const auto kind=car_id(n::GetCarModel(local_car));if(kind){auto v=n::GetCarCoordinates(local_car);own={v.x,v.y,v.z,n::GetCarHeading(local_car),kind};}}
+  static bool local_driver_natives=false;
+  static Clock::time_point last_local_driver_probe{};
+  const auto driver_probe_now=Clock::now();
+  if(cars_ready)local_driver_natives=true;
+  if(!local_driver_natives&&(last_local_driver_probe==Clock::time_point{}||driver_probe_now-last_local_driver_probe>=std::chrono::seconds(2))){
+   last_local_driver_probe=driver_probe_now;local_driver_natives=true;
+   for(uint32_t h:{0x71184DA3u,0x21CC647Fu,0x67A42263u,0x22457083u,0x5FF84497u,0x2D432EABu,0x46803CFAu})
+    if(!n::handler(h)){local_driver_natives=false;break;}
   }
+  LocalDriverOps driver_ops{
+   [](uint32_t ped){return n::IsCharInAnyCar(static_cast<n::Ped>(ped));},
+   [](uint32_t ped){return static_cast<uint32_t>(n::StoreCarCharIsInNoSave(static_cast<n::Ped>(ped)));},
+   [](uint32_t car){return n::DoesVehicleExist(static_cast<n::Vehicle>(car));},
+   [&](uint32_t car){if(parked_visuals.uses(car))return true;for(const auto& a:avatars)if(static_cast<uint32_t>(a.car)==car)return true;return false;},
+   [](uint32_t car){return static_cast<uint32_t>(n::GetDriverOfCar(static_cast<n::Vehicle>(car)));},
+   [](uint32_t car){return n::GetCarModel(static_cast<n::Vehicle>(car));},
+   [](uint32_t car){const auto v=n::GetCarCoordinates(static_cast<n::Vehicle>(car));return Pose{v.x,v.y,v.z,n::GetCarHeading(static_cast<n::Vehicle>(car))};}
+  };
+  const auto driver_capture=read_local_driver(local_driver_natives,static_cast<uint32_t>(me),driver_ops);
+  trainer_local_vehicle=driver_capture.handle;
+  const bool local_driver_wire_capable=local_driver_natives&&menu.vehicles();
+  if(local_driver_wire_capable&&driver_capture.reportable)own=driver_capture.pose;
   auto now=Clock::now();
   auto trainer_key=[&](int vk){return !mini.open()&&!f3&&trainer_input.pressed(vk);};
   auto trainer_text=[&](float x,float y,const std::string& value,float scale,unsigned r,unsigned g,unsigned b){draw_text(x,y,ui_text(value),scale,r,g,b);};
@@ -540,16 +562,16 @@ void llmp_native_tick() {
   const auto modules=online_connected?client.modules(now):ModuleState{};
   const auto local_online_access=(mini.open()||online_race_marker().engaged()||modules.supported)?LLMPMiniAccess(false,me):MiniAccess::Unavailable;
   const bool online_allowed=online_connected&&local_online_access==MiniAccess::Ready;
-  const bool driver_pose=cars_ready&&driving(own)&&valid(own);
+  const bool driver_pose=local_driver_wire_capable&&driver_capture.reportable&&driving(own)&&valid(own);
   if(draw_ready&&(menu.active()||client.connected(now))){
    reset_text_state();
-   mini.frame_online(now,local_online_access,modules,client.identity(),cars_ready,driver_pose,{own.x,own.y,own.z},mini_input,f3,
+   mini.frame_online(now,local_online_access,modules,client.identity(),local_driver_wire_capable,driver_pose,{own.x,own.y,own.z},mini_input,f3,
     [&](ModuleCommand cmd,uint16_t mask,uint8_t laps,const std::vector<ModulePoint>& points){return client.send_module(cmd,now,mask,laps,points);},draw_rect,draw_text);
   }
   LLMPRaceMarkerFrame(modules,online_allowed,now);
   if(draw_ready&&online_allowed&&!menu.open()&&!trainer.shown&&!f4&&!mini.open()){
    reset_text_state();
-   draw_online_minigame_hud(modules,client.identity(),cars_ready,driver_pose,now,[&](uint64_t id){return client.peer_nickname(id);},draw_rect,draw_text);
+   draw_online_minigame_hud(modules,client.identity(),local_driver_wire_capable,driver_pose,now,[&](uint64_t id){return client.peer_nickname(id);},draw_rect,draw_text);
   }
   static ModuleGpsGate module_gps_gate;
   const bool module_gps_allowed=module_gps_gate.allow(online_connected,client.identity(),modules,local_online_access==MiniAccess::Ready,now);
