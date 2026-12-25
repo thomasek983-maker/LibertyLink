@@ -74,7 +74,19 @@ void test_mission_cue_trace() {
  assert(mission_cue_message(MissionCue::NoChange)==nullptr);
 }
 
+void test_trainer_frame_keys(){
+ MenuKeyEdges edges;TrainerKeyFrame frame;std::array<bool,256> physical{};
+ auto sample=[&](){frame.sample([&](int vk){return edges.pressed(vk,physical[vk]);});};
+ physical[0x0d]=true;sample();assert(frame.pressed(0x0d));
+ // Enter stays held while F4 opens: only F4 is a new edge.
+ physical[0x73]=true;sample();assert(frame.pressed(0x73));assert(!frame.pressed(0x0d));
+ sample();assert(!frame.pressed(0x73)&&!frame.pressed(0x0d));
+ physical[0x0d]=false;sample();physical[0x0d]=true;sample();assert(frame.pressed(0x0d));
+ physical[0x78]=true;sample();assert(frame.pressed(0x78));sample();assert(!frame.pressed(0x78));
+ assert(!frame.pressed(-1)&&!frame.pressed(256));
+}
 int main(){
+ test_trainer_frame_keys();
  test_mission_cue_trace();
  test_remote_passenger_hold();
  test_vehicle_replica_retirement();

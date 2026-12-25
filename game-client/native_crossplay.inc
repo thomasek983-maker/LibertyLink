@@ -257,7 +257,7 @@ struct WindowsTrainer {
   const bool connected=client.connected(now)||multiplayer.active();
   if(connected&&!was_connected)reset_for_multiplayer(ped,player);
   was_connected=connected;
-  if(!shown&&!multiplayer.open()){
+  if(!shown&&!multiplayer.open()&&!f4){
    if(!connected){
     if(key(0x74))set_god(ped,!god);
     if(key(0x75))set_wanted(player,std::min(wanted_level(player)+1,6u));
@@ -279,7 +279,7 @@ struct WindowsTrainer {
   last_frame=now;animation+=( (shown?1.f:0.f)-animation )*(1.f-std::exp(-dt*14.f));
   if(!shown&&animation<.004f){animation=0;return;}
   if(shown){
-   const bool up=key(0x26),down=key(0x28),left=key(0x25),right=key(0x27),enter=key(0x0d),back=key(0x08);
+   const bool up=!f4&&key(0x26),down=!f4&&key(0x28),left=!f4&&key(0x25),right=!f4&&key(0x27),enter=!f4&&key(0x0d),back=!f4&&key(0x08);
    auto items=rows(ped,player);if(items.empty())return;cursor=std::min(cursor,items.size()-1);
    if(up)cursor=(cursor+items.size()-1)%items.size();
    if(down)cursor=(cursor+1)%items.size();
@@ -404,7 +404,9 @@ void llmp_native_tick() {
   }
   auto now=Clock::now();
   static bool trainer_keys[256]{};
-  auto trainer_key=[&](int vk){return input::pressed(vk,trainer_keys[vk]);};
+  TrainerKeyFrame trainer_input;
+  trainer_input.sample([&](int vk){return input::pressed(vk,trainer_keys[vk]);});
+  auto trainer_key=[&](int vk){return trainer_input.pressed(vk);};
   auto trainer_text=[&](float x,float y,const std::string& value,float scale,unsigned r,unsigned g,unsigned b){draw_text(x,y,ui_text(value),scale,r,g,b);};
   if(draw_ready)trainer.frame(client,menu,me,player,now,trainer_key,draw_rect,trainer_text);
   if(!ever_joined)return;
