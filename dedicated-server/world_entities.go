@@ -34,6 +34,7 @@ const (
  worldUpdate uint8 = 2
  worldDespawn uint8 = 3
  worldHostMovingVehicle uint16 = 2
+ worldPlayerMotionStale uint16 = 0x4000
 )
 
 type WorldEntity struct {
@@ -122,7 +123,7 @@ func parseWorldPacket(b []byte, peer uint64) (uint32,uint16,uint16,[]WorldEntity
  records:=make([]WorldEntity,0,count)
  for i:=0;i<int(count);i++{
   e,ok:=decodeWorldRecord(b[worldHeaderSize+i*worldRecordSize:worldHeaderSize+(i+1)*worldRecordSize])
-  if !ok||e.Owner!=peer{return 0,0,0,nil,false}
+  if !ok||e.Owner!=peer||(e.Kind==worldPlayer&&e.State&worldPlayerMotionStale!=0){return 0,0,0,nil,false}
   records=append(records,e)
  }
  return seq,chunk,chunks,records,true
@@ -139,7 +140,7 @@ func marshalWorldSnapshot(recipient uint64,seq uint32,chunk,chunks uint16,record
 }
 
 func applyWorldEntity(world map[uint64]WorldEntity,e WorldEntity,peer uint64,now time.Time) bool {
- if !validWorldEntity(e)||e.Owner!=peer{return false}
+ if !validWorldEntity(e)||e.Owner!=peer||(e.Kind==worldPlayer&&e.State&worldPlayerMotionStale!=0){return false}
  old,exists:=world[e.ID]
  if exists&&(movingTraffic(old)||movingTraffic(e))&&(old.Model!=e.Model||old.Flags!=e.Flags){return false}
  if !exists&&movingTraffic(e){
@@ -208,12 +209,19 @@ func worldSnapshotForPeer(world map[uint64]WorldEntity,p nativePeer,peerID uint6
  py:=float64(math.Float32frombits(binary.BigEndian.Uint32(p.data[24:28])))
  pz:=float64(math.Float32frombits(binary.BigEndian.Uint32(p.data[28:32])))
  out:=make([]WorldEntity,0,len(world))
+ now:=time.Now()
  for _,e:=range world{
   dx,dy,dz:=float64(e.X)-px,float64(e.Y)-py,float64(e.Z)-pz
   if dx*dx+dy*dy+dz*dz>worldInterestRadius*worldInterestRadius{continue}
   // Do not turn expired owner observations into fresh-looking seat grants.
-  if e.Kind==worldPlayer&&e.State&worldDriverSeatMap!=0&&!freshDriverSeatMap(e,time.Now()){
+  if e.Kind==worldPlayer&&e.State&worldDriverSeatMap!=0&&!freshDriverSeatMap(e,now){
    e.State &^=worldDriverSeatMap;e.Flags=0;e.Target=0
+  }
+  // LLW1 does not carry an original observation timestamp. Mark stale
+  // player movement in the outgoing copy so another peer's fresh packet
+  // cannot perpetually refresh velocity/aim/fire on every recipient.
+  if e.Kind==worldPlayer&&e.Op!=worldDespawn&&(e.Seen.IsZero()||now.Before(e.Seen)||now.Sub(e.Seen)>600*time.Millisecond){
+   e.VX,e.VY,e.VZ=0,0,0;e.State &^= 1|2|4|8|32;e.State|=worldPlayerMotionStale
   }
   out=append(out,e)
  }

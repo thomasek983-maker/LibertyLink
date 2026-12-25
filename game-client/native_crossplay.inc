@@ -778,7 +778,7 @@ void llmp_native_tick() {
   }
   if(menu.active()&&client.identity()){
     const auto velocity=n::GetCharVelocity(me);
-    const float speed=std::sqrt(velocity.x*velocity.x+velocity.y*velocity.y+velocity.z*velocity.z);
+    const float speed=std::hypot(velocity.x,velocity.y);
     uint16_t state=0;if(speed>.25f)state|=1;if(speed>2.2f)state|=2;if(speed>4.0f)state|=4;
     if(n::invoke<bool>(0x324D1594,me))state|=8;
     if(n::IsPedRagdoll(me))state|=16;
@@ -939,39 +939,43 @@ void llmp_native_tick() {
       }
       continue;
     }
+    const bool foot_natives=n::handler(0x71184DA3u)&&n::handler(0x19591255u)&&n::handler(0x4AB470F3u)&&n::handler(0x46B5523Bu)&&n::handler(0x57C758F0u)&&n::handler(0x2B5C06E6u);
+    const bool in_replica_car=n::handler(0x71184DA3u)&&n::IsCharInAnyCar(a.ped);
     if(r.goal.car&&!cars_ready){
-      a.motion.reset();
-      if(now-a.last_task>=std::chrono::milliseconds(100)){n::ClearCharTasks(a.ped);n::SetCharCoordinatesNoOffset(a.ped,{a.current.x,a.current.y,a.current.z});n::SetCharHeading(a.ped,a.current.h);a.last_task=now;}
+      // Do not queue or continuously clear a walking task while the sender is
+      // seated. Keep the existing transform-only fallback for unsupported cars.
+      if(!in_replica_car&&foot_natives&&a.motion.due(RemoteMotion::Idle,now))n::ClearCharTasks(a.ped);
+      if(!in_replica_car&&foot_natives&&remote_pose_fresh(r.seen,now)&&now-a.last_task>=std::chrono::milliseconds(100)){
+        n::SetCharCoordinatesNoOffset(a.ped,{a.current.x,a.current.y,a.current.z});n::SetCharHeading(a.ped,a.current.h);a.last_task=now;
+      }
       continue;
     }
     if(!r.goal.car){
+      // Existing seat exit must finish before any on-foot task is issued.
+      if(in_replica_car){if(cars_ready)n::WarpCharFromCarToCoord(a.ped,{a.current.x,a.current.y,a.current.z});a.motion.reset();continue;}
       if(full_replica&&meta->animation!=a.weapon){
         n::RemoveAllCharWeapons(a.ped);if(meta->animation){n::GiveWeaponToChar(a.ped,meta->animation,9999);n::SetCurrentCharWeapon(a.ped,meta->animation);}a.weapon=meta->animation;
       }
-      const auto plan=remote_motion_plan(r.goal,*meta,now,full_replica);
-      if(a.motion.due(plan.mode,now)){
-        const n::Vector3 aim{a.current.x+std::sin(a.current.h*3.14159265f/180.f)*8.f,a.current.y+std::cos(a.current.h*3.14159265f/180.f)*8.f,a.current.z};
-        if(plan.mode==RemoteMotion::Aim)n::TaskAimGunAtCoord(a.ped,aim,600);
-        else if(plan.mode!=RemoteMotion::Idle){
-          const auto movement=plan.mode==RemoteMotion::Sprint?n::MoveState::Sprint:plan.mode==RemoteMotion::Run?n::MoveState::Run:n::MoveState::Walk;
-          n::TaskGoStraightToCoord(a.ped,{plan.target.x,plan.target.y,plan.target.z},movement,700);
-        }else{
-          n::ClearCharTasks(a.ped);n::SetCharHeading(a.ped,a.current.h);
-          const auto here=n::GetCharCoordinates(a.ped);
-          const float ex=a.current.x-here.x,ey=a.current.y-here.y,ez=a.current.z-here.z;
-          if(ex*ex+ey*ey+ez*ez>9.f)n::SetCharCoordinatesNoOffset(a.ped,{a.current.x,a.current.y,a.current.z});
-        }
+      if(foot_natives){
+        const auto plan=remote_motion_plan(r.goal,*meta,r.seen,now,full_replica&&n::handler(0x0AA202B0u));
+        dispatch_remote_foot(plan,a.current,now,a.motion,a.last_task,
+          [&](Pose p,uint32_t mode,uint32_t duration){n::TaskGoStraightToCoord(a.ped,{p.x,p.y,p.z},static_cast<n::MoveState>(mode),duration);},
+          [&](Pose p,uint32_t duration){n::TaskAimGunAtCoord(a.ped,{p.x,p.y,p.z},duration);},
+          [&](){n::ClearCharTasks(a.ped);},
+          [&](){const float nan=std::nanf("");n::Vector3 v{nan,nan,nan};n::invoke(0x2B5C06E6,a.ped,&v.x,&v.y,&v.z);return Pose{v.x,v.y,v.z,0};},
+          [&](float h){n::SetCharHeading(a.ped,h);},
+          [&](Pose p){n::SetCharCoordinatesNoOffset(a.ped,{p.x,p.y,p.z});});
       }
-      if(plan.mode==RemoteMotion::Idle&&now-a.last_task>=std::chrono::milliseconds(100)){
-        n::SetCharHeading(a.ped,a.current.h);a.last_task=now;
-      }
-      if(full_replica&&(meta->state&8)){
+      if(full_replica&&(meta->state&8)&&!(meta->state&world_player_motion_stale)&&remote_pose_fresh(meta->seen,now)&&remote_pose_fresh(r.seen,now)){
         const n::Vector3 aim{a.current.x+std::sin(a.current.h*3.14159265f/180.f)*12.f,a.current.y+std::cos(a.current.h*3.14159265f/180.f)*12.f,a.current.z};
         n::FirePedWeapon(a.ped,aim);
       }
       if(full_replica&&meta->health)n::SetCharHealth(a.ped,meta->health);
     }
-    if(r.goal.car)a.motion.reset();
+    if(r.goal.car){
+      if(in_replica_car)a.motion.reset();
+      else if(foot_natives&&a.motion.due(RemoteMotion::Idle,now))n::ClearCharTasks(a.ped);
+    }
     if(cars_ready&&driving(r.goal)){
       const auto hash=car_hash(r.goal.car);
       if(!a.car&&n::IsModelInCdimage(hash)){
@@ -985,11 +989,6 @@ void llmp_native_tick() {
         }
       }
       if(car_ours(a)){n::SetCarCoordinatesNoOffset(a.car,{a.current.x,a.current.y,a.current.z});n::invoke(0x75E40528,a.car,a.current.h);continue;}
-    }
-    if(!r.goal.car){
-      if(cars_ready&&n::IsCharInAnyCar(a.ped))n::WarpCharFromCarToCoord(a.ped,{a.current.x,a.current.y,a.current.z});
-      const auto here=n::GetCharCoordinates(a.ped);const float ex=a.current.x-here.x,ey=a.current.y-here.y,ez=a.current.z-here.z;
-      if(ex*ex+ey*ey+ez*ez>36.f)n::SetCharCoordinatesNoOffset(a.ped,{a.current.x,a.current.y,a.current.z});
     }
   }
   if(menu.active()&&tag_native&&draw_ready){

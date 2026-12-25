@@ -389,7 +389,7 @@ void LLMPNativeFrame(bool trainer_toggle) {
       for(int i=0;i<3;i++)Wr32(Out(i),0);
       N(0x3B977FD4,{g.ped,Out(0),Out(1),Out(2)});
       const float vx=Float(OutVal(0)),vy=Float(OutVal(1)),vz=Float(OutVal(2));
-      const float speed=std::sqrt(vx*vx+vy*vy+vz*vz);
+      const float speed=std::hypot(vx,vy);
       uint16_t state=0;if(speed>.25f)state|=1;if(speed>2.2f)state|=2;if(speed>4.f)state|=4;
       if(B(0x324D1594,{g.ped}))state|=8;
       if(B(0x3E251ADE,{g.ped}))state|=16;
@@ -549,50 +549,44 @@ void LLMPNativeFrame(bool trainer_toggle) {
         a.seat_hold.set(false,[&](bool hold){N(freeze,{a.ped,uint32_t(hold)});});
       float dt=std::chrono::duration<float>(now-a.applied).count();a.applied=now;
       a.current=approach(a.current,r.goal,1.f-std::exp(-std::clamp(dt,0.f,.25f)*12.f));
+      const bool foot_natives=natives::Find(*g_c,uint32_t(IS_CHAR_IN_ANY_CAR))&&natives::Find(*g_c,0x19591255u)&&natives::Find(*g_c,0x4AB470F3u);
+      const bool in_replica_car=natives::Find(*g_c,uint32_t(IS_CHAR_IN_ANY_CAR))&&B(IS_CHAR_IN_ANY_CAR,{a.ped});
       if(r.goal.car&&!cars_ready){
-        a.motion.reset();
-        if(now-a.last_task>=std::chrono::milliseconds(100)){N(0x4AB470F3,{a.ped});N(move,{a.ped,Bits(a.current.x),Bits(a.current.y),Bits(a.current.z)});N(heading,{a.ped,Bits(a.current.h)});a.last_task=now;}
+        if(!in_replica_car&&foot_natives&&a.motion.due(RemoteMotion::Idle,now))N(0x4AB470F3,{a.ped});
+        if(!in_replica_car&&foot_natives&&remote_pose_fresh(r.seen,now)&&now-a.last_task>=std::chrono::milliseconds(100)){
+          N(move,{a.ped,Bits(a.current.x),Bits(a.current.y),Bits(a.current.z)});N(heading,{a.ped,Bits(a.current.h)});a.last_task=now;
+        }
         continue;
       }
       if(!r.goal.car){
+        if(in_replica_car){if(cars_ready)exit_car(a.ped,a.current);a.motion.reset();continue;}
         if(meta->animation!=a.weapon){
           N(0x6BA520F0,{a.ped});if(meta->animation){N(0x03E90416,{a.ped,meta->animation,9999,0});
           N(0x6CF44DD6,{a.ped,meta->animation,1});}a.weapon=meta->animation;
         }
-        const auto plan=remote_motion_plan(r.goal,*meta,now,true);
-        if(a.motion.due(plan.mode,now)){
-          const float rad=a.current.h*3.14159265f/180.f;
-          const uint32_t aimx=Bits(a.current.x+std::sin(rad)*8.f),aimy=Bits(a.current.y+std::cos(rad)*8.f),aimz=Bits(a.current.z);
-          if(plan.mode==RemoteMotion::Aim)N(0x0AA202B0,{a.ped,aimx,aimy,aimz,600});
-          else if(plan.mode!=RemoteMotion::Idle){
-            const uint32_t movement=static_cast<uint32_t>(plan.mode);
-            N(0x19591255,{a.ped,Bits(plan.target.x),Bits(plan.target.y),Bits(plan.target.z),movement,700});
-          }else{
-            N(0x4AB470F3,{a.ped});N(heading,{a.ped,Bits(a.current.h)});
-            for(int j=0;j<3;j++)Wr32(Out(j),0);N(coords,{a.ped,Out(0),Out(1),Out(2)});
-            const float ex=a.current.x-Float(OutVal(0)),ey=a.current.y-Float(OutVal(1)),ez=a.current.z-Float(OutVal(2));
-            if(ex*ex+ey*ey+ez*ez>9.f)N(move,{a.ped,Bits(a.current.x),Bits(a.current.y),Bits(a.current.z)});
-          }
+        if(foot_natives){
+          const auto plan=remote_motion_plan(r.goal,*meta,r.seen,now,natives::Find(*g_c,0x0AA202B0u));
+          dispatch_remote_foot(plan,a.current,now,a.motion,a.last_task,
+            [&](Pose p,uint32_t mode,uint32_t duration){N(0x19591255,{a.ped,Bits(p.x),Bits(p.y),Bits(p.z),mode,duration});},
+            [&](Pose p,uint32_t duration){N(0x0AA202B0,{a.ped,Bits(p.x),Bits(p.y),Bits(p.z),duration});},
+            [&](){N(0x4AB470F3,{a.ped});},
+            [&](){for(int j=0;j<3;j++)Wr32(Out(j),0x7fc00000u);N(coords,{a.ped,Out(0),Out(1),Out(2)});return Pose{Float(OutVal(0)),Float(OutVal(1)),Float(OutVal(2)),0};},
+            [&](float h){N(heading,{a.ped,Bits(h)});},
+            [&](Pose p){N(move,{a.ped,Bits(p.x),Bits(p.y),Bits(p.z)});});
         }
-        if(plan.mode==RemoteMotion::Idle&&now-a.last_task>=std::chrono::milliseconds(100)){
-          N(heading,{a.ped,Bits(a.current.h)});a.last_task=now;
-        }
-        if(meta->state&8){const float rad=a.current.h*3.14159265f/180.f;N(0x25BB7D67,{a.ped,Bits(a.current.x+std::sin(rad)*12.f),Bits(a.current.y+std::cos(rad)*12.f),Bits(a.current.z)});}
+        if((meta->state&8)&&!(meta->state&world_player_motion_stale)&&remote_pose_fresh(meta->seen,now)&&remote_pose_fresh(r.seen,now)){const float rad=a.current.h*3.14159265f/180.f;N(0x25BB7D67,{a.ped,Bits(a.current.x+std::sin(rad)*12.f),Bits(a.current.y+std::cos(rad)*12.f),Bits(a.current.z)});}
         if(meta->health)N(0x575E2880,{a.ped,meta->health});
       }
-      if(r.goal.car)a.motion.reset();
+      if(r.goal.car){
+        if(in_replica_car)a.motion.reset();
+        else if(foot_natives&&a.motion.due(RemoteMotion::Idle,now))N(0x4AB470F3,{a.ped});
+      }
       if(cars_ready&&driving(r.goal)){uint32_t hash=car_hash(r.goal.car);
         if(!a.car&&B(IS_MODEL_IN_CDIMAGE,{hash})){car_needed[r.goal.car-1]=true;car_requested[r.goal.car-1]=true;N(REQUEST_MODEL,{hash});if(B(HAS_MODEL_LOADED,{hash})){
           Wr32(Out(4),0);N(CREATE_CAR,{hash,Bits(a.current.x),Bits(a.current.y),Bits(a.current.z),Out(4),replica_register_with_gta_network});a.car=OutVal(4);a.car_kind=r.goal.car;a.car_serial=remote_seats.serial;
           if(car_ours(a)){N(car_freeze,{a.car,1});N(car_collision,{a.car,0});N(SET_CAR_CAN_BE_DAMAGED,{a.car,0});N(freeze,{a.ped,0});N(WARP_CHAR_INTO_CAR,{a.ped,a.car});WarnF("LLMP: remote driver replica created\n");}else{a.car=0;a.car_kind=0;a.car_serial=0;}
         }}
         if(car_ours(a)){N(car_move,{a.car,Bits(a.current.x),Bits(a.current.y),Bits(a.current.z)});N(SET_CAR_HEADING,{a.car,Bits(a.current.h)});continue;}
-      }
-      if(!r.goal.car){
-        if(cars_ready&&ped_car(a.ped))exit_car(a.ped,a.current);
-        for(int j=0;j<3;j++)Wr32(Out(j),0);N(coords,{a.ped,Out(0),Out(1),Out(2)});
-        const float ex=a.current.x-Float(OutVal(0)),ey=a.current.y-Float(OutVal(1)),ez=a.current.z-Float(OutVal(2));
-        if(ex*ex+ey*ey+ez*ez>36.f)N(move,{a.ped,Bits(a.current.x),Bits(a.current.y),Bits(a.current.z)});
       }
     }
     if(menu.active()&&tag_native&&draw_ready){

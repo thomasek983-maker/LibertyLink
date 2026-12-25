@@ -355,3 +355,48 @@ func TestMovingTrafficRejectsInvalidOwnershipModelAndDuplicates(t *testing.T){
  bad:=e;bad.Flags=0;bad.Op=worldUpdate;if applyWorldEntity(world,bad,1,now){t.Fatal("dynamic identity changed kind")}
  removeWorldOwner(world,1,now);if world[e.ID].Op!=worldDespawn{t.Fatal("disconnect did not retire vehicle")}
 }
+
+func TestWorldPlayerMotionStaleSnapshotDoesNotRefresh(t *testing.T){
+ now:=time.Now();const peer=uint64(1)
+ e:=WorldEntity{ID:peer,Owner:peer,Kind:worldPlayer,Op:worldSpawn,Model:100,X:3,Heading:90,VX:2,VY:3,VZ:.5,State:1|2|4|8|32|64|worldDriverSeatMap,Flags:2<<12|3<<8|1,Target:123,Seen:now.Add(-800*time.Millisecond)}
+ world:=map[uint64]WorldEntity{peer:e};recipient:=nativePeer{id:2};copy(recipient.data[:],sampleNative(2,1,3))
+ out:=worldSnapshotForPeer(world,recipient,2);if len(out)!=1{t.Fatal("stale player disappeared")};v:=out[0]
+ if v.State&worldPlayerMotionStale==0||v.State&(1|2|4|8|32)!=0||v.VX!=0||v.VY!=0||v.VZ!=0{t.Fatalf("legacy recipient could animate stale state: %+v",v)}
+ if v.State&worldDriverSeatMap==0||v.Flags!=e.Flags||v.Target!=e.Target||v.State&64==0{t.Fatal("motion stamp changed independent seat metadata")}
+ if world[peer]!=e{t.Fatal("snapshot changed authoritative source record")}
+ spoof:=e;spoof.State|=worldPlayerMotionStale
+ if _,_,_,_,ok:=parseWorldPacket(sampleWorldUp(peer,1,0,1,spoof),peer);ok{t.Fatal("client forged relay-only stale marker")}
+ if applyWorldEntity(world,spoof,peer,now){t.Fatal("world registry accepted forged marker")}
+ e.Seen=now;world[peer]=e;out=worldSnapshotForPeer(world,recipient,2)
+ if len(out)!=1||out[0].State&worldPlayerMotionStale!=0||out[0].VX!=2{t.Fatal("fresh data not restored")}
+}
+
+func TestWorldPlayerMotionStaleRealUDP(t *testing.T){
+ relay,err:=net.ListenUDP("udp4",&net.UDPAddr{IP:net.IPv4(127,0,0,1)})
+ if err!=nil{t.Fatal(err)};done:=make(chan error,1);go func(){done<-nativeServe(relay)}();defer func(){relay.Close();<-done}()
+ dial:=func(id uint64)*net.UDPConn{
+  t.Helper();p,e:=net.DialUDP("udp4",nil,relay.LocalAddr().(*net.UDPAddr));if e!=nil{t.Fatal(e)};t.Cleanup(func(){p.Close()})
+  if _,e=p.Write(sampleNative(id,1,3));e!=nil{t.Fatal(e)}
+  var b [1200]byte;_ = p.SetReadDeadline(time.Now().Add(2*time.Second));for{n,e:=p.Read(b[:]);if e!=nil{t.Fatal(e)};if n>=8&&string(b[:8])==nativeDown{break}}
+  return p
+ }
+ source,guest:=dial(1),dial(2)
+ sample:=WorldEntity{ID:1,Owner:1,Kind:worldPlayer,Op:worldSpawn,Model:100,X:3,Heading:90,VX:3,State:1|2|8|32}
+ other:=WorldEntity{ID:2,Owner:2,Kind:worldPlayer,Op:worldSpawn,Model:101,X:3}
+ send:=func(c *net.UDPConn,b []byte){t.Helper();if _,e:=c.Write(b);e!=nil{t.Fatal(e)}}
+ wait:=func(stale bool,wantVX float32){
+  t.Helper();_ = guest.SetReadDeadline(time.Now().Add(2*time.Second));var b [1200]byte
+  for{n,e:=guest.Read(b[:]);if e!=nil{t.Fatal(e)};if n<worldHeaderSize||string(b[:8])!=worldSnapshotMagic{continue}
+   for off:=worldHeaderSize;off+worldRecordSize<=n;off+=worldRecordSize{
+    v,ok:=decodeWorldRecord(b[off:off+worldRecordSize]);if !ok{t.Fatal("invalid snapshot")};if v.ID!=1||v.Op==worldDespawn||(v.State&worldPlayerMotionStale!=0)!=stale||v.VX!=wantVX{continue}
+    if stale&&(v.State&(1|2|4|8|32)!=0||v.VY!=0||v.VZ!=0){t.Fatal("stale motion remained visible to old parser")}
+    return
+   }
+  }
+ }
+ send(source,sampleWorldUp(1,1,0,1,sample));wait(false,3)
+ time.Sleep(650*time.Millisecond)
+ // Independent position traffic remains fresh but metadata is expired.
+ send(source,sampleNative(1,2,4));send(guest,sampleNative(2,2,3));send(guest,sampleWorldUp(2,1,0,1,other));wait(true,0)
+ sample.Op=worldUpdate;sample.X=4;sample.VX=5;send(source,sampleWorldUp(1,2,0,1,sample));wait(false,5)
+}

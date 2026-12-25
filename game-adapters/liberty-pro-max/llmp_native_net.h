@@ -114,19 +114,29 @@ struct WorldEntity {
   }
  };
 
-// A short, bounded lead avoids continually tasking a replica toward a point
-// already behind it. Never extrapolate height, a car, or an expired sample.
+// A stale relay snapshot must not turn old velocity or a held combat bit
+// into a fresh movement task. The relay owns bit 14; clients never upload it.
+inline constexpr uint16_t world_player_motion_stale=0x4000;
 enum class RemoteMotion : uint8_t {Idle=0,Walk=2,Run=3,Sprint=4,Aim=5};
-struct RemoteMotionPlan {RemoteMotion mode=RemoteMotion::Idle;Pose target{};};
-inline RemoteMotionPlan remote_motion_plan(Pose goal,const WorldEntity& meta,Clock::time_point now,bool allow_aim){
- RemoteMotionPlan plan{RemoteMotion::Idle,goal};
- if(!valid(goal)||goal.car||meta.kind!=WorldPlayer||meta.op==WorldDespawn||
-    meta.seen==Clock::time_point{}||now<meta.seen||now-meta.seen>std::chrono::milliseconds(600)||
-    (meta.state&(16|128)))return plan;
- if(allow_aim&&(meta.state&32)){plan.mode=RemoteMotion::Aim;return plan;}
+struct RemoteMotionPlan {RemoteMotion mode=RemoteMotion::Idle;Pose target{};bool follow_pose=false;};
+inline bool remote_pose_fresh(Clock::time_point seen,Clock::time_point now){return seen!=Clock::time_point{}&&now>=seen&&now-seen<=std::chrono::milliseconds(600);}
+// Only use independent LLN3 position and LLW1 movement metadata if they
+// describe the same nearby on-foot state. A stale record falls back to
+// bounded correction from fresh LLN3 pose, never extrapolation or AI tasks.
+inline RemoteMotionPlan remote_motion_plan(Pose goal,const WorldEntity& meta,Clock::time_point pose_seen,Clock::time_point now,bool allow_aim){
+ RemoteMotionPlan plan{RemoteMotion::Idle,goal,valid(goal)&&!goal.car&&remote_pose_fresh(pose_seen,now)};
+ if(!plan.follow_pose)return plan;
+ if(meta.state&(16|64|128)){plan.follow_pose=false;return plan;}
+ if(meta.kind!=WorldPlayer||meta.op==WorldDespawn||!meta.id||meta.id!=meta.owner||
+    !remote_pose_fresh(meta.seen,now)||(meta.state&world_player_motion_stale))return plan;
+ const float dx=goal.x-meta.x,dy=goal.y-meta.y,dz=goal.z-meta.z;
+ if(!std::isfinite(dx)||!std::isfinite(dy)||!std::isfinite(dz)||dx*dx+dy*dy>25.f||std::abs(dz)>3.f)return plan;
  const float speed=std::hypot(meta.vx,meta.vy);
- if(!std::isfinite(speed)||speed<=.25f)return plan;
- plan.mode=speed>4.f?RemoteMotion::Sprint:speed>2.f?RemoteMotion::Run:RemoteMotion::Walk;
+ if(!std::isfinite(speed)||!std::isfinite(meta.vz)||speed>12.f||std::abs(meta.vz)>3.f){plan.follow_pose=false;return plan;}
+ // Aim only while stationary. Moving+aiming currently uses an ordinary walk
+ // task rather than pinning the replica in place with TASK_AIM_GUN_AT_COORD.
+ if(speed<=.25f){if(allow_aim&&(meta.state&32))plan.mode=RemoteMotion::Aim;return plan;}
+ plan.mode=speed>4.f?RemoteMotion::Sprint:speed>2.2f?RemoteMotion::Run:RemoteMotion::Walk;
  const float lead=std::min(.20f,2.f/speed);
  plan.target.x+=meta.vx*lead;plan.target.y+=meta.vy*lead;
  if(!valid(plan.target))plan.target=goal;
@@ -135,13 +145,40 @@ inline RemoteMotionPlan remote_motion_plan(Pose goal,const WorldEntity& meta,Clo
 struct RemoteTaskCadence {
  RemoteMotion previous=RemoteMotion::Idle;Clock::time_point sent{};bool initialized=false;
  bool due(RemoteMotion next,Clock::time_point now){
-  if(!initialized||next!=previous||now<sent||(next!=RemoteMotion::Idle&&now-sent>=std::chrono::milliseconds(250))){
+  // An unsafe/stale transition immediately cancels an outstanding task.
+  // Moving state changes cannot bypass the 200 ms churn limit.
+  if(!initialized||now<sent||(next==RemoteMotion::Idle&&next!=previous)||
+     (next!=RemoteMotion::Idle&&now-sent>=(next!=previous?std::chrono::milliseconds(200):std::chrono::milliseconds(250)))){
    initialized=true;previous=next;sent=now;return true;
   }
   return false;
  }
  void reset(){initialized=false;sent={};}
 };
+// Dispatch only on the already-existing, owned on-foot replica task path.
+// Move states 2/3/4 and the 700 ms native timeout are the pinned wrapper ABI.
+template<class MoveTask,class AimTask,class ClearTask,class ReadPose,class Heading,class Correct>
+void dispatch_remote_foot(RemoteMotionPlan plan,Pose current,Clock::time_point now,RemoteTaskCadence& cadence,Clock::time_point& last_visual,
+ MoveTask move_task,AimTask aim_task,ClearTask clear_task,ReadPose read_pose,Heading set_heading,Correct correct){
+ if(!plan.follow_pose||!valid(current)||!valid(plan.target)){plan.mode=RemoteMotion::Idle;plan.follow_pose=false;}
+ Pose aim{};if(plan.mode==RemoteMotion::Aim){const float rad=current.h*3.14159265f/180.f;aim={current.x+std::sin(rad)*8.f,current.y+std::cos(rad)*8.f,current.z,0};if(!valid(aim)){plan.mode=RemoteMotion::Idle;plan.follow_pose=false;}}
+ if(plan.mode!=RemoteMotion::Idle&&plan.mode!=RemoteMotion::Walk&&plan.mode!=RemoteMotion::Run&&plan.mode!=RemoteMotion::Sprint&&plan.mode!=RemoteMotion::Aim){plan.mode=RemoteMotion::Idle;plan.follow_pose=false;}
+ if(cadence.due(plan.mode,now)){
+  if(plan.mode==RemoteMotion::Aim)aim_task(aim,600u);
+  else if(plan.mode!=RemoteMotion::Idle){move_task(plan.target,static_cast<uint32_t>(plan.mode),700u);}
+  else clear_task();
+ }
+ if(!plan.follow_pose||!valid(current))return;
+ if(last_visual!=Clock::time_point{}&&now>=last_visual&&now-last_visual<std::chrono::milliseconds(100))return;
+ last_visual=now;
+ const Pose here=read_pose();if(!valid(here))return;
+ if(plan.mode==RemoteMotion::Idle)set_heading(current.h);
+ const float dx=current.x-here.x,dy=current.y-here.y,dz=current.z-here.z;
+ // A stationary sender used to leave a replica permanently 1–3 m behind.
+ // Correct the already-owned idle visual at a bounded 10 Hz; no new native.
+ const float max_error=plan.mode==RemoteMotion::Idle?.75f:6.f;
+ if(dx*dx+dy*dy+dz*dz>max_error*max_error)correct(current);
+}
 inline constexpr uint16_t world_host_moving_vehicle=2;
 inline bool civilian_traffic_model(uint32_t model){const auto id=car_id(model);return id&&id!=8&&id!=9;}
 inline bool moving_traffic_record(const WorldEntity& e){return e.kind==WorldVehicle&&e.flags==world_host_moving_vehicle;}
