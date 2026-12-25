@@ -88,3 +88,36 @@ func TestMissionResultWireValidation(t *testing.T) {
 		t.Fatal("reserved bytes accepted")
 	}
 }
+
+func TestTerminalAttemptPersistsAfterPresentationAndResets(t *testing.T) {
+	now := time.Now()
+	host := storyHost{id: 100, epoch: 7, active: true, seen: now, endpoint: "127.0.0.1:123"}
+	peer := nativePeer{id: 100, address: &net.UDPAddr{IP: net.IPv4(127, 0, 0, 1), Port: 123}, seen: now}
+	var r hostMissionResult
+	s := missionResultSample{id: 100, epoch: 7, seq: 1, candidate: 2, status: 2}
+	if !applyMissionResult(&r, host, peer, s, now) || !missionAttemptTerminal(r, host) {
+		t.Fatal("actual failure did not close attempt")
+	}
+	if packet := missionResultPacketForStory(r, host, now); string(packet[:8]) != "LLS7DN00" || packet[25] != 2 {
+		t.Fatal("fresh result lost")
+	}
+	later := now.Add(resultTTL + time.Second)
+	if packet := missionResultPacketForStory(r, host, later); string(packet[:8]) != "LLS7DN01" || packet[25] != 2 {
+		t.Fatal("late peer missed terminal barrier")
+	}
+	if !missionAttemptTerminal(r, host) {
+		t.Fatal("UI expiry reopened gameplay")
+	}
+	host.epoch++
+	host.active = false
+	syncMissionResult(&r, host)
+	if missionAttemptTerminal(r, host) {
+		t.Fatal("inactive epoch unexpectedly terminal")
+	}
+	host.epoch++
+	host.active = true
+	syncMissionResult(&r, host)
+	if missionAttemptTerminal(r, host) || r.status != 0 {
+		t.Fatal("real retry inherited terminal result")
+	}
+}

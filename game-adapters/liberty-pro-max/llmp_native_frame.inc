@@ -168,7 +168,7 @@ void LLMPNativeFrame(bool trainer_toggle) {
       if(ready){
         const auto story=client.story(now);const bool active=B(0x2BC64736u,{});
         SceneCamera sample{};
-        const auto camera=menu.active()&&client.connected(now)&&story.active&&story.id==client.identity()&&active?observation.camera(mission_observation().candidate(active,now)):0;
+        const auto camera=menu.active()&&client.connected(now)&&story.active&&story.id==client.identity()&&active&&!client.terminal_attempt(now)?observation.camera(mission_observation().candidate(active,now)):0;
         if(camera&&B(0x46953225u,{camera})&&B(0x348D7AF5u,{camera})){
           sample.candidate=mission_observation().candidate(active,now);
           for(int i=0;i<7;++i)Wr32(Out(i),0x7fc00000u);
@@ -197,8 +197,9 @@ void LLMPNativeFrame(bool trainer_toggle) {
       const bool local_active=natives::Find(*g_c,0x2BC64736u)&&B(0x2BC64736u,{});
       const auto story=client.story(now);
       auto& observation=mission_result_observation();
-      observation.frame(client.identity(),story,menu.active()&&client.connected(now),local_active,now);
-      if(menu.active())client.send_mission_result(observation.current(story,now),now);
+      mission_result_hooks_available()=true;
+      observation.frame(client.identity(),story,menu.active()&&client.connected(now),local_active,now,mission_observation().candidate(local_active,now));
+      if(menu.active())client.send_mission_result(observation.publication(story,now),now);
       const auto result=client.mission_result(now);
       if(draw_ready&&result.status&&result.id!=client.identity()&&!menu.open()&&!g.menu){
         rect(.29f,.08f,.42f,.035f,22,23,25,220);
@@ -212,7 +213,7 @@ void LLMPNativeFrame(bool trainer_toggle) {
       observation.frame(client.identity(),story,menu.active()&&client.connected(now),local_active);
       if(menu.active()&&client.actors_due(now)){
         std::vector<MissionActor> actors;
-        if(local_active&&story.active&&story.id==client.identity()&&natives::Find(*g_c,0x590A6FF4u)&&natives::Find(*g_c,0x5FD47B45u)&&natives::Find(*g_c,0x566D04C2u)&&natives::Find(*g_c,0x6A6B4F18u)){
+        if(local_active&&story.active&&story.id==client.identity()&&!client.terminal_attempt(now)&&natives::Find(*g_c,0x590A6FF4u)&&natives::Find(*g_c,0x5FD47B45u)&&natives::Find(*g_c,0x566D04C2u)&&natives::Find(*g_c,0x6A6B4F18u)){
           const auto candidate=mission_observation().candidate(local_active,now);
           actors=observation.snapshot(candidate,[&](const MissionActorRef& ref,MissionActor& a){
             if(!B(0x590A6FF4u,{ref.blip})||N(ref.kind==ActorPed?0x5FD47B45u:0x566D04C2u,{ref.blip})!=ref.entity)return false;

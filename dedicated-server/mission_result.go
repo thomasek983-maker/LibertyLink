@@ -83,3 +83,25 @@ func missionResultPacket(r hostMissionResult, now time.Time) []byte {
 	b[25] = r.status
 	return b
 }
+
+// A terminal native closes the network-owned objective slice until the relay
+// observes a new active mission epoch. It is not permission to change scripts.
+func missionAttemptTerminal(r hostMissionResult, h storyHost) bool {
+	return h.active && h.id != 0 && r.id == h.id && r.epoch == h.epoch && r.status != 0
+}
+
+// Keep terminal evidence for late joiners even after the visible result ages
+// out. LLS7DN01 contains the same event, explicitly without a fresh UI cue.
+func missionResultPacketForStory(r hostMissionResult, h storyHost, now time.Time) []byte {
+	b := missionResultPacket(r, now)
+	if b[25] != 0 || !missionAttemptTerminal(r, h) {
+		return b
+	}
+	copy(b, "LLS7DN01")
+	binary.BigEndian.PutUint64(b[8:16], r.id)
+	binary.BigEndian.PutUint32(b[16:20], r.epoch)
+	binary.BigEndian.PutUint32(b[20:24], r.seq)
+	b[24] = r.candidate
+	b[25] = r.status
+	return b
+}
