@@ -29,7 +29,18 @@ def transform(s):
   }
 ''')
     s=once(s,'void Frame() {','#include "llmp_native_frame.inc"\n\nvoid Frame() {')
-    s=once(s,'if (!g.ped) return;','if (!g.ped) return;\n    if (llmp_native::enabled()) { LLMPNativeFrame(); if (llmp_native::multiplayer_menu_open) return; }')
+    # Read trainer and quick-key edges even when the multiplayer menu owns input.
+    s=once(s,'void MenuFrame() {\n  if (Pressed(VK_F4)) OpenMenu(!g.menu);','void MenuFrame(bool toggle, bool allow) {\n  if (allow && toggle) OpenMenu(!g.menu);')
+    s=once(s,'  if (!g.menu) return;\n\n  const int page','  if (!allow || !g.menu) return;\n\n  const int page')
+    s=once(s,'  if (up) cur = (cur + n - 1) % n;','  if (!toggle && up) cur = (cur + n - 1) % n;')
+    s=once(s,'  if (down) cur = (cur + 1) % n;','  if (!toggle && down) cur = (cur + 1) % n;')
+    s=once(s,'  if (enter) {\n    if (it.page','  if (!toggle && enter) {\n    if (it.page')
+    s=once(s,'  } else if ((left || right) && it.act) {','  } else if (!toggle && (left || right) && it.act) {')
+    s=once(s,'  } else if (back) {\n    if (g.pages.size()','  } else if (!toggle && back) {\n    if (g.pages.size()')
+    s=once(s,'void QuickKeys() {\n  if (Pressed(VK_F5)) {','void QuickKeys(bool allow) {\n  const bool f5=Pressed(VK_F5),f6=Pressed(VK_F6),f7=Pressed(VK_F7),f8=Pressed(VK_F8),f9=Pressed(VK_F9);\n  if (!allow) return;\n  if (f5) {')
+    for key in ['F6','F7','F8','F9']:
+        s=once(s,'if (Pressed(VK_'+key+'))','if ('+key.lower()+')')
+    s=once(s,'if (!g.ped) return;\n  MenuFrame();\n  if (!g.menu) QuickKeys();','if (!g.ped) return;\n  const bool trainer_toggle=Pressed(VK_F4);\n  bool multiplayer_open=false;\n  if (llmp_native::enabled()) { LLMPNativeFrame(trainer_toggle); multiplayer_open=llmp_native::multiplayer_menu_open; }\n  MenuFrame(trainer_toggle,!multiplayer_open);\n  QuickKeys(!g.menu&&!multiplayer_open&&!trainer_toggle);\n  if (multiplayer_open) return;')
     s=once(s,'PutString(at, s, kLineSize);','PutString(at, llmp_native::ui_text(s), kLineSize);')
     s=once(s,"Rect(kX, kY, kW, 0.055f, 200, 40, 40, 230);","Rect(kX, kY, kW, 0.055f, 36, 38, 41, 250);\n  Rect(kX, kY, 0.004f, 0.055f, 250, 189, 64, 255);")
     s=once(s,"Text(kX + 0.012f, kY + 0.008f, PageTitle(page), 0.55f, 255, 255, 255);","Text(kX + 0.012f, kY + 0.008f, std::string(\"LL / \") + PageTitle(page), 0.46f, 250, 189, 64);")

@@ -311,7 +311,7 @@ class EnvironmentFollower{
   if(last!=Clock::time_point{}&&now-last<std::chrono::seconds(2))return;
   last=now;
   if(environment_clock_diff(h,m,target.hour,target.minute)>2)set_clock(target.hour,target.minute);
-  if(weather!=target.weather||forced&&forced_weather!=target.weather){set_weather(target.weather);forced=true;forced_weather=target.weather;}
+  if(weather!=target.weather||(forced&&forced_weather!=target.weather)){set_weather(target.weather);forced=true;forced_weather=target.weather;}
  }
 };
 inline constexpr size_t waypoint_size=36;

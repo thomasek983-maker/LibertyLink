@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-only
 // Included inside Liberty Pro Max trainer.cpp's anonymous namespace, immediately before Frame().
 // All game native calls run on the original script WAIT hook, not a network thread.
-void LLMPNativeFrame() {
+void LLMPNativeFrame(bool trainer_toggle) {
     using namespace llmp_native;
     static Client client;
     static Menu menu;
@@ -14,9 +14,14 @@ void LLMPNativeFrame() {
       if(path&&token)menu.controls(bind,port,std::filesystem::path(path),token);
     }
     static MenuKeyEdges llmp_keys;
+    if(trainer_toggle&&menu.open())menu.toggle();
     auto key=[&](int vk){
       const bool hit=llmp_keys.pressed(vk,recomp::g_key_down[uint8_t(vk)].load(std::memory_order_relaxed)!=0);
-      return !g.menu&&hit;
+      if(menu_toggle_key(vk)&&hit){
+        if(trainer_toggle)return false; // F4 wins simultaneous F4/F10.
+        if(g.menu)OpenMenu(false);
+      }
+      return !g.menu&&!trainer_toggle&&hit;
     };
     auto rect=[](float x,float y,float w,float h,unsigned r,unsigned gr,unsigned b,unsigned a){Rect(x,y,w,h,r,gr,b,a);};
     auto text=[](float x,float y,const std::string& value,float s,unsigned r,unsigned gr,unsigned b){Text(x,y,value,s,r,gr,b);};

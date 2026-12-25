@@ -152,6 +152,16 @@ struct MenuKeyEdges {
  std::array<bool,256> down_{};
  bool pressed(int key,bool down){if(key<0||key>=int(down_.size()))return false;const bool hit=down&&!down_[key];down_[key]=down;return hit;}
 };
+// Poll keyboard edge state every gameplay frame, even when a menu is hidden.
+// Prevent a held gameplay key from being misread as a fresh trainer action.
+struct TrainerKeyFrame {
+ std::array<bool,256> hit{};
+ template<class Edge> void sample(Edge edge){
+  hit.fill(false);
+  for(int vk:{0x73,0x74,0x75,0x76,0x77,0x78,0x26,0x28,0x25,0x27,0x0d,0x08})hit[vk]=edge(vk);
+ }
+ bool pressed(int vk)const{return vk>=0&&vk<int(hit.size())&&hit[vk];}
+};
 inline bool multiplayer_menu_open=false;
 struct Endpoint {
  std::string ip; unsigned port=27890; unsigned count=0; int ping=-1;
@@ -265,7 +275,9 @@ class Menu {
  void frame(Client& client,Clock::time_point now,Key key,Rect rect,Text render){
   auto text=[&](float x,float y,const std::string& value,float scale,unsigned r,unsigned g,unsigned b){render(x,y,ui_text(value),scale,r,g,b);};
   const bool toggle_key=menu_toggle_key(0x79)&&key(0x79);
-  const bool up=shown&&key(0x26),down=shown&&key(0x28),enter=shown&&key(0x0d),back=shown&&key(0x08);
+  const bool up_hit=key(0x26),down_hit=key(0x28),enter_hit=key(0x0d),back_hit=key(0x08);
+  const bool up=shown&&!toggle_key&&up_hit,down=shown&&!toggle_key&&down_hit,
+    enter=shown&&!toggle_key&&enter_hit,back=shown&&!toggle_key&&back_hit;
   if(toggle_key)toggle();
 
   float dt=.016f;
