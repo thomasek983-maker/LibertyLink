@@ -70,7 +70,20 @@ internal sealed class Launcher:Form {
         root.Controls.Add(servers);
         log.Multiline=true;log.ReadOnly=true;log.ScrollBars=ScrollBars.Vertical;log.Dock=DockStyle.Fill;log.BackColor=Surface;log.ForeColor=Ink;log.Font=new Font("Consolas",10);
         root.Controls.Add(log);
-        diag=Btn("Export diagnostics",()=>{using var d=new SaveFileDialog{FileName="LibertyLink-diagnostics.txt"};if(d.ShowDialog()==DialogResult.OK)File.WriteAllText(d.FileName,log.Text);});
+        diag=Btn("Export diagnostics",()=>{using var d=new SaveFileDialog{FileName="LibertyLink-diagnostics.txt"};if(d.ShowDialog()==DialogResult.OK){
+            var report=new StringBuilder(log.Text);
+            try {
+                string folder=GameInstall.Normalize(game.Text);
+                report.AppendLine("Current module verified: "+GameInstall.Current(folder,payload));
+                foreach(string name in new[]{"iv-coop.asi","iv-coop.log","iv-coop.previous.log"}){
+                    string f=Path.Combine(folder,"plugins",name);
+                    if(!File.Exists(f)){report.AppendLine(name+": missing");continue;}
+                    if(name.EndsWith(".asi"))report.AppendLine(name+" SHA-256: "+GameInstall.Hash(f));
+                    else {using var stream=new FileStream(f,FileMode.Open,FileAccess.Read,FileShare.ReadWrite|FileShare.Delete);if(stream.Length>100000)stream.Seek(-100000,SeekOrigin.End);using var reader=new StreamReader(stream);report.AppendLine("\n--- "+name+" ---").AppendLine(reader.ReadToEnd());}
+                }
+            }catch(Exception e){report.AppendLine("Game diagnostics: "+e.Message);}
+            File.WriteAllText(d.FileName,report.ToString());
+        }});
         root.Controls.Add(Row(new Label{Text="Development build — gameplay not verified",Dock=DockStyle.Fill,TextAlign=ContentAlignment.MiddleLeft},diag));
         game.Text=GameInstall.Detect()??"";RefreshState();
         requestTimer.Tick+=(_,_)=>PollGameRequest();requestTimer.Start();
@@ -95,7 +108,7 @@ internal sealed class Launcher:Form {
     void RefreshState() {
         try {
             string hash=GameInstall.Check(game.Text);
-            state.Text=GameInstall.Installed(game.Text)?"Module installed":"Compatible version 1.2.0.59";
+            state.Text=GameInstall.Current(game.Text,payload)?"Current module verified":GameInstall.Installed(game.Text)?"Update required — old module":"Compatible game — install required";
             Append("GTAIV.exe SHA-256: "+hash);
         } catch(Exception e){state.Text="No verified install";Append(e.Message);}
     }
@@ -134,6 +147,9 @@ internal sealed class Launcher:Form {
     void Play() {
         if(working)return;GameInstall.EnsureClosed();
         var(ip,n)=Endpoint();string folder=GameInstall.Normalize(game.Text);
+        if(!GameInstall.Current(folder,payload)){Append("Updating game module before launch.");GameInstall.Install(folder,payload);}
+        if(!GameInstall.Current(folder,payload))throw new IOException("Current game module not verified; launch cancelled.");
+        Append("Verified current ASI SHA-256: "+GameInstall.Hash(Path.Combine(folder,"plugins/iv-coop.asi")));
         ClearGameRequest();
         string token=Guid.NewGuid().ToString("N");
         string localBind=(bind.SelectedItem as InterfaceAddress)?.Ip??"127.0.0.1";

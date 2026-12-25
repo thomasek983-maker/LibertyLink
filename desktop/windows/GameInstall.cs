@@ -74,25 +74,54 @@ internal static class GameInstall
     }
     internal static bool Installed(string folder) {
         try {
-            var r=Read(Normalize(folder));
+            folder=Normalize(folder);
+            var r=Read(folder);
             return r!=null && r.GameSha==Check(folder) && r.Files.Any(x=>x.RelativePath=="plugins/iv-coop.asi") &&
                 r.Files.All(e=>File.Exists(Path.Combine(folder,e.RelativePath)) && Hash(Path.Combine(folder,e.RelativePath))==e.Hash)
                 && File.Exists(Path.Combine(folder,"dinput8.dll"));
         } catch { return false; }
     }
-    private static bool rHasCurrentPayload(string folder,string payload) => Hash(Path.Combine(folder,"plugins/iv-coop.asi"))==Hash(Path.Combine(payload,"iv-coop.asi"));
+    internal static bool Current(string folder,string payload) {
+        try {
+            folder=Normalize(folder);
+            return Installed(folder)&&Hash(Path.Combine(folder,"plugins/iv-coop.asi"))==VerifiedPayloadHash(payload);
+        } catch { return false; }
+    }
+    private static string VerifiedPayloadHash(string payload) {
+        string source=Path.Combine(payload,"iv-coop.asi");
+        string expected=File.ReadAllText(Path.Combine(payload,"SHA256SUMS.txt")).Split((char[]?)null,StringSplitOptions.RemoveEmptyEntries)[0];
+        string actual=Hash(source);
+        if(!actual.Equals(expected,StringComparison.OrdinalIgnoreCase)) throw new IOException("ASI checksum mismatch.");
+        return actual;
+    }
     internal static void Install(string folder, string payload) {
         EnsureClosed();
         folder=Normalize(folder);
         string sha=Check(folder);
-        if(Read(folder)!=null) {
-            if(Installed(folder) && rHasCurrentPayload(folder,payload)) return;
-            if(Installed(folder)) throw new IOException("Older LibertyLink module detected. Use Uninstall mod and then Install / Repair to upgrade safely.");
-            throw new IOException("Existing installation is changed. Remove it safely before reinstalling.");
-        }
         string source=Path.Combine(payload,"iv-coop.asi");
-        var expected=File.ReadAllText(Path.Combine(payload,"SHA256SUMS.txt")).Split((char[]?)null,StringSplitOptions.RemoveEmptyEntries)[0];
-        if(!Hash(source).Equals(expected,StringComparison.OrdinalIgnoreCase)) throw new IOException("ASI checksum mismatch.");
+        string expected=VerifiedPayloadHash(payload);
+        var previous=Read(folder);
+        if(previous!=null) {
+            if(!Installed(folder)) throw new IOException("Existing installation is changed. Restore the original recorded module (including any .disabled rename) before upgrading. No files replaced.");
+            string asi=Path.Combine(folder,"plugins/iv-coop.asi");
+            if(Hash(asi)==expected)return;
+            // Replace only our own receipt-verified module. Preserve the loader, config, saves and other mods.
+            string receiptFile=Path.Combine(folder,ReceiptPath);
+            byte[] oldAsi=File.ReadAllBytes(asi),oldReceipt=File.ReadAllBytes(receiptFile);
+            byte[] replacement=File.ReadAllBytes(source);
+            if(!Convert.ToHexString(SHA256.HashData(replacement)).Equals(expected,StringComparison.OrdinalIgnoreCase))throw new IOException("Payload changed during upgrade.");
+            var next=new Receipt(sha,previous.Files.Select(e=>e.RelativePath=="plugins/iv-coop.asi"?new Entry(e.RelativePath,expected):e).ToList());
+            try {
+                AtomicWrite(asi,replacement,true);
+                AtomicWrite(receiptFile,JsonSerializer.SerializeToUtf8Bytes(next),true);
+                if(!Current(folder,payload))throw new IOException("Post-upgrade verification failed.");
+            } catch {
+                AtomicWrite(asi,oldAsi,true);
+                AtomicWrite(receiptFile,oldReceipt,true);
+                throw;
+            }
+            return;
+        }
         var pending=new List<(string Source,string Relative)>{(source,"plugins/iv-coop.asi")};
         if(!File.Exists(Path.Combine(folder,"dinput8.dll"))) pending.Add((Path.Combine(payload,"dinput8.dll"),"dinput8.dll"));
         if(pending.Any(e=>File.Exists(Path.Combine(folder,e.Relative)))) throw new IOException("Existing ASI belongs to another installation. No files replaced.");
