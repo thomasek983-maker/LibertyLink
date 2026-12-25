@@ -72,7 +72,7 @@ const (
 	ChatProtocolVersion = 1
 )
 
-// Packet types (header offset 5). Values 8+ are reserved for future
+// Packet types (header offset 5). Values 8–13 are social extension types; 14+ are reserved for future
 // LLC1 extensions (party invites, player stats) and must not be reused
 // for anything else.
 const (
@@ -160,6 +160,30 @@ type ChatConfig struct {
 	// AllowKnownCapability enables LLC1 only for a pre-registered gameplay peer.
 	// With DisableSelfRegistration this never creates a player or extends its TTL.
 	AllowKnownCapability bool
+	// InviteTTL is the default party-invite lifetime when the client
+	// does not request one. Default 60s.
+	InviteTTL time.Duration
+	// InviteMaxTTL caps a client-requested invite lifetime (and is
+	// raised to InviteTTL if set lower). Default 120s.
+	InviteMaxTTL time.Duration
+	// InviteRateBurst / InviteRatePerSecond form the per-player
+	// token bucket for creating invites. Defaults: burst 3, refill
+	// one invite per 10s.
+	InviteRateBurst     int
+	InviteRatePerSecond float64
+	// StatsQueryBurst / StatsQueryPerSecond form the per-player
+	// token bucket for session-stats queries. Defaults: burst 2,
+	// refill one query per 2s.
+	StatsQueryBurst     int
+	StatsQueryPerSecond float64
+	// SocialEventQueueSize bounds queued invite events waiting for
+	// DrainSocialEvents. When full, the oldest event is dropped.
+	// Default 64.
+	SocialEventQueueSize int
+	// InviteTombstoneTTL is how long a resolved invite is remembered
+	// so retries and late responses get a definitive answer instead
+	// of creating a duplicate. Default 2m.
+	InviteTombstoneTTL time.Duration
 	// Now supplies the clock; nil means time.Now. Tests inject a
 	// fake clock through this field.
 	Now func() time.Time
@@ -198,6 +222,33 @@ func (c ChatConfig) normalized() ChatConfig {
 	}
 	if c.MessageExpiry <= 0 {
 		c.MessageExpiry = 2 * time.Second
+	}
+	if c.InviteTTL <= 0 {
+		c.InviteTTL = 60 * time.Second
+	}
+	if c.InviteMaxTTL <= 0 {
+		c.InviteMaxTTL = 120 * time.Second
+	}
+	if c.InviteMaxTTL < c.InviteTTL {
+		c.InviteMaxTTL = c.InviteTTL
+	}
+	if c.InviteRateBurst <= 0 {
+		c.InviteRateBurst = 3
+	}
+	if c.InviteRatePerSecond <= 0 {
+		c.InviteRatePerSecond = 0.1
+	}
+	if c.StatsQueryBurst <= 0 {
+		c.StatsQueryBurst = 2
+	}
+	if c.StatsQueryPerSecond <= 0 {
+		c.StatsQueryPerSecond = 0.5
+	}
+	if c.SocialEventQueueSize <= 0 || c.SocialEventQueueSize > 64 {
+		c.SocialEventQueueSize = 64
+	}
+	if c.InviteTombstoneTTL <= 0 {
+		c.InviteTombstoneTTL = 2 * time.Minute
 	}
 	if c.Now == nil {
 		c.Now = time.Now
@@ -267,6 +318,38 @@ type llc1Player struct {
 	lastRefill time.Time
 	lastPong   time.Time
 	lastRegisterAck time.Time
+	joinedAt time.Time
+	inviteBucket, statsBucket, socialControlBucket llc1Bucket
+	socialSeqInit bool
+	socialHighest uint32
+	socialSeen uint64
+	counters llc1PlayerCounters
+}
+
+// llc1Bucket is a token bucket for per-player rate limits.
+type llc1Bucket struct {
+	tokens     float64
+	lastRefill time.Time
+}
+
+func llc1FullBucket(burst int, now time.Time) llc1Bucket {
+	return llc1Bucket{tokens: float64(burst), lastRefill: now}
+}
+
+// take refills and spends one token.
+func (b *llc1Bucket) take(now time.Time, burst int, perSecond float64) bool {
+	if elapsed := now.Sub(b.lastRefill).Seconds(); elapsed > 0 {
+		b.tokens += elapsed * perSecond
+		if max := float64(burst); b.tokens > max {
+			b.tokens = max
+		}
+		b.lastRefill = now
+	}
+	if b.tokens >= 1 {
+		b.tokens--
+		return true
+	}
+	return false
 }
 
 // ChatRelay is the LLC1 server. All methods are safe for concurrent
@@ -281,6 +364,9 @@ type ChatRelay struct {
 	conn      *net.UDPConn
 	closed    bool
 	stats     ChatStats
+	invites map[llc1InviteKey]*llc1Invite
+	socialEvents []SocialEvent
+	socialStats SocialStats
 }
 
 // NewChatRelay creates a relay with cfg (zero fields take defaults).
@@ -288,6 +374,7 @@ func NewChatRelay(cfg ChatConfig) *ChatRelay {
 	return &ChatRelay{
 		cfg:     cfg.normalized(),
 		players: make(map[uint64]*llc1Player),
+		invites:make(map[llc1InviteKey]*llc1Invite),
 	}
 }
 
@@ -373,6 +460,8 @@ func (r *ChatRelay) removePlayerLocked(id uint64) {
 	p := r.players[id]
 	if p == nil { return }
 	r.purgePlayerQueueLocked(p)
+	r.cancelInvitesForLocked(id,r.cfg.Now())
+	for key,inv:=range r.invites { if inv.from==id||inv.to==id {delete(r.invites,key)} }
 	delete(r.players, id)
 }
 
@@ -380,7 +469,9 @@ func (r *ChatRelay) purgePlayerQueueLocked(p *llc1Player) {
 	kept := r.queue[:0]
 	for _, q := range r.queue {
 		h, valid := llc1Parse(q.packet)
-		if llc1EndpointEqual(q.to, p.addr) || (valid && h.id == p.id) {
+		involves:=valid&&h.id==p.id
+		if valid&&(h.typ==llc1TypeInviteRelay||h.typ==llc1TypeInviteAck)&&len(h.payload)==16 {involves=involves||binary.BigEndian.Uint64(h.payload[4:12])==p.id}
+		if llc1EndpointEqual(q.to, p.addr) || involves {
 			r.stats.QueueDropped++
 			continue
 		}
@@ -424,6 +515,10 @@ func (r *ChatRelay) addPlayerLocked(id uint64, addr *net.UDPAddr, supports bool,
 		skipped:     make(map[uint32]bool),
 		tokens:      float64(r.cfg.RateBurst),
 		lastRefill:  now,
+		joinedAt:now,
+		inviteBucket:llc1FullBucket(r.cfg.InviteRateBurst,now),
+		statsBucket:llc1FullBucket(r.cfg.StatsQueryBurst,now),
+		socialControlBucket:llc1FullBucket(12,now),
 	}
 	r.players[id] = p
 	r.stats.Registered++
@@ -541,6 +636,7 @@ func (r *ChatRelay) HandlePacket(data []byte, src *net.UDPAddr) {
 	defer r.mu.Unlock()
 	now := r.cfg.Now()
 	r.expirePlayersLocked(now)
+	r.expireInvitesLocked(now)
 	hdr, ok := llc1Parse(data)
 	if !ok {
 		r.stats.Malformed++
@@ -556,6 +652,12 @@ func (r *ChatRelay) HandlePacket(data []byte, src *net.UDPAddr) {
 		r.handlePingLocked(hdr, src, now)
 	case llc1TypeLeave:
 		r.handleLeaveLocked(hdr, src, now)
+	case llc1TypeInvite:
+		r.handleInviteLocked(hdr,src,now)
+	case llc1TypeInviteRespond:
+		r.handleInviteRespondLocked(hdr,src,now)
+	case llc1TypeStatsQuery:
+		r.handleStatsQueryLocked(hdr,src,now)
 	default:
 		// Includes server-to-client types (Ack/Relay/Pong) arriving
 		// from a client, and reserved future types.
@@ -730,12 +832,14 @@ func (r *ChatRelay) advanceLocked(p *llc1Player, now time.Time) {
 func (r *ChatRelay) relayLocked(sender *llc1Player, seq uint32, text string, now time.Time) {
 	pkt := llc1Encode(llc1TypeChatRelay, llc1FlagSupportsLLC1, sender.id, seq, []byte(text))
 	r.stats.DeliveredMessages++
+	sender.counters.chatSent++
 	for _, p := range r.players {
 		if p.id == sender.id || !p.supports {
 			continue
 		}
 		r.enqueueLocked(p.addr, pkt, now)
 		r.stats.RelayedCopies++
+		p.counters.chatReceived++
 	}
 }
 
@@ -769,6 +873,7 @@ func (r *ChatRelay) handleLeaveLocked(hdr llc1Header, src *net.UDPAddr, now time
 		p.supports = false
 		llc1ResetOrdering(p)
 		r.purgePlayerQueueLocked(p)
+		r.cancelInvitesForLocked(p.id,now)
 		p.lastRegisterAck = time.Time{}
 	} else { r.removePlayerLocked(p.id) }
 	r.stats.LeftPlayers++
@@ -783,6 +888,7 @@ func (r *ChatRelay) Tick() {
 	defer r.mu.Unlock()
 	now := r.cfg.Now()
 	r.expirePlayersLocked(now)
+	r.expireInvitesLocked(now)
 	for _, p := range r.players {
 		r.advanceLocked(p, now)
 		if len(p.buffered) == 0 {

@@ -49,6 +49,12 @@ func TestLLC1NativeSharedSocket(t *testing.T) {
  write(a,ChatEncodeChat(1,1,"synthetic hello"))
  h,ok:=readType(b,llc1TypeChatRelay,time.Second);if !ok||h.id!=1||h.seq!=1||string(h.payload)!="synthetic hello"{t.Fatal("chat relay mismatch")}
  silence(legacy,llc1TypeChatRelay)
+ // The same native endpoint carries social events: no story/module mutation.
+ write(a,ChatEncodeInvite(1,1,7,2,InviteActivityParty,30));i,ok:=readType(b,llc1TypeInviteRelay,time.Second);if !ok||i.id!=1||i.seq!=7{t.Fatal("invite relay missing")}
+ write(b,ChatEncodeInviteRespond(2,1,7,1,true));i,ok=readType(a,llc1TypeInviteAck,time.Second);if !ok||i.payload[12]!=InviteStatusPending{t.Fatal("pending ack missing")};i,ok=readType(a,llc1TypeInviteAck,time.Second);if !ok||i.payload[12]!=InviteStatusAccepted{t.Fatal("accept ack missing")}
+ write(b,ChatEncodeStatsQuery(2,2,0,9));i,ok=readType(b,llc1TypeStatsResponse,time.Second);if !ok||i.seq!=9||i.id!=2||len(i.payload)!=36||i.payload[0]!=StatsStatusOK{t.Fatal("server stats missing")}
+ write(b,ChatEncodeStatsQuery(2,3,3,10));i,ok=readType(b,llc1TypeStatsResponse,time.Second);if !ok||i.payload[0]!=StatsStatusNotFound{t.Fatal("legacy stats exposed")}
+ write(foreign,ChatEncodeInvite(1,2,8,2,InviteActivityParty,30));silence(b,llc1TypeInviteRelay)
  write(legacy,ChatEncodeChat(3,1,"legacy"));silence(a,llc1TypeChatRelay)
  write(foreign,ChatEncodeChat(1,2,"spoof"));silence(b,llc1TypeChatRelay)
  // Replayed Register(reset) must not restart sender ordering.

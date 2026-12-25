@@ -17,3 +17,6 @@ Only a fresh registered LLN3 gameplay peer (same uint64 ID and exact UDP IP/port
 ## Integration test
 `cd dedicated-server; go test -v ./...` includes original contributed synthetic tests and a live loopback test exercising the actual nativeServe shared socket with two capability peers, a legacy peer and a foreign endpoint, expiry and session replacement. The standalone relay API remains for the original synthetic tests only; production never invokes it. 
 
+## Social extension (LLC1 packet types 8–13)
+Muse's original wire definitions are documented in dedicated-server/lan_social.go. Clients use a separate nonzero social sequence (64-entry replay window). Invitations are user-visible pending/accept/decline/expire/cancel events only; they grant **no** party membership, race control, mission rights, or host authority. One pending invite per pair, 5–120-second lifetime, default invite bucket 3 then 1 per 10 s; max 128 active/recent invite records and 64 outcome events. Peer departure/capability loss cancels pending invites. Session counters are created by the server, not submitted by clients: chat messages accepted/queued, invites created/received/resolved, elapsed time. Only currently chat-capable peers may query/appear in stats; nothing is persisted or logged. Stats are server-observed, not proof of actual display or game achievements.
+
