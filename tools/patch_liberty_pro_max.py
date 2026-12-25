@@ -58,13 +58,69 @@ void f_00625750(Ctx& c) {''')
         s=once(s,'if (Pressed(VK_'+key+'))','if ('+key.lower()+')')
     s=once(s,'if (!g.ped) return;\n  MenuFrame();\n  if (!g.menu) QuickKeys();','if (!g.ped) return;\n  const bool trainer_toggle=Pressed(VK_F4);\n  bool multiplayer_open=false;\n  if (llmp_native::enabled()) { LLMPNativeFrame(trainer_toggle); multiplayer_open=llmp_native::multiplayer_menu_open; }\n  MenuFrame(trainer_toggle,!multiplayer_open);\n  QuickKeys(!g.menu&&!multiplayer_open&&!trainer_toggle);\n  if (multiplayer_open) return;')
     s=once(s,'PutString(at, s, kLineSize);','PutString(at, llmp_native::ui_text(s), kLineSize);')
-    s=once(s,"Rect(kX, kY, kW, 0.055f, 200, 40, 40, 230);","Rect(kX, kY, kW, 0.055f, 36, 38, 41, 250);\n  Rect(kX, kY, 0.004f, 0.055f, 250, 189, 64, 255);")
-    s=once(s,"Text(kX + 0.012f, kY + 0.008f, PageTitle(page), 0.55f, 255, 255, 255);","Text(kX + 0.012f, kY + 0.008f, std::string(\"LL / \") + PageTitle(page), 0.46f, 250, 189, 64);")
-    s=once(s,"Rect(kX, y, kW, kRowH * float(shown) + 0.006f, 10, 10, 10, 200);","Rect(kX, y, kW, kRowH * float(shown) + 0.006f, 22, 23, 25, 246);")
-    s=once(s,"if (sel) Rect(kX, y, kW, kRowH, 240, 240, 240, 235);","if (sel) { Rect(kX, y, kW, kRowH, 84, 62, 27, 255); Rect(kX, y, 0.004f, kRowH, 250, 189, 64, 255); }")
-    s=once(s,"const uint32_t c = sel ? 20 : 235;","const uint32_t c = sel ? 250 : 235;")
-    s=once(s,"sel ? 170 : 255, sel ? 20 : 200, sel ? 20 : 80);","250, 189, 64);")
-    s=once(s,"Rect(kX, y, kW, 0.03f, 200, 40, 40, 230);","Rect(kX, y, kW, 0.03f, 36, 38, 41, 250);")
+    # Avatar choice is cosmetic on other peers; never replace the actual story ped.
+    s=once(s,'kVehicleGroup0 = 100','kAvatar, kVehicleGroup0 = 100')
+    s=once(s,'case kMain: return "TRAINER";','case kMain: return "TRAINER";\n    case kAvatar: return "Avatar";')
+    s=once(s,'Sub("Player", kPlayer), Sub("Wanted level", kWanted),','Sub("Player", kPlayer), Sub("Avatar", kAvatar), Sub("Wanted level", kWanted),')
+    s=once(s,'    case kPlayer:\n      v.push_back','''    case kAvatar:
+      for(size_t i=0;i<std::size(llmp_native::avatar_choices);++i){
+        v.push_back({llmp_native::avatar_choices[i].label,llmp_native::avatar_preference.selected==i?"Selected":"", [i](int dir){if(!dir&&llmp_native::avatar_preference.choose(i))Say("Avatar selected for peers");}});
+      }
+      break;
+    case kPlayer:
+      v.push_back''')
+    s=once(s,'    case kVehicleOptions:\n      v.push_back','''    case kVehicleOptions:
+      v.push_back(Action("Stop vehicle", [] {
+        if(llmp_native::trainer_network_active||!natives::Find(*g_c,0x2BC64736u)||B(0x2BC64736u,{})){Say("Offline free roam only");return;}
+        if(const uint32_t car=CurrentCar())N(SET_CAR_FORWARD_SPEED,{car,Bits(0.f)});
+      }));
+      v.push_back''')
+    s=once(s,'    case kWeapons:\n      v.push_back','''    case kWeapons:
+      v.push_back(Action("Equip unarmed", [] {
+        if(llmp_native::trainer_network_active||!natives::Find(*g_c,0x2BC64736u)||B(0x2BC64736u,{})){Say("Offline free roam only");return;}
+        if(natives::Find(*g_c,0x6CF44DD6u))N(0x6CF44DD6u,{g.ped,0,1});
+      }));
+      v.push_back''')
+    s=once(s,'    case kWorld: {\n      Wr32','''    case kWorld: {
+      auto safe=[](){if(llmp_native::trainer_network_active||!natives::Find(*g_c,0x2BC64736u)||B(0x2BC64736u,{})){Say("Offline free roam only");return false;}return true;};
+      v.push_back(Action("Set noon", [safe]{if(safe())N(SET_TIME_OF_DAY,{12,0});}));
+      v.push_back(Action("Set midnight", [safe]{if(safe())N(SET_TIME_OF_DAY,{0,0});}));
+      v.push_back(Action("Set normal time", [safe]{if(safe()){g.slow_mo=false;N(SET_TIME_SCALE,{Bits(1.f)});}}));
+      Wr32''')
+    s=once(s,'constexpr float kX = 0.04f, kY = 0.12f, kW = 0.30f, kRowH = 0.034f;','''float trainer_open_amount=0.f;
+static llmp_native::Clock::time_point trainer_last_draw{};
+constexpr float kX = 0.625f, kY = 0.12f, kW = 0.335f, kRowH = 0.034f;''')
+    a=s.index('void DrawMenu(int page,')
+    b=s.index('\nvoid OpenMenu(bool open)',a)
+    s=s[:a]+'''void DrawMenu(int page, const std::vector<Item>& items, int cur) {
+  g_bank ^= 1; g_line=0;
+  const float e=std::clamp(trainer_open_amount,0.f,1.f);
+  const float x=kX+(1.f-e)*.06f,y=kY+(1.f-e)*.018f,w=kW,h=.72f;
+  llmp_native::HudTheme::panel_frame(Rect,x,y,w,h,e);
+  if(!g.menu)return;
+  Text(x+.020f,y+.018f,"LIBERTYLINK",.42f,245,245,241);
+  Text(x+.020f,y+.064f,llmp_native::trainer_network_active?"Avatar changes are visual for peers":"LOCAL CHEATS / F4",.22f,232,141,58);
+  Text(x+.020f,y+.128f,PageTitle(page),.29f,232,141,58);
+  const int count=int(items.size());
+  const int first=std::clamp(cur-kVisible/2,0,std::max(0,count-kVisible));
+  const int shown=std::min(count,kVisible);
+  const float pulse=.5f+.5f*std::sin(std::chrono::duration<float>(llmp_native::Clock::now().time_since_epoch()).count()*3.8f);
+  for(int i=first;i<first+shown;++i){
+    const Item& it=items[size_t(i)];const float ry=y+.174f+float(i-first)*kRowH;const bool sel=i==cur;
+    if(sel)llmp_native::HudTheme::selection(Rect,x+.012f,ry-.002f,w-.024f,kRowH-.001f,e,pulse);
+    Text(x+.026f,ry+.005f,it.label,.31f,245,245,241);
+    if(!it.value.empty())Text(x+w-.014f-.0068f*float(it.value.size()),ry+.005f,it.value,.29f,232,141,58);
+  }
+  char foot[80];std::snprintf(foot,sizeof foot,"%d/%d   Enter pick   Backspace back   F4 close",cur+1,count);
+  Text(x+.020f,y+.682f,foot,.23f,232,141,58);
+}
+''' + s[b:]
+    s=once(s,'  if (!allow || !g.menu) return;','''  auto tick=llmp_native::Clock::now();
+  float dt=.016f;if(trainer_last_draw!=llmp_native::Clock::time_point{})dt=std::clamp(std::chrono::duration<float>(tick-trainer_last_draw).count(),0.f,.10f);
+  trainer_last_draw=tick;
+  trainer_open_amount+=((allow&&g.menu?1.f:0.f)-trainer_open_amount)*(1.f-std::exp(-dt*14.f));
+  if(!allow)return;
+  if(!g.menu){if(trainer_open_amount>.004f)DrawMenu(0,{},0);else trainer_open_amount=0.f;return;}''')
     return s
 def patch(repo,commit):
     if not re.fullmatch('[a-f0-9]{40}',commit):raise ValueError('Supply exact 40-character audited upstream commit')

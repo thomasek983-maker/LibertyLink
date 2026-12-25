@@ -36,11 +36,11 @@ static int llmp_activation=0;
 // existing WAIT/game thread; no second D3D9 hook is installed.
 struct WindowsTrainer {
  using Clock=llmp_native::Clock;
- enum Page {Home,Player,Wanted,Vehicles,VehicleOptions,Weapons,World,Chaos};
+ enum Page {Home,Player,Wanted,Vehicles,VehicleOptions,Weapons,World,Chaos,Avatars};
  enum Action {OpenPage=1,Back,God,NeverWanted,NeverTired,Heal,Cash100k,Cash1m,Teleport,
               WantedChange,WantedMax,WantedClear,Spawn,FixCar,CarGod,Boost,Flip,Colour,
               ExplodeCar,GiveAll,GiveWeapon,TimeChange,WeatherChange,SlowMo,EmptyStreets,
-              PedsFlee,MoonGravity,Windscreen,Launch,ExplosionFront,StarsGod};
+              PedsFlee,MoonGravity,Windscreen,Launch,ExplosionFront,StarsGod,ChooseAvatar,StopVehicle,Unarmed,Noon,Midnight,NormalTime};
  struct Row {std::string title,detail;int action=0,arg=0,extra=0;std::string model;};
  struct Weapon {const char* name;uint32_t id,ammo;};
  bool shown=false,god=false,never_wanted=false,never_tired=false,car_god=false;
@@ -145,6 +145,7 @@ struct WindowsTrainer {
   switch(page){
    case Home:
     r={{"Player","Health, armour and character options",OpenPage,Player},
+       {"Avatar","Appearance for other players",OpenPage,Avatars},
        {"Wanted level","Police attention and stars",OpenPage,Wanted},
        {"Spawn vehicle","Cars, bikes, emergency and aircraft",OpenPage,Vehicles},
        {"My vehicle","Repair, boost and protection",OpenPage,VehicleOptions},
@@ -158,6 +159,10 @@ struct WindowsTrainer {
        {"Add $100,000","Increase story cash",Cash100k},{"Add $1,000,000","Increase story cash",Cash1m},
        {"Teleport to map marker","Use the waypoint on the map",Teleport},{"Back","Trainer home",Back}};
     break;
+   case Avatars:{
+    for(size_t i=0;i<std::size(llmp_native::avatar_choices);++i)r.push_back({llmp_native::avatar_choices[i].label,llmp_native::avatar_preference.selected==i?"Selected":"Appearance for other players",ChooseAvatar,int(i)});
+    r.push_back({"Back","Trainer home",Back});break;
+   }
    case Wanted:{
     const auto level=wanted_level(player);
     r={{"Wanted level","< "+std::to_string(level)+" >",WantedChange,int(level)},
@@ -177,11 +182,12 @@ struct WindowsTrainer {
        {"Indestructible",car_god?"ON":"OFF",CarGod},
        {"Boost","Add forward speed",Boost},{"Flip upright","Put the vehicle on its wheels",Flip},
        {"Random colour","Change primary and secondary paint",Colour},
-       {"Explode it","Destroy current vehicle",ExplodeCar},{"Back","Trainer home",Back}};
+       {"Stop vehicle","Set vehicle speed to zero",StopVehicle},{"Explode it","Destroy current vehicle",ExplodeCar},{"Back","Trainer home",Back}};
     break;
    }
    case Weapons:{
     r.push_back({"Give ALL weapons","Full weapon set and ammunition",GiveAll});
+    r.push_back({"Equip unarmed","Keep inventory, put weapon away",Unarmed});
     static const Weapon weapons[]={{"Baseball bat",1,1},{"Knife",3,1},{"Grenades",4,25},
       {"Molotovs",5,25},{"Pistol",7,500},{"Desert Eagle",9,500},{"Pump shotgun",10,250},
       {"Combat shotgun",11,250},{"Micro SMG",12,1000},{"SMG",13,1000},{"AK-47",14,1000},
@@ -195,7 +201,7 @@ struct WindowsTrainer {
     const std::string weather_label=weather<0?"Normal":weather_names[std::clamp(weather,0,9)];
     r={{"Time","< "+std::to_string(hour%24)+":00 >",TimeChange,int(hour%24)},
        {"Weather","< "+weather_label+" >",WeatherChange,weather},
-       {"Slow motion",slow_mo?"ON":"OFF",SlowMo},{"Empty streets",no_traffic?"ON":"OFF",EmptyStreets},
+       {"Set noon","12:00",Noon},{"Set midnight","00:00",Midnight},{"Set normal time","1x",NormalTime},{"Slow motion",slow_mo?"ON":"OFF",SlowMo},{"Empty streets",no_traffic?"ON":"OFF",EmptyStreets},
        {"Back","Trainer home",Back}};
     break;
    }
@@ -214,7 +220,9 @@ struct WindowsTrainer {
  void act(const Row& row,int dir,n::Ped ped,uint32_t player,bool connected){
   if(row.action==Back){if(stack.size()>1)stack.pop_back();page=stack.back();cursor=0;return;}
   if(row.action==OpenPage){page=Page(row.arg);stack.push_back(page);cursor=0;return;}
+  if(row.action==ChooseAvatar){if(dir==0&&llmp_native::avatar_preference.choose(size_t(row.arg)))notice="Avatar selected for peers";return;}
   if(connected){notice="Trainer actions are local-only; disconnect before using";return;}
+  if(row.action>=StopVehicle&&(!n::handler(0x2BC64736u)||n::invoke<bool>(0x2BC64736u))){notice="Offline free roam only";return;}
   const uint32_t car=current_car(ped);
   switch(row.action){
    case God:set_god(ped,!god);break;
@@ -246,6 +254,11 @@ struct WindowsTrainer {
    case Launch:if(!car){n::invoke(0x07C76803,ped,0.f,0.f,40.f);notice="Launched";}else notice="Exit the vehicle first";break;
    case ExplosionFront:{float x=0,y=0,z=0;n::invoke(0x737F24F9,ped,0.f,10.f,0.f,&x,&y,&z);n::invoke(0x32DA5E3A,x,y,z,0,6.f,true,false,1.f);notice="Explosion created";break;}
    case StarsGod:set_god(ped,true);set_wanted(player,6);notice="God mode + six stars";break;
+   case StopVehicle:if(car)n::invoke(0x65BB0060,car,0.f);break;
+   case Unarmed:n::invoke(0x6CF44DD6,ped,0u,true);break;
+   case Noon:n::invoke(0x52100540,12u,0u);break;
+   case Midnight:n::invoke(0x52100540,0u,0u);break;
+   case NormalTime:slow_mo=false;n::invoke(0x24D467CC,1.f);break;
   }
  }
  template<class Key,class Rect,class Text>
@@ -288,27 +301,24 @@ struct WindowsTrainer {
    items=rows(ped,player);if(!items.empty())cursor=std::min(cursor,items.size()-1);
    const float e=std::clamp(animation,0.f,1.f),slide=(1.f-e)*.06f;
    const float x=.625f+slide,y=.12f+(1.f-e)*.018f,w=.335f,h=.72f;
-   const auto alpha=[&](float v){return unsigned(std::clamp(v*e,0.f,255.f));};
-   rect(x-.004f,y-.004f,w+.008f,h+.008f,10,10,12,alpha(125));
-   rect(x,y,w,h,22,23,25,alpha(247));rect(x,y,w,.105f,36,38,41,alpha(255));
-   rect(x,y,.005f,h,250,189,64,alpha(255));rect(x,y+.102f,w,.003f,250,189,64,alpha(190));
-   text(x+.020f,y+.018f,"LL / LIBERTYLINK TRAINER",.36f,247,251,255);
-   text(x+.020f,y+.064f,connected?"LOCKED IN CO-OP":"SINGLE PLAYER",.22f,connected?244u:104u,connected?174u:216u,connected?103u:162u);
-   const char* page_name=page==Home?"TRAINER HOME":page==Player?"PLAYER":page==Wanted?"WANTED LEVEL":page==Vehicles?"SPAWN VEHICLE":page==VehicleOptions?"MY VEHICLE":page==Weapons?"WEAPONS":page==World?"WORLD":"CHAOS";
+   llmp_native::HudTheme::panel_frame(rect,x,y,w,h,e);
+   text(x+.020f,y+.018f,"LIBERTYLINK",.42f,245,245,241);
+   text(x+.020f,y+.064f,connected?"Avatar changes are visual for peers":"LOCAL CHEATS / F4",.22f,connected?244u:104u,connected?174u:216u,connected?103u:162u);
+   const char* page_name=page==Home?"TRAINER HOME":page==Player?"PLAYER":page==Wanted?"WANTED LEVEL":page==Vehicles?"SPAWN VEHICLE":page==VehicleOptions?"MY VEHICLE":page==Weapons?"WEAPONS":page==World?"WORLD":page==Avatars?"Avatar":"CHAOS";
    text(x+.020f,y+.128f,page_name,.28f,250,189,64);
    const size_t visible=9,first=cursor>=visible?cursor-visible+1:0;
    for(size_t i=first;i<items.size()&&i<first+visible;++i){
     const float ry=y+.174f+float(i-first)*.050f;
-    if(i==cursor){rect(x+.012f,ry-.002f,w-.024f,.046f,84,62,27,alpha(215));rect(x+.012f,ry-.002f,.003f,.046f,250,189,64,alpha(255));}
+    if(i==cursor)llmp_native::HudTheme::selection(rect,x+.012f,ry-.002f,w-.024f,.046f,e,.5f+.5f*std::sin(std::chrono::duration<float>(now.time_since_epoch()).count()*3.8f));
     text(x+.026f,ry+.002f,items[i].title,.275f,246,249,253);
     text(x+.026f,ry+.024f,items[i].detail,.205f,i==cursor?244u:189u,i==cursor?225u:186u,i==cursor?182u:177u);
    }
-   text(x+.020f,y+.648f,connected?"Disconnect to use local trainer actions":"UP/DOWN SELECT  LEFT/RIGHT ADJUST  ENTER APPLY",.19f,connected?244u:170u,connected?174u:191u,connected?103u:207u);
+   text(x+.020f,y+.648f,connected?"Avatar only; cheats require offline":"UP/DOWN SELECT  LEFT/RIGHT ADJUST  ENTER APPLY",.19f,connected?244u:170u,connected?174u:191u,connected?103u:207u);
    text(x+.020f,y+.682f,"F4 CLOSE    BACKSPACE BACK",.19f,250,189,64);
    if(!notice.empty())text(x+.020f,y+.615f,notice,.20f,244,190,106);
   }else if(animation>0.f){
    const float e=std::clamp(animation,0.f,1.f),x=.625f+(1.f-e)*.06f,y=.12f+(1.f-e)*.018f,w=.335f,h=.72f;
-   rect(x,y,w,h,22,23,25,unsigned(247*e));rect(x,y,w,.105f,36,38,41,unsigned(255*e));
+   llmp_native::HudTheme::panel_frame(rect,x,y,w,h,e);
   }
  }
 };
@@ -494,7 +504,7 @@ void llmp_native_tick() {
     if(n::IsCharInAnyCar(me))state|=64;
     if(n::IsPlayerDead(player))state|=128;
     WorldEntity self{};self.id=self.owner=client.identity();self.kind=WorldPlayer;self.op=WorldSpawn;
-    self.model=n::GetCharModel(me);self.x=own.x;self.y=own.y;self.z=own.z;self.heading=own.h;
+    self.model=avatar_preference.advertised(n::GetCharModel(me),[](uint32_t h){return n::IsModelInCdimage(h)&&n::IsThisModelAPed(h);});self.x=own.x;self.y=own.y;self.z=own.z;self.heading=own.h;
     self.vx=velocity.x;self.vy=velocity.y;self.vz=velocity.z;self.health=uint16_t(std::min(n::GetCharHealth(me),65535u));
     self.state=state;self.animation=n::GetCurrentCharWeapon(me);
     const bool ambient_authorized=scan_peds||scan_parked;

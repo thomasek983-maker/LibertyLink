@@ -103,7 +103,7 @@ inline std::string ui_text(const std::string& s){
   {"Copy current IP and port via launcher","Kopirovat IP a port pres launcher"},
   {"Network","Sit"},
   {"Same LAN or private virtual LAN","Stejna LAN nebo soukroma virtualni LAN"},
-  {"Player","Hrac"},
+  {"Avatar","Avatar"},{"Story character","Pribehova postava"},{"Appearance for other players","Vzhled pro ostatni hrace"},{"Use story character","Pouzit pribehovou postavu"},{"Selected","Vybrano"},{"Stop vehicle","Zastavit vozidlo"},{"Equip unarmed","Schovat zbran"},{"Set normal time","Obnovit rychlost casu"},{"Set noon","Nastavit poledne"},{"Set midnight","Nastavit pulnoc"},{"LOCAL CHEATS / F4","MISTNI CHEATY / F4"},{"LIBERTY CITY / MULTIPLAYER","LIBERTY CITY / HRA V SITI"},{"Avatar selected for peers","Avatar vybran pro spoluhrace"},{"Avatar changes are visual for peers","Avatar je vzhled pro spoluhrace"},{"Offline free roam only","Pouze offline mimo mise"},{"Player","Hrac"},
   {"Wanted level","Hledanost"},
   {"Spawn vehicle","Vytvorit vozidlo"},
   {"My vehicle","Moje vozidlo"},
@@ -147,6 +147,39 @@ inline std::string ui_text(const std::string& s){
  if(s.size()>=13&&s.compare(s.size()-13,13," ms discovery")==0)return s.substr(0,s.size()-13)+" ms odezva";
  return s;
 }
+// GTA IV-inspired graphite HUD: common colors and geometry, native fonts, no external artwork.
+struct HudTheme {
+ static constexpr unsigned ink=14, panel=23, header=31, orange_r=232, orange_g=141, orange_b=58;
+ static constexpr unsigned text_r=245,text_g=245,text_b=241;
+ template<class Rect> static void panel_frame(Rect rect,float x,float y,float w,float h,float e){
+  auto a=[&](float v){return unsigned(std::clamp(v*e,0.f,255.f));};
+  rect(x-.004f,y-.004f,w+.008f,h+.008f,0,0,0,a(150));
+  rect(x,y,w,h,panel,panel,panel,a(248));rect(x,y,w,.105f,header,header,header,a(255));
+  rect(x,y,w,.004f,orange_r,orange_g,orange_b,a(255));
+  rect(x,y+.103f,w,.002f,94,94,94,a(210));
+ }
+ template<class Rect>static void selection(Rect rect,float x,float y,float w,float h,float e,float pulse){
+  auto a=[&](float v){return unsigned(std::clamp(v*e,0.f,255.f));};
+  rect(x,y,w,h,69,69,67,a(240));
+  rect(x,y,.005f,h,orange_r,orange_g,orange_b,a(255));
+  rect(x+.007f,y+h-.002f,(w-.007f)*(.18f+.13f*std::clamp(pulse,0.f,1.f)),.002f,orange_r,orange_g,orange_b,a(220));
+ }
+};
+struct AvatarChoice {const char* label;const char* model;};
+inline constexpr AvatarChoice avatar_choices[]={{"Story character",""},{"Roman Bellic","IG_ROMAN"},{"Little Jacob","IG_JACOB"},{"Brucie Kibbutz","IG_BRUCIE"},{"Packie McReary","IG_PACKIE"},{"Mallorie","IG_MALLORIE"},{"Police officer","M_Y_COP"}};
+inline uint32_t avatar_hash(std::string_view value){
+ uint32_t h=0;for(char ch:value){h+=uint8_t(ch>='A'&&ch<='Z'?ch+32:ch);h+=h<<10;h^=h>>6;}h+=h<<3;h^=h>>11;h+=h<<15;return h;
+}
+struct AvatarPreference {
+ size_t selected=0;
+ bool choose(size_t i){if(i>=std::size(avatar_choices))return false;selected=i;return true;}
+ template<class Valid> uint32_t advertised(uint32_t actual,Valid valid)const{
+  if(!selected||selected>=std::size(avatar_choices))return actual;
+  const uint32_t h=avatar_hash(avatar_choices[selected].model);return h&&valid(h)?h:actual;
+ }
+};
+inline AvatarPreference avatar_preference;
+inline bool trainer_network_active=false;
 // Separate key edge state, so the F10 menu cannot consume legacy F4 trainer input.
 struct MenuKeyEdges {
  std::array<bool,256> down_{};
@@ -338,13 +371,9 @@ class Menu {
   const float slide=(1.f-e)*.065f;
   const float x=.052f-slide,y=.075f+(1.f-e)*.018f,w=.525f,h=.735f;
   const auto alpha=[&](float value){return unsigned(std::clamp(value*e,0.f,255.f));};
-  rect(x-.004f,y-.004f,w+.008f,h+.008f,10,10,12,alpha(125));
-  rect(x,y,w,h,22,23,25,alpha(247));
-  rect(x,y,w,.112f,36,38,41,alpha(255));
-  rect(x,y,.006f,h,250,189,64,alpha(255));
-  rect(x,y+.109f,w,.003f,250,189,64,alpha(190));
-  text(x+.026f,y+.018f,"LL / LIBERTYLINK",.48f,247,251,255);
-  text(x+.027f,y+.067f,"ORIGINAL LIBERTY CITY  /  CO-OP",.25f,196,192,181);
+  HudTheme::panel_frame(rect,x,y,w,h,e);
+  text(x+.026f,y+.018f,"LIBERTYLINK",.48f,245,245,241);
+  text(x+.027f,y+.067f,"LIBERTY CITY / MULTIPLAYER",.25f,213,213,208);
 
   const std::string status=connected?"SESSION ONLINE":active_?"CONNECTING TO HOST":"NOT CONNECTED";
   const unsigned sr=connected?72u:active_?242u:154u,sg=connected?218u:active_?181u:169u,sb=connected?157u:active_?82u:184u;
@@ -366,9 +395,7 @@ class Menu {
   for(size_t i=first;i<rows.size()&&i<first+visible;++i){
    const float ry=row_top+float(i-first)*row_height;
    if(i==cursor){
-    rect(x+.018f,ry-.003f,w-.036f,.049f,84,62,27,alpha(215));
-    rect(x+.018f,ry-.003f,.004f,.049f,250,189,64,alpha(255));
-    rect(x+.023f,ry+.044f,(w-.046f)*(.18f+.12f*pulse),.002f,250,189,64,alpha(210));
+    HudTheme::selection(rect,x+.018f,ry-.003f,w-.036f,.049f,e,pulse);
    }else{
     rect(x+.026f,ry+.047f,w-.052f,.001f,64,63,59,alpha(90));
    }
