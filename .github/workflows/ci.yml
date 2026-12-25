@@ -298,14 +298,20 @@ jobs:
     timeout-minutes: 75
     steps:
       - uses: actions/checkout@v4
-      - name: Prepare writable tool cache for the isolated runner
+      - name: Verify isolated runner tool cache and installed Python
         shell: bash
         run: |
-          mkdir -p "$RUNNER_TEMP/toolcache"
-          echo "RUNNER_TOOL_CACHE=$RUNNER_TEMP/toolcache" >> "$GITHUB_ENV"
-      - uses: actions/setup-python@v5
-        with:
-          python-version: '3.12'
+          set -euo pipefail
+          test -n "${RUNNER_TOOL_CACHE:-}"
+          mkdir -p "$RUNNER_TOOL_CACHE"
+          test -w "$RUNNER_TOOL_CACHE"
+          # The hosted macOS Python package assumes /Users/runner;
+          # use the existing self-hosted interpreter without sudo.
+          if [[ -x /opt/homebrew/bin/python3 ]]; then
+            export PATH="/opt/homebrew/bin:$PATH"
+            echo "/opt/homebrew/bin" >> "$GITHUB_PATH"
+          fi
+          python3 -c 'import sys, pathlib, hashlib, subprocess; assert sys.version_info >= (3, 10), "Python 3.10+ required"; print(sys.version)'
       - uses: actions/setup-go@v5
         with:
           go-version: '1.23.x'
