@@ -1,0 +1,19 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1600 900" fill="none">
+  <defs>
+    <linearGradient id="sky" x1="800" y1="0" x2="800" y2="900" gradientUnits="userSpaceOnUse"><stop stop-color="#29333C"/><stop offset=".52" stop-color="#17212A"/><stop offset="1" stop-color="#111519"/></linearGradient>
+    <linearGradient id="haze" x1="800" y1="250" x2="800" y2="900" gradientUnits="userSpaceOnUse"><stop stop-color="#D68A43" stop-opacity=".16"/><stop offset="1" stop-color="#D68A43" stop-opacity="0"/></linearGradient>
+    <linearGradient id="water" x1="800" y1="660" x2="800" y2="900" gradientUnits="userSpaceOnUse"><stop stop-color="#26333B"/><stop offset="1" stop-color="#101416"/></linearGradient>
+    <pattern id="windows" width="22" height="28" patternUnits="userSpaceOnUse"><rect x="5" y="6" width="5" height="8" fill="#D9A56B" opacity=".58"/><rect x="14" y="6" width="4" height="8" fill="#8E9BA2" opacity=".3"/></pattern>
+  </defs>
+  <rect width="1600" height="900" fill="url(#sky)"/>
+  <circle cx="1195" cy="170" r="88" fill="#DFAE73" opacity=".11"/><circle cx="1195" cy="170" r="58" fill="#E8B77E" opacity=".14"/>
+  <path d="M0 445 120 405 225 428 330 360 420 398 515 330 620 382 730 315 850 365 960 292 1070 355 1185 290 1300 355 1415 310 1600 372V650H0V445Z" fill="#1B2830"/>
+  <path d="M0 520 105 478 220 496 320 440 425 480 530 420 645 473 755 415 870 466 990 398 1110 458 1220 398 1350 460 1480 415 1600 455V680H0V520Z" fill="#182229"/>
+  <g fill="#11191E">
+    <path d="M30 380h82v260H30zM45 325h53v55H45zM130 430h90v210h-90zM151 376h48v54h-48zM245 350h94v290h-94zM267 286h48v64h-48zM355 407h83v233h-83zM450 330h102v310H450zM472 255h58v75h-58zM568 388h74v252h-74zM655 310h105v330H655zM680 226h54v84h-54zM773 365h93v275h-93zM880 298h112v342H880zM910 220h54v78h-54zM1000 390h90v250h-90zM1100 320h118v320h-118zM1133 244h54v76h-54zM1230 375h82v265h-82zM1320 290h110v350h-110zM1350 210h50v80h-50zM1440 380h120v260h-120z"/>
+  </g>
+  <g fill="url(#windows)" opacity=".8"><path d="M30 380h82v260H30zM130 430h90v210h-90zM245 350h94v290h-94zM355 407h83v233h-83zM450 330h102v310H450zM568 388h74v252h-74zM655 310h105v330H655zM773 365h93v275h-93zM880 298h112v342H880zM1000 390h90v250h-90zM1100 320h118v320h-118zM1230 375h82v265h-82zM1320 290h110v350h-110zM1440 380h120v260h-120z"/></g>
+  <rect y="630" width="1600" height="270" fill="url(#water)"/><path d="M0 655 1600 655" stroke="#D39A5B" stroke-opacity=".22"/>
+  <path d="M0 710c250-25 420 22 650 0s470-19 950 2M0 766c220-13 430 13 670 0s500-9 930 8M0 825c240-10 440 13 700 0s490-10 900 6" stroke="#B77B45" stroke-opacity=".17" stroke-width="2"/>
+  <path d="M0 0h1600v900H0z" fill="url(#haze)"/><path d="M0 0h1600v900H0z" fill="#080B0D" opacity=".2"/>
+</svg>
