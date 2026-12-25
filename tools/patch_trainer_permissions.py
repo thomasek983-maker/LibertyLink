@@ -43,6 +43,22 @@ bool TrainerActionNatives(std::initializer_list<uint32_t> hashes) {
   return true;
 }
 
+llmp_native::LocalAvatarAudit TrainerLocalAvatarAudit() {
+  using namespace llmp_native;
+  return audit_local_avatar([&](uint32_t h){return natives::Find(*g_c,h)!=0;},[&]{
+   LocalAvatarSample result{};
+   if(!g.ped)return result;
+   Wr32(Out(6),0);N(GET_PLAYER_CHAR,{g.player,Out(6)});
+   if(OutVal(6)!=g.ped||!B(0x46531797u,{g.ped}))return result;
+   Wr32(Out(7),0);N(0x0A3D60CEu,{g.ped,Out(7)});result.owned=OutVal(7)!=0;
+   result.free_roam=result.owned&&TrainerAvatarFreeRoam();
+   const uint32_t candidate=avatar_hash(avatar_choices[1].model); // fixed Roman allowlist entry
+   result.model_valid=candidate&&B(IS_MODEL_IN_CDIMAGE,{candidate})&&B(0x0E2438E5u,{candidate});
+   result.model_loaded=result.model_valid&&B(HAS_MODEL_LOADED,{candidate});
+   return result;
+  });
+}
+
 // --- Actions.''')
     s=once(s,'void SpawnTick() {','void CarGod(uint32_t car, bool on);\nvoid SpawnTick() {')
     s=once(s,'''    if (g.car_god) {
@@ -138,6 +154,7 @@ void ResetTrainerForLAN() {
 }''')
     s=once(s,'[i](int dir){if(!dir&&llmp_native::avatar_preference.choose(i))Say("Avatar selected for peers");}});','[i](int dir){if(dir)return;using namespace llmp_native;if(!trainer_network_active){if(avatar_preference.choose(i))Say("Avatar preference set (peers only)");return;}if(!TrainerAvatarFreeRoam()||!TrainerActionNatives({IS_MODEL_IN_CDIMAGE,0x0E2438E5u})||!avatar_preference.choose_session(i,[&](uint32_t h){return B(IS_MODEL_IN_CDIMAGE,{h})&&B(0x0E2438E5u,{h});})){Say("Host permission or model unavailable");return;}Say("Peer-visible avatar selected");},-1,llmp_native::TrainerPermissionKind::Avatar});')
     s=once(s,'llmp_native::avatar_preference.selected==i','llmp_native::avatar_preference.visible_selected(llmp_native::trainer_network_active)==i')
+    s=once(s,'      }\n      break;\n    case kPlayer:', '      }\n      v.push_back(Action("Local swap readiness (read only)", []{Say(TrainerLocalAvatarAudit().message(llmp_native::czech_ui()));},llmp_native::TrainerPermissionKind::Cosmetic));\n      break;\n    case kPlayer:')
     s=once(s,'Action("Heal + full armour", [] { Heal(); Say("Trainer: healed"); })','Action("Heal + full armour", [] { if(TrainerActionNatives({SET_CHAR_HEALTH,ADD_ARMOUR_TO_CHAR})){Heal();Say("Trainer: healed");}else Say("Native unavailable"); },llmp_native::TrainerPermissionKind::Heal)')
     s=once(s,'Action("Fix + clean", [] { FixCar(); })','Action("Fix + clean", [] { FixCar(); },llmp_native::TrainerPermissionKind::Vehicle)')
     s=once(s,'''if(llmp_native::trainer_network_active||!natives::Find(*g_c,0x2BC64736u)||B(0x2BC64736u,{})){Say("Offline free roam only");return;}

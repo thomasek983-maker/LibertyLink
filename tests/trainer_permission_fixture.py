@@ -35,22 +35,25 @@ namespace llmp_native {
  inline bool trainer_network_active=true;
  inline uint16_t trainer_session_rights=0;inline uint32_t trainer_local_vehicle=0;
  inline bool czech_ui(){return false;}
+ struct AvatarChoice{const char* model;};inline constexpr AvatarChoice avatar_choices[]={{""},{"IG_ROMAN"}};
+ inline uint32_t avatar_hash(const char*){return 42;}
  using Clock=std::chrono::steady_clock;
 }
 using namespace llmp_native;
-struct State {uint32_t ped=9;std::string loading;bool menu=true;std::vector<int> pages{0};std::unordered_map<int,int> cursor;} g;
+struct State {uint32_t ped=9,player=1;std::string loading;bool menu=true;std::vector<int> pages{0};std::unordered_map<int,int> cursor;} g;
 static int context=0;static int* g_c=&context;
 static uint32_t car=11,driver=9,output=0,missing=0;
 static bool mission=false,vehicle_exists=true,ped_exists=true,dead=false,fade=false;static uint32_t interior=0;
-constexpr uint32_t IS_CHAR_IN_ANY_CAR=0x71184DA3,GET_CAR_CHAR_IS_USING=0x21CC647F;
+constexpr uint32_t IS_CHAR_IN_ANY_CAR=0x71184DA3,GET_CAR_CHAR_IS_USING=0x21CC647F,GET_PLAYER_CHAR=0x511454A9,IS_MODEL_IN_CDIMAGE=0x771C2838,HAS_MODEL_LOADED=0x4E61480A;
+static std::vector<uint32_t> reads;
 namespace natives {static bool Find(int&,uint32_t h){return h!=missing;}}
 static uint32_t CurrentCar(){return car;}
 static bool B(uint32_t h,std::initializer_list<uint32_t>){
  switch(h){case 0x67A42263:return vehicle_exists;case 0x2BC64736:return mission;
- case 0x46531797:return ped_exists;case 0x6A6B4F18:return dead;case 0x59EE3A11:return fade;default:return false;}
+ case 0x46531797:return ped_exists;case 0x6A6B4F18:return dead;case 0x59EE3A11:return fade;case IS_MODEL_IN_CDIMAGE:case HAS_MODEL_LOADED:case 0x0E2438E5u:return true;default:return false;}
 }
 static uint32_t Out(int){return 1;}static uint32_t OutVal(int){return output;}static void Wr32(uint32_t,uint32_t v){output=v;}
-static void N(uint32_t h,std::initializer_list<uint32_t>){if(h==0x22457083u)output=driver;if(h==0x028227F7u)output=interior;}
+static void N(uint32_t h,std::initializer_list<uint32_t>){reads.push_back(h);if(h==0x22457083u)output=driver;if(h==0x028227F7u)output=interior;if(h==GET_PLAYER_CHAR)output=g.ped;if(h==0x0A3D60CEu)output=123;}
 ''' + policy + '\nstruct Item {' + item + '\n};\n' + r'''
 static float trainer_open_amount=0;static Clock::time_point trainer_last_draw{};
 constexpr int VK_UP=1,VK_DOWN=2,VK_LEFT=3,VK_RIGHT=4,VK_RETURN=5,VK_BACK=6;
@@ -65,6 +68,9 @@ void MenuFrame(bool toggle,bool allow){
 ''' + dispatch + r'''
 int main(){
  using K=TrainerPermissionKind;
+ auto audit=TrainerLocalAvatarAudit();assert(audit.swap_registered&&audit.sample.owned&&audit.sample.model_valid&&audit.sample.model_loaded&&!audit.mutation_allowed());
+ for(auto h:reads)assert(h==GET_PLAYER_CHAR||h==0x0A3D60CEu||h==0x028227F7u);reads.clear();
+ missing=local_avatar_swap_hash;audit=TrainerLocalAvatarAudit();assert(!audit.swap_registered&&!audit.read_sample&&!audit.mutation_allowed()&&reads.empty());missing=0;
  trainer_local_vehicle=car;trainer_session_rights=7;
  assert(TrainerOwnVehicle()==car&&TrainerMayAct(K::Vehicle)&&TrainerMayAct(K::Heal)&&TrainerMayAct(K::Unarmed));
  kind=K::OfflineOnly;MenuFrame(false,true);assert(calls==0&&notices==1);
@@ -107,6 +113,8 @@ namespace n {
   else mutations.push_back(hash);
  }
  bool DoesCharExist(uint32_t p){return exists&&p==9;}
+ uint32_t GetPlayerChar(uint32_t){return 9;}
+ uint32_t GetCharModel(uint32_t){return 123;}
  bool IsCharDead(uint32_t){return dead;}
  bool IsCharInAnyCar(uint32_t){return car!=0;}
  uint32_t StoreCarCharIsInNoSave(uint32_t){return car;}
@@ -132,6 +140,8 @@ int main(){
  auto act=[&](int a,bool lan=true,int dir=0){T::Row r;r.action=a;t.act(r,dir,9,1,lan);};
  auto expect=[&](std::initializer_list<uint32_t> events){assert(n::mutations==std::vector<uint32_t>(events));n::mutations.clear();};
  trainer_local_vehicle=11;trainer_session_rights=0;
+ n::car=0;act(T::AvatarAuditCheck);expect({});assert(t.notice.find("safe restore unproved")!=std::string::npos);n::car=11;
+ n::miss=local_avatar_swap_hash;act(T::AvatarAuditCheck);expect({});assert(t.notice.find("native missing")!=std::string::npos);n::miss=0;
  for(int a=T::God;a<=T::NormalTime;a++){if(a!=T::ChooseAvatar)act(a);}expect({});
  trainer_session_rights=aclAll;
  for(int a=T::God;a<=T::NormalTime;a++){if(a!=T::ChooseAvatar&&a!=T::Heal&&a!=T::FixCar&&a!=T::StopVehicle&&a!=T::Unarmed)act(a);}expect({});

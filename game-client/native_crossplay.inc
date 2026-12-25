@@ -40,7 +40,7 @@ struct WindowsTrainer {
  enum Action {OpenPage=1,Back,God,NeverWanted,NeverTired,Heal,Cash100k,Cash1m,Teleport,
               WantedChange,WantedMax,WantedClear,Spawn,FixCar,CarGod,Boost,Flip,Colour,
               ExplodeCar,GiveAll,GiveWeapon,TimeChange,WeatherChange,SlowMo,EmptyStreets,
-              PedsFlee,MoonGravity,Windscreen,Launch,ExplosionFront,StarsGod,ChooseAvatar,StopVehicle,Unarmed,Noon,Midnight,NormalTime};
+              PedsFlee,MoonGravity,Windscreen,Launch,ExplosionFront,StarsGod,ChooseAvatar,StopVehicle,Unarmed,Noon,Midnight,NormalTime,AvatarAuditCheck};
  struct Row {std::string title,detail;int action=0,arg=0,extra=0;std::string model;};
  struct Weapon {const char* name;uint32_t id,ammo;};
  bool shown=false,god=false,never_wanted=false,never_tired=false,car_god=false;
@@ -135,10 +135,22 @@ struct WindowsTrainer {
  }
  static bool allowed(int action,bool connected,n::Ped ped){
   using namespace llmp_native;
-  if(!connected||action==OpenPage||action==Back )return true;
+  if(!connected||action==OpenPage||action==Back||action==AvatarAuditCheck)return true;
   const auto kind=permission(action);
   if(kind==TrainerPermissionKind::OfflineOnly)return false;
   return trainer_permission_allowed(true,trainer_session_rights,kind,kind==TrainerPermissionKind::Avatar?avatar_free_roam(ped):local_free_roam(ped),kind!=TrainerPermissionKind::Vehicle||owned_vehicle(ped)!=0);
+ }
+ static llmp_native::LocalAvatarAudit local_avatar_audit(n::Ped ped,uint32_t player){
+  using namespace llmp_native;
+  return audit_local_avatar([](uint32_t h){return bool(n::handler(h));},[&]{
+   LocalAvatarSample result{};
+   result.owned=ped&&n::GetPlayerChar(player)==ped&&n::DoesCharExist(ped)&&n::GetCharModel(ped)!=0;
+   result.free_roam=result.owned&&avatar_free_roam(ped);
+   const uint32_t candidate=avatar_hash(avatar_choices[1].model);
+   result.model_valid=candidate&&n::IsModelInCdimage(candidate)&&n::IsThisModelAPed(candidate);
+   result.model_loaded=result.model_valid&&n::HasModelLoaded(candidate);
+   return result;
+  });
  }
  static const char* permission_notice(){return llmp_native::czech_ui()?"Nutne povoleni hostitele a volna hra":"Host permission or free roam required";}
 
@@ -221,6 +233,7 @@ struct WindowsTrainer {
     break;
    case Avatars:{
     for(size_t i=0;i<std::size(llmp_native::avatar_choices);++i)r.push_back({llmp_native::avatar_choices[i].label,llmp_native::avatar_preference.visible_selected(was_connected)==i?"Selected":"Appearance for other players",ChooseAvatar,int(i)});
+    r.push_back({"Local swap readiness (read only)","No local model mutation",AvatarAuditCheck});
     r.push_back({"Back","Trainer home",Back});break;
    }
    case Wanted:{
@@ -280,6 +293,7 @@ struct WindowsTrainer {
  void act(const Row& row,int dir,n::Ped ped,uint32_t player,bool connected){
   if(row.action==Back){if(stack.size()>1)stack.pop_back();page=stack.back();cursor=0;return;}
   if(row.action==OpenPage){page=Page(row.arg);stack.push_back(page);cursor=0;return;}
+  if(row.action==AvatarAuditCheck){if(dir==0)notice=local_avatar_audit(ped,player).message(llmp_native::czech_ui());return;}
   if(row.action==ChooseAvatar){if(dir!=0)return;using namespace llmp_native;
    if(!connected){if(avatar_preference.choose(size_t(row.arg)))notice="Avatar preference set (peers only)";return;}
    if(!loading.empty()||!allowed(ChooseAvatar,true,ped)||!n::handler(0x771C2838u)||!n::handler(0x0E2438E5u)||!avatar_preference.choose_session(size_t(row.arg),[](uint32_t h){return n::IsModelInCdimage(h)&&n::IsThisModelAPed(h);})){notice="Host permission or model unavailable";return;}
