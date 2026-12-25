@@ -42,7 +42,7 @@ jobs:
   changes:
     if: github.repository == 'thomasek983-maker/LibertyLink' && (github.ref == 'refs/heads/main' || github.ref == 'refs/heads/integration/1.0')
     name: Detect changed scopes
-    runs-on: [self-hosted, macOS, ARM64, libertylink-mac-build]
+    runs-on: [self-hosted, Windows, X64]
     outputs:
       native_changed: ${{ steps.detect.outputs.native_changed }}
       website_changed: ${{ steps.detect.outputs.website_changed }}
@@ -53,39 +53,40 @@ jobs:
           persist-credentials: false
       - name: Detect native and website changes
         id: detect
-        shell: bash
+        shell: powershell
         run: |
-          set -euo pipefail
-          native_changed=false
-          website_changed=false
-          if [[ "$GITHUB_EVENT_NAME" == "workflow_dispatch" ]]; then
-            native_changed=true
-            website_changed="${{ inputs.deploy_website }}"
-          else
-            before="${{ github.event.before }}"
-            head="${{ github.sha }}"
-            if [[ "$before" =~ ^0+$ ]]; then
-              paths="$(git ls-tree -r --name-only "$head")"
-            else
-              paths="$(git diff --name-only "$before" "$head")"
-            fi
-            while IFS= read -r path; do
-              [[ -z "$path" ]] && continue
-              case "$path" in
-                VERSION|LICENSE|dedicated-server/*|desktop/*|game-adapters/*|game-client/*|tests/*|tools/*)
-                  native_changed=true
-                  ;;
-              esac
-              case "$path" in
-                website/*|.github/workflows/ci.yml)
-                  website_changed=true
-                  ;;
-              esac
-            done <<< "$paths"
-          fi
-          echo "native_changed=$native_changed" >> "$GITHUB_OUTPUT"
-          echo "website_changed=$website_changed" >> "$GITHUB_OUTPUT"
-          echo "Native changes: $native_changed; website changes: $website_changed"
+          $nativeChanged = $false
+          $websiteChanged = $false
+          if ($env:GITHUB_EVENT_NAME -eq 'workflow_dispatch') {
+            $nativeChanged = $true
+            $websiteChanged = '${{ inputs.deploy_website }}' -eq 'true'
+          } else {
+            $before = '${{ github.event.before }}'
+            $head = '${{ github.sha }}'
+            if ($before -match '^0+$') {
+              $paths = @(git ls-tree -r --name-only $head)
+            } else {
+              $paths = @(git diff --name-only $before $head)
+            }
+            if ($LASTEXITCODE -ne 0) { throw 'Unable to calculate changed paths for this push.' }
+            foreach ($path in $paths) {
+              if ($path -eq 'VERSION' -or $path -eq 'LICENSE' -or
+                  $path.StartsWith('dedicated-server/') -or
+                  $path.StartsWith('desktop/') -or
+                  $path.StartsWith('game-adapters/') -or
+                  $path.StartsWith('game-client/') -or
+                  $path.StartsWith('tests/') -or
+                  $path.StartsWith('tools/')) {
+                $nativeChanged = $true
+              }
+              if ($path.StartsWith('website/') -or $path -eq '.github/workflows/ci.yml') { $websiteChanged = $true }
+            }
+          }
+          $nativeText = if ($nativeChanged) { 'true' } else { 'false' }
+          $websiteText = if ($websiteChanged) { 'true' } else { 'false' }
+          Add-Content -Path $env:GITHUB_OUTPUT -Value "native_changed=$nativeText"
+          Add-Content -Path $env:GITHUB_OUTPUT -Value "website_changed=$websiteText"
+          Write-Host "Native changes: $nativeText; website changes: $websiteText"
 
   windows:
     needs: changes
@@ -554,7 +555,7 @@ jobs:
     needs: [changes, windows]
     if: always() && needs.changes.result == 'success' && github.repository == 'thomasek983-maker/LibertyLink' && (github.ref == 'refs/heads/main' || github.ref == 'refs/heads/integration/1.0') && needs.changes.outputs.website_changed == 'true'
     name: Deploy LibertyLink website to GitHub Pages
-    runs-on: [self-hosted, macOS, ARM64, libertylink-mac-build]
+    runs-on: [self-hosted, Windows, X64]
     timeout-minutes: 20
     permissions:
       contents: read
@@ -568,10 +569,11 @@ jobs:
         with:
           persist-credentials: false
       - name: Verify archive utility
-        shell: bash
+        shell: powershell
         run: |
-          set -euo pipefail
-          command -v tar
+          $tar = Get-Command tar.exe -ErrorAction SilentlyContinue
+          if (!$tar) { throw 'tar.exe is required by upload-pages-artifact and was not found on the Windows runner.' }
+          Write-Host "Using $($tar.Source)"
       - name: Configure GitHub Pages
         uses: actions/configure-pages@v5
       - name: Upload website artifact

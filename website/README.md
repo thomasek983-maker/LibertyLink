@@ -8,7 +8,7 @@ Public website:
 
     https://thomasek983-maker.github.io/LibertyLink/
 
-The GitHub Pages job in .github/workflows/ci.yml publishes this folder when website/** changes on integration/1.0 or main. Website-only pushes run a lightweight change-detection job and the Pages deployment; native Windows/macOS build jobs are skipped. The deployment uses the repository's self-hosted Apple Silicon runner, so it does not consume GitHub-hosted runner minutes.
+The GitHub Pages job in .github/workflows/ci.yml publishes this folder when website/** changes on integration/1.0 or main. Website-only pushes run a lightweight change-detection job and the Pages deployment; native Windows/macOS build jobs are skipped. The deployment uses the repository's self-hosted Windows X64 runner, so it does not consume GitHub-hosted runner minutes.
 
 ### One-time repository setup
 
