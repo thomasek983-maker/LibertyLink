@@ -77,7 +77,7 @@ jobs:
                   $path.StartsWith('tools/')) {
                 $nativeChanged = $true
               }
-              if ($path.StartsWith('website/')) { $websiteChanged = $true }
+              if ($path.StartsWith('website/') -or $path -eq '.github/workflows/ci.yml') { $websiteChanged = $true }
             }
           }
           $nativeText = if ($nativeChanged) { 'true' } else { 'false' }
