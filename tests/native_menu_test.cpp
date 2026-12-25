@@ -4,6 +4,17 @@
 #include <iostream>
 #include <limits>
 using namespace llmp_native;
+void test_vehicle_replica_retirement() {
+ Pose driver{0,0,0,0,3,7,0};
+ assert(!retire_vehicle_replica(true,driver,3,true));
+ assert(retire_vehicle_replica(false,driver,3,true)); // option turned off
+ assert(retire_vehicle_replica(true,driver,3,false)); // invalid/reused handle
+ assert(retire_vehicle_replica(true,driver,4,true)); // replaced car model
+ driver.seat=1;
+ assert(retire_vehicle_replica(true,driver,3,true)); // passenger
+ driver={};
+ assert(retire_vehicle_replica(true,driver,3,true)); // on foot
+}
 void test_remote_passenger_hold() {
  RemotePassengerHold hold;
  std::vector<bool> calls;
@@ -19,6 +30,7 @@ void test_remote_passenger_hold() {
 }
 int main(){
  test_remote_passenger_hold();
+ test_vehicle_replica_retirement();
  assert(menu_toggle_key(0x79));
  assert(!menu_toggle_key(0x73)); // F4 belongs to the trainer, not the multiplayer menu
  Menu m;Client c;m.init("192.168.0.10",27890,true);

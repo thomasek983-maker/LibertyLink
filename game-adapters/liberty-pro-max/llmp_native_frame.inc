@@ -191,16 +191,16 @@ void LLMPNativeFrame() {
       [&](uint32_t h){N(0x7BBF3625,{h});},
       [&](uint32_t h){return h&&B(0x590A6FF4,{h});});
     auto ours=[&](const Avatar& a){if(!a.ped||a.ped==g.ped||!B(exists,{a.ped}))return false;Wr32(Out(5),0);N(get_model,{a.ped,Out(5)});return OutVal(5)==a.model;};
-    auto car_ours=[&](const Avatar& a){return cars_ready&&a.car&&B(car_exists,{a.car})&&get_car_model(a.car)==car_hash(a.car_kind);};
+    auto car_ours=[&](const Avatar& a){return car_natives&&a.car&&B(car_exists,{a.car})&&get_car_model(a.car)==car_hash(a.car_kind);};
     auto release_car=[&](Avatar& a){if(car_ours(a)){
       Pose p=car_position(a.car);
-      if(a.car==local_car){Pose exit=p;exit.x+=2.5f;exit.z+=.2f;exit_car(g.ped,exit);}
+      if(ped_car(g.ped)==a.car){Pose exit=p;exit.x+=2.5f;exit.z+=.2f;exit_car(g.ped,exit);}
       for(auto& q:avatars)if(ours(q)&&ped_car(q.ped)==a.car)exit_car(q.ped,p);
       if(ped_car(g.ped)!=a.car){Wr32(Out(4),a.car);N(delete_car,{Out(4)});}
       else{N(car_freeze,{a.car,0});N(car_collision,{a.car,1});N(SET_CAR_CAN_BE_DAMAGED,{a.car,1});}
     }a.car=0;a.car_kind=0;};
     auto remove_blip=[&](Avatar& a){if(a.blip){if(blip_natives)N(0x7BBF3625,{a.blip});a.blip=0;}};
-    auto remove=[&](Avatar& a){remove_blip(a);if(ours(a)){Wr32(Out(4),a.ped);N(erase,{Out(4)});}release_car(a);a={};};
+    auto remove=[&](Avatar& a){remove_blip(a);release_car(a);if(ours(a)){Wr32(Out(4),a.ped);N(erase,{Out(4)});}a={};};
     bool needs_model=false;std::array<bool,12> car_needed{};
     for(size_t i=0;i<avatars.size();++i){auto& a=avatars[i];const auto& r=client.peers[i];
       const auto* meta=client.world_entity(r.id);
@@ -211,7 +211,7 @@ void LLMPNativeFrame() {
       if(a.id!=r.id)remove(a);
       if(a.ped&&a.model!=remote_model)remove(a);
       if(a.ped&&!ours(a)){remove_blip(a);release_car(a);a={};}
-      if(a.car&&(!driving(r.goal)||a.car_kind!=r.goal.car||!car_ours(a)))release_car(a);
+      if(a.car&&retire_vehicle_replica(cars_ready,r.goal,a.car_kind,car_ours(a)))release_car(a);
       if(!a.ped){needs_model=true;if(!B(IS_MODEL_IN_CDIMAGE,{remote_model})||!B(is_ped,{remote_model}))continue;N(REQUEST_MODEL,{remote_model});model_requested=true;if(!B(HAS_MODEL_LOADED,{remote_model}))continue;
         Wr32(Out(4),0);N(create,{4,remote_model,Bits(r.goal.x),Bits(r.goal.y),Bits(r.goal.z),Out(4),1});uint32_t ped=OutVal(4);
         if(!ped||ped==g.ped||!B(exists,{ped}))continue;

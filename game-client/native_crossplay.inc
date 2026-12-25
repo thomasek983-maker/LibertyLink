@@ -513,15 +513,15 @@ void llmp_native_tick() {
     [&](uint32_t h){n::invoke(0x7BBF3625,h);},
     [&](uint32_t h){return h&&n::invoke<bool>(0x590A6FF4,h);});
   auto ours=[&](const Avatar& a){return a.ped&&a.ped!=me&&n::DoesCharExist(a.ped)&&n::GetCharModel(a.ped)==a.model;};
-  auto car_ours=[&](const Avatar& a){return a.car&&n::DoesVehicleExist(a.car)&&n::GetCarModel(a.car)==car_hash(a.car_kind);};
+  auto car_ours=[&](const Avatar& a){return car_natives&&a.car&&n::DoesVehicleExist(a.car)&&n::GetCarModel(a.car)==car_hash(a.car_kind);};
   auto release_car=[&](Avatar& a){if(car_ours(a)){
-    if(a.car==local_car){auto v=n::GetCarCoordinates(a.car);n::WarpCharFromCarToCoord(me,{v.x+2.5f,v.y,v.z+0.2f});}
+    if(n::IsCharInAnyCar(me)&&n::StoreCarCharIsInNoSave(me)==a.car){auto v=n::GetCarCoordinates(a.car);n::WarpCharFromCarToCoord(me,{v.x+2.5f,v.y,v.z+0.2f});}
     for(auto& q:avatars)if(ours(q)&&n::IsCharInAnyCar(q.ped)&&n::StoreCarCharIsInNoSave(q.ped)==a.car){auto v=n::GetCarCoordinates(a.car);n::WarpCharFromCarToCoord(q.ped,{v.x,v.y,v.z});}
     if(!n::IsCharInAnyCar(me)||n::StoreCarCharIsInNoSave(me)!=a.car)n::DeleteCar(a.car);
     else {n::FreezeCarPosition(a.car,false);n::SetCarCollision(a.car,true);n::SetCarCanBeDamaged(a.car,true);}
   }a.car=0;a.car_kind=0;};
   auto remove_blip=[&](Avatar& a){if(a.blip){if(blip_natives)n::invoke(0x7BBF3625,a.blip);a.blip=0;}};
-  auto remove=[&](Avatar& a){remove_blip(a);if(ours(a))n::DeleteChar(a.ped);release_car(a);a={};};
+  auto remove=[&](Avatar& a){remove_blip(a);release_car(a);if(ours(a))n::DeleteChar(a.ped);a={};};
   bool needs_model=false;std::array<bool,12> car_needed{};
   for(size_t i=0;i<avatars.size();++i){auto& a=avatars[i];const auto& r=client.peers[i];
     const auto* meta=client.world_entity(r.id);
@@ -533,7 +533,7 @@ void llmp_native_tick() {
     if(a.id!=r.id)remove(a);
     if(a.ped&&a.model!=remote_model)remove(a);
     if(a.ped&&!ours(a)){remove_blip(a);release_car(a);a={};}
-    if(a.car&&(!driving(r.goal)||a.car_kind!=r.goal.car||!car_ours(a)))release_car(a);
+    if(a.car&&retire_vehicle_replica(cars_ready,r.goal,a.car_kind,car_ours(a)))release_car(a);
     if(!a.ped){needs_model=true;if(!n::IsModelInCdimage(remote_model)||!n::IsThisModelAPed(remote_model))continue;
       n::RequestModel(remote_model);model_requested=true;if(!n::HasModelLoaded(remote_model))continue;
       n::Ped ped=0;n::invoke(0x4A673763,4,remote_model,r.goal.x,r.goal.y,r.goal.z,&ped,true);

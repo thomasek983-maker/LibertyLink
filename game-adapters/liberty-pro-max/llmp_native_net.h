@@ -43,6 +43,11 @@ struct Pose {float x=0,y=0,z=0,h=0;uint32_t car=0;uint64_t owner=0;uint32_t seat
 inline bool valid(Pose p){return std::isfinite(p.x)&&std::isfinite(p.y)&&std::isfinite(p.z)&&std::isfinite(p.h)&&std::abs(p.x)<=10000&&std::abs(p.y)<=10000&&std::abs(p.z)<=10000&&std::abs(p.h)<=360&&p.car<=car_models.size()&&p.seat<=8&&(!p.car?(!p.owner&&!p.seat):(!p.seat||p.owner));}
 inline bool wire_valid(Pose p,uint64_t sender){return valid(p)&&(!p.car||(!p.seat?p.owner==sender:p.owner!=sender));}
 inline bool driving(Pose p){return p.car!=0&&p.seat==0;}
+// Existing replicas must be retired on option disable even if their remote pose
+// still describes the same car. Model/hash ownership is checked independently.
+inline bool retire_vehicle_replica(bool enabled,Pose goal,uint32_t kind,bool owned){
+ return !enabled||!driving(goal)||goal.car!=kind||!owned;
+}
 using Packet=std::array<uint8_t,52>;
 inline void put32(Packet& b,int i,uint32_t v){for(int j=0;j<4;++j)b[i+j]=uint8_t(v>>(24-8*j));}
 inline uint32_t get32(const Packet& b,int i){uint32_t v=0;for(int j=0;j<4;++j)v=(v<<8)|b[i+j];return v;}
