@@ -138,9 +138,9 @@ internal static class GameInstall
         if(File.Exists(config)) File.Delete(config);
         File.Delete(Path.Combine(folder,ReceiptPath));
     }
-    internal static void Configure(string folder,string ip,int port) {
+    internal static void Configure(string folder,string ip,int port,string bind,string token) {
         folder=Normalize(folder);
         if(!Installed(folder)) throw new IOException("Install a verified ASI payload first.");
-        AtomicWrite(Path.Combine(folder,ConfigPath),System.Text.Encoding.ASCII.GetBytes($"{ip} {port} 1\n"),true);
+        AtomicWrite(Path.Combine(folder,ConfigPath),System.Text.Encoding.ASCII.GetBytes($"{ip} {port} 1 {bind} {token}\n"),true);
     }
 }

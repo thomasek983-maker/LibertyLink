@@ -23,6 +23,9 @@ internal sealed class Launcher:Form {
     readonly ComboBox bind=new(){DropDownStyle=ComboBoxStyle.DropDownList};
     readonly Button install, remove, play, browse, detect, scan, start, stop, diag;
     Process? server;
+    string serverEndpoint="", requestPath="", requestToken="", requestBind="";
+    int requestPort;
+    readonly System.Windows.Forms.Timer requestTimer=new(){Interval=500};
     bool working;
     readonly string payload=Path.Combine(AppContext.BaseDirectory,"payload");
     record Server(string Ip,int Port,int Players,int Cap,long PingMs) {public override string ToString()=>$"Liberty City      {Ip}:{Port}       {Players}/{Cap} players      {PingMs} ms";}
@@ -70,7 +73,8 @@ internal sealed class Launcher:Form {
         diag=Btn("Export diagnostics",()=>{using var d=new SaveFileDialog{FileName="LibertyLink-diagnostics.txt"};if(d.ShowDialog()==DialogResult.OK)File.WriteAllText(d.FileName,log.Text);});
         root.Controls.Add(Row(new Label{Text="Development build — gameplay not verified",Dock=DockStyle.Fill,TextAlign=ContentAlignment.MiddleLeft},diag));
         game.Text=GameInstall.Detect()??"";RefreshState();
-        FormClosing+=(_,_)=>StopServer();
+        requestTimer.Tick+=(_,_)=>PollGameRequest();requestTimer.Start();
+        FormClosing+=(_,_)=>{requestTimer.Stop();ClearGameRequest();StopServer();};
         Shown+=async (_,_)=>{await LoadInterfaces();await Discover();};
     }
     Button Btn(string name,Action a) {
@@ -109,9 +113,12 @@ internal sealed class Launcher:Form {
         return(ip.ToString(),n);
     }
     void StartServer() {
-        if(server is {HasExited:false})return;
         if(bind.SelectedItem is InterfaceAddress local)host.Text=local.Ip;
-        var(ip,n)=Endpoint();
+        var(ip,n)=Endpoint();StartServerAt(ip,n);
+    }
+    void StartServerAt(string ip,int n) {
+        string address=$"{ip}:{n}";
+        if(server is {HasExited:false}){if(serverEndpoint!=address)throw new IOException("Another local server is already running on "+serverEndpoint);return;}
         var psi=new ProcessStartInfo(Path.Combine(AppContext.BaseDirectory,"LibertyLink-Server.exe")){UseShellExecute=false,CreateNoWindow=true,RedirectStandardOutput=true,RedirectStandardError=true};
         psi.ArgumentList.Add("--bind");psi.ArgumentList.Add(ip);psi.ArgumentList.Add("--port");psi.ArgumentList.Add(n.ToString());
         server=new Process{StartInfo=psi,EnableRaisingEvents=true};
@@ -119,6 +126,7 @@ internal sealed class Launcher:Form {
         server.ErrorDataReceived+=(_,e)=>{if(e.Data!=null)Append(e.Data);};
         server.Exited+=(_,_)=>Append("LAN server stopped.");
         if(!server.Start())throw new IOException("Server did not start.");
+        serverEndpoint=address;
         server.BeginOutputReadLine();server.BeginErrorReadLine();
         _=Discover();
     }
@@ -126,11 +134,35 @@ internal sealed class Launcher:Form {
     void Play() {
         if(working)return;GameInstall.EnsureClosed();
         var(ip,n)=Endpoint();string folder=GameInstall.Normalize(game.Text);
-        GameInstall.Configure(folder,ip,n);
+        ClearGameRequest();
+        string token=Guid.NewGuid().ToString("N");
+        string localBind=(bind.SelectedItem as InterfaceAddress)?.Ip??"127.0.0.1";
+        GameInstall.Configure(folder,ip,n,localBind,token);
+        requestToken=token;requestBind=localBind;requestPort=n;
+        requestPath=Path.Combine(folder,"plugins","llmp-menu-request-"+token+".txt");
         var launcher=Path.Combine(folder,"PlayGTAIV.exe");
         if(!File.Exists(launcher)) launcher=Path.Combine(folder,"GTAIV.exe");
         Process.Start(new ProcessStartInfo(launcher){UseShellExecute=true,WorkingDirectory=folder});
         Append("Game requested through original launcher. Load into Story Mode, then press F10 in the playable world and select Join in the multiplayer menu. Check plugins/iv-coop.log for connection.");
+    }
+    void ClearGameRequest(){
+        if(!string.IsNullOrEmpty(requestPath)){try{if(File.Exists(requestPath))File.Delete(requestPath);}catch(Exception e){Append(e.Message);}}
+        requestPath=requestToken=requestBind="";
+    }
+    void PollGameRequest(){
+        if(string.IsNullOrEmpty(requestPath)||!File.Exists(requestPath))return;
+        try{
+            if(new FileInfo(requestPath).Length>512){File.Delete(requestPath);return;}
+            string[] lines=File.ReadAllLines(requestPath);
+            File.Delete(requestPath);
+            if(lines.Length<2||lines[0]!=requestToken)return;
+            if(lines[1]=="host"){StartServerAt(requestBind,requestPort);Append("Game menu requested local hosting on "+requestBind+":"+requestPort);}
+            else if(lines[1]=="stop"){StopServer();Append("Game menu requested stopping the local server.");}
+            else if(lines[1]=="copy"&&lines.Length>=3){
+                string[] ep=lines[2].Split(':');
+                if(ep.Length==2&&IPAddress.TryParse(ep[0],out var ip)&&ip.AddressFamily==AddressFamily.InterNetwork&&int.TryParse(ep[1],out int p)&&p>=1024&&p<=65535){Clipboard.SetText(ip+":"+p);Append("Invite address copied.");}
+            }
+        }catch(Exception e){Append("Game menu request: "+e.Message);}
     }
     async Task<string> Query(params string[] args) {
         var psi=new ProcessStartInfo(Path.Combine(AppContext.BaseDirectory,"LibertyLink-Server.exe")){UseShellExecute=false,CreateNoWindow=true,RedirectStandardOutput=true,RedirectStandardError=true};

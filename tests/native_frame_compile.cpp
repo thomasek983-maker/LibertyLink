@@ -5,7 +5,7 @@
 #include <cstdio>
 struct Ctx{};
 Ctx ctx;Ctx* g_c=&ctx;
-struct {uint32_t ped=0;} g;
+struct {uint32_t ped=0;bool menu=false;} g;
 namespace natives {uint32_t Find(Ctx&,uint32_t){return 0;}}
 uint32_t N(uint32_t,std::initializer_list<uint32_t>){return 0;}
 bool B(uint32_t,std::initializer_list<uint32_t>){return false;}

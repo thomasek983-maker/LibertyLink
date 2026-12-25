@@ -27,6 +27,12 @@ struct LocalAddress: Codable, Identifiable, Hashable {
     @Published var status = "Not installed"
     private var server: Process?
     private var gameProcess: Process?
+    private var serverEndpoint = ""
+    private var requestTimer: Timer?
+    private var requestFile: URL?
+    private var requestToken = ""
+    private var requestBind = ""
+    private var requestPort = ""
     private let base = FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent("Library/Application Support/LibertyLink")
     private var root: URL { Bundle.main.resourceURL!.appendingPathComponent("project") }
     private var nativeApp: URL? {
@@ -139,13 +145,20 @@ struct LocalAddress: Codable, Identifiable, Hashable {
         if join { play() }
     }
     func startServer() {
-        guard !serverRunning else { return }
         if !bind.isEmpty { host = bind }
         guard endpoint() else { return }
         save()
+        startServerAt(host, port)
+    }
+    private func startServerAt(_ ip: String, _ port: String) {
+        let address = "\(ip):\(port)"
+        if serverRunning {
+            if serverEndpoint != address { append("Another local server is already running at \(serverEndpoint).\n") }
+            return
+        }
         let p = Process(), pipe = Pipe()
         p.executableURL = root.appendingPathComponent("bin/LibertyLink-Server")
-        p.arguments = ["--bind", host, "--port", port]
+        p.arguments = ["--bind", ip, "--port", port]
         p.standardOutput = pipe; p.standardError = pipe
         pipe.fileHandleForReading.readabilityHandler = { handle in
             let data = handle.availableData
@@ -156,10 +169,39 @@ struct LocalAddress: Codable, Identifiable, Hashable {
             let code = process.terminationStatus
             Task { @MainActor in self.server = nil; self.append("Server stopped (\(code)).\n"); self.objectWillChange.send() }
         }
-        do { try p.run(); server = p; objectWillChange.send(); discover() }
+        do { try p.run(); server = p; serverEndpoint = address; objectWillChange.send(); discover() }
         catch { append("Server failed: \(error)\n") }
     }
     func stopServer() { server?.terminate() }
+    private func clearGameRequest() {
+        requestTimer?.invalidate(); requestTimer = nil
+        if let f = requestFile { try? FileManager.default.removeItem(at: f) }
+        requestFile = nil; requestToken = ""
+    }
+    private func pollGameRequest() {
+        guard let file = requestFile, FileManager.default.fileExists(atPath:file.path) else { return }
+        do {
+            let data = try Data(contentsOf:file)
+            try FileManager.default.removeItem(at:file)
+            guard data.count <= 512, let text = String(data:data,encoding:.utf8) else { return }
+            let lines = text.split(separator:"\n",omittingEmptySubsequences:false)
+            guard lines.count >= 2, lines[0] == requestToken else { return }
+            switch lines[1] {
+            case "host": startServerAt(requestBind,requestPort); append("Game menu requested local hosting.\n")
+            case "stop": stopServer(); append("Game menu requested stopping the server.\n")
+            case "copy":
+                guard lines.count >= 3 else { return }
+                let ep = lines[2].split(separator:":")
+                guard ep.count == 2, let p = UInt16(ep[1]), p >= 1024 else { return }
+                let parts = ep[0].split(separator:".",omittingEmptySubsequences:false)
+                guard parts.count == 4, parts.allSatisfy({UInt8($0) != nil}) else { return }
+                NSPasteboard.general.clearContents()
+                NSPasteboard.general.setString(String(lines[2]),forType:.string)
+                append("Invite address copied.\n")
+            default: break
+            }
+        } catch { append("Game menu request: \(error)\n") }
+    }
     func play(offline: Bool = false) {
         guard !busy && !gameRunning, let app = nativeApp, !game.isEmpty else { return }
         if !offline && !endpoint() { return }
@@ -169,7 +211,17 @@ struct LocalAddress: Codable, Identifiable, Hashable {
         p.arguments = ["--no-launcher", "--game-dir", game]
         var env = ProcessInfo.processInfo.environment
         if offline { env.removeValue(forKey: "LLMP_NATIVE_HOST"); env.removeValue(forKey: "LLMP_NATIVE_PORT"); env.removeValue(forKey: "LLMP_NATIVE_VEHICLES") }
-        else { env["LLMP_NATIVE_HOST"] = host; env["LLMP_NATIVE_PORT"] = port; env["LLMP_NATIVE_VEHICLES"] = "1" }
+        else {
+            env["LLMP_NATIVE_HOST"] = host; env["LLMP_NATIVE_PORT"] = port; env["LLMP_NATIVE_VEHICLES"] = "1"
+            clearGameRequest()
+            let token = UUID().uuidString.replacingOccurrences(of:"-",with:"").lowercased()
+            let file = base.appendingPathComponent("menu-request-\(token).txt")
+            requestFile=file;requestToken=token;requestBind=bind.isEmpty ? "127.0.0.1" : bind;requestPort=port
+            env["LLMP_LOCAL_BIND"]=requestBind;env["LLMP_MENU_REQUEST"]=file.path;env["LLMP_MENU_TOKEN"]=token
+            requestTimer=Timer.scheduledTimer(withTimeInterval:0.5,repeats:true){[weak self] _ in
+                Task { @MainActor in self?.pollGameRequest() }
+            }
+        }
         // Preserve the port defaults instead of forcing a renderer.
         env["GTAIV_SAVE_SYNC"] = "0"
         env["GTAIV_ACHIEVEMENTS"] = "0"
@@ -183,10 +235,10 @@ struct LocalAddress: Codable, Identifiable, Hashable {
         p.terminationHandler = { process in
             pipe.fileHandleForReading.readabilityHandler = nil
             let code = process.terminationStatus
-            Task { @MainActor in self.gameProcess = nil; self.append("Game exited (\(code)).\n"); self.objectWillChange.send() }
+            Task { @MainActor in self.gameProcess = nil; self.clearGameRequest(); self.append("Game exited (\(code)).\n"); self.objectWillChange.send() }
         }
         do { try p.run(); gameProcess = p; objectWillChange.send(); append(offline ? "Offline game requested.\n" : "Load into the playable world, then press F10 and select Join for \(host):\(port).\n") }
-        catch { append("Game launch failed: \(error)\n") }
+        catch { clearGameRequest(); append("Game launch failed: \(error)\n") }
     }
     func openDiagnostics() {
         try? FileManager.default.createDirectory(at: base, withIntermediateDirectories: true)

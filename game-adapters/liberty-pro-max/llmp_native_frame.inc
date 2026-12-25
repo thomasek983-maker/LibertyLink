@@ -9,6 +9,10 @@ void LLMPNativeFrame() {
     unsigned port=27890;
     if(const char* v=std::getenv("LLMP_NATIVE_PORT");v&&*v){char* end=nullptr;auto p=std::strtoul(v,&end,10);if(!*end&&p>=1024&&p<=65535)port=unsigned(p);}
     menu.init(host?host:"127.0.0.1",port,vehicles_enabled());
+    if(const char* bind=std::getenv("LLMP_LOCAL_BIND");bind){
+      const char* path=std::getenv("LLMP_MENU_REQUEST"),*token=std::getenv("LLMP_MENU_TOKEN");
+      if(path&&token)menu.controls(bind,port,std::filesystem::path(path),token);
+    }
     auto key=[](int vk){return Pressed(uint8_t(vk));};
     auto rect=[](float x,float y,float w,float h,unsigned r,unsigned gr,unsigned b,unsigned a){Rect(x,y,w,h,r,gr,b,a);};
     auto text=[](float x,float y,const std::string& value,float s,unsigned r,unsigned gr,unsigned b){Text(x,y,value,s,r,gr,b);};
@@ -20,6 +24,7 @@ void LLMPNativeFrame() {
     }
     g_bank^=1;g_line=0;
     menu.frame(client,Clock::now(),key,rect,text);
+    g.menu=menu.open();
     static bool ever_joined=false;if(menu.active())ever_joined=true;if(!ever_joined)return;
     struct Avatar {uint64_t id=0;uint32_t ped=0,car=0,car_kind=0;Pose current{};Clock::time_point applied{};};
     static std::array<Avatar,3> avatars{};
@@ -137,4 +142,5 @@ void LLMPNativeFrame() {
     }
     for(size_t i=0;i<car_requested.size();++i)if(car_requested[i]&&!car_needed[i]){N(MARK_MODEL_AS_NO_LONGER_NEEDED,{car_hash(uint32_t(i+1))});car_requested[i]=false;}
     if(!needs_model&&model_requested){N(MARK_MODEL_AS_NO_LONGER_NEEDED,{model});model_requested=false;}
+    if(!menu.active())ever_joined=false;
 }

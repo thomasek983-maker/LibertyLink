@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-only
 // LLMP native-port interoperability mode. Separate from iv-coop's ENet sessions.
-struct LLMPNativeConfig {std::string host;unsigned port=0;bool cars=false;bool requested=false;};
+struct LLMPNativeConfig {std::string host;unsigned port=0;bool cars=false;bool requested=false;std::string bind,token;std::filesystem::path request;};
 const LLMPNativeConfig& llmp_native_config(){
   static const LLMPNativeConfig cfg=[] {
     LLMPNativeConfig c;
@@ -14,6 +14,7 @@ const LLMPNativeConfig& llmp_native_config(){
     std::ifstream in(path);
     if(!(in>>c.host>>c.port)||c.host.size()>15||c.port<1024||c.port>65535){c.host.clear();return c;}
     int cars=0;if(in>>cars)c.cars=(cars==1);
+    if(in>>c.bind>>c.token){if(c.token.size()==32&&std::all_of(c.token.begin(),c.token.end(),[](char ch){return (ch>='0'&&ch<='9')||(ch>='A'&&ch<='F')||(ch>='a'&&ch<='f');}))c.request=path.parent_path()/("llmp-menu-request-"+c.token+".txt");}
     return c;
   }();return cfg;
 }
@@ -28,6 +29,7 @@ void llmp_native_tick() {
   static Menu menu;
   static Client client;
   menu.init(llmp_native_host(),llmp_native_config().port,llmp_native_config().cars);
+  const auto& config=llmp_native_config();menu.controls(config.bind,menu.target().port,config.request,config.token);
   static bool told=false;
   if(!told){told=true;log::info("LLMP: waiting for F10 after loading into the playable world; no multiplayer natives called yet");}
   if(!armed){
@@ -182,4 +184,5 @@ void llmp_native_tick() {
   }
   for(size_t i=0;i<car_requested.size();++i)if(car_requested[i]&&!car_needed[i]){n::MarkModelAsNoLongerNeeded(car_hash(uint32_t(i+1)));car_requested[i]=false;}
   if(!needs_model&&model_requested){n::MarkModelAsNoLongerNeeded(model);model_requested=false;}
+  if(!menu.active())ever_joined=false;
 }

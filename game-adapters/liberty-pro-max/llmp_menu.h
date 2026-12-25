@@ -5,6 +5,9 @@
 #include <string>
 #include <vector>
 #include <cstdio>
+#include <filesystem>
+#include <fstream>
+#include <utility>
 namespace llmp_native {
 struct Endpoint {
  std::string ip; unsigned port=27890; unsigned count=0; int ping=-1;
@@ -80,12 +83,30 @@ class Menu {
  size_t cursor=0;
  bool initialized=false,shown=false;
  bool active_=false,vehicles_=false;
- Endpoint target_;
+ Endpoint target_,host_endpoint_;
+ std::filesystem::path request_path_;
+ std::string token_,notice_;
  Browser browser;
+ bool request(const char* action,const std::string& value=""){
+  if(request_path_.empty()||token_.size()!=32){notice_="Keep the desktop launcher running";return false;}
+  std::error_code ec;
+  if(std::filesystem::exists(request_path_,ec)||ec){notice_="Previous launcher request still pending";return false;}
+  auto tmp=request_path_;tmp+=".tmp";
+  {std::ofstream f(tmp,std::ios::binary|std::ios::trunc);f<<token_<<'\n'<<action<<'\n'<<value<<'\n';if(!f){notice_="Cannot contact launcher";return false;}}
+  std::filesystem::rename(tmp,request_path_,ec);
+  if(ec){std::filesystem::remove(tmp,ec);notice_="Cannot contact launcher";return false;}
+  notice_="Request sent to launcher";return true;
+ }
  struct Row{std::string title,detail;int action;};
- enum {Join=1,Scan,PlayerList,Options,Invite,Leave,Close,Back,ToggleCars,Choose=100};
+ enum {Join=1,Scan,PlayerList,Options,Invite,Leave,Close,Back,ToggleCars,Host,StopHost,CopyInvite,Choose=100};
  public:
  void init(std::string host,unsigned port,bool cars){if(initialized)return;initialized=true;target_={std::move(host),port?port:27890,0,-1};vehicles_=cars;}
+ void controls(std::string host,unsigned port,std::filesystem::path path,std::string token){
+  if(!request_path_.empty()||path.empty()||token.size()!=32)return;
+  sockaddr_in a{};if(inet_pton(AF_INET,host.c_str(),&a.sin_addr)!=1||!local(ntohl(a.sin_addr.s_addr))||port<1024||port>65535)return;
+  if(!std::all_of(token.begin(),token.end(),[](char c){return (c>='0'&&c<='9')||(c>='a'&&c<='f')||(c>='A'&&c<='F');}))return;
+  host_endpoint_={std::move(host),port,0,-1};request_path_=std::move(path);token_=std::move(token);
+ }
  bool open()const{return shown;}
  bool active()const{return active_;}
  bool vehicles()const{return vehicles_;}
@@ -104,7 +125,7 @@ class Menu {
   std::string subtitle;
   if(page==Home){
    subtitle=connected?"CONNECTED":active_?"CONNECTING":"OFFLINE";
-   rows={{active_?"Reconnect":"Join configured server",target_.label(),Join},{"Server browser","Find LAN sessions",Scan},{"Players","Session roster",PlayerList},{"Friends","Share your session address",Invite},{"Settings","Crossplay options",Options},{"Disconnect","Leave multiplayer",Leave},{"Close menu","Return to game",Close}};
+   rows={{active_?"Reconnect":"Join configured server",target_.label(),Join},{"Server browser","Find LAN sessions",Scan},{"Host Game",request_path_.empty()?"Open desktop launcher":host_endpoint_.label(),Host},{"Players","Session roster",PlayerList},{"Friends","Share your session address",Invite},{"Settings","Crossplay options",Options},{"Disconnect","Leave multiplayer",Leave},{"Stop hosting","Stop your local relay",StopHost},{"Close menu","Return to game",Close}};
   }else if(page==Servers){
    subtitle=browser.scanning()?"SCANNING LOCAL NETWORK":"LAN / VIRTUAL LAN";
    rows.push_back({"Refresh","Search local broadcast and configured IP",Scan});
@@ -120,7 +141,7 @@ class Menu {
    rows={{"Vehicle replication",vehicles_?"Enabled":"Disabled",ToggleCars},{"Voice chat","Not available in this build",0},{"Back","Main menu",Back}};
   }else{
    subtitle="INVITE VIA LAN";
-   rows={{"Server address",target_.label(),0},{"Host a session","Use Host LAN in the desktop launcher",0},{"Network","Same LAN or private virtual LAN",0},{"Back","Main menu",Back}};
+   rows={{"Server address",target_.label(),0},{"Copy invite address","Copy current IP and port via launcher",CopyInvite},{"Network","Same LAN or private virtual LAN",0},{"Back","Main menu",Back}};
   }
   if(rows.empty())return;
   cursor=std::min(cursor,rows.size()-1);
@@ -135,13 +156,16 @@ class Menu {
    if(a==Options){page=Settings;cursor=0;return;}
    if(a==Invite){page=Friends;cursor=0;return;}
    if(a==Leave){active_=false;client.disconnect();page=Home;cursor=0;return;}
-   if(a==ToggleCars){if(!active_)vehicles_=!vehicles_;return;}
+   if(a==Host){if(request("host")){target_=host_endpoint_;a=Join;}else return;}
+   if(a==StopHost){if(request("stop")){if(target_.same(host_endpoint_)){active_=false;client.disconnect();}}return;}
+   if(a==CopyInvite){request("copy",target_.label());return;}
+   if(a==ToggleCars){if(!active_)vehicles_=!vehicles_;else notice_="Disconnect before changing vehicle settings";return;}
    if(a>=Choose&&size_t(a-Choose)<browser.results.size()){target_=browser.results[size_t(a-Choose)];a=Join;}
    if(a==Join){client.disconnect();active_=true;shown=false;browser.stop();return;}
   }
   constexpr size_t visible=8;
   const size_t first=cursor>=visible?cursor-visible+1:0;
-  rect(.035f,.09f,.39f,.50f,13,19,29,235);
+  rect(.035f,.09f,.39f,.54f,13,19,29,235);
   rect(.035f,.09f,.39f,.075f,28,101,151,255);
   text(.052f,.10f,"LIBERTYLINK  /  MULTIPLAYER",.49f,245,249,255);
   text(.052f,.143f,subtitle,.29f,220,239,250);
@@ -155,6 +179,7 @@ class Menu {
    text(.054f,y+.019f,rows[i].detail,.25f,183,203,218);
   }
   text(.052f,.556f,"UP/DOWN  Select    ENTER  Confirm    F10  Close",.26f,180,210,228);
+  if(!notice_.empty())text(.052f,.589f,notice_,.26f,141,203,244);
  }
 };
 }
