@@ -3,13 +3,11 @@
 from pathlib import Path
 import sys, re, subprocess
 
-# Resolve sibling imports explicitly. This also works when Python is launched
-# through Windows runner shims or with a restricted/safe import path.
-TOOLS_DIR = Path(__file__).resolve().parent
+# Embeddable Python on Windows may omit the script directory from sys.path.
+TOOLS_DIR=Path(__file__).resolve().parent
 if str(TOOLS_DIR) not in sys.path:
-    sys.path.insert(0, str(TOOLS_DIR))
+    sys.path.insert(0,str(TOOLS_DIR))
 from verify_upstream import verify
-
 ROOT=TOOLS_DIR.parent
 def once(text, old, new):
     if text.count(old)!=1: raise ValueError(f'Expected exactly one occurrence of {old!r}')
@@ -50,6 +48,7 @@ def transform(r,m,p,h):
   static unsigned long long frame=0, ran=0;
   static bool installed=false, reported=false;
   native_hooks::on(0x266716AC,"LLMP_WAIT",[](const native_hooks::Call& call){
+    coop::native_observe_script(call.script);
     if(call.script!="main"||ran==frame)return;
     ran=frame;
     if(!reported){reported=true;log::info("LLMP: active inside main script WAIT");}
@@ -80,8 +79,8 @@ def transform(r,m,p,h):
     if(worker)CloseHandle(worker);else log::error("LLMP: could not start activation worker");
     return;
   }''')
-    h=once(h,'void native_tick();','void native_tick();\nvoid native_activate(bool direct);')
-    r=once(r,'void native_tick() { llmp_native_tick(); }','void native_tick() { llmp_native_tick(); }\nvoid native_activate(bool direct) { llmp_activation = direct ? 2 : 1; }')
+    h=once(h,'void native_tick();','void native_tick();\nvoid native_activate(bool direct);\nvoid native_observe_script(const std::string& name);')
+    r=once(r,'void native_tick() { llmp_native_tick(); }','void native_tick() { llmp_native_tick(); }\nvoid native_activate(bool direct) { llmp_activation = direct ? 2 : 1; }\nvoid native_observe_script(const std::string& name) { llmp_native::mission_observation().observe(name,llmp_native::Clock::now()); }')
     p=once(p,'kProtocolVersion = 6;','kProtocolVersion = 0x4c01;')
     return r,m,p,h
 

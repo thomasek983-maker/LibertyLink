@@ -1,0 +1,13 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <TargetFramework>net8.0</TargetFramework>
+    <OutputType>Exe</OutputType>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <Nullable>enable</Nullable>
+    <FileVersion>1.2.0.59</FileVersion>
+  </PropertyGroup>
+  <ItemGroup>
+    <Compile Include="../../desktop/windows/GameInstall.cs" Link="GameInstall.cs" />
+    <Compile Include="../../desktop/windows/WindowsSaveBackup.cs" Link="WindowsSaveBackup.cs" />
+  </ItemGroup>
+</Project>
