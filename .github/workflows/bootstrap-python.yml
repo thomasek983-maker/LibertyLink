@@ -1,0 +1,22 @@
+name: LibertyLink Windows runner Python bootstrap
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  bootstrap-python:
+    name: Populate Python 3.12.10 runner tool cache
+    runs-on: [self-hosted, Windows, X64, libertylink-windows]
+    timeout-minutes: 10
+    steps:
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12.10'
+      - name: Verify cached Python runtime
+        shell: pwsh
+        run: |
+          python --version
+          python -c "import hashlib, json, pathlib, re, subprocess, sys; print('Python tool cache is ready:', sys.executable)"

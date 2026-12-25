@@ -9,7 +9,7 @@ namespace LibertyLink;
 internal static class GameInstall
 {
     internal record Entry(string RelativePath, string Hash);
-    internal record Receipt(string GameSha, List<Entry> Files);
+    internal record Receipt(string GameSha, List<Entry> Files, string? ConfigHash = null);
     internal const string ReceiptPath = "plugins/libertylink-install.json";
     internal const string ConfigPath = "plugins/llmp-native-host.txt";
     internal static string Hash(string path) { using var f=File.OpenRead(path); return Convert.ToHexString(SHA256.HashData(f)).ToLowerInvariant(); }
@@ -68,7 +68,8 @@ internal static class GameInstall
         var r=JsonSerializer.Deserialize<Receipt>(File.ReadAllText(f)) ?? throw new IOException("Invalid installation receipt.");
         var allowed=new HashSet<string>(StringComparer.OrdinalIgnoreCase) {"plugins/iv-coop.asi","dinput8.dll"};
         if(r.Files==null || r.Files.Count==0 || r.Files.Any(e=>!allowed.Contains(e.RelativePath)) ||
-            r.Files.Select(e=>e.RelativePath).Distinct(StringComparer.OrdinalIgnoreCase).Count()!=r.Files.Count)
+            r.Files.Select(e=>e.RelativePath).Distinct(StringComparer.OrdinalIgnoreCase).Count()!=r.Files.Count ||
+            (r.ConfigHash is not null && (r.ConfigHash.Length!=64 || r.ConfigHash.Any(c=>!Uri.IsHexDigit(c)))))
             throw new IOException("Invalid installation receipt entries.");
         return r;
     }
@@ -110,7 +111,7 @@ internal static class GameInstall
             byte[] oldAsi=File.ReadAllBytes(asi),oldReceipt=File.ReadAllBytes(receiptFile);
             byte[] replacement=File.ReadAllBytes(source);
             if(!Convert.ToHexString(SHA256.HashData(replacement)).Equals(expected,StringComparison.OrdinalIgnoreCase))throw new IOException("Payload changed during upgrade.");
-            var next=new Receipt(sha,previous.Files.Select(e=>e.RelativePath=="plugins/iv-coop.asi"?new Entry(e.RelativePath,expected):e).ToList());
+            var next=new Receipt(sha,previous.Files.Select(e=>e.RelativePath=="plugins/iv-coop.asi"?new Entry(e.RelativePath,expected):e).ToList(),previous.ConfigHash);
             try {
                 AtomicWrite(asi,replacement,true);
                 AtomicWrite(receiptFile,JsonSerializer.SerializeToUtf8Bytes(next),true);
@@ -163,8 +164,12 @@ internal static class GameInstall
             if(e.RelativePath=="dinput8.dll"&&others) continue;
             if(File.Exists(p)) File.Delete(p);
         }
+        // Delete only the exact configuration version LibertyLink recorded.
+        // Preserve legacy or user-edited config files rather than removing unknown data.
         string config=Path.Combine(folder,ConfigPath);
-        if(File.Exists(config)) File.Delete(config);
+        if(File.Exists(config) && r.ConfigHash is not null &&
+            Hash(config).Equals(r.ConfigHash,StringComparison.OrdinalIgnoreCase))
+            File.Delete(config);
         File.Delete(Path.Combine(folder,ReceiptPath));
     }
     internal static bool ValidNickname(string value) => value.Length<=24 && (value.Length==0 || (value[0]!=' ' && value[^1]!=' ')) && value.All(ch=>(ch>='A'&&ch<='Z')||(ch>='a'&&ch<='z')||(ch>='0'&&ch<='9')||ch==' '||ch=='-'||ch=='_');
@@ -172,6 +177,24 @@ internal static class GameInstall
         if(!ValidNickname(nickname))throw new IOException("Invalid nickname.");
         folder=Normalize(folder);
         if(!Installed(folder)) throw new IOException("Install a verified ASI payload first.");
-        AtomicWrite(Path.Combine(folder,ConfigPath),System.Text.Encoding.ASCII.GetBytes($"{ip} {port} 1 {bind} {token}\n{nickname}\n"),true);
+        string receiptPath=Path.Combine(folder,ReceiptPath);
+        var receipt=Read(folder) ?? throw new IOException("No LibertyLink installation receipt.");
+        string configPath=Path.Combine(folder,ConfigPath);
+        if(File.Exists(configPath) && receipt.ConfigHash is not null &&
+            !Hash(configPath).Equals(receipt.ConfigHash,StringComparison.OrdinalIgnoreCase))
+            throw new IOException("The native configuration was edited outside LibertyLink. Back it up before changing it.");
+        byte[] configBytes=System.Text.Encoding.ASCII.GetBytes($"{ip} {port} 1 {bind} {token}\n{nickname}\n");
+        var next=receipt with { ConfigHash=Convert.ToHexString(SHA256.HashData(configBytes)).ToLowerInvariant() };
+        byte[] oldReceipt=File.ReadAllBytes(receiptPath);
+        byte[]? oldConfig=File.Exists(configPath)?File.ReadAllBytes(configPath):null;
+        try {
+            AtomicWrite(configPath,configBytes,true);
+            AtomicWrite(receiptPath,JsonSerializer.SerializeToUtf8Bytes(next),true);
+        } catch {
+            if(oldConfig is null) { if(File.Exists(configPath)) File.Delete(configPath); }
+            else AtomicWrite(configPath,oldConfig,true);
+            AtomicWrite(receiptPath,oldReceipt,true);
+            throw;
+        }
     }
 }
