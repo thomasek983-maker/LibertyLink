@@ -584,6 +584,40 @@ inline bool accept_module_state(ModuleState& current,ModuleState next,HostStoryS
  next.seen=now;current=next;return true;
 }
 
+// LLA1: host-controlled per-player trainer grants, trusted LAN only.
+// No arbitrary code/action is transported and legacy/missing state grants nothing.
+inline constexpr size_t acl_wire_size=128;
+inline constexpr uint16_t aclHeal=1,aclVehicle=2,aclUnarmed=4,aclAll=7;
+enum class ACLCommand:uint8_t { Poll=0,SetDefault=1,SetPlayer=2,ClearPlayer=3 };
+struct ACLRow{uint64_t id=0;uint16_t configured=0,effective=0;bool override_set=false;};
+struct ACLState{
+ uint16_t supported=0,default_rights=0,rights=0;uint64_t host=0,recipient=0;uint32_t epoch=0,revision=0;bool suspended=true;
+ uint8_t count=0;std::array<ACLRow,4> rows{};Clock::time_point seen{};
+};
+inline bool acl_request(ModulePacket& out,uint64_t id,uint32_t seq,uint32_t epoch,ACLCommand cmd,uint16_t mask,uint64_t target){
+ if(!id||!seq||uint8_t(cmd)>3||(mask&~aclAll))return false;
+ if(cmd==ACLCommand::Poll){if(mask||target)return false;}
+ else if(!epoch||(cmd==ACLCommand::SetDefault?target!=0:target==0)||(cmd==ACLCommand::ClearPlayer&&mask))return false;
+ out={};std::memcpy(out.data(),"LLA1UP00",8);out[8]=1;out[9]=uint8_t(cmd);put16(out.data()+10,mask);put64(out.data()+12,id);module_put32(out.data()+20,seq);module_put32(out.data()+24,epoch);put64(out.data()+28,target);return true;
+}
+inline bool parse_acl_state(const uint8_t* b,size_t n,ACLState& out){
+ if(n!=acl_wire_size||std::memcmp(b,"LLA1DN00",8)||b[8]!=1||b[9]>1||b[40]>4)return false;
+ for(size_t i=41;i<64;i++)if(b[i])return false;
+ ACLState s{};s.suspended=b[9]!=0;s.supported=get16(b+10);s.default_rights=get16(b+12);s.rights=get16(b+14);s.host=get64(b+16);s.epoch=module_get32(b+24);s.revision=module_get32(b+28);s.recipient=get64(b+32);s.count=b[40];
+ if(!s.recipient||(s.supported&~aclAll)||(s.default_rights&~s.supported)||(s.rights&~s.supported)||(s.suspended&&s.rights)||(!s.host&&(!s.suspended||s.default_rights||s.rights)))return false;
+ uint64_t prior=0;bool matched=false;
+ for(size_t i=0;i<4;i++){const auto* a=b+64+i*16;if(i>=s.count){for(size_t j=0;j<16;j++)if(a[j])return false;continue;}
+  auto& r=s.rows[i];r={get64(a),get16(a+8),get16(a+10),a[12]!=0};
+  if(!r.id||r.id<=prior||(r.configured&~s.supported)||(r.effective&~s.supported)||a[12]>1||a[13]||a[14]||a[15]||(!r.override_set&&r.configured!=s.default_rights)||r.effective!=(s.suspended?0:r.configured))return false;
+  if(r.id==s.recipient){if(r.effective!=s.rights)return false;matched=true;}prior=r.id;
+ }if(!matched)return false;
+ out=s;return true;
+}
+inline bool accept_acl_state(ACLState& current,ACLState next,HostStoryState host,uint64_t self,Clock::time_point now){
+ if(next.recipient!=self||next.host!=host.id||next.epoch!=host.epoch||(host.active&&!next.suspended))return false;
+ if(current.host==next.host&&current.epoch==next.epoch&&current.seen!=Clock::time_point{}&&int32_t(next.revision-current.revision)<0)return false;
+ next.seen=now;current=next;return true;
+}
 class Client {
  Socket fd=invalid;uint64_t own=0;
 #ifdef _WIN32
@@ -598,6 +632,7 @@ class Client {
  HostMissionCue host_mission_cue{};uint32_t cue_seq=0;Clock::time_point cue_sent{};
  HostWaypoint host_waypoint{};uint32_t waypoint_seq=0;
  ModuleState modules_{};uint32_t modules_seq=0;Clock::time_point modules_sent{};
+ ACLState acl_{};uint32_t acl_seq=0;Clock::time_point acl_sent{};
  MissionResult host_result{};Clock::time_point result_sent{};
  HostMissionRoute host_route{};uint32_t route_seq=0;Clock::time_point route_sent{};
  EnvironmentState host_environment{};uint32_t environment_seq=0;
@@ -681,12 +716,29 @@ class Client {
   if(send(fd,reinterpret_cast<const char*>(b.data()),static_cast<int>(b.size()),0)!=static_cast<int>(b.size()))return false;
   modules_seq=sequence;modules_sent=now;return true;
  }
+ ACLState host_permissions(Clock::time_point now)const {
+  const auto h=story(now);const auto& a=acl_;
+  return h.id&&h.id==a.host&&h.epoch==a.epoch&&a.recipient==own&&a.seen!=Clock::time_point{}&&now>=a.seen&&now-a.seen<std::chrono::seconds(2)&&connected(now)?a:ACLState{};
+ }
+ uint16_t trainer_rights(Clock::time_point now)const{
+  const auto h=story(now);const auto a=host_permissions(now);const auto m=modules(now);
+  return h.id&&!h.active&&!a.suspended&&!m.race_active?a.rights:0;
+ }
+ bool send_acl(ACLCommand cmd,Clock::time_point now,uint16_t mask=0,uint64_t target=0){
+  const auto h=story(now);const auto a=host_permissions(now);
+  if(fd==invalid||!own||!connected(now)||!h.id||(acl_sent!=Clock::time_point{}&&now-acl_sent<std::chrono::milliseconds(100)))return false;
+  if(cmd!=ACLCommand::Poll&&(h.id!=own||!a.supported||(mask&~a.supported)))return false;
+  ModulePacket b{};uint32_t sequence=acl_seq+1;if(!sequence)sequence=1;
+  if(!acl_request(b,own,sequence,h.epoch,cmd,mask,target))return false;
+  if(send(fd,reinterpret_cast<const char*>(b.data()),static_cast<int>(b.size()),0)!=static_cast<int>(b.size()))return false;
+  acl_seq=sequence;acl_sent=now;return true;
+ }
  bool set_nickname(const std::string& value){if(!valid_nickname(value))return false;nickname_=value;nickname_sent={};return true;}
  const std::string& nickname()const{return nickname_;}
  std::string peer_nickname(uint64_t id)const{for(const auto& p:peers)if(p.id==id&&Clock::now()-p.named_at<std::chrono::seconds(4))return p.nickname;return {};}
  void disconnect(){
   if(fd!=invalid){close_socket(fd);fd=invalid;}
-  own=0;seq=ack_seq=world_seq=story_seq=0;sent=attempt=ack=world_sent=nickname_sent=story_sent=mission_sent=waypoint_sent=environment_sent={};host_environment={};environment_seq=0;modules_={};modules_seq=0;modules_sent={};host_story={};host_mission_candidate={};mission_seq=0;host_mission_cue={};cue_seq=0;cue_sent={};host_waypoint={};waypoint_seq=0;host_route={};route_seq=0;route_sent={};host_result={};result_sent={};peers={};world_map.clear();snapshot_window={};world_entities.clear();local_tracks.clear();local_entity_sequence=1;acknowledged={};acknowledged_at={};history={};rtt=-1;
+  own=0;seq=ack_seq=world_seq=story_seq=0;sent=attempt=ack=world_sent=nickname_sent=story_sent=mission_sent=waypoint_sent=environment_sent={};host_environment={};environment_seq=0;modules_={};modules_seq=0;modules_sent={};acl_={};acl_seq=0;acl_sent={};host_story={};host_mission_candidate={};mission_seq=0;host_mission_cue={};cue_seq=0;cue_sent={};host_waypoint={};waypoint_seq=0;host_route={};route_seq=0;route_sent={};host_result={};result_sent={};peers={};world_map.clear();snapshot_window={};world_entities.clear();local_tracks.clear();local_entity_sequence=1;acknowledged={};acknowledged_at={};history={};rtt=-1;
  }
  Client()=default;Client(const Client&)=delete;Client& operator=(const Client&)=delete;
  ~Client(){if(fd!=invalid)close_socket(fd);
@@ -776,7 +828,11 @@ class Client {
   if(valid(p)&&(sent==Clock::time_point{}||now-sent>=milliseconds(50))){auto b=packet(own,++seq,p);history[seq%history.size()]={seq,now};(void)send(fd,reinterpret_cast<const char*>(b.data()),static_cast<int>(b.size()),0);sent=now;}
   if(connected(now)&&(nickname_sent==Clock::time_point{}||now-nickname_sent>=seconds(1))){auto b=nickname_packet(own,nickname_);(void)send(fd,reinterpret_cast<const char*>(b.data()),static_cast<int>(b.size()),0);nickname_sent=now;}
   if(modules_sent==Clock::time_point{}||now-modules_sent>=milliseconds(500))send_module(ModuleCommand::Poll,now);
+  if(acl_sent==Clock::time_point{}||now-acl_sent>=milliseconds(500))send_acl(ACLCommand::Poll,now);
   for(int i=0;i<32;++i){std::array<uint8_t,1200> data{};auto n=recv(fd,reinterpret_cast<char*>(data.data()),static_cast<int>(data.size()),0);if(n<0)break;
+   if(n==static_cast<decltype(n)>(acl_wire_size)&&!std::memcmp(data.data(),"LLA1DN00",8)){
+    ACLState value{};if(parse_acl_state(data.data(),size_t(n),value))accept_acl_state(acl_,value,story(now),own,now);continue;
+   }
    if(n==static_cast<decltype(n)>(modules_wire_size)&&!std::memcmp(data.data(),"LLM1DN00",8)){
     ModuleState value{};if(parse_module_state(data.data(),size_t(n),value))accept_module_state(modules_,value,story(now),now);continue;
    }

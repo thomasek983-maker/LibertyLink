@@ -329,6 +329,7 @@ func nativeServeCount(c *net.UDPConn,count *atomic.Int32)error{
  var environment environmentState
  var waypoint hostWaypoint
  var modules onlineModules
+ var permissions hostPermissions
  var buf [1200]byte
  for {
   _=c.SetReadDeadline(snapshotClock.deadline(time.Now()))
@@ -342,6 +343,7 @@ func nativeServeCount(c *net.UDPConn,count *atomic.Int32)error{
   expireStoryHost(&hostStory,peers,now)
   if priorStoryHost!=hostStory.id{restrictParkedVehicles(world,hostStory,now);snapshotClock.request()}
   modules.sync(hostStory,peers,now)
+  permissions.sync(hostStory,peers,!modules.start.IsZero(),now)
   syncMissionCandidate(&missionCandidate,hostStory,now)
   syncMissionCue(&missionCue,hostStory,now)
   syncMissionRoute(&route,hostStory,now)
@@ -355,6 +357,10 @@ func nativeServeCount(c *net.UDPConn,count *atomic.Int32)error{
   // may then schedule the following generation.
   flushWorld(now)
   if !localIP(a.IP.String()){continue}
+  if n==aclSize && string(buf[:8])=="LLA1UP00"{
+   request,valid:=parseACL(buf[:n]); if !valid||!permissions.apply(hostStory,peers,a.String(),request,!modules.start.IsZero(),now){continue}
+   _,_=c.WriteToUDP(permissions.packet(request.id,peers,now),a);continue
+  }
   if n==modPacket && string(buf[:8])=="LLM1UP00"{
    request,valid:=parseModRequest(buf[:n]); if !valid||!modules.apply(hostStory,peers,a.String(),request,now){continue}
    _,_=c.WriteToUDP(modules.packet(a.String(),now,waypoint),a);continue
@@ -377,6 +383,7 @@ func nativeServeCount(c *net.UDPConn,count *atomic.Int32)error{
    priorHost,priorActive:=hostStory.id,hostStory.active
    if applyStorySample(&hostStory,c.LocalAddr().(*net.UDPAddr).IP,&p,id,active,sequence,sequenced,now){peers[key]=p}
    modules.sync(hostStory,peers,now)
+   permissions.sync(hostStory,peers,!modules.start.IsZero(),now)
    if priorHost!=hostStory.id&&hostStory.id!=0{restrictAmbientToHost(world,hostStory.id,now)}
    if priorHost!=hostStory.id||priorActive!=hostStory.active{restrictParkedVehicles(world,hostStory,now);snapshotClock.request();flushWorld(now)}
    _,_=c.WriteToUDP(storyStatePacket(hostStory),a)

@@ -1,0 +1,21 @@
+# Host permissions (LLA1 v1, LibertyLink 1.0 development)
+
+The host settings page in F10 lets the host grant and revoke individual trainer capabilities, with a default permission mask plus overrides for each registered peer. Guests see their own current permissions. Default is deny, including host until explicitly enabled. Select an individual player to set or inherit rights. Changes are visible only after a response from the relay. The actual trainer action gates are a separate adapter integration step; the presence of the menu and relay protocol alone does not mean all cheat actions are enabled.
+
+Initial bounded scope:
+- bit 1: heal/armour on one's own local player
+- bit 2: repair/clean/stop one's own locally driven vehicle, not a remote visual replica
+- bit 4: equip unarmed without granting inventory
+
+Persistent money, weapons, world time/weather, traffic, NPC spawning, teleport, god mode, mass effects and persistent changes remain offline-only until specifically designed and verified. Effective rights are zero during any host mission or active online race, regardless of configuration, and must also be gated by the client's current local mission and safe actor state. Overrides are removed on disconnect, reset on new host, and not persisted to saves. A missing, old, mismatched or unsupported protocol grants nothing. Host authority uses the existing bound registered host endpoint and story epoch; this remains a trusted LAN cooperative protocol, **not server anti-cheat or Internet authentication**. The server cannot prevent a deliberately modified game client from executing arbitrary local commands.
+
+## Wire
+
+128-byte UDP requests (big endian):
+- 0..7 LLA1UP00; version 1 at 8; action at 9 (0 poll, 1 configure default, 2 set per-player override, 3 clear override).
+- 10..11 rights mask; 12..19 registered requester ID; 20..23 nonzero monotonic sequence; 24..27 host story epoch; 28..35 target peer ID (0 for poll/default). Rest zero.
+- Relay validates source endpoint, registered peer, current epoch, host authority for mutations, supported mask, target presence, independent sequence/rate limits. Poll doesn't change config.
+
+128-byte response LLA1DN00: version 8, suspended flag 9, supported mask 10, default 12, effective recipient rights 14, host ID 16, story epoch 24, revision 28, recipient ID 32, row count 40. Four bounded rows at 64..127, each 16 bytes: u64 peer ID, u16 configured, u16 effective, override flag byte, three reserved bytes. The client matches recipient, current host/epoch and freshness, rejecting malformed frames. The native menu has no raw endpoint or actor handle write path. Requests never transfer saves.
+
+Tests: Go race suite validates authority, spoofing, replay, mask bounds, per-player zero override and inheritance, epoch transitions, race/mission suspension and actual UDP grant/suspension. Native C++ fixture compiles Mac and Windows, drives actual F10 navigation with a Go relay, checks host default grant, per-player grant, mission suspension, revocation and disconnect. Live in-game trainer interaction is pending.
