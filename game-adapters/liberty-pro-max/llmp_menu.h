@@ -107,6 +107,7 @@ class Menu {
   if(!std::all_of(token.begin(),token.end(),[](char c){return (c>='0'&&c<='9')||(c>='a'&&c<='f')||(c>='A'&&c<='F');}))return;
   host_endpoint_={std::move(host),port,0,-1};request_path_=std::move(path);token_=std::move(token);
  }
+ void join_configured(Client& client){client.disconnect();active_=true;shown=false;browser.stop();}
  bool open()const{return shown;}
  bool active()const{return active_;}
  bool vehicles()const{return vehicles_;}

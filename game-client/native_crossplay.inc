@@ -19,13 +19,15 @@ const LLMPNativeConfig& llmp_native_config(){
   }();return cfg;
 }
 const std::string& llmp_native_host(){return llmp_native_config().host;}
+// Set once by the activation worker before any hooks are enabled.
+static int llmp_activation=0;
 void llmp_native_tick() {
   using namespace llmp_native;
   if(llmp_native_host().empty()){static bool logged=false;if(!logged){logged=true;log::error("LLMP: native mode selected but configuration is invalid");}return;}
   static bool entered=false;if(!entered){entered=true;log::info("LLMP: native crossplay frame active (LLN3), server {}",llmp_native_host());}
   // Do not touch the game natives or join the relay during story initialization.
   // The user explicitly arms crossplay after the playable world has loaded.
-  static bool armed=false, activate_key=true;
+  static bool armed=false, activate_key=true, direct_key=true;
   static Menu menu;
   static Client client;
   menu.init(llmp_native_host(),llmp_native_config().port,llmp_native_config().cars);
@@ -33,16 +35,19 @@ void llmp_native_tick() {
   static bool told=false;
   if(!told){told=true;log::info("LLMP: waiting for F10 after loading into the playable world; no multiplayer natives called yet");}
   if(!armed){
-    if(!input::pressed(VK_F10,activate_key))return;
-    armed=true;menu.toggle();
-    log::info("LLMP: F10 pressed, opening multiplayer menu");
+    bool direct=llmp_activation==2;
+    if(!llmp_activation&&!input::pressed(VK_F10,activate_key))return;
+    armed=true;
+    if(direct)menu.join_configured(client);else menu.toggle();
+    log::info("LLMP: activation accepted: {}",direct?"direct join":"open menu");
   }
   if(!n::available())return;
   // Stable text buffers: native draw commands may consume text later in the frame.
   static std::array<std::array<std::array<char,128>,40>,2> lines{};
   static size_t bank=0,line=0;bank^=1;line=0;
   static bool keys[256]{};
-  static bool first_menu_frame=true;if(first_menu_frame){first_menu_frame=false;keys[VK_F10]=true;}
+  static bool first_menu_frame=true;if(first_menu_frame){first_menu_frame=false;keys[VK_F10]=true;direct_key=true;}
+  if(input::pressed(VK_F11,direct_key)&&!menu.active()){menu.join_configured(client);log::info("LLMP: F11 direct join requested");}
   auto key=[&](int vk){return input::pressed(vk,keys[vk]);};
   // First F10 has already been consumed by the startup gate.
   auto draw_rect=[](float x,float y,float w,float h,unsigned r,unsigned g,unsigned b,unsigned a){
@@ -56,7 +61,7 @@ void llmp_native_tick() {
   };
   static bool draw_ready=[] {for(uint32_t hash:{0x3B2526E3u,0x75363BB5u,0x15585A65u,0x02C069E5u,0x19C967B5u,0x58F5023Fu,0x661B239Au})if(!n::handler(hash))return false;return true;}();
   if(draw_ready)menu.frame(client,Clock::now(),key,draw_rect,draw_text);
-  else {static bool logged=false;if(!logged){logged=true;log::error("LLMP: missing menu draw natives; menu unavailable");}return;}
+  else {static bool logged=false;if(!logged){logged=true;log::error("LLMP: missing menu draw natives; use F11 direct join");}}
   static bool ever_joined=false;
   if(menu.active())ever_joined=true;
   if(!ever_joined)return;
@@ -77,6 +82,7 @@ void llmp_native_tick() {
   const n::Ped me=n::GetPlayerChar(player);
   if(!me||!n::DoesCharExist(me))return;
   auto p=n::GetCharCoordinates(me);Pose own{p.x,p.y,p.z,n::GetCharHeading(me)};
+  if(!valid(own))return;
   const auto local_car=cars_ready&&n::IsCharInAnyCar(me)?n::StoreCarCharIsInNoSave(me):0;
   if(local_car&&n::DoesVehicleExist(local_car)&&n::GetDriverOfCar(local_car)==me){
     bool replica=false;for(const auto& a:avatars)if(a.car==local_car)replica=true;

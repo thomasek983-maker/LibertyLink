@@ -26,6 +26,63 @@ def transform(r,m,p,h):
     m=once(m,'  script::set_host_scripts(cfg.host_scripts);','  if (coop::native_mode_requested()) {\n    log::info("LibertyLink: native crossplay only; story and phone hooks disabled");\n    script::on_tick([] { if (script::current_script_name() == "main") coop::native_tick(); });\n    return;\n  }\n  script::set_host_scripts(cfg.host_scripts);')
     m=once(m,'  d3d9_hook::install();','  if (!coop::native_mode_requested()) d3d9_hook::install();')
     m=once(m,'  instance::install_named_object_hooks(cfg.isolate_named_objects);','  if (!coop::native_mode_requested()) instance::install_named_object_hooks(cfg.isolate_named_objects);')
+    # Native crossplay must not detour the game's initialization. Use a worker
+    # only to latch the user's activation after the playable world has loaded.
+    # All actual game natives run on the script thread inside WAIT.
+    m=once(m,'// Runs inside DllMain, before the game\'s own startup:', '''DWORD WINAPI llmp_deferred_start(void*) {
+  using namespace ivc;
+  log::info("LLMP: deferred activation ready. F10 opens menu; F11 joins configured server. Press only in the playable world.");
+  bool f10=true, f11=true;
+  bool direct=false;
+  for (;;) {
+    const bool menu=input::pressed(VK_F10,f10);
+    const bool join=input::pressed(VK_F11,f11);
+    if(menu||join){direct=join;break;}
+    Sleep(20);
+  }
+  log::info("LLMP: activation key detected; installing game hooks now");
+  // Let the activation key go before handing over to game-thread hotkeys.
+  while((GetAsyncKeyState(VK_F10)&0x8000)||(GetAsyncKeyState(VK_F11)&0x8000))Sleep(20);
+  crash::install();
+  if(MH_Initialize()!=MH_OK||!game::resolve_addresses()){
+    log::error("LLMP: deferred initialization failed");return 0;
+  }
+  coop::native_activate(direct);
+  static unsigned long long frame=0, ran=0;
+  static bool installed=false, reported=false;
+  native_hooks::on(0x266716AC,"LLMP_WAIT",[](const native_hooks::Call& call){
+    if(call.script!="main"||ran==frame)return;
+    ran=frame;
+    if(!reported){reported=true;log::info("LLMP: active inside main script WAIT");}
+    if(natives::handler(0x6C4568A7)&&natives::invoke<bool>(0x6C4568A7))return;
+    coop::native_tick();
+  });
+  script::on_frame_start([]{
+    ++frame;
+    if(!installed&&natives::handler(0x266716AC)){
+      installed=true;
+      if(!native_hooks::install())log::error("LLMP: WAIT hook installation failed");
+    }
+    if(frame%1800==0&&!reported)log::warn("LLMP: still waiting for main script WAIT; no multiplayer natives called");
+  });
+  if(!script::install()){log::error("LLMP: deferred script hook failed");return 0;}
+  log::info("LLMP: deferred script hooks installed");
+  return 0;
+}
+
+// Runs inside DllMain, before the game's own startup:''')
+    m=once(m,'  log::init(dir / ("iv-coop" + instance::suffix() + ".log"));','''  log::init(dir / ("iv-coop" + instance::suffix() + ".log"));
+  if(coop::native_mode_requested()){
+    const auto version=query_game_version();
+    log::info("LibertyLink deferred native client built " __DATE__ " " __TIME__);
+    log::info("Host exe version {}",version.str());
+    if(version!=kSupportedVersion){log::error("LLMP: unsupported executable");return;}
+    HANDLE worker=CreateThread(nullptr,0,llmp_deferred_start,nullptr,0,nullptr);
+    if(worker)CloseHandle(worker);else log::error("LLMP: could not start activation worker");
+    return;
+  }''')
+    h=once(h,'void native_tick();','void native_tick();\nvoid native_activate(bool direct);')
+    r=once(r,'void native_tick() { llmp_native_tick(); }','void native_tick() { llmp_native_tick(); }\nvoid native_activate(bool direct) { llmp_activation = direct ? 2 : 1; }')
     p=once(p,'kProtocolVersion = 6;','kProtocolVersion = 0x4c01;')
     return r,m,p,h
 

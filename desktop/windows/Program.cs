@@ -159,7 +159,7 @@ internal sealed class Launcher:Form {
         var launcher=Path.Combine(folder,"PlayGTAIV.exe");
         if(!File.Exists(launcher)) launcher=Path.Combine(folder,"GTAIV.exe");
         Process.Start(new ProcessStartInfo(launcher){UseShellExecute=true,WorkingDirectory=folder});
-        Append("Game requested through original launcher. Load into Story Mode, then press F10 in the playable world and select Join in the multiplayer menu. Check plugins/iv-coop.log for connection.");
+        Append("Game requested through original launcher. Load into Story Mode, then press F10 for the menu or F11 for direct join in the playable world. Check plugins/iv-coop.log for connection.");
     }
     void ClearGameRequest(){
         if(!string.IsNullOrEmpty(requestPath)){try{if(File.Exists(requestPath))File.Delete(requestPath);}catch(Exception e){Append(e.Message);}}
