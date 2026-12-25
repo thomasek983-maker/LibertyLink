@@ -5,10 +5,6 @@ description = "LibertyLink GTA IV multiplayer desktop client"
 authors = ["LibertyLink"]
 edition = "2021"
 
-[lib]
-name = "libertylink_launcher_lib"
-crate-type = ["staticlib", "cdylib", "rlib"]
-
 [build-dependencies]
 tauri-build = { version = "2" }
 
