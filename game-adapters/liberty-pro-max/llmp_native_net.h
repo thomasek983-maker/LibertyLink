@@ -228,6 +228,52 @@ inline bool accept_host_mission_candidate(HostMissionCandidate& current,HostMiss
  }
  next.seen=now;current=next;return true;
 }
+inline constexpr size_t environment_size=32;
+struct EnvironmentState {uint64_t id=0;uint32_t epoch=0,seq=0;bool present=false;uint8_t hour=0,minute=0,weather=0;Clock::time_point seen{};};
+inline bool valid_environment(unsigned h,unsigned m,unsigned w){return h<=23&&m<=59&&w<=9;}
+inline std::array<uint8_t,environment_size> environment_sample(uint64_t id,uint32_t epoch,uint32_t seq,bool present,unsigned h,unsigned m,unsigned w){
+ std::array<uint8_t,environment_size> b{};std::memcpy(b.data(),"LLS4UP00",8);put64(b.data()+8,id);
+ for(size_t i=0;i<4;++i){b[16+i]=uint8_t(epoch>>(24-8*i));b[20+i]=uint8_t(seq>>(24-8*i));}
+ if(present&&valid_environment(h,m,w)){b[24]=1;b[25]=uint8_t(h);b[26]=uint8_t(m);b[27]=uint8_t(w);}return b;
+}
+inline bool parse_host_environment(const uint8_t* b,size_t n,EnvironmentState& v){
+ if(n!=environment_size||std::memcmp(b,"LLS4DN00",8)||b[24]>1)return false;
+ for(size_t i=28;i<n;++i)if(b[i])return false;
+ v={};v.id=get64(b+8);
+ for(size_t i=0;i<4;++i){v.epoch=(v.epoch<<8)|b[16+i];v.seq=(v.seq<<8)|b[20+i];}
+ v.present=b[24]==1;v.hour=b[25];v.minute=b[26];v.weather=b[27];
+ return v.present?(v.id&&v.epoch&&valid_environment(v.hour,v.minute,v.weather)):(!v.hour&&!v.minute&&!v.weather);
+}
+inline bool accept_host_environment(EnvironmentState& old,EnvironmentState next,const HostStoryState& host,Clock::time_point now){
+ if(host.active||!host.id||host.id!=next.id||host.epoch!=next.epoch)return false;
+ if(old.seen!=Clock::time_point{}&&old.id==next.id&&old.epoch==next.epoch){
+  const int32_t delta=int32_t(next.seq-old.seq);
+  // A relay may invalidate an expired snapshot at its last sequence. Never
+  // accept an equal-sequence present snapshot again, or refresh its TTL.
+  if(delta<0||(delta==0&&(next.present||!old.present)))return false;
+ }
+ next.seen=now;old=next;return true;
+}
+inline bool environment_sync_enabled(){const char* v=std::getenv("LLMP_SYNC_ENVIRONMENT");return v&&std::strcmp(v,"1")==0;}
+inline int environment_clock_diff(unsigned h,unsigned m,unsigned target_h,unsigned target_m){
+ int delta=std::abs(int(h*60+m)-int(target_h*60+target_m));return std::min(delta,1440-delta);
+}
+// Experimental free-roam-only application. Never force weather in a local
+// mission or after expiry. Only release weather which this adapter forced.
+class EnvironmentFollower{
+ bool forced=false;uint8_t forced_weather=0;Clock::time_point last{};
+ public:
+ template<class SetClock,class SetWeather,class Release>
+ void tick(bool allowed,EnvironmentState target,unsigned h,unsigned m,unsigned weather,Clock::time_point now,SetClock set_clock,SetWeather set_weather,Release release){
+  if(!allowed||!target.present||!valid_environment(h,m,weather)){
+   if(forced){release();forced=false;}last={};return;
+  }
+  if(last!=Clock::time_point{}&&now-last<std::chrono::seconds(2))return;
+  last=now;
+  if(environment_clock_diff(h,m,target.hour,target.minute)>2)set_clock(target.hour,target.minute);
+  if(weather!=target.weather||forced&&forced_weather!=target.weather){set_weather(target.weather);forced=true;forced_weather=target.weather;}
+ }
+};
 inline constexpr size_t waypoint_size=36;
 struct HostWaypoint {uint64_t id=0;uint32_t seq=0;bool present=false;Pose pose{};Clock::time_point seen{};};
 inline std::array<uint8_t,waypoint_size> waypoint_sample(uint64_t id,uint32_t seq,bool present,Pose p){
@@ -248,13 +294,14 @@ class Client {
 #ifdef _WIN32
  bool winsock=false;
 #endif
- uint32_t seq=0,ack_seq=0,world_seq=0,story_seq=0;Clock::time_point sent{},attempt{},ack{},world_sent{},nickname_sent{},story_sent{},mission_sent{},waypoint_sent{};
+ uint32_t seq=0,ack_seq=0,world_seq=0,story_seq=0;Clock::time_point sent{},attempt{},ack{},world_sent{},nickname_sent{},story_sent{},mission_sent{},waypoint_sent{},environment_sent{};
  std::string nickname_=configured_nickname();
  std::unordered_map<uint64_t,WorldEntity> world_map;
  WorldChunkWindow snapshot_window;
  HostStoryState host_story{};
  HostMissionCandidate host_mission_candidate{};uint32_t mission_seq=0;
  HostWaypoint host_waypoint{};uint32_t waypoint_seq=0;
+ EnvironmentState host_environment{};uint32_t environment_seq=0;
  struct LocalTrack {uint64_t id=0;uint8_t kind=0,missed=0;uint32_t handle=0;bool seen=false;WorldEntity last{};};
  std::unordered_map<uint64_t,LocalTrack> local_tracks;
  uint32_t local_entity_sequence=1;
@@ -279,6 +326,16 @@ class Client {
   if(fd==invalid||!own||!connected(now)||!current.id||!current.active||(mission_sent!=Clock::time_point{}&&now-mission_sent<std::chrono::milliseconds(500)))return;
   auto b=mission_candidate_packet(own,current.epoch,++mission_seq,current.id==own?candidate:0);(void)send(fd,reinterpret_cast<const char*>(b.data()),static_cast<int>(b.size()),0);mission_sent=now;
  }
+ EnvironmentState environment(Clock::time_point now)const{
+  const auto current=story(now);const auto& v=host_environment;
+  return !current.active&&current.id&&v.id==current.id&&v.epoch==current.epoch&&v.seen!=Clock::time_point{}&&now>=v.seen&&now-v.seen<std::chrono::seconds(3)?v:EnvironmentState{};
+ }
+ bool environment_due(Clock::time_point now)const{return environment_sent==Clock::time_point{}||now-environment_sent>=std::chrono::milliseconds(750);}
+ void send_environment(bool present,unsigned h,unsigned m,unsigned w,Clock::time_point now){
+  const auto current=story(now);
+  if(fd==invalid||!own||!connected(now)||!current.id||current.active||!environment_due(now))return;
+  auto b=environment_sample(own,current.epoch,++environment_seq,present&&current.id==own,h,m,w);(void)send(fd,reinterpret_cast<const char*>(b.data()),static_cast<int>(b.size()),0);environment_sent=now;
+ }
  HostWaypoint waypoint(Clock::time_point now)const {
   const auto current=story(now);return current.id&&host_waypoint.id==current.id&&host_waypoint.seen!=Clock::time_point{}&&now>=host_waypoint.seen&&now-host_waypoint.seen<std::chrono::seconds(3)?host_waypoint:HostWaypoint{};
  }
@@ -293,7 +350,7 @@ class Client {
  std::string peer_nickname(uint64_t id)const{for(const auto& p:peers)if(p.id==id&&Clock::now()-p.named_at<std::chrono::seconds(4))return p.nickname;return {};}
  void disconnect(){
   if(fd!=invalid){close_socket(fd);fd=invalid;}
-  own=0;seq=ack_seq=world_seq=story_seq=0;sent=attempt=ack=world_sent=nickname_sent=story_sent=mission_sent=waypoint_sent={};host_story={};host_mission_candidate={};mission_seq=0;host_waypoint={};waypoint_seq=0;peers={};world_map.clear();snapshot_window={};world_entities.clear();local_tracks.clear();local_entity_sequence=1;acknowledged={};acknowledged_at={};history={};rtt=-1;
+  own=0;seq=ack_seq=world_seq=story_seq=0;sent=attempt=ack=world_sent=nickname_sent=story_sent=mission_sent=waypoint_sent=environment_sent={};host_environment={};environment_seq=0;host_story={};host_mission_candidate={};mission_seq=0;host_waypoint={};waypoint_seq=0;peers={};world_map.clear();snapshot_window={};world_entities.clear();local_tracks.clear();local_entity_sequence=1;acknowledged={};acknowledged_at={};history={};rtt=-1;
  }
  Client()=default;Client(const Client&)=delete;Client& operator=(const Client&)=delete;
  ~Client(){if(fd!=invalid)close_socket(fd);
@@ -387,6 +444,10 @@ class Client {
     HostMissionCandidate candidate{};if(parse_host_mission_candidate(data.data(),size_t(n),candidate))accept_host_mission_candidate(host_mission_candidate,candidate,story(now),now);
     continue;
    }
+   if(n==static_cast<decltype(n)>(environment_size)&&std::memcmp(data.data(),"LLS4DN00",8)==0){
+    EnvironmentState value{};if(parse_host_environment(data.data(),size_t(n),value))accept_host_environment(host_environment,value,story(now),now);
+    continue;
+   }
    if(n==static_cast<decltype(n)>(waypoint_size)&&std::memcmp(data.data(),"LLS2DN00",8)==0){
     HostWaypoint w{};if(!parse_host_waypoint(data.data(),size_t(n),w))continue;
     if(host_waypoint.id==w.id&&host_waypoint.seen!=Clock::time_point{}&&int32_t(w.seq-host_waypoint.seq)<0&&now-host_waypoint.seen<std::chrono::seconds(3))continue;
@@ -395,7 +456,7 @@ class Client {
    if(n==static_cast<decltype(n)>(story_packet_size)&&std::memcmp(data.data(),"LLS1DN00",8)==0){
     HostStoryState state{};if(!parse_host_story(data.data(),size_t(n),state))continue;
     const auto previous_host = host_story.id;const auto previous_epoch=host_story.epoch;
-    if (accept_host_story(host_story,state,now)){if(previous_host!=host_story.id)host_waypoint={};if(previous_host!=host_story.id||previous_epoch!=host_story.epoch)host_mission_candidate={};}
+    if (accept_host_story(host_story,state,now)){if(previous_host!=host_story.id)host_waypoint={};if(previous_host!=host_story.id||previous_epoch!=host_story.epoch){host_mission_candidate={};host_environment={};}}
     continue;
    }
    if(n==static_cast<decltype(n)>(nickname_packet_size)&&std::memcmp(data.data(),"LLP1NAMD",8)==0){

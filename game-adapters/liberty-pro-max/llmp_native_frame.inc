@@ -105,6 +105,21 @@ void LLMPNativeFrame() {
     if(own.seat){if(riding!=own.owner){riding=own.owner;ride_since=now;}}else riding=0;
     if(menu.active())client.tick(own,now,menu.target().ip.c_str(),menu.target().port);
     if(menu.active()&&natives::Find(*g_c,0x2BC64736u)){const bool active=B(0x2BC64736u,{});client.send_story_sample(active,now);client.send_mission_candidate(mission_observation().candidate(active,now),now);}
+    static EnvironmentFollower environment_follower;
+    static const bool env_enabled=environment_sync_enabled();
+    const bool env_natives=env_enabled&&natives::Find(*g_c,0x2BC64736u)&&natives::Find(*g_c,0x384B3876u)&&natives::Find(*g_c,0x52100540u)&&natives::Find(*g_c,0x27E421EAu)&&natives::Find(*g_c,0x63737D31u)&&natives::Find(*g_c,0x3A115D9Du);
+    if(env_natives){
+      const auto story=client.story(now);const bool local_mission=B(0x2BC64736u,{});
+      const bool allowed=menu.active()&&client.connected(now)&&story.id&&!story.active&&!local_mission;
+      unsigned hour=0,minute=0,weather=0;
+      const bool due=client.environment_due(now);
+      if(allowed&&due){Wr32(Out(0),0xffffffffu);Wr32(Out(1),0xffffffffu);Wr32(Out(2),0xffffffffu);
+        N(0x384B3876u,{Out(0),Out(1)});N(0x27E421EAu,{Out(2)});hour=OutVal(0);minute=OutVal(1);weather=OutVal(2);
+        if(client.environment_due(now))client.send_environment(valid_environment(hour,minute,weather),hour,minute,weather,now);
+      }
+      if(!allowed||due)environment_follower.tick(allowed&&story.id!=client.identity(),client.environment(now),hour,minute,weather,now,
+        [&](unsigned h,unsigned m){N(0x52100540u,{h,m});},[&](unsigned w){N(0x63737D31u,{w});},[&](){N(0x3A115D9Du,{});});
+    }
     if(menu.active()&&client.waypoint_due(now)){
       Pose wp{};bool present=false;
       if(client.story(now).id==client.identity()&&natives::Find(*g_c,0x3BD729E9u)&&natives::Find(*g_c,0x590A6FF4u)&&natives::Find(*g_c,0x4C1E75DBu)){

@@ -391,3 +391,51 @@ func TestObservedMissionCandidateActualRelay(t *testing.T) {
  time.Sleep(260*time.Millisecond);uplink[16]=0;binary.BigEndian.PutUint32(uplink[17:21],2)
  if _,e:=host.Write(uplink);e!=nil{t.Fatal(e)};readMagic(host,"LLS1DN00");send(guest,2,2,0,0)
 }
+
+func TestEnvironmentHostAuthorityAndExpiry(t *testing.T){
+ now:=time.Now();addr:=&net.UDPAddr{IP:net.IPv4(127,0,0,1),Port:9931}
+ h:=storyHost{id:7,epoch:3,endpoint:addr.String(),seen:now}
+ p:=nativePeer{id:7,address:addr,seen:now};guest:=nativePeer{id:8,address:&net.UDPAddr{IP:net.IPv4(127,0,0,1),Port:9932},seen:now}
+ v:=environmentState{};sample:=environmentState{id:7,epoch:3,seq:1,present:true,hour:23,minute:59,weather:4}
+ b:=environmentPacket(sample,"LLS4UP00");decoded,ok:=parseEnvironment(b,"LLS4UP00");if !ok||decoded!=sample{t.Fatal("environment codec")}
+ if !applyEnvironment(&v,h,p,sample,now)||!v.present{t.Fatal("host rejected")}
+ guestSample:=sample;guestSample.id=8;if applyEnvironment(&v,h,guest,guestSample,now.Add(time.Second)){t.Fatal("guest accepted")}
+ if applyEnvironment(&v,h,p,sample,now.Add(time.Second)){t.Fatal("duplicate accepted")}
+ stale:=sample;stale.epoch=2;stale.seq=2;if applyEnvironment(&v,h,p,stale,now.Add(time.Second)){t.Fatal("stale epoch accepted")}
+ late:=now.Add(4*time.Second);h.seen=late;p.seen=late;syncEnvironment(&v,h,late);if v.present||!v.sequenceSeen{t.Fatal("expiry watermark")}
+ if applyEnvironment(&v,h,p,sample,late){t.Fatal("expired sample replayed")}
+ sample.seq=2;if !applyEnvironment(&v,h,p,sample,late){t.Fatal("fresh sample rejected")}
+ h.active=true;h.epoch++;syncEnvironment(&v,h,late);if v.present{t.Fatal("mission retained environment")}
+ sample.epoch=h.epoch;sample.seq=3;if applyEnvironment(&v,h,p,sample,late){t.Fatal("mission publish accepted")}
+ b[25]=24;if _,ok:=parseEnvironment(b,"LLS4UP00");ok{t.Fatal("invalid hour accepted")}
+}
+
+func TestEnvironmentActualRelay(t *testing.T) {
+ relay,err:=net.ListenUDP("udp4",&net.UDPAddr{IP:net.IPv4(127,0,0,1)})
+ if err!=nil{t.Fatal(err)}
+ done:=make(chan error,1);go func(){done<-nativeServe(relay)}()
+ t.Cleanup(func(){relay.Close();if e:=<-done;!errors.Is(e,net.ErrClosed){t.Errorf("relay shutdown: %v",e)}})
+ readMagic:=func(conn *net.UDPConn,magic string)[]byte{
+  t.Helper();if e:=conn.SetReadDeadline(time.Now().Add(2*time.Second));e!=nil{t.Fatal(e)}
+  var buf [1200]byte;for{n,e:=conn.Read(buf[:]);if e!=nil{t.Fatal(e)};if n>=8&&string(buf[:8])==magic{return append([]byte{},buf[:n]...)}}
+ }
+ dial:=func(id uint64)*net.UDPConn{
+  conn,e:=net.DialUDP("udp4",nil,relay.LocalAddr().(*net.UDPAddr));if e!=nil{t.Fatal(e)}
+  t.Cleanup(func(){conn.Close()});if _,e=conn.Write(sampleNative(id,1,1));e!=nil{t.Fatal(e)}
+  readMagic(conn,nativeDown);return conn
+ }
+ host,guest:=dial(1),dial(2)
+ uplink:=make([]byte,storyPacketSize);copy(uplink,"LLS1UP01");binary.BigEndian.PutUint64(uplink[8:16],1);binary.BigEndian.PutUint32(uplink[17:21],1)
+ if _,e:=host.Write(uplink);e!=nil{t.Fatal(e)};state:=readMagic(host,"LLS1DN00");epoch:=binary.BigEndian.Uint32(state[16:20])
+ send:=func(conn *net.UDPConn,sample environmentState,want bool,hour byte){
+  t.Helper();if _,e:=conn.Write(environmentPacket(sample,"LLS4UP00"));e!=nil{t.Fatal(e)}
+  reply,ok:=parseEnvironment(readMagic(conn,"LLS4DN00"),"LLS4DN00");if !ok||reply.present!=want||(want&&reply.hour!=hour){t.Fatalf("environment reply %+v",reply)}
+ }
+ v:=environmentState{id:1,epoch:epoch,seq:1,present:true,hour:10,minute:2,weather:4}
+ send(host,v,true,10)
+ poll:=v;poll.id=2;poll.hour=15;send(guest,poll,true,10)
+ stale:=v;stale.seq=0;stale.hour=20;send(host,stale,true,10)
+ time.Sleep(260*time.Millisecond);v.seq=2;v.hour=11;send(host,v,true,11);send(guest,poll,true,11)
+ time.Sleep(260*time.Millisecond);uplink[16]=1;binary.BigEndian.PutUint32(uplink[17:21],2)
+ if _,e:=host.Write(uplink);e!=nil{t.Fatal(e)};state=readMagic(host,"LLS1DN00");poll.epoch=binary.BigEndian.Uint32(state[16:20]);send(guest,poll,false,0)
+}

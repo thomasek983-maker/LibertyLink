@@ -207,6 +207,37 @@ func applyMissionCandidate(m *hostMissionCandidate,host storyHost,p nativePeer,s
 func missionCandidatePacket(m hostMissionCandidate)[]byte{
  b:=make([]byte,missionCandidateSize);copy(b,"LLS3DN00");binary.BigEndian.PutUint64(b[8:16],m.id);binary.BigEndian.PutUint32(b[16:20],m.epoch);binary.BigEndian.PutUint32(b[20:24],m.revision);b[24]=m.candidate;return b
 }
+// Free-roam environment snapshots use the same host epoch as the story state.
+// Only the registered host may publish, with a retained sequence watermark.
+const environmentSize=32
+type environmentState struct {id uint64;epoch,seq uint32;present bool;hour,minute,weather byte;seen time.Time;sequenceSeen bool}
+func parseEnvironment(b []byte,magic string)(environmentState,bool){
+ var v environmentState
+ if len(b)!=environmentSize||string(b[:8])!=magic||b[24]>1{return v,false}
+ for _,x:=range b[28:]{if x!=0{return v,false}}
+ v.id=binary.BigEndian.Uint64(b[8:16]);v.epoch=binary.BigEndian.Uint32(b[16:20]);v.seq=binary.BigEndian.Uint32(b[20:24])
+ v.present=b[24]==1;v.hour,v.minute,v.weather=b[25],b[26],b[27]
+ if v.present&&(v.id==0||v.epoch==0||v.hour>23||v.minute>59||v.weather>9){return v,false}
+ if !v.present&&(v.hour!=0||v.minute!=0||v.weather!=0){return v,false}
+ return v,magic!="LLS4UP00"||(v.id!=0&&v.epoch!=0)
+}
+func environmentPacket(v environmentState,magic string)[]byte{
+ b:=make([]byte,environmentSize);copy(b,magic);binary.BigEndian.PutUint64(b[8:16],v.id)
+ binary.BigEndian.PutUint32(b[16:20],v.epoch);binary.BigEndian.PutUint32(b[20:24],v.seq)
+ if v.present{b[24],b[25],b[26],b[27]=1,v.hour,v.minute,v.weather}
+ return b
+}
+func syncEnvironment(v *environmentState,h storyHost,now time.Time){
+ if h.id==0||h.active||v.id!=h.id||v.epoch!=h.epoch{*v=environmentState{id:h.id,epoch:h.epoch};return}
+ if !v.seen.IsZero()&&now.Sub(v.seen)>nativeTTL{v.present=false;v.hour,v.minute,v.weather=0,0,0}
+}
+func applyEnvironment(v *environmentState,h storyHost,p nativePeer,s environmentState,now time.Time)bool{
+ syncEnvironment(v,h,now)
+ if h.active||h.id==0||h.id!=p.id||s.id!=p.id||s.epoch!=h.epoch||p.address==nil||p.address.String()!=h.endpoint||now.Sub(h.seen)>nativeTTL||now.Sub(p.seen)>nativeTTL{return false}
+ if v.sequenceSeen&&(!nativeNewer(s.seq,v.seq)||now.Sub(v.seen)<250*time.Millisecond){return false}
+ if s.present&&(s.hour>23||s.minute>59||s.weather>9)||!s.present&&(s.hour!=0||s.minute!=0||s.weather!=0){return false}
+ s.seen=now;s.sequenceSeen=true;*v=s;return true
+}
 // Host waypoint snapshots (coordinates only, never remote game handles).
 const waypointSize=36
 type hostWaypoint struct {id uint64;seq uint32;present bool;x,y,z float32;seen time.Time}
@@ -237,6 +268,7 @@ func nativeServeCount(c *net.UDPConn,count *atomic.Int32)error{
  var worldSnapshotSequence uint32
  var hostStory storyHost
  var missionCandidate hostMissionCandidate
+ var environment environmentState
  var waypoint hostWaypoint
  var buf [1200]byte
  for {
@@ -247,6 +279,7 @@ func nativeServeCount(c *net.UDPConn,count *atomic.Int32)error{
   expireWorldEntities(world,now)
   expireStoryHost(&hostStory,peers,now)
   syncMissionCandidate(&missionCandidate,hostStory,now)
+  syncEnvironment(&environment,hostStory,now)
   if waypoint.id!=hostStory.id||!waypoint.seen.IsZero()&&now.Sub(waypoint.seen)>nativeTTL{waypoint=hostWaypoint{}}
   if count!=nil{count.Store(int32(len(peers)))}
   if e!=nil{if ne,ok:=e.(net.Error);ok&&ne.Timeout(){continue};return e}
@@ -280,6 +313,13 @@ func nativeServeCount(c *net.UDPConn,count *atomic.Int32)error{
     fmt.Printf("Host mission candidate observed: %d (epoch %d)\n",missionCandidate.candidate,missionCandidate.epoch)
    }
    _,_=c.WriteToUDP(missionCandidatePacket(missionCandidate),a)
+   continue
+  }
+  if n==environmentSize&&string(buf[:8])=="LLS4UP00"{
+   sample,valid:=parseEnvironment(buf[:n],"LLS4UP00");p,registered:=peers[a.String()]
+   if !valid||!registered||p.id!=sample.id||now.Sub(p.seen)>nativeTTL{continue}
+   _=applyEnvironment(&environment,hostStory,p,sample,now)
+   _,_=c.WriteToUDP(environmentPacket(environment,"LLS4DN00"),a)
    continue
   }
   if n==waypointSize&&string(buf[:8])=="LLS2UP00"{

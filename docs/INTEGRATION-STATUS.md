@@ -44,6 +44,8 @@ The repository CI can compile the server, run synthetic UDP handshake/relay test
 
 - A subsequent clean production-adapter regression (no synthetic vehicle/player inputs, vehicle sync enabled) relinked and code-signed the native Mac engine in a disposable directory. Two actual Mac free-roam saves joined automatically, each acknowledged the relay and created a remote avatar; they overlapped 100.3 seconds without exiting or SIGBUS (40/41 play samples). The disposable source save hash was unchanged. This establishes current on-foot free-roam stability in that bounded test, not actual vehicle transfer, Windows gameplay, or complete campaign synchronization.
 
+- Experimental opt-in free-roam environmental synchronization (`LLMP_SYNC_ENVIRONMENT=1` on both game processes): the LLS4 extension transmits the host's game time and weather (audited weather IDs 0–9) using registered endpoints, host epoch, ordered snapshots and short expiry. It refuses guest publications, pauses on either side's active mission, avoids clock corrections within two in-game minutes, and releases only weather forced by the adapter. Both actual adapter objects compile; C++ lifecycle/codec fixtures and five repeated Go race runs with real loopback UDP authorization/ordering/mission invalidation passed. Off by default pending actual cross-platform in-game validation; not a claim of full scene/world replication.
+
 ## Release policy
 
 This is a development build, not a 1.0 release. A successful CI run or one successful network handshake does not prove a mission, full campaign, or cross-platform gameplay works. Publish platform installers only as development artifacts until real two-machine gameplay and mission coverage are recorded.

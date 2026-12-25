@@ -436,6 +436,20 @@ void llmp_native_tick() {
   }else riding=0;
   if(menu.active())client.tick(own,now,menu.target().ip.c_str(),menu.target().port);
   if(menu.active()&&n::handler(0x2BC64736u)){const bool active=n::invoke<bool>(0x2BC64736u);client.send_story_sample(active,now);client.send_mission_candidate(mission_observation().candidate(active,now),now);}
+  static EnvironmentFollower environment_follower;
+  static const bool env_enabled=environment_sync_enabled();
+  const bool env_natives=env_enabled&&n::handler(0x2BC64736u)&&n::handler(0x384B3876u)&&n::handler(0x52100540u)&&n::handler(0x27E421EAu)&&n::handler(0x63737D31u)&&n::handler(0x3A115D9Du);
+  if(env_natives){
+    const auto story=client.story(now);const bool local_mission=n::invoke<bool>(0x2BC64736u);
+    const bool allowed=menu.active()&&client.connected(now)&&story.id&&!story.active&&!local_mission;
+    unsigned hour=0,minute=0,weather=0;
+    const bool due=client.environment_due(now);
+    if(allowed&&due){hour=minute=weather=0xffffffffu;n::invoke(0x384B3876u,&hour,&minute);n::invoke(0x27E421EAu,&weather);
+      if(client.environment_due(now))client.send_environment(valid_environment(hour,minute,weather),hour,minute,weather,now);
+    }
+    if(!allowed||due)environment_follower.tick(allowed&&story.id!=client.identity(),client.environment(now),hour,minute,weather,now,
+      [&](unsigned h,unsigned m){n::invoke(0x52100540u,h,m);},[&](unsigned w){n::invoke(0x63737D31u,w);},[&](){n::invoke(0x3A115D9Du);});
+  }
   if(menu.active()&&client.waypoint_due(now)){
     Pose wp{};bool present=false;
     if(client.story(now).id==client.identity()&&n::handler(0x3BD729E9u)&&n::handler(0x590A6FF4u)&&n::handler(0x4C1E75DBu)){

@@ -4,6 +4,32 @@
 #include <iostream>
 #include <limits>
 using namespace llmp_native;
+void test_environment_sync(){
+ const auto now=Clock::now();
+ auto packet=environment_sample(7,3,1,true,23,59,3);
+ std::memcpy(packet.data(),"LLS4DN00",8);
+ EnvironmentState state{};assert(parse_host_environment(packet.data(),packet.size(),state)&&state.present&&state.hour==23&&state.minute==59&&state.weather==3);
+ HostStoryState host{7,3,false,now};EnvironmentState current{};
+ assert(accept_host_environment(current,state,host,now));
+ assert(!accept_host_environment(current,state,host,now+std::chrono::seconds(1)));
+ auto invalid=state;invalid.epoch=2;assert(!accept_host_environment(current,invalid,host,now));
+ invalid=state;invalid.present=false;invalid.hour=invalid.minute=invalid.weather=0;
+ assert(accept_host_environment(current,invalid,host,now+std::chrono::seconds(3)));
+ assert(!accept_host_environment(current,state,host,now+std::chrono::seconds(3)));
+ host.active=true;state.seq=2;assert(!accept_host_environment(current,state,host,now));host.active=false;
+ assert(environment_clock_diff(23,59,0,1)==2);
+ packet[25]=24;assert(!parse_host_environment(packet.data(),packet.size(),state));
+ EnvironmentFollower follower;EnvironmentState target{7,3,2,true,8,15,4,now};
+ int clocks=0,weathers=0,releases=0;
+ auto clock=[&](unsigned h,unsigned m){assert(h==8&&m==15);++clocks;};
+ auto weather=[&](unsigned w){assert(w==4);++weathers;};auto release=[&]{++releases;};
+ follower.tick(true,target,8,0,1,now,clock,weather,release);
+ follower.tick(true,target,8,0,1,now+std::chrono::milliseconds(750),clock,weather,release);
+ assert(clocks==1&&weathers==1&&!releases);
+ follower.tick(false,target,8,0,1,now+std::chrono::seconds(1),clock,weather,release);
+ follower.tick(false,target,8,0,1,now+std::chrono::seconds(2),clock,weather,release);
+ assert(releases==1);
+}
 void test_vehicle_replica_retirement() {
  Pose driver{0,0,0,0,3,7,0};
  assert(!retire_vehicle_replica(true,driver,3,true));
@@ -31,6 +57,7 @@ void test_remote_passenger_hold() {
 int main(){
  test_remote_passenger_hold();
  test_vehicle_replica_retirement();
+ test_environment_sync();
  assert(menu_toggle_key(0x79));
  assert(!menu_toggle_key(0x73)); // F4 belongs to the trainer, not the multiplayer menu
  Menu m;Client c;m.init("192.168.0.10",27890,true);
