@@ -80,12 +80,14 @@ internal static class GameInstall
                 && File.Exists(Path.Combine(folder,"dinput8.dll"));
         } catch { return false; }
     }
+    private static bool rHasCurrentPayload(string folder,string payload) => Hash(Path.Combine(folder,"plugins/iv-coop.asi"))==Hash(Path.Combine(payload,"iv-coop.asi"));
     internal static void Install(string folder, string payload) {
         EnsureClosed();
         folder=Normalize(folder);
         string sha=Check(folder);
         if(Read(folder)!=null) {
-            if(Installed(folder)) return;
+            if(Installed(folder) && rHasCurrentPayload(folder,payload)) return;
+            if(Installed(folder)) throw new IOException("Older LibertyLink module detected. Use Uninstall mod and then Install / Repair to upgrade safely.");
             throw new IOException("Existing installation is changed. Remove it safely before reinstalling.");
         }
         string source=Path.Combine(payload,"iv-coop.asi");

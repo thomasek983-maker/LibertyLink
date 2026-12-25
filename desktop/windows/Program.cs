@@ -6,6 +6,7 @@ using System.Security.Cryptography;
 using System.Buffers.Binary;
 using System.Text;
 using System.Drawing;
+using System.Text.Json;
 using System.Windows.Forms;
 
 namespace LibertyLink;
@@ -19,25 +20,29 @@ internal sealed class Launcher:Form {
     readonly TextBox game=new(), host=new(), port=new(), log=new();
     readonly Label state=new();
     readonly ListBox servers=new();
+    readonly ComboBox bind=new(){DropDownStyle=ComboBoxStyle.DropDownList};
     readonly Button install, remove, play, browse, detect, scan, start, stop, diag;
     Process? server;
     bool working;
     readonly string payload=Path.Combine(AppContext.BaseDirectory,"payload");
-    record Server(string Ip,int Port,int Players,int Cap) {public override string ToString()=>$"{Ip}:{Port}   {Players}/{Cap} players";}
+    record Server(string Ip,int Port,int Players,int Cap,long PingMs) {public override string ToString()=>$"Liberty City      {Ip}:{Port}       {Players}/{Cap} players      {PingMs} ms";}
+    record InterfaceAddress(string Name,string Ip){public override string ToString()=>$"{Ip} — {Name}";}
+    static readonly JsonSerializerOptions JsonOptions=new(){PropertyNameCaseInsensitive=true};
     static readonly Color Bg=Color.FromArgb(17,21,29), Surface=Color.FromArgb(28,35,47), Ink=Color.FromArgb(230,235,243), Accent=Color.FromArgb(34,107,186);
     public Launcher() {
         Text="LibertyLink"; Width=970; Height=750; MinimumSize=new Size(850,650); BackColor=Bg; ForeColor=Ink; Font=new Font("Segoe UI",10);
-        var root=new TableLayoutPanel {Dock=DockStyle.Fill,Padding=new Padding(24),ColumnCount=1,RowCount=8};
+        var root=new TableLayoutPanel {Dock=DockStyle.Fill,Padding=new Padding(24),ColumnCount=1,RowCount=9};
         root.RowStyles.Add(new RowStyle(SizeType.Absolute,75));
         root.RowStyles.Add(new RowStyle(SizeType.Absolute,44));
         root.RowStyles.Add(new RowStyle(SizeType.Absolute,50));
+        root.RowStyles.Add(new RowStyle(SizeType.Absolute,48));
         root.RowStyles.Add(new RowStyle(SizeType.Absolute,48));
         root.RowStyles.Add(new RowStyle(SizeType.Absolute,48));
         root.RowStyles.Add(new RowStyle(SizeType.Percent,42));
         root.RowStyles.Add(new RowStyle(SizeType.Percent,58));
         root.RowStyles.Add(new RowStyle(SizeType.Absolute,44));
         Controls.Add(root);
-        var title=new Label{Text="LIBERTYLINK  /  NATIVE CROSSPLAY",Font=new Font("Segoe UI",23,FontStyle.Bold),Dock=DockStyle.Fill};
+        var title=new Label{Text="LIBERTYLINK  /  SERVER BROWSER",Font=new Font("Segoe UI",23,FontStyle.Bold),Dock=DockStyle.Fill};
         root.Controls.Add(title);
         game.Dock=DockStyle.Fill; game.BackColor=Surface; game.ForeColor=Ink; game.PlaceholderText="GTA IV game folder";
         browse=Btn("Browse",()=>{using var f=new FolderBrowserDialog();if(f.ShowDialog()==DialogResult.OK){game.Text=GameInstall.Normalize(f.SelectedPath);RefreshState();}});
@@ -51,11 +56,14 @@ internal sealed class Launcher:Form {
         port.Text="27890";port.Width=90;port.BackColor=Surface;port.ForeColor=Ink;
         start=Btn("Host LAN",StartServer);stop=Btn("Stop LAN",StopServer);
         play=Btn("PLAY",Play);play.BackColor=Accent;
-        root.Controls.Add(Row(host,port,start,stop,play));
+        root.Controls.Add(Row(host,port,play));
+        bind.Dock=DockStyle.Fill;bind.BackColor=Surface;bind.ForeColor=Ink;
+        root.Controls.Add(Row(bind,start,stop));
         scan=Btn("Find LAN servers",()=>_ = Discover());
-        var help=new Label{Text="Host address must be a local/private IPv4 address. Connect using the selected server.",Dock=DockStyle.Fill,TextAlign=ContentAlignment.MiddleLeft};
+        var help=new Label{Text="Local and virtual LAN • Double-click a server to join. Global directory not connected.",Dock=DockStyle.Fill,TextAlign=ContentAlignment.MiddleLeft};
         root.Controls.Add(Row(help,scan));
         servers.Dock=DockStyle.Fill;servers.BackColor=Surface;servers.ForeColor=Ink;servers.SelectedIndexChanged+=(_,_)=>{if(servers.SelectedItem is Server s){host.Text=s.Ip;port.Text=s.Port.ToString();}};
+        servers.DoubleClick+=(_,_)=>{if(servers.SelectedItem is Server s){host.Text=s.Ip;port.Text=s.Port.ToString();try{Play();}catch(Exception e){Append(e.Message);}}};
         root.Controls.Add(servers);
         log.Multiline=true;log.ReadOnly=true;log.ScrollBars=ScrollBars.Vertical;log.Dock=DockStyle.Fill;log.BackColor=Surface;log.ForeColor=Ink;log.Font=new Font("Consolas",10);
         root.Controls.Add(log);
@@ -63,6 +71,7 @@ internal sealed class Launcher:Form {
         root.Controls.Add(Row(new Label{Text="Development build — gameplay not verified",Dock=DockStyle.Fill,TextAlign=ContentAlignment.MiddleLeft},diag));
         game.Text=GameInstall.Detect()??"";RefreshState();
         FormClosing+=(_,_)=>StopServer();
+        Shown+=async (_,_)=>{await LoadInterfaces();await Discover();};
     }
     Button Btn(string name,Action a) {
         var b=new Button{Text=name,AutoSize=true,MinimumSize=new Size(100,34),FlatStyle=FlatStyle.Flat,BackColor=Surface,ForeColor=Ink,Margin=new Padding(4)};
@@ -101,6 +110,7 @@ internal sealed class Launcher:Form {
     }
     void StartServer() {
         if(server is {HasExited:false})return;
+        if(bind.SelectedItem is InterfaceAddress local)host.Text=local.Ip;
         var(ip,n)=Endpoint();
         var psi=new ProcessStartInfo(Path.Combine(AppContext.BaseDirectory,"LibertyLink-Server.exe")){UseShellExecute=false,CreateNoWindow=true,RedirectStandardOutput=true,RedirectStandardError=true};
         psi.ArgumentList.Add("--bind");psi.ArgumentList.Add(ip);psi.ArgumentList.Add("--port");psi.ArgumentList.Add(n.ToString());
@@ -110,6 +120,7 @@ internal sealed class Launcher:Form {
         server.Exited+=(_,_)=>Append("LAN server stopped.");
         if(!server.Start())throw new IOException("Server did not start.");
         server.BeginOutputReadLine();server.BeginErrorReadLine();
+        _=Discover();
     }
     void StopServer(){try{if(server is {HasExited:false})server.Kill(true);}catch(Exception e){Append(e.Message);} }
     void Play() {
@@ -121,26 +132,30 @@ internal sealed class Launcher:Form {
         Process.Start(new ProcessStartInfo(launcher){UseShellExecute=true,WorkingDirectory=folder});
         Append("Game requested through original launcher. Check the game and plugins/iv-coop.log for connection.");
     }
+    async Task<string> Query(params string[] args) {
+        var psi=new ProcessStartInfo(Path.Combine(AppContext.BaseDirectory,"LibertyLink-Server.exe")){UseShellExecute=false,CreateNoWindow=true,RedirectStandardOutput=true,RedirectStandardError=true};
+        foreach(string arg in args)psi.ArgumentList.Add(arg);
+        using var p=Process.Start(psi)??throw new IOException("Network tool did not start.");
+        Task<string> output=p.StandardOutput.ReadToEndAsync(), error=p.StandardError.ReadToEndAsync();
+        await p.WaitForExitAsync();
+        if(p.ExitCode!=0)throw new IOException(await error);
+        return await output;
+    }
+    async Task LoadInterfaces(){
+        try{
+            var addresses=JsonSerializer.Deserialize<InterfaceAddress[]>(await Query("interfaces"),JsonOptions)??[];
+            bind.Items.Clear();bind.Items.AddRange(addresses);
+            if(bind.Items.Count>0)bind.SelectedIndex=0;
+        }catch(Exception e){Append("Network detection: "+e.Message);}
+    }
     async Task Discover() {
+        if(!scan.Enabled)return;
         scan.Enabled=false;
-        try {
-            using var udp=new UdpClient(AddressFamily.InterNetwork){EnableBroadcast=true};
-            byte[] q=new byte[24];Encoding.ASCII.GetBytes("LLN3FIND").CopyTo(q,0);RandomNumberGenerator.Fill(q.AsSpan(8));
-            await udp.SendAsync(q,q.Length,new IPEndPoint(IPAddress.Broadcast,27891));
-            await udp.SendAsync(q,q.Length,new IPEndPoint(IPAddress.Loopback,27891));
-            using var timeout=new CancellationTokenSource(2000);servers.Items.Clear();
-            var seen=new HashSet<string>();
-            while(!timeout.IsCancellationRequested) {
-                UdpReceiveResult r;
-                try{r=await udp.ReceiveAsync(timeout.Token);}catch(OperationCanceledException){break;}
-                var b=r.Buffer;
-                if(b.Length!=32||Encoding.ASCII.GetString(b,0,8)!="LLN3HERE"||!b.AsSpan(8,16).SequenceEqual(q.AsSpan(8,16)))continue;
-                int n=BinaryPrimitives.ReadUInt16BigEndian(b.AsSpan(28,2));
-                if(n<1024||b[30]>b[31]||b[31]!=4)continue;
-                var ip=new IPAddress(b.AsSpan(24,4)).ToString();
-                if(seen.Add(ip+":"+n))servers.Items.Add(new Server(ip,n,b[30],b[31]));
-            }
-            Append($"Found {servers.Items.Count} native LAN servers.");
+        try{
+            var(ip,_)=Endpoint();
+            var results=JsonSerializer.Deserialize<Server[]>(await Query("discover","--target",ip),JsonOptions)??[];
+            servers.Items.Clear();servers.Items.AddRange(results);
+            Append(results.Length==0?"No reachable servers found. Check firewall or virtual LAN.":$"Found {results.Length} LAN servers.");
         }catch(Exception e){Append(e.Message);}finally{scan.Enabled=true;}
     }
 }
