@@ -115,11 +115,34 @@ func acceptWorldChunk(p *nativePeer,seq uint32,chunk,chunks uint16)bool{
  p.worldChunkMask|=bit
  return true
 }
+// Optional host story telemetry. The game peer on the relay's bound IPv4
+// address is the only candidate host; joining clients cannot claim authority.
+// This transports an observed mission-active flag, not a save or script state.
+const storyPacketSize=24
+type storyHost struct {id uint64;epoch uint32;active bool;seen time.Time}
+func parseStoryUp(b []byte)(uint64,bool,bool){
+ if len(b)!=storyPacketSize||string(b[:8])!="LLS1UP00"||b[16]>1{return 0,false,false}
+ for _,v:=range b[17:]{if v!=0{return 0,false,false}}
+ id:=binary.BigEndian.Uint64(b[8:16]);return id,b[16]==1,id!=0
+}
+func storyStatePacket(h storyHost)[]byte{
+ b:=make([]byte,storyPacketSize);copy(b,"LLS1DN00");binary.BigEndian.PutUint64(b[8:16],h.id)
+ binary.BigEndian.PutUint32(b[16:20],h.epoch)
+ if h.active{b[20]=1};return b
+}
+func updateStoryHost(h *storyHost,local net.IP,p nativePeer,id uint64,active bool,now time.Time)bool{
+ if id==0||p.id!=id||p.address==nil||!p.address.IP.Equal(local)||now.Sub(p.seen)>nativeTTL{return false}
+ if h.id!=0&&h.id!=id&&now.Sub(h.seen)<=nativeTTL{return false}
+ if h.id==id&&!h.seen.IsZero()&&now.Sub(h.seen)<250*time.Millisecond{return false}
+ if h.id!=id||h.active!=active{h.epoch++;if h.epoch==0{h.epoch=1}}
+ h.id,h.active,h.seen=id,active,now;return true
+}
 func nativeServe(c *net.UDPConn)error{return nativeServeCount(c,nil)}
 func nativeServeCount(c *net.UDPConn,count *atomic.Int32)error{
  peers:=map[string]nativePeer{}
  world:=map[uint64]WorldEntity{}
  var worldSnapshotSequence uint32
+ var hostStory storyHost
  var buf [1200]byte
  for {
   _=c.SetReadDeadline(time.Now().Add(time.Second))
@@ -127,6 +150,7 @@ func nativeServeCount(c *net.UDPConn,count *atomic.Int32)error{
   now:=time.Now()
   for k,p:=range peers{if now.Sub(p.seen)>nativeTTL{delete(peers,k);removeWorldOwner(world,p.id,now)}}
   expireWorldEntities(world,now)
+  if hostStory.id!=0&&now.Sub(hostStory.seen)>nativeTTL{hostStory.id=0;hostStory.active=false}
   if count!=nil{count.Store(int32(len(peers)))}
   if e!=nil{if ne,ok:=e.(net.Error);ok&&ne.Timeout(){continue};return e}
   if !localIP(a.IP.String()){continue}
@@ -137,6 +161,13 @@ func nativeServeCount(c *net.UDPConn,count *atomic.Int32)error{
      _,_=c.WriteToUDP(nicknamePacket(q.id,q.nickname,"LLP1NAMD"),a)
     }
    }
+   continue
+  }
+  if n==storyPacketSize&&string(buf[:8])=="LLS1UP00"{
+   id,active,valid:=parseStoryUp(buf[:n]);p,registered:=peers[a.String()]
+   if !valid||!registered||p.id!=id||now.Sub(p.seen)>nativeTTL{continue}
+   _=updateStoryHost(&hostStory,c.LocalAddr().(*net.UDPAddr).IP,p,id,active,now)
+   _,_=c.WriteToUDP(storyStatePacket(hostStory),a)
    continue
   }
   // LLW1 carries bounded, owner-authenticated snapshots of original-world entities.

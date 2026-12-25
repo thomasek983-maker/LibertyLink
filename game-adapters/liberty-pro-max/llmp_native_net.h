@@ -128,15 +128,26 @@ struct WorldChunkWindow {
   const uint64_t bit=uint64_t(1)<<chunk;if(mask&bit)return false;mask|=bit;return true;
  }
 };
+inline constexpr size_t story_packet_size=24;
+struct HostStoryState {uint64_t id=0;uint32_t epoch=0;bool active=false;Clock::time_point seen{};};
+inline std::array<uint8_t,story_packet_size> story_sample(uint64_t id,bool active){
+ std::array<uint8_t,story_packet_size> b{};std::memcpy(b.data(),"LLS1UP00",8);put64(b.data()+8,id);b[16]=active?1:0;return b;
+}
+inline bool parse_host_story(const uint8_t* b,size_t n,HostStoryState& s){
+ if(n!=story_packet_size||std::memcmp(b,"LLS1DN00",8)||b[20]>1||b[21]||b[22]||b[23])return false;
+ s.id=get64(b+8);s.epoch=0;for(size_t i=16;i<20;++i)s.epoch=(s.epoch<<8)|b[i];
+ s.active=b[20]==1;return (!s.id&&!s.active)||(s.id&&s.epoch);
+}
 class Client {
  Socket fd=invalid;uint64_t own=0;
 #ifdef _WIN32
  bool winsock=false;
 #endif
- uint32_t seq=0,ack_seq=0,world_seq=0;Clock::time_point sent{},attempt{},ack{},world_sent{},nickname_sent{};
+ uint32_t seq=0,ack_seq=0,world_seq=0;Clock::time_point sent{},attempt{},ack{},world_sent{},nickname_sent{},story_sent{};
  std::string nickname_=configured_nickname();
  std::unordered_map<uint64_t,WorldEntity> world_map;
  WorldChunkWindow snapshot_window;
+ HostStoryState host_story{};
  struct LocalTrack {uint64_t id=0;uint8_t kind=0,missed=0;uint32_t handle=0;bool seen=false;WorldEntity last{};};
  std::unordered_map<uint64_t,LocalTrack> local_tracks;
  uint32_t local_entity_sequence=1;
@@ -149,12 +160,14 @@ class Client {
  Pose acknowledged{};Clock::time_point acknowledged_at{};
  uint64_t identity()const{return own;}
  int ping_ms()const{return rtt;}
+ HostStoryState story(Clock::time_point now)const{return host_story.seen!=Clock::time_point{}&&now>=host_story.seen&&now-host_story.seen<std::chrono::seconds(3)?host_story:HostStoryState{};}
+ void send_story_sample(bool active,Clock::time_point now){if(fd==invalid||!own||!connected(now)||(story_sent!=Clock::time_point{}&&now-story_sent<std::chrono::milliseconds(500)))return;auto b=story_sample(own,active);(void)send(fd,reinterpret_cast<const char*>(b.data()),static_cast<int>(b.size()),0);story_sent=now;}
  bool set_nickname(const std::string& value){if(!valid_nickname(value))return false;nickname_=value;nickname_sent={};return true;}
  const std::string& nickname()const{return nickname_;}
  std::string peer_nickname(uint64_t id)const{for(const auto& p:peers)if(p.id==id&&Clock::now()-p.named_at<std::chrono::seconds(4))return p.nickname;return {};}
  void disconnect(){
   if(fd!=invalid){close_socket(fd);fd=invalid;}
-  own=0;seq=ack_seq=world_seq=0;sent=attempt=ack=world_sent=nickname_sent={};peers={};world_map.clear();snapshot_window={};world_entities.clear();local_tracks.clear();local_entity_sequence=1;acknowledged={};acknowledged_at={};history={};rtt=-1;
+  own=0;seq=ack_seq=world_seq=0;sent=attempt=ack=world_sent=nickname_sent=story_sent={};host_story={};peers={};world_map.clear();snapshot_window={};world_entities.clear();local_tracks.clear();local_entity_sequence=1;acknowledged={};acknowledged_at={};history={};rtt=-1;
  }
  Client()=default;Client(const Client&)=delete;Client& operator=(const Client&)=delete;
  ~Client(){if(fd!=invalid)close_socket(fd);
@@ -239,6 +252,11 @@ class Client {
   if(valid(p)&&(sent==Clock::time_point{}||now-sent>=milliseconds(50))){auto b=packet(own,++seq,p);history[seq%history.size()]={seq,now};(void)send(fd,reinterpret_cast<const char*>(b.data()),static_cast<int>(b.size()),0);sent=now;}
   if(connected(now)&&(nickname_sent==Clock::time_point{}||now-nickname_sent>=seconds(1))){auto b=nickname_packet(own,nickname_);(void)send(fd,reinterpret_cast<const char*>(b.data()),static_cast<int>(b.size()),0);nickname_sent=now;}
   for(int i=0;i<32;++i){std::array<uint8_t,1200> data{};auto n=recv(fd,reinterpret_cast<char*>(data.data()),static_cast<int>(data.size()),0);if(n<0)break;
+   if(n==static_cast<decltype(n)>(story_packet_size)&&std::memcmp(data.data(),"LLS1DN00",8)==0){
+    HostStoryState state{};if(!parse_host_story(data.data(),size_t(n),state))continue;
+    if(host_story.epoch&&int32_t(state.epoch-host_story.epoch)<0&&now-host_story.seen<std::chrono::seconds(3))continue;
+    state.seen=now;host_story=state;continue;
+   }
    if(n==static_cast<decltype(n)>(nickname_packet_size)&&std::memcmp(data.data(),"LLP1NAMD",8)==0){
     uint64_t who=0;std::string name;if(!parse_nickname(data.data(),size_t(n),true,who,name)||who==own)continue;
     for(auto& peer:peers)if(peer.id==who){peer.nickname=std::move(name);peer.named_at=now;break;}

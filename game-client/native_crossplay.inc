@@ -435,6 +435,7 @@ void llmp_native_tick() {
     if(riding!=own.owner){riding=own.owner;ride_since=now;}
   }else riding=0;
   if(menu.active())client.tick(own,now,menu.target().ip.c_str(),menu.target().port);
+  if(menu.active()&&n::handler(0x2BC64736u))client.send_story_sample(n::invoke<bool>(0x2BC64736u),now);
   if(menu.active()&&client.identity()){
     const auto velocity=n::GetCharVelocity(me);
     const float speed=std::sqrt(velocity.x*velocity.x+velocity.y*velocity.y+velocity.z*velocity.z);

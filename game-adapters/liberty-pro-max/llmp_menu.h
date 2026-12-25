@@ -28,6 +28,7 @@ inline std::string ui_text(const std::string& s){
  const auto footer=s.find("   Enter pick   Backspace back   F4 close");
  if(footer!=std::string::npos)return s.substr(0,footer)+"   Enter vyber   Backspace zpet   F4 zavrit";
  static const std::pair<const char*,const char*> labels[]={
+  {"Host mission active","Host je v misi"},{"Host free roam","Host mimo misi"},{"Host story unavailable","Stav pribehu neznamy"},{"Host story","Pribeh hostitele"},{"Observed status only","Pouze stav"},
   {"OVERVIEW","PREHLED"},{"SERVER BROWSER","SERVERY"},{"PLAYERS","HRACI"},{"SETTINGS","NASTAVENI"},{"INVITES","POZVANKY"},
   {"SESSION ONLINE","HRA ONLINE"},{"CONNECTING TO HOST","PRIPOJUJI K HOSTITELI"},{"LIVE SESSION","PROBIHA HRA"},{"Live session roster","Seznam hracu"},
   {"TRAINER HOME","HLAVNI MENU TRAINERU"},{"LOCKED IN CO-OP","ZAMKNUTO V CO-OP"},{"SINGLE PLAYER","HRA JEDNOHO HRACE"},{"CHAOS","CHAOS"},
@@ -291,6 +292,7 @@ class Menu {
   }else if(page==Players){
    subtitle=connected?"LIVE SESSION":"NOT CONNECTED";
    if(connected){rows.push_back({"You",client.nickname().empty()?"Local player":client.nickname(),0});for(const auto& p:client.peers)if(p.id&&now-p.seen<std::chrono::seconds(3)){char id[24]{};std::snprintf(id,sizeof id,"Player %04X",unsigned(p.id&0xffffu));auto nickname=client.peer_nickname(p.id);rows.push_back({nickname.empty()?std::string(id):nickname,p.goal.car?(p.goal.seat?"Passenger":"Driving"):"On foot",0});}}
+   if(connected){const auto story=client.story(now);rows.push_back({"Host story",story.id?(story.active?"Host mission active":"Host free roam"):"Host story unavailable",0});}
    rows.push_back({"Back","Main menu",Back});
   }else if(page==Settings){
    subtitle="SESSION SETTINGS";

@@ -104,6 +104,7 @@ void LLMPNativeFrame() {
     }
     if(own.seat){if(riding!=own.owner){riding=own.owner;ride_since=now;}}else riding=0;
     if(menu.active())client.tick(own,now,menu.target().ip.c_str(),menu.target().port);
+    if(menu.active()&&natives::Find(*g_c,0x2BC64736u))client.send_story_sample(B(0x2BC64736u,{}),now);
     if(menu.active()&&client.identity()){
       for(int i=0;i<3;i++)Wr32(Out(i),0);
       N(0x3B977FD4,{g.ped,Out(0),Out(1),Out(2)});

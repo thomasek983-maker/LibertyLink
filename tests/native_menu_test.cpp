@@ -54,6 +54,10 @@ int main(){
  names.back()=1;assert(!parse_nickname(names.data(),names.size(),true,who,nick));
  assert(c.set_nickname("Martin")&&!c.set_nickname("bad\nname")&&c.nickname()=="Martin");
  MenuKeyEdges first_key,second_key;assert(first_key.pressed(13,true)&&second_key.pressed(13,true)&&!first_key.pressed(13,true));
+ HostStoryState story{};std::array<uint8_t,story_packet_size> state{};std::memcpy(state.data(),"LLS1DN00",8);put64(state.data()+8,123);state[19]=2;state[20]=1;
+ assert(parse_host_story(state.data(),state.size(),story)&&story.id==123&&story.epoch==2&&story.active);
+ state[21]=1;assert(!parse_host_story(state.data(),state.size(),story));
+ auto sample=story_sample(123,true);assert(get64(sample.data()+8)==123&&sample[16]==1);
  WorldChunkWindow chunks;assert(chunks.accept(0xffffffffu,1,2));assert(chunks.accept(0xffffffffu,0,2));assert(!chunks.accept(0xffffffffu,0,2));assert(!chunks.accept(0xffffffffu,0,3));assert(chunks.accept(0,0,1));assert(!chunks.accept(0xffffffffu,1,2));assert(!chunks.accept(1,0,41));assert(chunks.accept(1,0,1));
  // Coordinate markers survive distant avatars and are removed on stale/disconnect.
  PeerMapMarkers markers;std::array<Remote,4> remote{};auto now=Clock::now();

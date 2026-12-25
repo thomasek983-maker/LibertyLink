@@ -213,3 +213,20 @@ func TestNicknamePacketAndAuthority(t *testing.T) {
  if _,_,ok:=parseNickname(frame[:len(frame)-1],"LLP1NAMU");ok{t.Fatal("short packet accepted")}
  if _,name,ok:=parseNickname(nicknamePacket(7,"","LLP1NAMU"),"LLP1NAMU");!ok||name!=""{t.Fatal("blank nickname fallback rejected")}
 }
+
+func TestHostStoryAuthority(t *testing.T){
+ now:=time.Now();hostIP:=net.IPv4(192,168,0,10)
+ local:=nativePeer{id:1,address:&net.UDPAddr{IP:hostIP},seen:now}
+ remote:=nativePeer{id:2,address:&net.UDPAddr{IP:net.IPv4(192,168,0,11)},seen:now}
+ var h storyHost
+ if updateStoryHost(&h,hostIP,remote,2,true,now){t.Fatal("remote client elected itself host")}
+ if !updateStoryHost(&h,hostIP,local,1,false,now)||h.id!=1||h.active||h.epoch!=1{t.Fatal("host state rejected")}
+ if updateStoryHost(&h,hostIP,local,1,true,now){t.Fatal("rate limit missing")}
+ if !updateStoryHost(&h,hostIP,local,1,true,now.Add(time.Second))||!h.active||h.epoch!=2{t.Fatal("mission edge lost")}
+ if updateStoryHost(&h,hostIP,local,99,false,now.Add(time.Second)){t.Fatal("foreign ID accepted")}
+ packet:=storyStatePacket(h)
+ if string(packet[:8])!="LLS1DN00"||binary.BigEndian.Uint64(packet[8:16])!=1||binary.BigEndian.Uint32(packet[16:20])!=2||packet[20]!=1{t.Fatal("bad host snapshot")}
+ up:=make([]byte,storyPacketSize);copy(up,"LLS1UP00");binary.BigEndian.PutUint64(up[8:16],1);up[16]=1
+ if id,active,ok:=parseStoryUp(up);!ok||id!=1||!active{t.Fatal("story sample rejected")}
+ up[23]=1;if _,_,ok:=parseStoryUp(up);ok{t.Fatal("invalid reserved field accepted")}
+}
