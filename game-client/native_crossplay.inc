@@ -313,6 +313,39 @@ struct WindowsTrainer {
  }
 };
 
+// Local-only survival mode, independent of the LLN3 replica pipeline.
+static void LLMPZombieFrame(bool network_active,n::Ped me,llmp_native::Clock::time_point now){
+ using namespace llmp_native;
+ static ZombieMode mode;
+ if(!zombie_mode_on()&&!mode.has_work())return;
+ for(uint32_t h:{0x46531797u,0x0A3D60CEu,0x6A6B4F18u,0x2B5C06E6u,0x771C2838u,0x0E2438E5u,0x502B5185u,0x4E61480Au,0x00FA0E33u,0x5D877285u,0x4A673763u,0x0E3B49BFu,0x76247429u,0x6BA520F0u,0x575E2880u,0x1F157FD3u,0x2BC64736u,0x028227F7u,0x59EE3A11u}){
+  if(!n::handler(h)){set_zombie_mode(false);return;}
+ }
+ auto position=[](uint32_t ped){const auto p=n::GetCharCoordinates(ped);return Pose{p.x,p.y,p.z,0};};
+ ZombieOps ops{
+  [](uint32_t ped){return ped&&n::DoesCharExist(ped);},
+  [](uint32_t ped){return n::GetCharModel(ped);},
+  [](uint32_t ped){return n::IsCharDead(ped);},
+  position,
+  [](uint32_t model){return n::IsModelInCdimage(model)&&n::IsThisModelAPed(model);},
+  [](uint32_t model){n::RequestModel(model);},
+  [](uint32_t model){return n::HasModelLoaded(model);},
+  [](uint32_t model){n::MarkModelAsNoLongerNeeded(model);},
+  [](Pose p,Pose& out){float x=0,y=0,z=0;
+   if(!n::invoke<bool>(0x5D877285u,p.x,p.y,p.z,true,&x,&y,&z))return false;
+   out={x,y,z,0};return true;
+  },
+  [](uint32_t model,Pose p){return n::CreateChar(n::kPedTypeCivMale,model,{p.x,p.y,p.z});},
+  [](uint32_t ped){n::SetBlockingOfNonTemporaryEvents(ped,true);n::RemoveAllCharWeapons(ped);n::SetCharHealth(ped,140);},
+  [](uint32_t ped,uint32_t target){n::invoke(0x1F157FD3u,ped,target);},
+  [](uint32_t ped){auto handle=static_cast<n::Ped>(ped);n::DeleteChar(handle);}
+ };
+ const bool playable=me&&n::DoesCharExist(me)&&!n::IsCharDead(me);
+ uint32_t interior=0xffffffffu;
+ if(playable&&!network_active&&!n::invoke<bool>(0x2BC64736u)&&!n::invoke<bool>(0x59EE3A11u))n::invoke(0x028227F7u,me,&interior);
+ mode.tick(interior==0,me,playable?position(me):Pose{},now,ops);
+}
+
 void llmp_native_tick() {
   using namespace llmp_native;
   if(llmp_native_host().empty()){static bool logged=false;if(!logged){logged=true;log::error("LLMP: native mode selected but configuration is invalid");}return;}
@@ -392,9 +425,9 @@ void llmp_native_tick() {
   static const bool car_natives=[] {for(uint32_t h:{0x71184DA3u,0x21CC647Fu,0x67A42263u,0x22457083u,0x5FF84497u,0x2D432EABu,0x46803CFAu,0x295C4C52u,0x6A9033B3u,0x394E733Eu,0x7F71342Du,0x2F1D6843u,0x73D3504Au,0x12D64378u,0x75E40528u,0x172376FEu,0x6A77506Au,0x1BDA0DA5u,0x554014F1u,0x5E756B51u})if(!n::handler(h)){log::error("LLMP: missing vehicle native {}",h);return false;}return true;}();
   const bool cars_ready=full_replica&&car_natives&&menu.vehicles();
   const auto player=n::GetPlayerId();
-  if(!n::IsPlayerPlaying(player))return;
+  if(!n::IsPlayerPlaying(player)){LLMPZombieFrame(true,0,Clock::now());return;}
   const n::Ped me=n::GetPlayerChar(player);
-  if(!me||!n::DoesCharExist(me))return;
+  if(!me||!n::DoesCharExist(me)){LLMPZombieFrame(true,0,Clock::now());return;}
   auto p=n::GetCharCoordinates(me);Pose own{p.x,p.y,p.z,n::GetCharHeading(me)};
   if(!valid(own))return;
   const auto local_car=cars_ready&&n::IsCharInAnyCar(me)?n::StoreCarCharIsInNoSave(me):0;
@@ -409,6 +442,7 @@ void llmp_native_tick() {
   auto trainer_key=[&](int vk){return trainer_input.pressed(vk);};
   auto trainer_text=[&](float x,float y,const std::string& value,float scale,unsigned r,unsigned g,unsigned b){draw_text(x,y,ui_text(value),scale,r,g,b);};
   if(draw_ready)trainer.frame(client,menu,me,player,now,trainer_key,draw_rect,trainer_text);
+  LLMPZombieFrame(menu.active()||client.connected(now),me,now);
   if(!ever_joined)return;
   static bool radar_native=false,blip_natives=false,tag_native=false;
   static Clock::time_point last_hud_probe{};

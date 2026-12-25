@@ -1,6 +1,49 @@
 // SPDX-License-Identifier: GPL-3.0-only
 // Included inside Liberty Pro Max trainer.cpp's anonymous namespace, immediately before Frame().
 // All game native calls run on the original script WAIT hook, not a network thread.
+// The zombie controller is deliberately separate from LLN3: no replicated AI,
+// no mission ped edits, no global relationship changes.
+void LLMPZombieFrame(bool network_active){
+ using namespace llmp_native;
+ static ZombieMode mode;
+ if(!zombie_mode_on()&&!mode.has_work())return;
+ // GTA IV 1.0.8.0 native registrations, checked before the first gameplay call.
+ for(uint32_t h:{0x46531797u,0x0A3D60CEu,0x6A6B4F18u,0x2B5C06E6u,0x771C2838u,0x0E2438E5u,0x502B5185u,0x4E61480Au,0x00FA0E33u,0x5D877285u,0x4A673763u,0x0E3B49BFu,0x76247429u,0x6BA520F0u,0x575E2880u,0x1F157FD3u,0x2BC64736u,0x028227F7u,0x59EE3A11u}){
+  if(!natives::Find(*g_c,h)){set_zombie_mode(false);return;}
+ }
+ auto position=[](uint32_t ped){
+  for(int j=0;j<3;++j)Wr32(Out(j),0x7fc00000u);
+  N(0x2B5C06E6u,{ped,Out(0),Out(1),Out(2)});
+  return Pose{Float(OutVal(0)),Float(OutVal(1)),Float(OutVal(2)),0};
+ };
+ auto exists=[](uint32_t ped){return ped&&B(0x46531797u,{ped});};
+ ZombieOps ops{
+  exists,
+  [](uint32_t ped){Wr32(Out(5),0);N(0x0A3D60CEu,{ped,Out(5)});return OutVal(5);},
+  [](uint32_t ped){return B(0x6A6B4F18u,{ped});},
+  position,
+  [](uint32_t model){return B(0x771C2838u,{model})&&B(0x0E2438E5u,{model});},
+  [](uint32_t model){N(0x502B5185u,{model});},
+  [](uint32_t model){return B(0x4E61480Au,{model});},
+  [](uint32_t model){N(0x00FA0E33u,{model});},
+  [](Pose p,Pose& out){
+   for(int j=0;j<3;++j)Wr32(Out(j),0x7fc00000u);
+   if(!B(0x5D877285u,{Bits(p.x),Bits(p.y),Bits(p.z),1,Out(0),Out(1),Out(2)}))return false;
+   out={Float(OutVal(0)),Float(OutVal(1)),Float(OutVal(2)),0};return true;
+  },
+  [](uint32_t model,Pose p){Wr32(Out(4),0);N(0x4A673763u,{4,model,Bits(p.x),Bits(p.y),Bits(p.z),Out(4),1});return OutVal(4);},
+  [](uint32_t ped){N(0x76247429u,{ped,1});N(0x6BA520F0u,{ped});N(0x575E2880u,{ped,140});},
+  [](uint32_t ped,uint32_t target){N(0x1F157FD3u,{ped,target});},
+  [](uint32_t ped){Wr32(Out(4),ped);N(0x0E3B49BFu,{Out(4)});}
+ };
+ const bool playable=exists(g.ped)&&!B(0x6A6B4F18u,{g.ped});
+ bool outdoor=false;
+ if(playable&&!network_active&&!B(0x2BC64736u,{})&&!B(0x59EE3A11u,{})){
+  Wr32(Out(6),0xffffffffu);N(0x028227F7u,{g.ped,Out(6)});outdoor=OutVal(6)==0;
+ }
+ mode.tick(outdoor,g.ped,playable?position(g.ped):Pose{},Clock::now(),ops);
+}
+
 void LLMPNativeFrame(bool trainer_toggle) {
     using namespace llmp_native;
     static Client client;
@@ -47,6 +90,7 @@ void LLMPNativeFrame(bool trainer_toggle) {
         }
       }else playable_frames=0;
     }
+    LLMPZombieFrame(menu.active()||client.connected(Clock::now()));
     static bool ever_joined=false;if(menu.active())ever_joined=true;if(!ever_joined)return;
     struct Avatar {uint64_t id=0;uint32_t ped=0,car=0,car_kind=0;Pose current{};Clock::time_point applied{};uint32_t model=0,weapon=0;Clock::time_point last_task{};uint32_t blip=0; RemotePassengerHold seat_hold;RemoteTaskCadence motion;};
     static std::array<Avatar,3> avatars{};

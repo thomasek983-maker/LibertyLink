@@ -423,6 +423,8 @@ jobs:
           clang++ -arch arm64 -std=c++20 -Wall -Wextra -Werror tests/native_frame_compile.cpp -o "$RUNNER_TEMP/native_frame"
           file "$RUNNER_TEMP/native_frame" | grep -i arm64
           "$RUNNER_TEMP/native_frame"
+          clang++ -arch arm64 -std=c++20 -Wall -Wextra -Werror tests/zombie_mode_test.cpp -o "$RUNNER_TEMP/zombie_mode"
+          "$RUNNER_TEMP/zombie_mode"
           clang++ -arch arm64 -std=c++20 -Wall -Wextra -Werror tests/native_menu_test.cpp -o "$RUNNER_TEMP/native_menu"
           file "$RUNNER_TEMP/native_menu" | grep -i arm64
           "$RUNNER_TEMP/native_menu"
