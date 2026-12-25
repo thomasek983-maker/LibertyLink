@@ -231,3 +231,20 @@ func TestOnlineModuleActualRelay(t *testing.T) {
 		t.Fatal("story isolation")
 	}
 }
+
+func TestOnlineModuleExpiredMembershipClearsProgress(t *testing.T) {
+	now := time.Now()
+	addr := &net.UDPAddr{IP: net.IPv4(127, 0, 0, 1), Port: 1000}
+	key := addr.String()
+	h := storyHost{id: 1, endpoint: key, epoch: 1, seen: now}
+	m := onlineModules{host: 1, epoch: 1, mask: modParty | modRace, start: now.Add(-4 * time.Second), points: []modPoint{{}, {100, 0, 0}}, laps: 1, clients: map[string]modClient{key: {id: 1, seq: 7, seen: now.Add(-4 * time.Second), joined: true, lap: 1, finish: time.Second}}}
+	peers := map[string]nativePeer{key: {id: 1, address: addr, seen: now}}
+	m.sync(h, peers, now)
+	c := m.clients[key]
+	if c.joined || c.lap != 0 || c.checkpoint != 0 || c.finish != 0 || c.seq != 7 {
+		t.Fatalf("expired enrollment: %+v", c)
+	}
+	if m.apply(h, peers, key, modRequest{id: 1, seq: 7, action: modPoll}, now) {
+		t.Fatal("expired membership accepted replay")
+	}
+}

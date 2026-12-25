@@ -149,6 +149,7 @@ func (m *onlineModules) sync(h storyHost, peers map[string]nativePeer, now time.
 		}
 		if now.Sub(c.seen) > nativeTTL && c.joined {
 			c.joined = false
+			c.checkpoint, c.lap, c.finish = 0, 0, 0
 			m.clients[k] = c
 			m.bump()
 		}
