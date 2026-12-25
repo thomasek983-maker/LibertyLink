@@ -13,7 +13,7 @@ xcrun swiftc -parse-as-library desktop/macos/MacSaveProtection.swift tests/macos
 "$test_stage/save-protection-test"
 rm -rf "$test_stage"
 trap - EXIT
-xcrun swiftc -swift-version 5 -parse-as-library -O -target arm64-apple-macos15.0 desktop/macos/LibertyLink.swift desktop/macos/MacSaveProtection.swift -o "$app/Contents/MacOS/LibertyLink"
+xcrun swiftc -swift-version 5 -parse-as-library -O -target arm64-apple-macos15.0 desktop/macos/LibertyLink.swift desktop/macos/MacSaveProtection.swift desktop/macos/LauncherDashboard.swift -o "$app/Contents/MacOS/LibertyLink"
 (cd dedicated-server && go build -trimpath -o "$app/Contents/Resources/project/bin/LibertyLink-Server" .)
 cp -R tools game-adapters "$app/Contents/Resources/project/"
 cp LICENSE VERSION "$app/Contents/Resources/project/"
