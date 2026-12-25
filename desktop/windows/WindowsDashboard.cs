@@ -126,23 +126,30 @@ internal sealed partial class Launcher
 
         start = MakeButton(cz ? "Hostovat LAN" : "Host LAN", StartServer, DashboardButtonKind.Primary, 148);
         stop = MakeButton(cz ? "Zastavit server" : "Stop server", StopServer, DashboardButtonKind.Secondary, 148);
-        play = MakeButton(cz ? "HRÁT JAKO HOSTITEL" : "PLAY", Play, DashboardButtonKind.Primary, 148);
+        play = MakeButton(cz ? "HRÁT / PŘIPOJIT SE" : "PLAY / JOIN", Play, DashboardButtonKind.Primary, 148);
         cancel = MakeButton(cz ? "Zrušit" : "Cancel", CancelPlay, DashboardButtonKind.Secondary, 110);
         cancel.Enabled = false;
 
         scan = MakeButton(cz ? "Obnovit servery" : "Refresh servers", () => _ = Discover(), DashboardButtonKind.Secondary, 168);
-        var joinSelected = MakeButton(cz ? "Připojit vybraný" : "Join selected", () =>
+        // Explicit click/Enter is a user selection, not a discovery-list refresh.
+        // Ignore the second mouse-up of a double click; Play also guards reentry.
+        long lastUserJoin = -1000;
+        void JoinSelected()
         {
+            if (working) return;
             if (servers.SelectedItem is not Server selected)
             {
                 Append(cz ? "Nejdřív vyber LAN server." : "Select a LAN server first.");
                 return;
             }
+            long now = Environment.TickCount64;
+            if (now - lastUserJoin < 1000) return;
+            lastUserJoin = now;
             host.Text = selected.Ip;
             port.Text = selected.Port.ToString();
-            ShowPage("Multiplayer");
             Play();
-        }, DashboardButtonKind.Primary, 156);
+        }
+        var joinSelected = MakeButton(cz ? "Připojit vybraný" : "Join selected", JoinSelected, DashboardButtonKind.Primary, 156);
 
         servers.Dock = DockStyle.Fill;
         servers.BackColor = DashboardTheme.Surface;
@@ -159,13 +166,18 @@ internal sealed partial class Launcher
                 port.Text = selected.Port.ToString();
             }
         };
-        servers.DoubleClick += (_, _) =>
+        servers.MouseUp += (_, e) =>
         {
-            if (servers.SelectedItem is Server selected)
+            if (e.Button == MouseButtons.Left && servers.IndexFromPoint(e.Location) != ListBox.NoMatches)
+                JoinSelected();
+        };
+        servers.KeyDown += (_, e) =>
+        {
+            if (e.KeyCode == Keys.Enter)
             {
-                host.Text = selected.Ip;
-                port.Text = selected.Port.ToString();
-                try { Play(); } catch (Exception e) { Append(e.Message); }
+                e.Handled = true;
+                e.SuppressKeyPress = true;
+                JoinSelected();
             }
         };
 
@@ -535,7 +547,8 @@ internal sealed partial class Launcher
             };
             flow.ControlAdded += (_, args) =>
             {
-                args.Control.Width = Math.Max(560, flow.ClientSize.Width - flow.Padding.Horizontal - 18);
+                if (args.Control is Control child)
+                    child.Width = Math.Max(560, flow.ClientSize.Width - flow.Padding.Horizontal - 18);
             };
             return flow;
         }
