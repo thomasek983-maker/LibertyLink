@@ -8,7 +8,7 @@ Public website:
 
     https://thomasek983-maker.github.io/LibertyLink/
 
-The workflow at .github/workflows/deploy-website.yml publishes the contents of this folder automatically when website/** changes on integration/1.0 or main. It uses the repository's dedicated self-hosted Apple Silicon runner, so it does not consume GitHub-hosted runner minutes.
+The workflow at .github/workflows/deploy-website.yml publishes the contents of this folder automatically when website/** changes on integration/1.0 or main. It uses the repository's verified self-hosted Windows X64 runner, so it does not consume GitHub-hosted runner minutes.
 
 ### One-time repository setup
 

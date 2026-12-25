@@ -22,9 +22,9 @@ concurrency:
 jobs:
   deploy:
     if: github.repository == 'thomasek983-maker/LibertyLink' && (github.ref == 'refs/heads/main' || github.ref == 'refs/heads/integration/1.0')
-    # The repo's dedicated Apple Silicon runner is online and avoids the
-    # unavailable GitHub-hosted ubuntu-latest runner allocation.
-    runs-on: [self-hosted, macOS, ARM64, libertylink-mac-build]
+    # The Windows X64 self-hosted runner is verified online and is already
+    # used by the repository's native CI.
+    runs-on: [self-hosted, Windows, X64]
     timeout-minutes: 20
     environment:
       name: github-pages
@@ -36,10 +36,11 @@ jobs:
           persist-credentials: false
 
       - name: Verify archive utility
-        shell: bash
+        shell: powershell
         run: |
-          set -euo pipefail
-          command -v tar
+          $tar = Get-Command tar.exe -ErrorAction SilentlyContinue
+          if (!$tar) { throw 'tar.exe is required by upload-pages-artifact and was not found on the Windows runner.' }
+          Write-Host "Using $($tar.Source)"
 
       - name: Configure GitHub Pages
         uses: actions/configure-pages@v5
