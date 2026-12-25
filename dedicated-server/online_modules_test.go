@@ -311,7 +311,7 @@ func TestOnlineTimeTrialAuthorityAndCleanup(t *testing.T) {
 		t.Fatal("solo host trial requires no party")
 	}
 	hostPacket, guestPacket := m.packet(a, now, hostWaypoint{}), m.packet(b, now, hostWaypoint{})
-	if hostPacket[8] != 2 || hostPacket[9] != 2 || hostPacket[32] != 1 || hostPacket[44] != 1 || hostPacket[45] != 1 || guestPacket[9] != 2 || guestPacket[32] != 0 || guestPacket[44] != 0 || guestPacket[45] != 1 || binary.BigEndian.Uint64(guestPacket[64:72]) != 1 {
+	if hostPacket[8] != modVersion || hostPacket[9] != 2 || hostPacket[32] != 1 || hostPacket[44] != 1 || hostPacket[45] != 1 || guestPacket[9] != 2 || guestPacket[32] != 0 || guestPacket[44] != 0 || guestPacket[45] != 1 || binary.BigEndian.Uint64(guestPacket[64:72]) != 1 {
 		t.Fatal("recipient isolation")
 	}
 	pose := func(key string, x float32, driver bool) {
@@ -384,5 +384,108 @@ func TestOnlineTimeTrialAuthorityAndCleanup(t *testing.T) {
 	m.sync(h, peers, now)
 	if !m.start.IsZero() || m.mask != 0 || m.trialKey != "" {
 		t.Fatal("mission did not reset trial")
+	}
+}
+
+func TestCopsRobbersHoldTimeoutDisconnect(t *testing.T) {
+	now := time.Now()
+	a, b := "127.0.0.1:1001", "127.0.0.1:1002"
+	pa := nativePeer{id: 1, address: &net.UDPAddr{IP: net.IPv4(127, 0, 0, 1), Port: 1001}, seen: now}
+	pb := nativePeer{id: 2, address: &net.UDPAddr{IP: net.IPv4(127, 0, 0, 1), Port: 1002}, seen: now}
+	peers := map[string]nativePeer{a: pa, b: pb}
+	h := storyHost{id: 1, endpoint: a, epoch: 1, seen: now}
+	var m onlineModules
+	run := func(key string, action byte, mask uint16) {
+		now = now.Add(100 * time.Millisecond)
+		h.seen = now
+		for k, p := range peers {
+			p.seen = now
+			peers[k] = p
+		}
+		c := m.clients[key]
+		r := modRequest{id: peers[key].id, seq: c.seq + 1, epoch: h.epoch, action: action, mask: mask}
+		if !m.apply(h, peers, key, r, now) {
+			t.Fatal("valid request rejected")
+		}
+	}
+	run(a, modConfigure, modCops)
+	run(a, modRolePolice, 0)
+	run(b, modRoleRunner, 0)
+	run(b, modStartCops, 0)
+	if m.cops {
+		t.Fatal("guest started")
+	}
+	run(a, modStartCops, 0)
+	if !m.cops {
+		t.Fatal("host start")
+	}
+	run(b, modRolePolice, 0)
+	if m.clients[b].role != 2 {
+		t.Fatal("role changed during round")
+	}
+	m.copsPose(peers, now)
+	now = now.Add(3 * time.Second)
+	m.copsPose(peers, now)
+	if m.clients[b].captured {
+		t.Fatal("stale samples awarded capture")
+	}
+	for i := 0; i < 30; i++ {
+		now = now.Add(100 * time.Millisecond)
+		h.seen = now
+		for k, p := range peers {
+			p.seen = now
+			peers[k] = p
+		}
+		for k, c := range m.clients {
+			c.seen = now
+			m.clients[k] = c
+		}
+		m.copsPose(peers, now)
+	}
+	if !m.clients[b].captured || m.copsFinished.IsZero() {
+		t.Fatal("fresh sustained capture not awarded")
+	}
+	pkt := m.packet(b, now, hostWaypoint{})
+	if pkt[9] != 3 || pkt[46] != 2 || pkt[47] != 2 || pkt[64+16+11] != 1 {
+		t.Fatal("wrong result packet")
+	}
+	now = now.Add(modTrialResultHold)
+	h.seen = now
+	for k, p := range peers {
+		p.seen = now
+		peers[k] = p
+	}
+	for k, c := range m.clients {
+		c.seen = now
+		m.clients[k] = c
+	}
+	m.sync(h, peers, now)
+	if m.cops || !m.start.IsZero() {
+		t.Fatal("result not cleaned")
+	}
+	run(a, modStartCops, 0)
+	if !m.cops {
+		t.Fatal("round not reset")
+	}
+	now = now.Add(modCopsDuration)
+	h.seen = now
+	for k, p := range peers {
+		p.seen = now
+		peers[k] = p
+	}
+	for k, c := range m.clients {
+		c.seen = now
+		m.clients[k] = c
+	}
+	m.sync(h, peers, now)
+	if m.copsFinished.IsZero() || m.clients[b].captured || m.copsElapsed != modCopsDuration {
+		t.Fatal("timeout didn't preserve runner score")
+	}
+	run(a, modStop, 0)
+	run(a, modStartCops, 0)
+	delete(peers, b)
+	m.sync(h, peers, now)
+	if m.cops || !m.start.IsZero() {
+		t.Fatal("disconnect fabricated win")
 	}
 }

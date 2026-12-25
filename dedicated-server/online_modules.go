@@ -7,22 +7,31 @@ import (
 	"time"
 )
 
-// LLM1 v2 is a closed, typed module API; it never loads arbitrary guest code.
+// LLM1 v3 is a closed, typed module API; it never loads arbitrary guest code.
 // Legacy clients keep LLN3/LLS2 unchanged. Module clients explicitly poll.
 const (
 	modPacket                  = 128
-	modVersion                 = 2
+	modVersion                 = 3
 	modGPS              uint16 = 1
 	modParty            uint16 = 2
 	modRace             uint16 = 4
 	modTrial            uint16 = 8
-	modSupported               = modGPS | modParty | modRace | modTrial
+	modCops             uint16 = 16
+	modSupported               = modGPS | modParty | modRace | modTrial | modCops
 	modPoll             byte   = 0
 	modConfigure        byte   = 1
 	modStart            byte   = 2
 	modStop             byte   = 3
 	modJoin             byte   = 4
 	modStartTrial       byte   = 5
+	modRolePolice       byte   = 6
+	modRoleRunner       byte   = 7
+	modRoleLeave        byte   = 8
+	modStartCops        byte   = 9
+	modCopsDuration            = 90 * time.Second
+	modCopsHold                = 2 * time.Second
+	modCopsFresh               = 500 * time.Millisecond
+	modCopsRadius              = 8.0
 	modMaxPoints               = 8
 	modMaxLaps                 = 3
 	modCheckpointRadius        = 12.0
@@ -40,12 +49,16 @@ type modRequest struct {
 	points     []modPoint
 }
 type modClient struct {
-	id              uint64
-	seq             uint32
-	seen            time.Time
-	joined          bool
-	checkpoint, lap byte
-	finish          time.Duration
+	id                  uint64
+	seq                 uint32
+	seen                time.Time
+	joined              bool
+	checkpoint, lap     byte
+	finish              time.Duration
+	role                byte
+	captured            bool
+	holdKey             string
+	holdSince, holdLast time.Time
 }
 type onlineModules struct {
 	host          uint64
@@ -58,11 +71,15 @@ type onlineModules struct {
 	start         time.Time
 	trialKey      string // exact host endpoint; empty for multiplayer races
 	trialFinished time.Time
+	cops          bool
+	copsFinished  time.Time
+	copsElapsed   time.Duration
+	copsPlayers   map[string]bool
 }
 
 func parseModRequest(b []byte) (modRequest, bool) {
 	var r modRequest
-	if len(b) != modPacket || string(b[:8]) != "LLM1UP00" || b[8] != modVersion || b[9] > modStartTrial {
+	if len(b) != modPacket || string(b[:8]) != "LLM1UP00" || b[8] != modVersion || b[9] > modStartCops {
 		return r, false
 	}
 	r.action = b[9]
@@ -119,6 +136,10 @@ func (m *onlineModules) stop() {
 		m.bump()
 	}
 	m.start = time.Time{}
+	m.cops = false
+	m.copsFinished = time.Time{}
+	m.copsElapsed = 0
+	m.copsPlayers = nil
 	m.trialKey = ""
 	m.trialFinished = time.Time{}
 	m.points = nil
@@ -127,6 +148,9 @@ func (m *onlineModules) stop() {
 		c.checkpoint = 0
 		c.lap = 0
 		c.finish = 0
+		c.captured = false
+		c.holdKey = ""
+		c.holdSince, c.holdLast = time.Time{}, time.Time{}
 		m.clients[k] = c
 	}
 }
@@ -144,6 +168,7 @@ func (m *onlineModules) sync(h storyHost, peers map[string]nativePeer, now time.
 		// a mission changes the epoch, so replayed controls cannot re-open modes.
 		for k, c := range m.clients {
 			c.joined = false
+			c.role = 0
 			m.clients[k] = c
 		}
 	}
@@ -154,8 +179,9 @@ func (m *onlineModules) sync(h storyHost, peers map[string]nativePeer, now time.
 			m.bump()
 			continue
 		}
-		if now.Sub(c.seen) > nativeTTL && c.joined {
+		if now.Sub(c.seen) > nativeTTL && (c.joined || c.role != 0) {
 			c.joined = false
+			c.role = 0
 			c.checkpoint, c.lap, c.finish = 0, 0, 0
 			m.clients[k] = c
 			m.bump()
@@ -163,6 +189,22 @@ func (m *onlineModules) sync(h storyHost, peers map[string]nativePeer, now time.
 	}
 	if h.id == 0 || h.active || now.Sub(h.seen) > nativeTTL || !m.start.IsZero() && now.Sub(m.start) > modTimeout {
 		m.stop()
+	}
+	if m.cops {
+		for k := range m.copsPlayers {
+			c, ok := m.clients[k]
+			if !ok || c.role == 0 || now.Sub(c.seen) > nativeTTL {
+				m.stop()
+				break
+			}
+		}
+		if m.cops && !m.copsFinished.IsZero() && now.Sub(m.copsFinished) >= modTrialResultHold {
+			m.stop()
+		} else if m.cops && m.copsFinished.IsZero() && now.Sub(m.start) >= modCopsDuration {
+			m.copsFinished = now
+			m.copsElapsed = modCopsDuration
+			m.bump()
+		}
 	}
 	if m.trialKey != "" {
 		c, ok := m.clients[m.trialKey]
@@ -176,6 +218,9 @@ func (m *onlineModules) sync(h storyHost, peers map[string]nativePeer, now time.
 // A trial is solo even when LAN Party had enrolled other players beforehand.
 // Preserve party membership across a trial; only its exact host endpoint is a racer.
 func (m *onlineModules) participating(key string, c modClient) bool {
+	if m.cops {
+		return m.copsPlayers[key]
+	}
 	if m.trialKey != "" {
 		return key == m.trialKey && c.id == m.host
 	}
@@ -203,6 +248,23 @@ func (m *onlineModules) apply(h storyHost, peers map[string]nativePeer, key stri
 	if h.id == 0 || h.active || r.epoch != h.epoch || now.Sub(h.seen) > nativeTTL {
 		return true
 	}
+	if r.action == modRolePolice || r.action == modRoleRunner || r.action == modRoleLeave {
+		if m.start.IsZero() && m.mask&modCops != 0 {
+			role := byte(0)
+			if r.action == modRolePolice {
+				role = 1
+			}
+			if r.action == modRoleRunner {
+				role = 2
+			}
+			if c.role != role {
+				c.role = role
+				m.clients[key] = c
+				m.bump()
+			}
+		}
+		return true
+	}
 	if r.action == modJoin {
 		if m.start.IsZero() && m.mask&modParty != 0 && !c.joined {
 			c.joined = true
@@ -220,6 +282,12 @@ func (m *onlineModules) apply(h storyHost, peers map[string]nativePeer, key stri
 			m.stop()
 			m.mask = r.mask
 			m.bump()
+			if m.mask&modCops == 0 {
+				for k, q := range m.clients {
+					q.role = 0
+					m.clients[k] = q
+				}
+			}
 			if m.mask&modParty == 0 {
 				for k, q := range m.clients {
 					q.joined = false
@@ -256,6 +324,31 @@ func (m *onlineModules) apply(h storyHost, peers map[string]nativePeer, key stri
 		m.laps = r.laps
 		m.trialKey = key
 		m.trialFinished = time.Time{}
+		m.start = now
+		m.bump()
+	case modStartCops:
+		if !m.start.IsZero() || m.mask&modCops == 0 || c.role == 0 {
+			return true
+		}
+		team := map[string]bool{}
+		police, runners := 0, 0
+		for k, q := range m.clients {
+			p, ok := peers[k]
+			if !ok || q.role == 0 || now.Sub(q.seen) > nativeTTL || now.Sub(p.seen) > modCopsFresh {
+				continue
+			}
+			team[k] = true
+			if q.role == 1 {
+				police++
+			} else {
+				runners++
+			}
+		}
+		if !team[key] || police == 0 || runners == 0 {
+			return true
+		}
+		m.cops = true
+		m.copsPlayers = team
 		m.start = now
 		m.bump()
 	case modStop:
@@ -299,6 +392,64 @@ func (m *onlineModules) pose(key string, p nativePeer, now time.Time) {
 	m.clients[key] = c
 	m.bump()
 }
+
+// Cops & Robbers uses accepted fresh poses only; no client-supplied scores.
+// A captured runner contributes one point. If a team leaves, the round aborts.
+// Continuous proximity to the same police player is required (no stale hold).
+func (m *onlineModules) copsPose(peers map[string]nativePeer, now time.Time) {
+	if !m.cops || !m.copsFinished.IsZero() {
+		return
+	}
+	position := func(k string) (modPoint, bool) {
+		p, ok := peers[k]
+		if !ok || now.Sub(p.seen) > modCopsFresh {
+			return modPoint{}, false
+		}
+		return modPoint{math.Float32frombits(binary.BigEndian.Uint32(p.data[20:24])), math.Float32frombits(binary.BigEndian.Uint32(p.data[24:28])), math.Float32frombits(binary.BigEndian.Uint32(p.data[28:32]))}, true
+	}
+	remaining := 0
+	for k := range m.copsPlayers {
+		r := m.clients[k]
+		if r.role != 2 || r.captured {
+			continue
+		}
+		remaining++
+		pos, valid := position(k)
+		candidate := ""
+		if valid {
+			for q := range m.copsPlayers {
+				if m.clients[q].role != 1 {
+					continue
+				}
+				other, ok := position(q)
+				if ok && modDistance(pos, other) <= modCopsRadius && (candidate == "" || q == r.holdKey || candidate != r.holdKey && q < candidate) {
+					candidate = q
+				}
+			}
+		}
+		if candidate == "" {
+			r.holdSince, r.holdLast = time.Time{}, time.Time{}
+			r.holdKey = ""
+		} else if candidate != r.holdKey || now.Sub(r.holdLast) > modCopsFresh {
+			r.holdKey = candidate
+			r.holdSince = now
+			r.holdLast = now
+		} else {
+			r.holdLast = now
+			if now.Sub(r.holdSince) >= modCopsHold {
+				r.captured = true
+				remaining--
+				m.bump()
+			}
+		}
+		m.clients[k] = r
+	}
+	if remaining == 0 {
+		m.copsFinished = now
+		m.copsElapsed = now.Sub(m.start)
+		m.bump()
+	}
+}
 func (m *onlineModules) packet(key string, now time.Time, waypoint hostWaypoint) []byte {
 	b := make([]byte, modPacket)
 	copy(b, "LLM1DN00")
@@ -308,6 +459,14 @@ func (m *onlineModules) packet(key string, now time.Time, waypoint hostWaypoint)
 		if m.trialKey != "" {
 			b[9] = 2
 		}
+		if m.cops {
+			b[9] = 3
+			if m.copsFinished.IsZero() {
+				b[46] = 1
+			} else {
+				b[46] = 2
+			}
+		}
 	}
 	binary.BigEndian.PutUint16(b[10:12], modSupported)
 	binary.BigEndian.PutUint16(b[12:14], m.mask)
@@ -316,6 +475,7 @@ func (m *onlineModules) packet(key string, now time.Time, waypoint hostWaypoint)
 	binary.BigEndian.PutUint32(b[28:32], m.revision)
 	c := m.clients[key]
 	participant := m.participating(key, c)
+	b[47] = c.role
 	if participant {
 		b[32] = 1
 		b[33] = c.checkpoint
@@ -324,7 +484,11 @@ func (m *onlineModules) packet(key string, now time.Time, waypoint hostWaypoint)
 	}
 	b[35] = m.laps
 	if !m.start.IsZero() {
-		binary.BigEndian.PutUint32(b[40:44], uint32(now.Sub(m.start)/time.Millisecond))
+		elapsed := now.Sub(m.start)
+		if m.cops && !m.copsFinished.IsZero() {
+			elapsed = m.copsElapsed
+		}
+		binary.BigEndian.PutUint32(b[40:44], uint32(elapsed/time.Millisecond))
 	}
 	if !m.start.IsZero() && participant && c.finish == 0 && int(c.checkpoint) < len(m.points) {
 		b[44] = 1
@@ -344,11 +508,13 @@ func (m *onlineModules) packet(key string, now time.Time, waypoint hostWaypoint)
 		id              uint64
 		lap, checkpoint byte
 		finish          time.Duration
+		role            byte
+		captured        bool
 	}
 	rows := make([]row, 0, nativeCap)
 	for k, q := range m.clients {
-		if m.participating(k, q) {
-			rows = append(rows, row{q.id, q.lap, q.checkpoint, q.finish})
+		if m.participating(k, q) || m.start.IsZero() && q.role != 0 {
+			rows = append(rows, row{q.id, q.lap, q.checkpoint, q.finish, q.role, q.captured})
 		}
 	}
 	for i := 1; i < len(rows); i++ {
@@ -363,7 +529,10 @@ func (m *onlineModules) packet(key string, now time.Time, waypoint hostWaypoint)
 	for i, r := range rows {
 		o := 64 + i*16
 		binary.BigEndian.PutUint64(b[o:o+8], r.id)
-		b[o+8], b[o+9] = r.lap, r.checkpoint
+		b[o+8], b[o+9], b[o+10] = r.lap, r.checkpoint, r.role
+		if r.captured {
+			b[o+11] = 1
+		}
 		binary.BigEndian.PutUint32(b[o+12:o+16], uint32(r.finish/time.Millisecond))
 	}
 	return b

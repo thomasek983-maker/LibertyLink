@@ -19,26 +19,26 @@ int main(){
  s.enabled=module_gps;
  choose(1,11,MiniAccess::Ready,true,true);assert(sent==2&&last==ModuleCommand::Configure&&mask==(module_gps|module_party|module_race));
  s.enabled=module_gps|module_party|module_race;
- choose(2,11,MiniAccess::Ready,true,true);assert(sent==3&&last==ModuleCommand::Configure&&mask==module_supported);
+ choose(2,11,MiniAccess::Ready,true,true);assert(sent==3&&last==ModuleCommand::Configure&&mask==(module_supported&~module_cops));
  s.enabled=module_supported;
- choose(3,11,MiniAccess::Ready,true,true);assert(sent==4&&last==ModuleCommand::JoinParty);
+ choose(8,11,MiniAccess::Ready,true,true);assert(sent==4&&last==ModuleCommand::JoinParty);
  s.joined=true;s.count=2;
- choose(4,11,MiniAccess::Ready,false,false);assert(sent==4);
- choose(4,11,MiniAccess::Ready,true,true,{500,500,20});choose(4,11,MiniAccess::Ready,true,true,{560,500,20});
+ choose(9,11,MiniAccess::Ready,false,false);assert(sent==4);
+ choose(9,11,MiniAccess::Ready,true,true,{500,500,20});choose(9,11,MiniAccess::Ready,true,true,{560,500,20});
  assert(sent==4); // draft editing is local, not a race mutation
- choose(6,11,MiniAccess::Ready,true,true);
- choose(7,11,MiniAccess::Ready,false,false);assert(sent==4);
- choose(7,11,MiniAccess::Ready,true,true);assert(sent==5&&last==ModuleCommand::StartRace&&laps==2&&course.size()==2&&course[1].x==560);
+ choose(11,11,MiniAccess::Ready,true,true);
+ choose(12,11,MiniAccess::Ready,false,false);assert(sent==4);
+ choose(12,11,MiniAccess::Ready,true,true);assert(sent==5&&last==ModuleCommand::StartRace&&laps==2&&course.size()==2&&course[1].x==560);
  s.race_active=true;s.laps=2;s.lap=0;s.checkpoint=0;
- choose(8,11,MiniAccess::Ready,true,true);assert(sent==5); // cannot start a second event
- choose(9,22,MiniAccess::Ready,true,true);assert(sent==5);
- choose(9,11,MiniAccess::Ready,true,true);assert(sent==6&&last==ModuleCommand::StopRace);
+ choose(13,11,MiniAccess::Ready,true,true);assert(sent==5); // cannot start a second event
+ choose(14,22,MiniAccess::Ready,true,true);assert(sent==5);
+ choose(14,11,MiniAccess::Ready,true,true);assert(sent==6&&last==ModuleCommand::StopRace);
  s.race_active=false;s.joined=false;s.count=0;s.laps=0;
- choose(8,11,MiniAccess::Ready,false,false);assert(sent==6);
- choose(8,11,MiniAccess::Ready,true,true);assert(sent==7&&last==ModuleCommand::StartTrial&&laps==2&&course.size()==2);
+ choose(13,11,MiniAccess::Ready,false,false);assert(sent==6);
+ choose(13,11,MiniAccess::Ready,true,true);assert(sent==7&&last==ModuleCommand::StartTrial&&laps==2&&course.size()==2);
  s.race_active=true;s.trial_active=true;s.joined=true;s.count=1;s.laps=2;
- choose(9,11,MiniAccess::Story,true,true);assert(sent==7);
- choose(9,11,MiniAccess::Ready,true,true,{},{now+std::chrono::seconds(4)});assert(sent==7);
+ choose(14,11,MiniAccess::Story,true,true);assert(sent==7);
+ choose(14,11,MiniAccess::Ready,true,true,{},{now+std::chrono::seconds(4)});assert(sent==7);
  mini.close_immediate();assert(!minigame_menu_open);
  s.trial_active=false;
  // GPS stays backwards compatible, but stale negotiated control cannot revert
@@ -79,6 +79,15 @@ int main(){
  s.trial_active=true;s.joined=false;s.count=1;s.standings[0]={11,1,1,0};displayed.clear();draw_online_minigame_hud(s,22,true,true,now,[](uint64_t id){return std::to_string(id);},rect,text);
  assert(std::find(displayed.begin(),displayed.end(),"TIME TRIAL")!=displayed.end()||czech_ui());
  assert(std::any_of(displayed.begin(),displayed.end(),[](const auto& v){return v.find("Watching host")!=std::string::npos;})||czech_ui());
+ s.trial_active=false;s.cops_active=true;s.joined=true;s.count=2;s.role=1;s.standings={ModuleStanding{11,0,0,0,1,false},ModuleStanding{22,0,0,0,2,true}};s.cops_finished=true;displayed.clear();
+ draw_online_minigame_hud(s,11,false,false,now,[](uint64_t id){return std::to_string(id);},rect,text);
+ assert(std::find(displayed.begin(),displayed.end(),"COPS & ROBBERS")!=displayed.end()||czech_ui());
+ assert(std::find(displayed.begin(),displayed.end(),"Police wins")!=displayed.end()||czech_ui());
+ s.cops_active=false;s.cops_finished=false;s.race_active=false;s.enabled=module_cops;
+ choose(4,22,MiniAccess::Ready,false,false);assert(sent==8&&last==ModuleCommand::RolePolice);
+ choose(5,22,MiniAccess::Ready,false,false);assert(sent==9&&last==ModuleCommand::RoleRunner);
+ choose(7,22,MiniAccess::Ready,false,false);assert(sent==9);
+ choose(7,11,MiniAccess::Ready,false,false);assert(sent==10&&last==ModuleCommand::StartCops);
  assert(!minigame_active()); // online never starts local zombie/checkpoint
  suspend_minigames();assert(race_marker_reset_requested&&!minigame_menu_open);
 }
