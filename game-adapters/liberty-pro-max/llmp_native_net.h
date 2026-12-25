@@ -578,16 +578,16 @@ inline bool accept_mission_route(HostMissionRoute& v,HostMissionRoute n,const Ho
 // LLM1: opt-in capability/control transport for separate online modules.
 // No module action is sent automatically; only bounded read-only polls.
 inline constexpr size_t modules_wire_size=128;
-inline constexpr uint8_t module_version=2;
-inline constexpr uint16_t module_gps=1,module_party=2,module_race=4,module_trial=8,module_supported=15;
-enum class ModuleCommand:uint8_t { Poll=0, Configure=1, StartRace=2, StopRace=3, JoinParty=4, StartTrial=5 };
+inline constexpr uint8_t module_version=3;
+inline constexpr uint16_t module_gps=1,module_party=2,module_race=4,module_trial=8,module_cops=16,module_supported=31;
+enum class ModuleCommand:uint8_t { Poll=0, Configure=1, StartRace=2, StopRace=3, JoinParty=4, StartTrial=5, RolePolice=6, RoleRunner=7, RoleLeave=8, StartCops=9 };
 struct ModulePoint {float x=0,y=0,z=0;};
 inline bool valid_module_point(ModulePoint p){return std::isfinite(p.x)&&std::isfinite(p.y)&&std::isfinite(p.z)&&std::abs(p.x)<=10000&&std::abs(p.y)<=10000&&std::abs(p.z)<=10000;}
 inline uint32_t module_get32(const uint8_t* b){uint32_t v=0;for(int i=0;i<4;i++)v=(v<<8)|b[i];return v;}
 inline void module_put32(uint8_t* b,uint32_t v){for(int i=0;i<4;i++)b[i]=uint8_t(v>>(24-i*8));}
 using ModulePacket=std::array<uint8_t,modules_wire_size>;
 inline bool module_request(ModulePacket& out,uint64_t id,uint32_t seq,uint32_t epoch,ModuleCommand cmd,uint16_t mask,uint8_t laps,const std::vector<ModulePoint>& points){
- if(!id||!seq||uint8_t(cmd)>5||(mask&~module_supported)||(cmd!=ModuleCommand::Configure&&mask))return false;
+ if(!id||!seq||uint8_t(cmd)>9||(mask&~module_supported)||(cmd!=ModuleCommand::Configure&&mask))return false;
  if(cmd==ModuleCommand::StartRace||cmd==ModuleCommand::StartTrial){
   if(laps<1||laps>3||points.size()<2||points.size()>8)return false;
   for(size_t i=0;i<points.size();++i){auto a=points[i];if(!valid_module_point(a))return false;
@@ -596,26 +596,28 @@ inline bool module_request(ModulePacket& out,uint64_t id,uint32_t seq,uint32_t e
  out={};std::memcpy(out.data(),"LLM1UP00",8);out[8]=module_version;out[9]=uint8_t(cmd);put16(out.data()+10,mask);put64(out.data()+12,id);module_put32(out.data()+20,seq);module_put32(out.data()+24,epoch);out[28]=laps;out[29]=uint8_t(points.size());
  for(size_t i=0;i<points.size();++i){auto p=points[i];module_put32(out.data()+32+i*12,fbits(p.x));module_put32(out.data()+36+i*12,fbits(p.y));module_put32(out.data()+40+i*12,fbits(p.z));}return true;
 }
-struct ModuleStanding {uint64_t id=0;uint8_t lap=0,checkpoint=0;uint32_t finish_ms=0;};
+struct ModuleStanding {uint64_t id=0;uint8_t lap=0,checkpoint=0;uint32_t finish_ms=0;uint8_t role=0;bool captured=false;};
 struct ModuleState {
- uint16_t supported=0,enabled=0;uint64_t host=0;uint32_t epoch=0,revision=0,finish_ms=0,elapsed_ms=0;bool race_active=false,trial_active=false,joined=false;
- uint8_t checkpoint=0,lap=0,laps=0,point_kind=0,count=0;ModulePoint point{};std::array<ModuleStanding,4> standings{};Clock::time_point seen{};
+ uint16_t supported=0,enabled=0;uint64_t host=0;uint32_t epoch=0,revision=0,finish_ms=0,elapsed_ms=0;bool race_active=false,trial_active=false,joined=false,cops_active=false,cops_finished=false;
+ uint8_t checkpoint=0,lap=0,laps=0,point_kind=0,count=0,role=0;ModulePoint point{};std::array<ModuleStanding,4> standings{};Clock::time_point seen{};
 };
 inline bool parse_module_state(const uint8_t* b,size_t n,ModuleState& out){
- if(n!=modules_wire_size||std::memcmp(b,"LLM1DN00",8)||b[8]!=module_version||b[9]>2||b[14]||b[15]||b[32]>1||b[33]>7||b[34]>3||b[35]>3||b[44]>2||b[45]>4||b[46]||b[47]||b[60]||b[61]||b[62]||b[63])return false;
- ModuleState s{};s.race_active=b[9]!=0;s.trial_active=b[9]==2;s.supported=get16(b+10);s.enabled=get16(b+12);s.host=get64(b+16);s.epoch=module_get32(b+24);s.revision=module_get32(b+28);s.joined=b[32]!=0;s.checkpoint=b[33];s.lap=b[34];s.laps=b[35];s.finish_ms=module_get32(b+36);s.elapsed_ms=module_get32(b+40);s.point_kind=b[44];s.count=b[45];
+ if(n!=modules_wire_size||std::memcmp(b,"LLM1DN00",8)||b[8]!=module_version||b[9]>3||b[14]||b[15]||b[32]>1||b[33]>7||b[34]>3||b[35]>3||b[44]>2||b[45]>4||b[46]>2||b[47]>2||b[60]||b[61]||b[62]||b[63])return false;
+ ModuleState s{};s.race_active=b[9]!=0;s.trial_active=b[9]==2;s.cops_active=b[9]==3;s.cops_finished=b[46]==2;s.role=b[47];s.supported=get16(b+10);s.enabled=get16(b+12);s.host=get64(b+16);s.epoch=module_get32(b+24);s.revision=module_get32(b+28);s.joined=b[32]!=0;s.checkpoint=b[33];s.lap=b[34];s.laps=b[35];s.finish_ms=module_get32(b+36);s.elapsed_ms=module_get32(b+40);s.point_kind=b[44];s.count=b[45];
  if((s.supported&~module_supported)||(s.enabled&~s.supported)||(!s.host&&(s.enabled||s.race_active||s.joined||s.count))||s.finish_ms>600000||s.elapsed_ms>600000||s.lap>s.laps||
-    (s.race_active?(!s.laps||(s.trial_active?(!(s.enabled&module_trial)||s.count!=1):((s.enabled&(module_party|module_race))!=(module_party|module_race)))):(s.checkpoint||s.lap||s.laps||s.finish_ms||s.elapsed_ms))||
+    (s.role&&!(s.enabled&module_cops))||(s.cops_active?(!b[46]||!(s.enabled&module_cops)||s.count<2||s.checkpoint||s.lap||s.laps||s.finish_ms||s.elapsed_ms>90000||s.point_kind==1):b[46]!=0)||
+    (!s.cops_active&&(s.race_active?(!s.laps||(s.trial_active?(!(s.enabled&module_trial)||s.count!=1):((s.enabled&(module_party|module_race))!=(module_party|module_race)))):(s.checkpoint||s.lap||s.laps||s.finish_ms||s.elapsed_ms)))||
     (s.trial_active&&!s.joined&&(s.checkpoint||s.lap||s.finish_ms))||
     (s.point_kind==1&&(!s.race_active||!s.joined||s.finish_ms))||(s.point_kind==2&&!(s.enabled&module_gps)))return false;
  s.point={unbits(module_get32(b+48)),unbits(module_get32(b+52)),unbits(module_get32(b+56))};
  if(!valid_module_point(s.point)||(!s.point_kind&&(s.point.x||s.point.y||s.point.z)))return false;
- uint64_t prior=0;for(size_t i=0;i<4;++i){const auto* a=b+64+i*16;if(i>=s.count){for(size_t j=0;j<16;++j)if(a[j])return false;continue;}
-  auto& r=s.standings[i];r={get64(a),a[8],a[9],module_get32(a+12)};
-  if(!r.id||r.id<=prior||a[10]||a[11]||r.lap>s.laps||r.checkpoint>7||r.finish_ms>600000||(!s.race_active&&(r.lap||r.checkpoint||r.finish_ms)))return false;
+ uint64_t prior=0;unsigned police=0,runners=0;for(size_t i=0;i<4;++i){const auto* a=b+64+i*16;if(i>=s.count){for(size_t j=0;j<16;++j)if(a[j])return false;continue;}
+  auto& r=s.standings[i];r={get64(a),a[8],a[9],module_get32(a+12),a[10],a[11]!=0};
+  if(!r.id||r.id<=prior||a[10]>2||a[11]>1||(r.role&&!(s.enabled&module_cops))||(r.captured&&(!s.cops_active||r.role!=2))||(s.cops_active&&(!r.role||r.lap||r.checkpoint||r.finish_ms))||r.lap>s.laps||r.checkpoint>7||r.finish_ms>600000||(!s.race_active&&(r.lap||r.checkpoint||r.finish_ms)))return false;
   if(s.trial_active&&(r.id!=s.host||(s.joined&&(r.lap!=s.lap||r.checkpoint!=s.checkpoint||r.finish_ms!=s.finish_ms))))return false;
+  if(r.role==1)++police;else if(r.role==2)++runners;
   prior=r.id;
- }out=s;return true;
+ }if(s.cops_active&&(!police||!runners||(s.joined&&!s.role)))return false;out=s;return true;
 }
 inline bool accept_module_state(ModuleState& current,ModuleState next,HostStoryState host,Clock::time_point now){
  if(next.host!=host.id||next.epoch!=host.epoch||(host.active&&(next.race_active||next.enabled||next.joined)))return false;
@@ -664,7 +666,7 @@ inline bool accept_acl_state(ACLState& current,ACLState next,HostStoryState host
  inline constexpr size_t mission_actor_header=28,mission_actor_record=32,mission_actor_cap=6;
  inline constexpr uint8_t ActorPed=1,ActorCar=2,ActorAlive=1,ActorVisual=2,ActorCombat=4;
  inline bool mission_combat_enabled(){const char* v=std::getenv("LLMP_SYNC_MISSION_COMBAT");return v&&std::string_view(v)=="1";}
- inline bool host_story_guard_enabled(){const char* v=std::getenv("LLMP_HOST_STORY_GUARD");return mission_combat_enabled()||(v&&std::string_view(v)=="1");}
+ inline bool host_story_guard_enabled(){const char* v=std::getenv("LLMP_HOST_STORY_GUARD");const char* scene=std::getenv("LLMP_SYNC_SCENE_CAMERA");return mission_combat_enabled()||(scene&&std::string_view(scene)=="1")||(v&&std::string_view(v)=="1");}
  inline bool mission_actors_enabled(){const char* v=std::getenv("LLMP_SYNC_MISSION_ACTORS");return mission_combat_enabled()||(v&&std::string_view(v)=="1");}
  // The menu's explicit leave clears protection. While a session is selected,
  // a missing/stale authority is never permission to start a second story.
@@ -825,6 +827,64 @@ inline bool accept_acl_state(ACLState& current,ACLState next,HostStoryState host
  }
  inline bool hit_near_actor(Pose peer,Pose actor){if(!valid(peer)||!valid(actor)||peer.car)return false;const float dx=peer.x-actor.x,dy=peer.y-actor.y,dz=peer.z-actor.z;return dx*dx+dy*dy+dz*dz<=40.f*40.f;}
 
+inline bool scene_camera_enabled(){const char* v=std::getenv("LLMP_SYNC_SCENE_CAMERA");return v&&std::strcmp(v,"1")==0;}
+struct SceneCamera {uint64_t id=0;uint32_t epoch=0,seq=0;uint8_t candidate=0;std::array<float,7> pose{};Clock::time_point seen{};};
+inline bool valid_scene_camera(const SceneCamera& c){
+ if(!c.candidate)return std::all_of(c.pose.begin(),c.pose.end(),[](float f){return f==0.f;});
+ if(c.candidate>mission_script_names.size())return false;
+ for(size_t i=0;i<7;++i)if(!std::isfinite(c.pose[i])||(i<3&&std::abs(c.pose[i])>10000.f)||(i>=3&&i<6&&std::abs(c.pose[i])>360.f))return false;
+ return c.pose[6]>=5.f&&c.pose[6]<=120.f;
+}
+inline constexpr size_t scene_camera_size=56;
+inline std::array<uint8_t,scene_camera_size> scene_camera_packet(std::string_view magic,SceneCamera c){
+ std::array<uint8_t,scene_camera_size> b{};std::memcpy(b.data(),magic.data(),8);put64(b.data()+8,c.id);actor_put32(b.data()+16,c.epoch);actor_put32(b.data()+20,c.seq);
+ b[24]=c.candidate;for(size_t i=0;i<7;++i)actor_put32(b.data()+28+4*i,fbits(c.pose[i]));return b;
+}
+inline bool parse_scene_camera(const uint8_t* b,size_t n,std::string_view magic,SceneCamera& c){
+ if(n!=scene_camera_size||std::memcmp(b,magic.data(),8)||b[25]||b[26]||b[27])return false;
+ c={get64(b+8),actor_get32(b+16),actor_get32(b+20),b[24],{},{}};
+ for(size_t i=0;i<7;++i)c.pose[i]=unbits(actor_get32(b+28+4*i));
+ return c.id&&c.epoch&&c.seq&&valid_scene_camera(c);
+}
+inline bool accept_scene_camera(SceneCamera& current,SceneCamera next,const HostStoryState& h,Clock::time_point now){
+ if(!h.id||!h.active||h.id!=next.id||h.epoch!=next.epoch||!valid_scene_camera(next))return false;
+ if(current.id==next.id&&current.epoch==next.epoch&&int32_t(next.seq-current.seq)<=0)return false;
+ next.seen=now;current=next;return true;
+}
+class SceneCameraObservation {
+ bool hooks_=false,scripted_=false;uint32_t cam_=0;uint8_t candidate_=0,script_owner_=0;
+ static uint8_t candidate(std::string_view name){for(size_t i=0;i<mission_script_names.size();++i)if(name.size()==mission_script_names[i].size()&&std::equal(name.begin(),name.end(),mission_script_names[i].begin(),[](char a,char b){return (a>='A'&&a<='Z'?char(a-'A'+'a'):a)==b;}))return uint8_t(i+1);return 0;}
+public:
+ void available(bool b){hooks_=b;}
+ bool available()const{return hooks_;}
+ bool local_scene()const{return scripted_;}
+ void active(std::string_view script,uint32_t h,bool on){if(on){cam_=h;candidate_=candidate(script);}else if(cam_==h){cam_=0;candidate_=0;}}
+ void scripted(std::string_view script,bool on){scripted_=on;script_owner_=on?candidate(script):0;if(!on){cam_=0;candidate_=0;}}
+ void destroyed(uint32_t h){if(cam_==h){cam_=0;candidate_=0;}}
+ uint32_t camera(uint8_t current)const{return hooks_&&scripted_&&candidate_&&candidate_==script_owner_&&candidate_==current?cam_:0;}
+};
+inline SceneCameraObservation& scene_camera_observation(){static SceneCameraObservation state;return state;}
+class SceneCameraSpectator {
+ uint32_t own_camera_=0;uint64_t host_=0;uint32_t epoch_=0;Clock::time_point began_{};bool spent_=false;
+public:
+ template<class Exists,class Create,class Apply,class Release>
+ void tick(bool allowed,bool local_scene,const SceneCamera& sample,Pose local,Clock::time_point now,Exists exists,Create create,Apply apply,Release release){
+  const auto dx=sample.pose[0]-local.x,dy=sample.pose[1]-local.y,dz=sample.pose[2]-local.z;
+  const bool fresh=sample.id&&sample.candidate&&valid_scene_camera(sample)&&now>=sample.seen&&now-sample.seen<std::chrono::milliseconds(750);
+  const bool nearby=valid(local)&&std::isfinite(dx*dx+dy*dy+dz*dz)&&dx*dx+dy*dy+dz*dz<=6400.f;
+  if(sample.id!=host_||sample.epoch!=epoch_){host_=sample.id;epoch_=sample.epoch;began_={};spent_=false;allowed=false;}
+  if(!fresh){began_={};spent_=false;}
+  if(began_!=Clock::time_point{}&&now-began_>=std::chrono::seconds(60))spent_=true;
+  if(!allowed||local_scene||!fresh||!nearby||spent_){
+   if(own_camera_){if(exists(own_camera_))release(own_camera_,!local_scene);own_camera_=0;}return;
+  }
+  if(own_camera_&&!exists(own_camera_)){own_camera_=0;spent_=true;return;}
+  if(!own_camera_){own_camera_=create(sample);if(!own_camera_){spent_=true;return;}began_=now;}
+  apply(own_camera_,sample);
+ }
+};
+inline SceneCameraSpectator& scene_camera_spectator(){static SceneCameraSpectator state;return state;}
+
 class Client {
  Socket fd=invalid;uint64_t own=0;
 #ifdef _WIN32
@@ -848,6 +908,7 @@ class Client {
  bool sync_hits(const HostStoryState& h){if(!h.id)return false;if(!h.active){reset_hits();return false;}
   if(hit_host!=h.id||hit_epoch!=h.epoch){reset_hits();hit_host=h.id;hit_epoch=h.epoch;}return true;}
  void send_hit_packet(std::string_view magic,const MissionHit& h){auto b=mission_hit_packet(magic,h);(void)send(fd,reinterpret_cast<const char*>(b.data()),static_cast<int>(b.size()),0);}
+ SceneCamera host_scene_camera{};uint32_t scene_camera_seq=0;Clock::time_point scene_camera_sent{};
  HostMissionRoute host_route{};uint32_t route_seq=0;Clock::time_point route_sent{};
  EnvironmentState host_environment{};uint32_t environment_seq=0;
  struct LocalTrack {uint64_t id=0;uint8_t kind=0,missed=0;uint32_t handle=0;bool seen=false;WorldEntity last{};};
@@ -889,6 +950,15 @@ class Client {
   const auto current=story(now);
   if(fd==invalid||!own||!connected(now)||!current.id||current.active||!environment_due(now))return;
   auto b=environment_sample(own,current.epoch,++environment_seq,present&&current.id==own,h,m,w);(void)send(fd,reinterpret_cast<const char*>(b.data()),static_cast<int>(b.size()),0);environment_sent=now;
+ }
+ SceneCamera scene_camera(Clock::time_point now)const{
+  const auto h=story(now);return h.id&&h.active&&h.id==host_scene_camera.id&&h.epoch==host_scene_camera.epoch&&(!host_scene_camera.candidate||observed_host_mission(now)==host_scene_camera.candidate)&&host_scene_camera.seen!=Clock::time_point{}&&now>=host_scene_camera.seen&&now-host_scene_camera.seen<std::chrono::milliseconds(750)?host_scene_camera:SceneCamera{};
+ }
+ void send_scene_camera(SceneCamera sample,Clock::time_point now){
+  const auto h=story(now);if(fd==invalid||!own||!connected(now)||!h.id||!h.active||(scene_camera_sent!=Clock::time_point{}&&now-scene_camera_sent<std::chrono::milliseconds(50)))return;
+  if(h.id!=own||!valid_scene_camera(sample))sample={};
+  if(++scene_camera_seq==0)++scene_camera_seq;sample.id=own;sample.epoch=h.epoch;sample.seq=scene_camera_seq;
+  auto b=scene_camera_packet("LLSCUP01",sample);(void)send(fd,reinterpret_cast<const char*>(b.data()),static_cast<int>(b.size()),0);scene_camera_sent=now;
  }
  bool queue_mission_hit(const MissionActor& actor,uint8_t damage,Clock::time_point now){
   const auto h=story(now);if(fd==invalid||!own||!connected(now)||!sync_hits(h)||h.id==own||!guest_mission_gate().confirmed_guest()||
@@ -960,8 +1030,8 @@ class Client {
  bool send_module(ModuleCommand cmd,Clock::time_point now,uint16_t mask=0,uint8_t laps=0,const std::vector<ModulePoint>& points={}){
   const auto h=story(now);const auto m=modules(now);
   if(fd==invalid||!own||!connected(now)||!h.id||(modules_sent!=Clock::time_point{}&&now-modules_sent<std::chrono::milliseconds(100)))return false;
-  if(cmd!=ModuleCommand::Poll&&(h.active||!m.supported||((cmd==ModuleCommand::Configure||cmd==ModuleCommand::StartRace||cmd==ModuleCommand::StartTrial||cmd==ModuleCommand::StopRace)&&h.id!=own)))return false;
-  if(mask&~m.supported||(cmd==ModuleCommand::StartTrial&&!(m.supported&module_trial)))return false;
+  if(cmd!=ModuleCommand::Poll&&(h.active||!m.supported||((cmd==ModuleCommand::Configure||cmd==ModuleCommand::StartRace||cmd==ModuleCommand::StartTrial||cmd==ModuleCommand::StartCops||cmd==ModuleCommand::StopRace)&&h.id!=own)))return false;
+  if(mask&~m.supported||(cmd==ModuleCommand::StartTrial&&!(m.supported&module_trial))||(uint8_t(cmd)>=6&&!(m.supported&module_cops)))return false;
   ModulePacket b{};uint32_t sequence=modules_seq+1;if(!sequence)sequence=1;
   if(!module_request(b,own,sequence,h.epoch,cmd,mask,laps,points))return false;
   if(send(fd,reinterpret_cast<const char*>(b.data()),static_cast<int>(b.size()),0)!=static_cast<int>(b.size()))return false;
@@ -989,7 +1059,7 @@ class Client {
  std::string peer_nickname(uint64_t id)const{for(const auto& p:peers)if(p.id==id&&Clock::now()-p.named_at<std::chrono::seconds(4))return p.nickname;return {};}
  void disconnect(){
   if(fd!=invalid){close_socket(fd);fd=invalid;}
-  own=0;seq=ack_seq=world_seq=story_seq=0;sent=attempt=ack=world_sent=nickname_sent=story_sent=mission_sent=waypoint_sent=environment_sent={};host_environment={};environment_seq=0;modules_={};modules_seq=0;modules_sent={};acl_={};acl_seq=0;acl_sent={};host_story={};host_mission_candidate={};mission_seq=0;host_mission_cue={};cue_seq=0;cue_sent={};host_waypoint={};waypoint_seq=0;host_route={};route_seq=0;route_sent={};host_result={};result_sent={};host_actors={};actors_sent={};actors_seq=0;reset_hits();peers={};world_map.clear();snapshot_window={};world_entities.clear();local_tracks.clear();local_entity_sequence=1;acknowledged={};acknowledged_at={};history={};rtt=-1;
+  own=0;seq=ack_seq=world_seq=story_seq=0;sent=attempt=ack=world_sent=nickname_sent=story_sent=mission_sent=waypoint_sent=environment_sent={};host_environment={};environment_seq=0;modules_={};modules_seq=0;modules_sent={};acl_={};acl_seq=0;acl_sent={};host_story={};host_mission_candidate={};mission_seq=0;host_mission_cue={};cue_seq=0;cue_sent={};host_waypoint={};waypoint_seq=0;host_route={};route_seq=0;route_sent={};host_result={};result_sent={};host_actors={};actors_sent={};actors_seq=0;reset_hits();host_scene_camera={};scene_camera_seq=0;scene_camera_sent={};peers={};world_map.clear();snapshot_window={};world_entities.clear();local_tracks.clear();local_entity_sequence=1;acknowledged={};acknowledged_at={};history={};rtt=-1;
  }
  Client()=default;Client(const Client&)=delete;Client& operator=(const Client&)=delete;
  ~Client(){if(fd!=invalid)close_socket(fd);
@@ -1085,7 +1155,7 @@ class Client {
     ACLState value{};if(parse_acl_state(data.data(),size_t(n),value))accept_acl_state(acl_,value,story(now),own,now);continue;
    }
    if(n==static_cast<decltype(n)>(modules_wire_size)&&!std::memcmp(data.data(),"LLM1DN00",8)){
-    ModuleState value{};if(parse_module_state(data.data(),size_t(n),value)&&(!value.trial_active||value.joined==(value.host==own)))accept_module_state(modules_,value,story(now),now);continue;
+    ModuleState value{};if(parse_module_state(data.data(),size_t(n),value)&&(!value.trial_active||value.joined==(value.host==own))){bool recipient_ok=true;if(value.cops_active){bool found=false;for(size_t i=0;i<value.count;++i){const auto& r=value.standings[i];if(r.id==own){found=true;recipient_ok=r.role==value.role;break;}}recipient_ok=recipient_ok&&found==value.joined;}if(recipient_ok)accept_module_state(modules_,value,story(now),now);}continue;
    }
    if(n==static_cast<decltype(n)>(mission_candidate_size)&&std::memcmp(data.data(),"LLS3DN00",8)==0){
     HostMissionCandidate candidate{};if(parse_host_mission_candidate(data.data(),size_t(n),candidate))accept_host_mission_candidate(host_mission_candidate,candidate,story(now),now);
@@ -1099,6 +1169,7 @@ class Client {
     EnvironmentState value{};if(parse_host_environment(data.data(),size_t(n),value))accept_host_environment(host_environment,value,story(now),now);
     continue;
    }
+   if(n==static_cast<decltype(n)>(scene_camera_size)&&!std::memcmp(data.data(),"LLSCDN01",8)){SceneCamera v{};if(parse_scene_camera(data.data(),size_t(n),"LLSCDN01",v))accept_scene_camera(host_scene_camera,v,story(now),now);continue;}
    if(n==static_cast<decltype(n)>(mission_hit_size)&&!std::memcmp(data.data(),"LLS9EVT0",8)){
     MissionHit v{};const auto h=story(now);if(parse_mission_hit(data.data(),size_t(n),"LLS9EVT0",v)&&h.active&&h.id==own&&v.host==own&&v.epoch==h.epoch){sync_hits(h);incoming_hit=v;}continue;
    }
@@ -1122,7 +1193,7 @@ class Client {
    if(n==static_cast<decltype(n)>(story_packet_size)&&std::memcmp(data.data(),"LLS1DN00",8)==0){
     HostStoryState state{};if(!parse_host_story(data.data(),size_t(n),state))continue;
     const auto previous_host = host_story.id;const auto previous_epoch=host_story.epoch;
-    if (accept_host_story(host_story,state,now)){if(previous_host!=host_story.id){host_waypoint={};host_result={};}else if(!result_epoch_matches(host_story,host_result.epoch))host_result={};if(previous_host!=host_story.id||previous_epoch!=host_story.epoch){host_mission_candidate={};host_mission_cue={};host_environment={};host_route={};host_actors={};}}
+    if (accept_host_story(host_story,state,now)){if(previous_host!=host_story.id){host_waypoint={};host_result={};}else if(!result_epoch_matches(host_story,host_result.epoch))host_result={};if(previous_host!=host_story.id||previous_epoch!=host_story.epoch){host_mission_candidate={};host_mission_cue={};host_environment={};host_route={};host_actors={};host_scene_camera={};}}
     continue;
    }
    if(n==static_cast<decltype(n)>(nickname_packet_size)&&std::memcmp(data.data(),"LLP1NAMD",8)==0){

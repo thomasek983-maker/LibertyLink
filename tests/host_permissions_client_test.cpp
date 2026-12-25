@@ -38,6 +38,9 @@ int main(int argc,char** argv){
  send_mod(ModuleCommand::Configure,module_trial);
  until([&](){return guest.modules(Clock::now()).enabled==module_trial;});
  h={500,500,20,90,1};g=h;
+ // The server explicitly requires the latest accepted driver pose. Wait for
+ // its ACK instead of racing the 50-ms pose send throttle against StartTrial.
+ until([&](){auto a=host.acknowledged;return a.car==1&&a.owner==host.identity()&&!a.seat&&a.x==500&&a.y==500;});
  send_mod(ModuleCommand::StartTrial,0,1,{{500,500,20},{600,500,20}});
  until([&](){auto x=host.modules(Clock::now());auto y=guest.modules(Clock::now());return x.trial_active&&x.joined&&x.checkpoint==1&&y.trial_active&&!y.joined&&y.count==1&&guest.trainer_rights(Clock::now())==0&&guest.host_permissions(Clock::now()).suspended;});
  assert(!guest.send_module(ModuleCommand::StartTrial,Clock::now(),0,1,{{500,500,20},{600,500,20}}));

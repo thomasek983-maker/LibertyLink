@@ -258,6 +258,27 @@ void LLMPNativeFrame(bool trainer_toggle) {
       draw_online_minigame_hud(modules,client.identity(),cars_ready,driver_pose,now,[&](uint64_t id){return client.peer_nickname(id);},rect,text);
     static ModuleGpsGate module_gps_gate;
     const bool module_gps_allowed=module_gps_gate.allow(online_connected,client.identity(),modules,local_online_access==MiniAccess::Ready,now);
+    if(scene_camera_enabled()){
+      auto& observation=scene_camera_observation();observation.available(true);
+      bool ready=true;for(uint32_t h:{0x46953225u,0x348D7AF5u,0x60C22E93u,0x51A06698u,0x7BF4652Du,0x694A0DC1u,0x43E42686u,0x3EBE11B9u,0x14334EEEu,0x152F6314u,0x746744D1u,0x55D470C2u,0x2BC64736u})if(!natives::Find(*g_c,h))ready=false;
+      if(ready){
+        const auto story=client.story(now);const bool active=B(0x2BC64736u,{});
+        SceneCamera sample{};
+        const auto camera=menu.active()&&client.connected(now)&&story.active&&story.id==client.identity()&&active?observation.camera(mission_observation().candidate(active,now)):0;
+        if(camera&&B(0x46953225u,{camera})&&B(0x348D7AF5u,{camera})){
+          sample.candidate=mission_observation().candidate(active,now);
+          for(int i=0;i<7;++i)Wr32(Out(i),0x7fc00000u);
+          N(0x60C22E93u,{camera,Out(0),Out(1),Out(2)});N(0x51A06698u,{camera,Out(3),Out(4),Out(5)});N(0x7BF4652Du,{camera,Out(6)});
+          for(int i=0;i<7;++i)sample.pose[i]=Float(OutVal(i));
+        }
+        client.send_scene_camera(sample,now);
+        auto apply=[&](uint32_t h,const SceneCamera& c){N(0x152F6314u,{h,Bits(c.pose[0]),Bits(c.pose[1]),Bits(c.pose[2])});N(0x746744D1u,{h,Bits(c.pose[3]),Bits(c.pose[4]),Bits(c.pose[5])});N(0x55D470C2u,{h,Bits(c.pose[6])});};
+        scene_camera_spectator().tick(menu.active()&&client.connected(now)&&story.id&&story.id!=client.identity()&&!active&&guest_mission_gate().confirmed_guest()&&!B(IS_CHAR_IN_ANY_CAR,{g.ped}),observation.local_scene(),client.scene_camera(now),own,now,
+          [&](uint32_t h){return B(0x46953225u,{h});},
+          [&](const SceneCamera& c){Wr32(Out(6),0);N(0x694A0DC1u,{14,Out(6)});const auto h=OutVal(6);if(!h||!B(0x46953225u,{h}))return uint32_t(0);apply(h,c);N(0x43E42686u,{h,1});N(0x3EBE11B9u,{1,1});return h;},apply,
+          [&](uint32_t h,bool restore){if(restore)N(0x3EBE11B9u,{0,0});N(0x43E42686u,{h,0});N(0x14334EEEu,{h});});
+      }
+    }
     static MissionCueTrace trace;
     if (mission_diagnostics_enabled()) {
       const auto event=trace.sample(client.identity(),client.story(now).id,menu.active()&&client.connected(now),[&] {

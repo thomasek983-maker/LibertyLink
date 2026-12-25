@@ -328,6 +328,7 @@ func nativeServeCount(c *net.UDPConn,count *atomic.Int32)error{
  var missionCandidate hostMissionCandidate
  var missionCue hostMissionCue
  var hits missionHitState
+ var camera sceneCamera
  var actors hostMissionActors
  var result hostMissionResult
  var route hostMissionRoute
@@ -335,14 +336,21 @@ func nativeServeCount(c *net.UDPConn,count *atomic.Int32)error{
  var waypoint hostWaypoint
  var modules onlineModules
  var permissions hostPermissions
+ chat:=NewChatRelay(ChatConfig{DisableSelfRegistration:true,AllowKnownCapability:true,PlayerTTL:nativeTTL})
+ chat.SetTransport(c)
+ defer chat.Close()
  var buf [1200]byte
  for {
-  _=c.SetReadDeadline(snapshotClock.deadline(time.Now()))
+  deadline:=snapshotClock.deadline(time.Now())
+  chatDeadline:=time.Now().Add(100*time.Millisecond)
+  if deadline.IsZero()||deadline.After(chatDeadline){deadline=chatDeadline}
+  _=c.SetReadDeadline(deadline)
   n,a,e:=c.ReadFromUDP(buf[:])
   now:=time.Now()
   expiredPeer:=false
-  for k,p:=range peers{if now.Sub(p.seen)>nativeTTL{delete(peers,k);removeWorldOwner(world,p.id,now);expiredPeer=true}}
+  for k,p:=range peers{if now.Sub(p.seen)>nativeTTL{delete(peers,k);chat.UnregisterPlayer(p.id);removeWorldOwner(world,p.id,now);expiredPeer=true}}
   if expiredPeer{clearOrphanPassengerClaims(peers)}
+  chat.Tick()
   expireWorldEntities(world,now)
   priorStoryHost:=hostStory.id
   expireStoryHost(&hostStory,peers,now)
@@ -355,6 +363,7 @@ func nativeServeCount(c *net.UDPConn,count *atomic.Int32)error{
   syncMissionResult(&result,hostStory)
   syncMissionActors(&actors,hostStory,now)
   syncMissionHits(&hits,hostStory,now)
+  syncSceneCamera(&camera,hostStory)
   syncEnvironment(&environment,hostStory,now)
   if waypoint.id!=hostStory.id||!waypoint.seen.IsZero()&&now.Sub(waypoint.seen)>nativeTTL{waypoint=hostWaypoint{}}
   if count!=nil{count.Store(int32(len(peers)))}
@@ -364,6 +373,12 @@ func nativeServeCount(c *net.UDPConn,count *atomic.Int32)error{
   // may then schedule the following generation.
   flushWorld(now)
   if !localIP(a.IP.String()){continue}
+  if n>=4&&string(buf[:4])=="LLC1"{
+   if n>ChatHeaderSize+ChatMaxMessageBytes{continue}
+   hdr,valid:=llc1Parse(buf[:n]);p,registered:=peers[a.String()]
+   if valid&&registered&&p.id==hdr.id&&now.Sub(p.seen)<=nativeTTL{chat.HandlePacket(buf[:n],a)}
+   continue
+  }
   if n==aclSize && string(buf[:8])=="LLA1UP00"{
    request,valid:=parseACL(buf[:n]); if !valid||!permissions.apply(hostStory,peers,a.String(),request,!modules.start.IsZero(),now){continue}
    _,_=c.WriteToUDP(permissions.packet(request.id,peers,now),a);continue
@@ -404,6 +419,13 @@ func nativeServeCount(c *net.UDPConn,count *atomic.Int32)error{
     fmt.Printf("Host mission candidate observed: %d (epoch %d)\n",missionCandidate.candidate,missionCandidate.epoch)
    }
    _,_=c.WriteToUDP(missionCandidatePacket(missionCandidate),a)
+   continue
+  }
+  if n==sceneCameraSize&&string(buf[:8])=="LLSCUP01"{
+   sample,valid:=parseSceneCamera(buf[:n],"LLSCUP01");p,registered:=peers[a.String()]
+   if !valid||!registered||p.id!=sample.id||now.Sub(p.seen)>nativeTTL||!hostStory.active||sample.epoch!=hostStory.epoch{continue}
+   _=applySceneCamera(&camera,hostStory,missionCandidate,p,sample,now)
+   if currentSceneCamera(camera,now)&&(camera.candidate==0||camera.candidate==missionCandidate.candidate){_,_=c.WriteToUDP(sceneCameraPacket(camera,"LLSCDN01"),a)}
    continue
   }
   if n==missionHitSize&&(string(buf[:8])=="LLS9HIT0"||string(buf[:8])=="LLS9POLL"||string(buf[:8])=="LLS9ACK0"){
@@ -504,9 +526,11 @@ func nativeServeCount(c *net.UDPConn,count *atomic.Int32)error{
   p:=old
   p.address,p.id,p.seq,p.seen=a,id,seq,now
   copy(p.data[:],buf[:n]);copy(p.data[:8],nativeDown);rejectReservedPassenger(&p,peers,world,now);acceptPassenger(&p,peers);peers[key]=p
+  if !chat.TouchPlayer(id){_ = chat.RegisterPlayer(id,a,false)}
   clearOrphanPassengerClaims(peers)
   clearReservedPassengerClaims(peers,world,now)
   modules.pose(key,peers[key],now)
+  modules.copsPose(peers,now)
   if count!=nil{count.Store(int32(len(peers)))}
   for _,q:=range peers{_,_=c.WriteToUDP(q.data[:],a)}
   snapshotClock.request()
@@ -552,3 +576,4 @@ func run(args []string)error{
  return nativeServeCount(c,&count)
 }
 func main(){if e:=run(os.Args[1:]);e!=nil{if errors.Is(e,flag.ErrHelp){return};fmt.Fprintln(os.Stderr,e);os.Exit(1)}}
+
