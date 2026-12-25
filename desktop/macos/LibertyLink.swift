@@ -385,6 +385,21 @@ struct DiagnosticIssuePayload: Encodable {
                     guard let localBind = self.interfaces.first(where: {$0.ip == self.bind})?.ip else {
                         throw NSError(domain: "LibertyLink.Network", code: 4, userInfo: [NSLocalizedDescriptionKey: "No eligible local IPv4 interface is selected. Refresh interfaces and try again."])
                     }
+                    // Only the relay launched by this app can opt into the primary profile.
+                    // A guest receives an isolated copy of local saves, never the host save.
+                    let role: MacSaveProtection.Role = self.serverRunning && self.serverEndpoint == "\(self.host):\(self.port)" ? .host : .guest
+                    let sourceDataHome = try MacSaveProtection.dataHome(environment: env, home: FileManager.default.homeDirectoryForCurrentUser)
+                    let protectionRoot = self.base
+                    let protected = try await Task.detached {
+                        try MacSaveProtection.prepare(role: role, sourceDataHome: sourceDataHome, protectionRoot: protectionRoot)
+                    }.value
+                    try Task.checkCancellation()
+                    if let isolated = protected.dataHome {
+                        env["XDG_DATA_HOME"] = isolated.path
+                        self.append("Guest session: \(protected.slots) local save slots copied; primary profile stays separate. Hosting from the game menu in this session keeps progress in its isolated copy.\n")
+                    } else if protected.backup != nil {
+                        self.append("Host session: \(protected.slots) save slots backed up and verified locally.\n")
+                    } else { self.append("Host session: no existing save slots to back up.\n") }
                     env["LLMP_NATIVE_HOST"] = self.host
                     env["LLMP_NATIVE_PORT"] = self.port
                     env["LLMP_NATIVE_VEHICLES"] = "1"
@@ -580,6 +595,8 @@ struct ContentView: View {
                 Button((cz ? "Spustit offline (diagnostika)" : "Launch offline (diagnostic)")) {model.play(offline:true)}.disabled(!model.installed || model.busy || model.gameRunning)
                 if model.busy {ProgressView().controlSize(.small)}
             }
+            Text(cz ? "Hostitel spuštěný z launcheru používá běžné savy po vytvoření zálohy. Hosté hrají v oddělené místní kopii. Společný postup misí zatím není synchronizován." : "A host started from this launcher uses the normal saves after backup. Guests use a separate local copy. Shared mission progress is not synchronized yet.")
+                .font(.caption).foregroundStyle(.secondary)
             Text(model.status).foregroundStyle(.secondary)
             Spacer()
         }
