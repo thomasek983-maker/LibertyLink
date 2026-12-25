@@ -45,8 +45,7 @@ concurrency:
 
 jobs:
   windows:
-    # Mac-only CI workflow edits must reuse the verified Windows artifacts, not rebuild Windows.
-    if: github.event_name != 'push' || contains(toJson(github.event.head_commit.modified), 'desktop/windows/') || contains(toJson(github.event.head_commit.modified), 'dedicated-server/') || contains(toJson(github.event.head_commit.modified), 'game-client/') || contains(toJson(github.event.head_commit.modified), 'game-adapters/') || contains(toJson(github.event.head_commit.modified), 'tools/') || contains(toJson(github.event.head_commit.modified), 'tests/')
+    # RC3 changes Windows launch behavior; always build both platforms from the same commit.
     name: Windows client, installer and server
     runs-on: [self-hosted, Windows, X64]
     timeout-minutes: 90
@@ -292,7 +291,6 @@ jobs:
 
   macos:
     needs: windows
-    if: always() && (needs.windows.result == 'success' || needs.windows.result == 'skipped')
     permissions:
       actions: read
       contents: write
@@ -435,7 +433,7 @@ jobs:
           for script in tools/build-native-mac.sh tools/install-native-mac.sh desktop/macos/package.sh; do bash -n "$script"; done
           {
             echo "Self-hosted runner: ${RUNNER_NAME} (${RUNNER_OS}/${RUNNER_ARCH}) / $(uname -m)"
-            echo "Built: SwiftUI macOS app bundle, ARM64 Go relay server, verified DMG and SHA-256 files."
+            echo "Built: SwiftUI macOS app bundle, ARM64 Go relay server, verified app ZIP and SHA-256 files."
             echo "Native adapter: patched pinned Liberty Pro Max trainer translation unit compiled for ARM64; adapter fixture tests executed."
             echo "Not built: the full GTA IV/Liberty Pro Max game executable. That build requires the user's licensed GTA IV 1.0.8.0 files, which are intentionally not present in GitHub cloud."
             echo "World model: no second map/world is created; LibertyLink remains an overlay on each player's original Liberty City. Full mission, traffic, vehicle physics, police/wanted-level and ambient-world synchronization are not claimed as complete."
@@ -459,34 +457,6 @@ jobs:
         with:
           name: LibertyLink-game-client-development
           path: release-assets/LibertyLink-game-client-development
-      # Reuse the successful Windows job artifacts from run 51795770836; only its Mac job failed.
-      - name: Reuse verified Windows installer from previous run
-        if: github.event_name == 'push' && github.ref == 'refs/heads/main' && needs.windows.result == 'skipped'
-        uses: actions/download-artifact@v4
-        with:
-          name: LibertyLink-Windows-installer-development
-          path: release-assets/LibertyLink-Windows-installer-development
-          repository: ${{ github.repository }}
-          run-id: 51795770836
-          github-token: ${{ github.token }}
-      - name: Reuse verified Windows server from previous run
-        if: github.event_name == 'push' && github.ref == 'refs/heads/main' && needs.windows.result == 'skipped'
-        uses: actions/download-artifact@v4
-        with:
-          name: LibertyLink-server-windows-x64-development
-          path: release-assets/LibertyLink-server-windows-x64-development
-          repository: ${{ github.repository }}
-          run-id: 51795770836
-          github-token: ${{ github.token }}
-      - name: Reuse verified Windows game client from previous run
-        if: github.event_name == 'push' && github.ref == 'refs/heads/main' && needs.windows.result == 'skipped'
-        uses: actions/download-artifact@v4
-        with:
-          name: LibertyLink-game-client-development
-          path: release-assets/LibertyLink-game-client-development
-          repository: ${{ github.repository }}
-          run-id: 51795770836
-          github-token: ${{ github.token }}
       - name: Download current Mac launcher artifact
         if: github.event_name == 'push' && github.ref == 'refs/heads/main'
         uses: actions/download-artifact@v4
@@ -499,7 +469,7 @@ jobs:
         with:
           name: LibertyLink-server-macos-arm64-development
           path: release-assets/LibertyLink-server-macos-arm64-development
-      - name: Assemble and verify RC2 release assets
+      - name: Assemble and verify RC3 release assets
         if: github.event_name == 'push' && github.ref == 'refs/heads/main'
         shell: bash
         run: |
@@ -543,15 +513,15 @@ jobs:
         if: github.event_name == 'push' && github.ref == 'refs/heads/main'
         uses: softprops/action-gh-release@v2
         with:
-          tag_name: v0.4.0-rc.2
+          tag_name: v0.4.0-rc.3
           target_commitish: ${{ github.sha }}
-          name: LibertyLink v0.4.0 RC2
+          name: LibertyLink v0.4.0 RC3
           prerelease: true
           draft: false
           fail_on_unmatched_files: true
           files: release-files/*
           body: |
-            LibertyLink 0.4.0 release candidate 2 — Windows x64 and macOS Apple Silicon.
+            LibertyLink 0.4.0 release candidate 3 — Windows x64 and macOS Apple Silicon.
 
             Included:
             - Windows native launcher installer and portable package.
@@ -561,7 +531,7 @@ jobs:
 
             Safety and scope:
             - macOS multiplayer launches use a verified local host-save backup or an isolated guest data directory.
-            - Windows creates a verified local snapshot before host play; remote guest launch remains blocked because full guest/cloud-save isolation is not yet verified.
+            - Windows creates a verified local snapshot before host or guest play; either player may host or join a trusted LAN. The game uses each player’s own local save profile, which ordinary GTA IV and cloud synchronization may change. Guest save isolation and story synchronization are not verified; no save files are transferred or automatically restored.
             - The original GTA IV Liberty City remains the only game world. Story saves are not synchronized or merged.
             - The relay is for trusted LAN/private virtual LAN use only. Do not expose it directly to the public internet.
             - This is not a complete campaign co-op release. Mission progression, traffic, police, damage and full vehicle/world synchronization are not claimed as complete.
@@ -569,7 +539,7 @@ jobs:
             - The experimental Tauri launcher is intentionally not bundled in this RC because its game-launch path does not yet use the same verified save-protection flow.
 
   linux-server:
-    # Linux is manual opt-in only; the RC2 release requires self-hosted Windows and Mac builds.
+    # Linux is manual opt-in only; the RC3 release requires self-hosted Windows and Mac builds.
     if: github.event_name == 'workflow_dispatch' && inputs.build_linux
     name: Linux dedicated server (GitHub-hosted)
     runs-on: ubuntu-latest
