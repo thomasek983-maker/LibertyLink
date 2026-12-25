@@ -589,7 +589,7 @@ struct ContentView: View {
 }
 @main struct LibertyLinkApp: App {
     var body: some Scene {
-        WindowGroup { ContentView().preferredColorScheme(.dark) }
+        WindowGroup { LibertyLinkDashboard().preferredColorScheme(.dark) }
             .windowResizability(.contentMinSize)
     }
 }
