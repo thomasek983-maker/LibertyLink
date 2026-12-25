@@ -63,4 +63,13 @@ jobs:
 
           **Actual in-game menu rendering, Windows loading-hang resolution and crossplay gameplay remain unverified.** Global discovery, voice, synced NPCs/police/combat/story and broad edition support are not complete. Back up saves. No game files included.
           EOF
-          gh release create "$tag" staging/assets/* --target f0a8a3d03e120e141a1ff573bb3df3069cde416e --prerelease --title "LibertyLink 0.3.2 — Untested" --notes-file notes.md
+          # GitHub's built-in token may tag the current default branch but cannot
+          # tag older commits with different workflow files.
+          # Ensure the current main tree differs from the built revision ONLY in this publisher.
+          built=f0a8a3d03e120e141a1ff573bb3df3069cde416e
+          head="$(gh api "repos/$GH_REPO/git/ref/heads/main" --jq .object.sha)"
+          test "$head" = "$GITHUB_SHA"
+          changes="$(gh api "repos/$GH_REPO/compare/$built...$head" --jq '.files[].filename')"
+          test "$changes" = ".github/workflows/publish-untested.yml"
+          printf '\nBuild source: %s. Release tag includes only publisher changes beyond that source.\n' "$built" >> notes.md
+          gh release create "$tag" staging/assets/* --target main --prerelease --title "LibertyLink 0.3.2 — Untested" --notes-file notes.md
