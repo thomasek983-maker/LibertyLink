@@ -22,16 +22,25 @@ concurrency:
 jobs:
   deploy:
     if: github.repository == 'thomasek983-maker/LibertyLink' && (github.ref == 'refs/heads/main' || github.ref == 'refs/heads/integration/1.0')
-    runs-on: ubuntu-latest
-    timeout-minutes: 10
+    # Use the repository's verified Windows self-hosted runner; GitHub-hosted
+    # ubuntu-latest jobs cannot currently be assigned in this repository.
+    runs-on: [self-hosted, Windows, X64]
+    timeout-minutes: 20
     environment:
       name: github-pages
       url: ${{ steps.deployment.outputs.page_url }}
     steps:
       - name: Checkout repository
-        uses: actions/checkout@v6
+        uses: actions/checkout@v4
         with:
           persist-credentials: false
+
+      - name: Verify archive utility
+        shell: powershell
+        run: |
+          $tar = Get-Command tar.exe -ErrorAction SilentlyContinue
+          if (!$tar) { throw 'tar.exe is required by upload-pages-artifact and was not found on the Windows runner.' }
+          Write-Host "Using $($tar.Source)"
 
       - name: Configure GitHub Pages
         uses: actions/configure-pages@v5
