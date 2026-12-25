@@ -898,7 +898,7 @@ void llmp_native_tick() {
     int color=-1;n::invoke(0x59B425DAu,ref.blip,&color);if(color!=1)return;
     const auto pos=n::GetCharCoordinates(h);const Pose target{pos.x,pos.y,pos.z,0};
     bool hitSenderNear=false;for(const auto& r:client.peers)if(r.id==hit.sender&&now>=r.seen&&now-r.seen<std::chrono::seconds(1)&&hit_near_actor(r.goal,target)){
-      const auto* meta=client.world_entity(r.id);hitSenderNear=meta&&meta->kind==WorldPlayer&&meta->health&&now>=meta->seen&&now-meta->seen<std::chrono::seconds(1)&&!(meta->state&(16|64|128|world_participation_unavailable));break;
+      const auto* meta=client.world_entity(r.id);hitSenderNear=meta&&meta->kind==WorldPlayer&&meta->health&&now>=meta->seen&&now-meta->seen<std::chrono::seconds(1)&&!(meta->state&(16|64|128|world_participation_unavailable|0x4000u));break;
     }
     if(!hitSenderNear)return;
     n::invoke(0x6045426Eu,h,uint32_t(hit.damage),true);

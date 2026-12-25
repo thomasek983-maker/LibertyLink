@@ -13,7 +13,7 @@ const missionHitSize = 40
 const missionHitMax = 40
 const missionHitTTL = 2 * time.Second
 const missionHitRate = 250 * time.Millisecond
-const worldParticipationUnavailable uint16 = 0x4000
+const worldParticipationUnavailable uint16 = 0x2000
 
 type missionHit struct {
 	sender, host       uint64

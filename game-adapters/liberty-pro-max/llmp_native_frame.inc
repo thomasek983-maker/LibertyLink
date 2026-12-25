@@ -582,7 +582,7 @@ void LLMPNativeFrame(bool trainer_toggle) {
       for(int i=0;i<3;i++)Wr32(Out(i),0x7fc00000u);N(coords,{h,Out(0),Out(1),Out(2)});
       const Pose target{Float(OutVal(0)),Float(OutVal(1)),Float(OutVal(2)),0};
       bool hitSenderNear=false;for(const auto& r:client.peers)if(r.id==hit.sender&&now>=r.seen&&now-r.seen<std::chrono::seconds(1)&&hit_near_actor(r.goal,target)){
-        const auto* meta=client.world_entity(r.id);hitSenderNear=meta&&meta->kind==WorldPlayer&&meta->health&&now>=meta->seen&&now-meta->seen<std::chrono::seconds(1)&&!(meta->state&(16|64|128|world_participation_unavailable));break;
+        const auto* meta=client.world_entity(r.id);hitSenderNear=meta&&meta->kind==WorldPlayer&&meta->health&&now>=meta->seen&&now-meta->seen<std::chrono::seconds(1)&&!(meta->state&(16|64|128|world_participation_unavailable|0x4000u));break;
       }
       if(!hitSenderNear)return;
       N(0x6045426Eu,{h,hit.damage,1});

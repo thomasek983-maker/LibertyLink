@@ -82,7 +82,7 @@ struct WorldEntity {
  // passenger availability. Flags: kind 12..15, count 8..11, reserved 0..7.
  // Target is a nonzero local vehicle instance generation, never a game handle.
  inline constexpr uint16_t world_driver_seat_map=0x8000;
- inline constexpr uint16_t world_participation_unavailable=0x4000;
+ inline constexpr uint16_t world_participation_unavailable=0x2000;
  struct DriverSeatMap {uint32_t kind=0,serial=0;uint8_t count=0,blocked=0;};
  inline uint32_t seat_count_mask(unsigned n){return n<=8?(1u<<n)-1u:0;}
  inline bool valid_driver_seat_map(DriverSeatMap m){
