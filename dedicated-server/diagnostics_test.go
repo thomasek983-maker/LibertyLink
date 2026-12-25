@@ -22,6 +22,17 @@ func TestGamePortRoundTripDiagnostic(t *testing.T){
  if !result.OK||result.LatencyMS<0{t.Fatalf("expected a successful bidirectional handshake: %+v",result)}
 }
 
+func TestNativeRelayGamePortHandshake(t *testing.T){
+ c,err:=net.ListenUDP("udp4",&net.UDPAddr{IP:net.IPv4(127,0,0,1)})
+ if err!=nil{t.Fatal(err)}
+ done:=make(chan struct{})
+ go func(){_ = nativeServe(c);close(done)}()
+ result:=probeGamePort("127.0.0.1",c.LocalAddr().(*net.UDPAddr).Port,500)
+ _=c.Close()
+ <-done
+ if !result.OK{t.Fatalf("actual native relay failed its LLN3 round trip: %+v",result)}
+}
+
 func TestDiscoveryPortRoundTripDiagnostic(t *testing.T){
  c,err:=net.ListenUDP("udp4",&net.UDPAddr{IP:net.IPv4(127,0,0,1)})
  if err!=nil{t.Fatal(err)}
