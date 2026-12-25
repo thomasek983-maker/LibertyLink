@@ -44,42 +44,9 @@ concurrency:
 
 
 jobs:
-  changes:
-    name: Detect whether Windows needs rebuilding
-    runs-on: ubuntu-latest
-    outputs:
-      windows: ${{ steps.filter.outputs.windows }}
-    steps:
-      - uses: actions/checkout@v4
-        with:
-          fetch-depth: 0
-      - id: filter
-        shell: bash
-        env:
-          BASE_SHA: ${{ github.event.before }}
-          PR_BASE_SHA: ${{ github.event.pull_request.base.sha }}
-        run: |
-          set -euo pipefail
-          base="$BASE_SHA"
-          if [[ "$GITHUB_EVENT_NAME" == "pull_request" ]]; then base="$PR_BASE_SHA"; fi
-          if [[ -z "$base" || "$base" =~ ^0+$ ]]; then base="$(git rev-parse HEAD^)"; fi
-          changed="$(git diff --name-only "$base" "$GITHUB_SHA")"
-          printf '%s\\n' "$changed"
-          windows=false
-          while IFS= read -r file; do
-            case "$file" in
-              .github/workflows/ci.yml) ;;
-              .github/workflows/*|dedicated-server/*|desktop/windows/*|game-client/*|game-adapters/*|tools/*|tests/windows*|tests/installer-config/*|tests/native*)
-                windows=true
-                ;;
-            esac
-          done <<< "$changed"
-          echo "windows=$windows" >> "$GITHUB_OUTPUT"
-
-  # Windows artifacts are reused for Mac-only CI changes; do not rebuild a verified Windows package.
   windows:
-    needs: changes
-    if: needs.changes.outputs.windows == 'true'
+    # Mac-only CI workflow edits must reuse the verified Windows artifacts, not rebuild Windows.
+    if: github.event_name != 'push' || contains(toJson(github.event.head_commit.modified), 'desktop/windows/') || contains(toJson(github.event.head_commit.modified), 'dedicated-server/') || contains(toJson(github.event.head_commit.modified), 'game-client/') || contains(toJson(github.event.head_commit.modified), 'game-adapters/') || contains(toJson(github.event.head_commit.modified), 'tools/') || contains(toJson(github.event.head_commit.modified), 'tests/')
     name: Windows client, installer and server
     runs-on: [self-hosted, Windows, X64]
     timeout-minutes: 90
@@ -324,8 +291,8 @@ jobs:
 
 
   macos:
-    needs: [changes, windows]
-    if: always() && needs.changes.result == 'success' && (needs.windows.result == 'success' || needs.windows.result == 'skipped')
+    needs: windows
+    if: always() && (needs.windows.result == 'success' || needs.windows.result == 'skipped')
     permissions:
       actions: read
       contents: write
