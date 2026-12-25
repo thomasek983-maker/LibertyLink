@@ -26,9 +26,46 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: '22'
-      - uses: dtolnay/rust-toolchain@stable
-        with:
-          targets: x86_64-pc-windows-msvc
+      - name: Install verified Rust stable toolchain (PowerShell)
+        timeout-minutes: 20
+        shell: powershell
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $ProgressPreference = 'SilentlyContinue'
+          $rustupHome = Join-Path $env:RUNNER_TEMP 'libertylink-rustup'
+          $cargoHome = Join-Path $env:RUNNER_TEMP 'libertylink-cargo'
+          $installer = Join-Path $env:RUNNER_TEMP 'rustup-init.exe'
+          $checksumFile = Join-Path $env:RUNNER_TEMP 'rustup-init.exe.sha256'
+          $baseUrl = 'https://static.rust-lang.org/rustup/dist/x86_64-pc-windows-msvc'
+          $curl = Get-Command curl.exe -ErrorAction SilentlyContinue
+          if (!$curl) { throw 'curl.exe is required to download the official Rust installer.' }
+          & $curl.Source --fail --location --show-error --retry 3 --retry-all-errors --connect-timeout 20 --max-time 180 --output $installer "$baseUrl/rustup-init.exe"
+          if ($LASTEXITCODE -ne 0) { throw "Rustup download failed: $LASTEXITCODE" }
+          & $curl.Source --fail --location --show-error --retry 3 --retry-all-errors --connect-timeout 20 --max-time 60 --output $checksumFile "$baseUrl/rustup-init.exe.sha256"
+          if ($LASTEXITCODE -ne 0) { throw "Rustup checksum download failed: $LASTEXITCODE" }
+          $checksumText = Get-Content -LiteralPath $checksumFile -Raw
+          $match = [regex]::Match($checksumText, '(?i)\b[0-9a-f]{64}\b')
+          if (!$match.Success) { throw 'Official Rustup SHA-256 file did not contain a valid checksum.' }
+          $expected = $match.Value.ToLowerInvariant()
+          $actual = (Get-FileHash -LiteralPath $installer -Algorithm SHA256).Hash.ToLowerInvariant()
+          if ($actual -ne $expected) { throw "Rustup installer SHA-256 mismatch: $actual" }
+          New-Item -ItemType Directory -Force $rustupHome, $cargoHome | Out-Null
+          $env:RUSTUP_HOME = $rustupHome
+          $env:CARGO_HOME = $cargoHome
+          & $installer -y --no-modify-path --default-host x86_64-pc-windows-msvc --default-toolchain stable --profile minimal
+          if ($LASTEXITCODE -ne 0) { throw "Rustup installation failed: $LASTEXITCODE" }
+          Add-Content -Path $env:GITHUB_ENV -Value "RUSTUP_HOME=$rustupHome"
+          Add-Content -Path $env:GITHUB_ENV -Value "CARGO_HOME=$cargoHome"
+          Add-Content -Path $env:GITHUB_PATH -Value (Join-Path $cargoHome 'bin')
+          $rustup = Join-Path $cargoHome 'bin\rustup.exe'
+          $rustc = Join-Path $cargoHome 'bin\rustc.exe'
+          $cargo = Join-Path $cargoHome 'bin\cargo.exe'
+          & $rustup target add x86_64-pc-windows-msvc
+          if ($LASTEXITCODE -ne 0) { throw 'Could not install the Windows MSVC Rust target.' }
+          & $rustc --version
+          if ($LASTEXITCODE -ne 0) { throw 'rustc verification failed.' }
+          & $cargo --version
+          if ($LASTEXITCODE -ne 0) { throw 'cargo verification failed.' }
       - uses: actions/setup-go@v5
         with:
           go-version: '1.23.x'
