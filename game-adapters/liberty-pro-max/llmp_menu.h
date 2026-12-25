@@ -266,6 +266,17 @@ class Browser {
   if(now-started>=std::chrono::milliseconds(1400))stop();
  }
 };
+inline std::string wanted_observation_detail(const HostWantedObservation& v,bool cz){
+ if(!v.present||!valid_wanted_level(v.level))return cz?"Nedostupne / neaktualni":"Unavailable / stale";
+ return std::string(cz?"Pozorovano: ":"Observed: ")+std::to_string(v.level)+" / 6";
+}
+template<class Rect,class Text>void draw_host_wanted_hud(const HostWantedObservation& v,bool cz,Rect rect,Text text){
+ if(!v.present||!valid_wanted_level(v.level))return;
+ constexpr float x=.73f,y=.35f,w=.235f,h=.053f;
+ rect(x,y,w,h,22,23,25,206);rect(x,y,.003f,h,250,189,64,245);
+ text(x+.009f,y+.005f,cz?"HLEDANOST HOSTITELE":"HOST WANTED LEVEL",.245f,250,189,64);
+ text(x+.009f,y+.028f,wanted_observation_detail(v,cz),.235f,245,245,240);
+}
 inline constexpr bool menu_toggle_key(int vk) { return vk==0x79; } // F10; F4 belongs to the trainer
 class Menu {
  enum Page {Home,Servers,Players,Settings,Friends,HostSettings,PlayerPermissions};
@@ -351,6 +362,7 @@ class Menu {
   }else if(page==Players){
    subtitle=connected?"LIVE SESSION":"NOT CONNECTED";
    if(connected){rows.push_back({"You",client.nickname().empty()?"Local player":client.nickname(),0});for(const auto& p:client.peers)if(p.id&&now-p.seen<std::chrono::seconds(3)){char id[24]{};std::snprintf(id,sizeof id,"Player %04X",unsigned(p.id&0xffffu));auto nickname=client.peer_nickname(p.id);rows.push_back({nickname.empty()?std::string(id):nickname,p.goal.car?(p.goal.seat?"Passenger":"Driving"):"On foot",0});}}
+   if(connected&&wanted_hud_enabled())rows.push_back({label("Host wanted (observed)","Hledanost hostitele (pozorovano)"),wanted_observation_detail(client.host_wanted(now),czech_ui()),0});
    if(connected){const auto story=client.story(now);rows.push_back({"Host story",story.id?(story.active?"Host mission active":"Host free roam"):"Host story unavailable",0});if(story.active){const auto label=mission_script_label(client.observed_host_mission(now));rows.push_back({"Observed mission script",label.empty()?"Script unknown / ambiguous":std::string(label),0});}const auto cue=client.observed_host_mission_cue(now);if(cue)rows.push_back({"Host mission presentation",cue==2?"Presentation playing (observed)":"Presentation idle (observed)",0});}
    rows.push_back({"Back","Main menu",Back});
   }else if(page==HostSettings){

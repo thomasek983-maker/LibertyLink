@@ -102,7 +102,12 @@ void LLMPMiniGamesOfflineFrame(bool trainer_toggle) {
 // This accessor also allows the existing pause/loading/cutscene hook to
 // withdraw an observation without reading/writing game natives.
 llmp_native::Client& LLMPNativeClient(){static llmp_native::Client client;return client;}
-void LLMPEnvironmentSuspend(){if(llmp_native::enabled()&&llmp_native::environment_sync_enabled())LLMPNativeClient().withdraw_environment(llmp_native::Clock::now());}
+void LLMPEnvironmentSuspend(){
+ if(!llmp_native::enabled())return;
+ auto now=llmp_native::Clock::now();
+ if(llmp_native::environment_sync_enabled())LLMPNativeClient().withdraw_environment(now);
+ if(llmp_native::wanted_hud_enabled())LLMPNativeClient().withdraw_wanted(now);
+}
 void LLMPNativeFrame(bool trainer_toggle) {
     using namespace llmp_native;
     trainer_local_vehicle=0;trainer_session_rights=0;
@@ -193,7 +198,7 @@ void LLMPNativeFrame(bool trainer_toggle) {
     static bool first=true;
     if(first){first=false;WarnF("LLMP: native crossplay frame active (LLN3)\n");}
     if(!ready){auto t=Clock::now();if(last_probe!=Clock::time_point{}&&t-last_probe<std::chrono::seconds(2))return;last_probe=t;ready=true;for(uint32_t h:{coords,exists,create,erase,heading,freeze,collision,block,move,is_ped,get_model,uint32_t(GET_CHAR_HEADING),uint32_t(IS_MODEL_IN_CDIMAGE),uint32_t(REQUEST_MODEL),uint32_t(HAS_MODEL_LOADED),uint32_t(MARK_MODEL_AS_NO_LONGER_NEEDED),uint32_t(SET_CHAR_INVINCIBLE),0x3B977FD4u,0x4B6C2256u,0x5AB8289Fu,0x324D1594u,0x3E251ADEu,0x665F6BB7u,0x12AE0E27u,0x19591255u,0x4AB470F3u,0x0AA202B0u,0x25BB7D67u,0x03E90416u,0x6CF44DD6u,0x6BA520F0u,0x575E2880u,0x0F4B0239u})if(!natives::Find(*g_c,h)){ready=false;WarnF("LLMP: missing native %08X; retrying\n",h);}}
-    if(!ready||!B(exists,{g.ped})){if(environment_sync_enabled())client.withdraw_environment(Clock::now());race_marker_reset_requested=true;return;}
+    if(!ready||!B(exists,{g.ped})){if(environment_sync_enabled())client.withdraw_environment(Clock::now());if(wanted_hud_enabled())client.withdraw_wanted(Clock::now());race_marker_reset_requested=true;return;}
     static auto last_cars_probe=Clock::time_point{};
     if(!car_natives&&menu.vehicles()&&(last_cars_probe==Clock::time_point{}||Clock::now()-last_cars_probe>=std::chrono::seconds(5))){last_cars_probe=Clock::now();car_natives=true;if(car_natives)for(uint32_t h:{car_exists,car_model,car_coords,car_heading,driver,delete_car,car_freeze,car_collision,car_move,uint32_t(CREATE_CAR),uint32_t(SET_CAR_HEADING),uint32_t(WARP_CHAR_INTO_CAR),uint32_t(SET_CAR_CAN_BE_DAMAGED),uint32_t(IS_CHAR_IN_ANY_CAR),uint32_t(GET_CAR_CHAR_IS_USING),0x172376FEu,0x6A77506Au,0x1BDA0DA5u,0x554014F1u,0x5E756B51u})if(!natives::Find(*g_c,h)){car_natives=false;WarnF("LLMP: vehicle native missing %08X; car replication disabled\n",h);}}
     const bool cars_ready=car_natives&&menu.vehicles();
@@ -226,7 +231,7 @@ void LLMPNativeFrame(bool trainer_toggle) {
       if(!radar_native||!blip_natives||!tag_native)WarnF("LLMP: some player HUD natives are unavailable; retrying\n");
     }
     if(menu.active()&&radar_native)N(0x17920FA7,{1});
-    if(!valid(own)){if(environment_sync_enabled())client.withdraw_environment(now);LLMPRaceMarkerFrame({},false,now);static auto warned=Clock::time_point{};if(warned==Clock::time_point{}||now-warned>std::chrono::seconds(5)){warned=now;WarnF("LLMP: waiting for valid player position\n");}return;}
+    if(!valid(own)){if(environment_sync_enabled())client.withdraw_environment(now);if(wanted_hud_enabled())client.withdraw_wanted(now);LLMPRaceMarkerFrame({},false,now);static auto warned=Clock::time_point{};if(warned==Clock::time_point{}||now-warned>std::chrono::seconds(5)){warned=now;WarnF("LLMP: waiting for valid player position\n");}return;}
     auto max_seats=[&](uint32_t car){Wr32(Out(6),0);N(0x554014F1,{car,Out(6)});return std::min(OutVal(6),8u);};
     auto seat_free=[&](uint32_t car,uint32_t seat){return B(0x1BDA0DA5,{car,seat});};
     auto seat_of=[&](uint32_t car,uint32_t ped)->uint32_t{
@@ -340,6 +345,23 @@ void LLMPNativeFrame(bool trainer_toggle) {
         }
         client.send_mission_route(present,dest,now);
       }
+    }
+    if(wanted_hud_enabled()){
+      const auto story=client.story(now);
+      bool native_ready=true;for(uint32_t h:{0x01399789u,0x5DE43980u,0x4ECE1AD2u})if(!natives::Find(*g_c,h)){native_ready=false;break;}
+      const auto access=native_ready?LLMPMiniAccess(false):MiniAccess::Unavailable;
+      const bool clear_scene=native_ready&&!B(0x01399789u,{})&&!(B(0x5DE43980u,{})&&!B(0x4ECE1AD2u,{}));
+      const bool allowed=environment_allowed({menu.active()&&client.connected(now),access==MiniAccess::Ready,story.id&&!story.active,clear_scene,
+        !g.menu&&!trainer_toggle,!mini.open()&&!f3&&!modules.race_active&&!minigame_active(),native_ready});
+      if(!allowed)client.withdraw_wanted(now);
+      else if(client.wanted_due(now)){
+        uint32_t level=0xffffffffu;
+        if(story.id==client.identity()&&natives::Find(*g_c,0x62E319C6u)&&natives::Find(*g_c,0x12AA6D71u)){
+          const uint32_t player=N(0x62E319C6u,{});Wr32(Out(0),0xffffffffu);N(0x12AA6D71u,{player,Out(0)});level=OutVal(0);
+        }
+        client.send_wanted(story.id==client.identity()&&valid_wanted_level(level),level,now);
+      }
+      if(allowed&&draw_ready&&!menu.open())draw_host_wanted_hud(client.host_wanted(now),czech_ui(),rect,text);
     }
     static EnvironmentFollower environment_follower;
     if(environment_sync_enabled()){

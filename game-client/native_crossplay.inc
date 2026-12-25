@@ -495,7 +495,7 @@ void llmp_native_tick() {
   const auto& config=llmp_native_config();menu.controls(config.bind,menu.target().port,config.request,config.token);
   static bool told=false;
   if(!told){told=true;log::info("LLMP: automatic join armed; waiting for the playable story world");}
-  if(!n::available()){if(environment_sync_enabled())client.withdraw_environment(Clock::now());suspend_minigames();return;}
+  if(!n::available()){if(environment_sync_enabled())client.withdraw_environment(Clock::now());if(wanted_hud_enabled())client.withdraw_wanted(Clock::now());suspend_minigames();return;}
   if(!armed){
     const auto player=n::GetPlayerId();
     if(!n::IsPlayerPlaying(player)){playable_frames=0;return;}
@@ -576,11 +576,11 @@ void llmp_native_tick() {
   static const bool car_natives=[] {for(uint32_t h:{0x71184DA3u,0x21CC647Fu,0x67A42263u,0x22457083u,0x5FF84497u,0x2D432EABu,0x46803CFAu,0x295C4C52u,0x6A9033B3u,0x394E733Eu,0x7F71342Du,0x2F1D6843u,0x73D3504Au,0x12D64378u,0x75E40528u,0x172376FEu,0x6A77506Au,0x1BDA0DA5u,0x554014F1u,0x5E756B51u})if(!n::handler(h)){log::error("LLMP: missing vehicle native {}",h);return false;}return true;}();
   const bool cars_ready=full_replica&&car_natives&&menu.vehicles();
   const auto player=n::GetPlayerId();
-  if(!n::IsPlayerPlaying(player)){if(environment_sync_enabled())client.withdraw_environment(Clock::now());suspend_minigames();return;}
+  if(!n::IsPlayerPlaying(player)){if(environment_sync_enabled())client.withdraw_environment(Clock::now());if(wanted_hud_enabled())client.withdraw_wanted(Clock::now());suspend_minigames();return;}
   const n::Ped me=n::GetPlayerChar(player);
-  if(!me||!n::DoesCharExist(me)){if(environment_sync_enabled())client.withdraw_environment(Clock::now());suspend_minigames();return;}
+  if(!me||!n::DoesCharExist(me)){if(environment_sync_enabled())client.withdraw_environment(Clock::now());if(wanted_hud_enabled())client.withdraw_wanted(Clock::now());suspend_minigames();return;}
   auto p=n::GetCharCoordinates(me);Pose own{p.x,p.y,p.z,n::GetCharHeading(me)};
-  if(!valid(own)){if(environment_sync_enabled())client.withdraw_environment(Clock::now());suspend_minigames();LLMPRaceMarkerFrame({},false,Clock::now());return;}
+  if(!valid(own)){if(environment_sync_enabled())client.withdraw_environment(Clock::now());if(wanted_hud_enabled())client.withdraw_wanted(Clock::now());suspend_minigames();LLMPRaceMarkerFrame({},false,Clock::now());return;}
   // Keep the existing full-replica gate for passenger/remote-car operations.
   // Read-only local driver reporting may use safe mode without allowing any
   // extra remote ped/vehicle creation, movement, collision or seat warping.
@@ -733,6 +733,25 @@ void llmp_native_tick() {
   }
   // Windows can receive a Mac host's observed route; does not yet capture one.
   if(route_hints_enabled()&&menu.active())client.send_mission_route(false,{},now);
+  // Read only the actual host's local player wanted level. The guest merely
+  // polls a labelled observation; no police spawn, wanted/health/AI effect.
+  if(wanted_hud_enabled()){
+    const auto story=client.story(now);
+    bool native_ready=true;for(uint32_t h:{0x01399789u,0x6C4568A7u})if(!n::handler(h)){native_ready=false;break;}
+    const auto access=native_ready?LLMPMiniAccess(false,me):MiniAccess::Unavailable;
+    const bool clear_scene=native_ready&&!n::invoke<bool>(0x01399789u)&&!n::invoke<bool>(0x6C4568A7u);
+    const bool allowed=environment_allowed({menu.active()&&client.connected(now),access==MiniAccess::Ready,story.id&&!story.active,clear_scene,
+      !trainer.shown&&!f4,!mini.open()&&!f3&&!modules.race_active&&!minigame_active(),native_ready});
+    if(!allowed)client.withdraw_wanted(now);
+    else if(client.wanted_due(now)){
+      uint32_t level=0xffffffffu;
+      if(story.id==client.identity()&&n::handler(0x12AA6D71u))n::invoke(0x12AA6D71u,player,&level);
+      client.send_wanted(story.id==client.identity()&&valid_wanted_level(level),level,now);
+    }
+    if(allowed&&draw_ready&&!menu.open()){
+      reset_text_state();draw_host_wanted_hud(client.host_wanted(now),czech_ui(),draw_rect,draw_text);
+    }
+  }
   static EnvironmentFollower environment_follower;
   if(environment_sync_enabled()){
     const auto story=client.story(now);

@@ -40,6 +40,20 @@ void test_environment_sync(){
  assert(clocks==2&&weathers==1&&releases==1); // stale target never applied
 
 }
+void test_host_wanted_observation(){
+ using namespace std::chrono;const auto now=Clock::now();HostStoryState host{7,3,false,now};
+ auto b=wanted_sample(7,3,1,true,0);assert(b[24]==1&&b[25]==0);std::memcpy(b.data(),"LLPWDN00",8);put16(b.data()+26,300);
+ HostWantedObservation v{},current{};assert(parse_host_wanted(b.data(),b.size(),v)&&v.present&&v.level==0&&v.age_ms==300);
+ assert(accept_host_wanted(current,v,host,now)&&fresh_host_wanted(current,host,now+milliseconds(1100)));
+ assert(!fresh_host_wanted(current,host,now+milliseconds(1200)));assert(!accept_host_wanted(current,v,host,now+milliseconds(1300)));
+ auto bad=v;bad.epoch++;assert(!accept_host_wanted(current,bad,host,now));bad=v;bad.level=7;assert(!accept_host_wanted(current,bad,host,now));
+ int rects=0,texts=0;std::string value;auto rect=[&](float,float,float,float,unsigned,unsigned,unsigned,unsigned){++rects;};auto text=[&](float,float,const std::string& line,float,unsigned,unsigned,unsigned){value=line;++texts;};
+ assert(wanted_observation_detail(current,false)=="Observed: 0 / 6");draw_host_wanted_hud(current,false,rect,text);assert(rects==2&&texts==2&&value=="Observed: 0 / 6");
+ auto clear=v;clear.present=false;clear.level=0;clear.age_ms=0;assert(accept_host_wanted(current,clear,host,now+milliseconds(100)));assert(!fresh_host_wanted(current,host,now+milliseconds(100)));
+ assert(wanted_observation_detail(current,true)=="Nedostupne / neaktualni");draw_host_wanted_hud(current,true,rect,text);assert(rects==2&&texts==2);
+ b[25]=7;assert(!parse_host_wanted(b.data(),b.size(),v));b[25]=6;put16(b.data()+26,1500);assert(!parse_host_wanted(b.data(),b.size(),v));
+ b[24]=0;put16(b.data()+26,0);assert(!parse_host_wanted(b.data(),b.size(),v));b[25]=0;assert(parse_host_wanted(b.data(),b.size(),v));
+}
 void test_vehicle_replica_retirement() {
  Pose driver{0,0,0,0,3,7,0};
  assert(!retire_vehicle_replica(true,driver,3,true));
@@ -221,6 +235,7 @@ int main(){
  test_remote_passenger_hold();
  test_vehicle_replica_retirement();
  test_environment_sync();
+ test_host_wanted_observation();
  assert(menu_toggle_key(0x79));
  assert(!menu_toggle_key(0x73)); // F4 belongs to the trainer, not the multiplayer menu
  Menu m;Client c;m.init("192.168.0.10",27890,true);
