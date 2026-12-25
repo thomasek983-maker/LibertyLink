@@ -1,6 +1,17 @@
 name: LibertyLink CI
 
 on:
+  pull_request:
+    branches: [main]
+    paths:
+      - 'dedicated-server/**'
+      - 'desktop/**'
+      - 'game-adapters/**'
+      - 'game-client/**'
+      - 'tests/**'
+      - 'tools/**'
+      - 'VERSION'
+      - 'LICENSE'
   push:
     branches: [main]
     paths:
