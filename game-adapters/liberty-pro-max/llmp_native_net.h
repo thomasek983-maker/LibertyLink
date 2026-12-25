@@ -206,6 +206,46 @@ class MissionObservation {
  }
 };
 inline MissionObservation& mission_observation(){static MissionObservation o;return o;}
+// The read-only native reports whether the game's completion presentation is playing.
+inline constexpr uint32_t mission_complete_playing_native=0x6C3B5917u;
+enum class MissionCue { NoChange, Unavailable, Idle, Playing };
+
+inline bool mission_diagnostics_enabled() {
+ const char* option=std::getenv("LLMP_MISSION_DIAGNOSTICS");
+ return option&&std::strcmp(option,"1")==0;
+}
+
+class MissionCueTrace {
+ uint64_t peer_=0;
+ MissionCue previous_=MissionCue::NoChange;
+public:
+ template<class Read>
+ MissionCue sample(uint64_t own, uint64_t host, bool connected, Read read) {
+  if (!own||host!=own||!connected) {
+   peer_=0;
+   previous_=MissionCue::NoChange;
+   return MissionCue::NoChange;
+  }
+  if (peer_!=own) {
+   peer_=own;
+   previous_=MissionCue::NoChange;
+  }
+  const auto current=read();
+  if (current==previous_) return MissionCue::NoChange;
+  previous_=current;
+  return current;
+ }
+};
+
+inline const char* mission_cue_message(MissionCue cue) {
+ switch (cue) {
+ case MissionCue::Unavailable: return "mission completion presentation native unavailable";
+ case MissionCue::Idle: return "mission completion presentation idle";
+ case MissionCue::Playing: return "mission completion presentation playing";
+ default: return nullptr;
+ }
+}
+
 inline constexpr size_t mission_candidate_size=32;
 struct HostMissionCandidate {uint64_t id=0;uint32_t epoch=0,seq=0;uint8_t candidate=0;Clock::time_point seen{};};
 inline std::array<uint8_t,mission_candidate_size> mission_candidate_packet(uint64_t id,uint32_t epoch,uint32_t seq,uint8_t candidate){

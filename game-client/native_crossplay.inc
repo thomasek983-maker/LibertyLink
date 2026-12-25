@@ -435,6 +435,14 @@ void llmp_native_tick() {
     if(riding!=own.owner){riding=own.owner;ride_since=now;}
   }else riding=0;
   if(menu.active())client.tick(own,now,menu.target().ip.c_str(),menu.target().port);
+  if (mission_diagnostics_enabled()) {
+    static MissionCueTrace trace;
+    const auto event=trace.sample(client.identity(),client.story(now).id,menu.active()&&client.connected(now),[] {
+      if (!n::handler(mission_complete_playing_native)) return MissionCue::Unavailable;
+      return n::invoke<bool>(mission_complete_playing_native)?MissionCue::Playing:MissionCue::Idle;
+    });
+    if (const char* message=mission_cue_message(event)) log::info("LLMP story diagnostic: {}",message);
+  }
   if(menu.active()&&n::handler(0x2BC64736u)){const bool active=n::invoke<bool>(0x2BC64736u);client.send_story_sample(active,now);client.send_mission_candidate(mission_observation().candidate(active,now),now);}
   static EnvironmentFollower environment_follower;
   static const bool env_enabled=environment_sync_enabled();

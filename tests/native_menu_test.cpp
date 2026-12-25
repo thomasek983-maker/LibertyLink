@@ -54,7 +54,28 @@ void test_remote_passenger_hold() {
  hold.set(false,freeze); // Seat becomes available.
  assert((calls==std::vector<bool>{true,false,true,false}));
 }
+void test_mission_cue_trace() {
+ MissionCueTrace trace;
+ int reads=0;
+ auto native=[&](MissionCue value){return [&,value]{++reads;return value;};};
+ assert(trace.sample(1,2,true,native(MissionCue::Playing))==MissionCue::NoChange);
+ assert(trace.sample(1,0,true,native(MissionCue::Playing))==MissionCue::NoChange);
+ assert(trace.sample(1,1,false,native(MissionCue::Playing))==MissionCue::NoChange);
+ assert(reads==0);
+ assert(trace.sample(1,1,true,native(MissionCue::Unavailable))==MissionCue::Unavailable);
+ assert(trace.sample(1,1,true,native(MissionCue::Idle))==MissionCue::Idle);
+ assert(trace.sample(1,1,true,native(MissionCue::Playing))==MissionCue::Playing);
+ assert(trace.sample(1,1,true,native(MissionCue::Playing))==MissionCue::NoChange);
+ assert(trace.sample(1,1,true,native(MissionCue::Idle))==MissionCue::Idle);
+ assert(trace.sample(1,1,false,native(MissionCue::Idle))==MissionCue::NoChange);
+ assert(trace.sample(1,1,true,native(MissionCue::Idle))==MissionCue::Idle);
+ assert(trace.sample(3,3,true,native(MissionCue::Idle))==MissionCue::Idle);
+ assert(reads==7);
+ assert(mission_cue_message(MissionCue::NoChange)==nullptr);
+}
+
 int main(){
+ test_mission_cue_trace();
  test_remote_passenger_hold();
  test_vehicle_replica_retirement();
  test_environment_sync();
