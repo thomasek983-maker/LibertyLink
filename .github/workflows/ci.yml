@@ -26,12 +26,6 @@ on:
       - 'VERSION'
       - 'LICENSE'
   workflow_dispatch:
-    inputs:
-      build_hosted_platforms:
-        description: 'Also run macOS builds on the self-hosted Apple Silicon runner and the Linux server build on GitHub-hosted Linux.'
-        required: false
-        type: boolean
-        default: false
 
 permissions:
   contents: read
@@ -48,7 +42,7 @@ jobs:
   # must not waste the already-working Windows runner/build.
   changes:
     name: Detect changed platform files
-    runs-on: ubuntu-latest
+    runs-on: [self-hosted, macOS, ARM64]
     outputs:
       windows: ${{ steps.filter.outputs.windows }}
       macos: ${{ steps.filter.outputs.macos }}
