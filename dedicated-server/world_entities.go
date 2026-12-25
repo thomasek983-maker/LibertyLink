@@ -1,0 +1,196 @@
+// SPDX-License-Identifier: GPL-3.0-only
+package main
+
+import (
+ "encoding/binary"
+ "math"
+ "net"
+ "sort"
+ "time"
+)
+
+const (
+ worldMagic = "LLW1ENT0"
+ worldSnapshotMagic = "LLW1SNAP"
+ worldHeaderSize = 28
+ worldRecordSize = 64
+ worldMaxRecords = 14
+ worldMaxChunks = 40 // ceil(512 / 14), with a small compatibility margin
+ worldInterestRadius = 220.0
+ worldEntityTTL = 3*time.Second
+ worldEntityCap = 512
+ worldPeerEntityCap = 128
+)
+
+const (
+ worldPed uint8 = 1
+ worldVehicle uint8 = 2
+ worldObject uint8 = 3
+ worldPlayer uint8 = 4
+ worldSpawn uint8 = 1
+ worldUpdate uint8 = 2
+ worldDespawn uint8 = 3
+)
+
+type WorldEntity struct {
+ ID uint64
+ Owner uint64
+ Kind uint8
+ Op uint8
+ Flags uint16
+ Model uint32
+ X,Y,Z,Heading float32
+ VX,VY,VZ float32
+ Health uint16
+ State uint16
+ Animation uint32
+ Target uint32
+ Seen time.Time
+}
+
+func decodeWorldRecord(b []byte) (WorldEntity,bool) {
+ var e WorldEntity
+ if len(b)!=worldRecordSize{return e,false}
+ e.ID=binary.BigEndian.Uint64(b[0:8])
+ e.Owner=binary.BigEndian.Uint64(b[8:16])
+ e.Kind=b[16];e.Op=b[17];e.Flags=binary.BigEndian.Uint16(b[18:20])
+ e.Model=binary.BigEndian.Uint32(b[20:24])
+ e.X=math.Float32frombits(binary.BigEndian.Uint32(b[24:28]))
+ e.Y=math.Float32frombits(binary.BigEndian.Uint32(b[28:32]))
+ e.Z=math.Float32frombits(binary.BigEndian.Uint32(b[32:36]))
+ e.Heading=math.Float32frombits(binary.BigEndian.Uint32(b[36:40]))
+ e.VX=math.Float32frombits(binary.BigEndian.Uint32(b[40:44]))
+ e.VY=math.Float32frombits(binary.BigEndian.Uint32(b[44:48]))
+ e.VZ=math.Float32frombits(binary.BigEndian.Uint32(b[48:52]))
+ e.Health=binary.BigEndian.Uint16(b[52:54])
+ e.State=binary.BigEndian.Uint16(b[54:56])
+ e.Animation=binary.BigEndian.Uint32(b[56:60])
+ e.Target=binary.BigEndian.Uint32(b[60:64])
+ return e,validWorldEntity(e)
+}
+
+func validWorldEntity(e WorldEntity) bool {
+ if e.ID==0||e.Owner==0{return false}
+ if e.Kind<worldPed||e.Kind>worldPlayer||e.Op<worldSpawn||e.Op>worldDespawn{return false}
+ if e.Op!=worldDespawn && e.Model==0{return false}
+ for _,v:=range []float32{e.X,e.Y,e.Z,e.Heading,e.VX,e.VY,e.VZ}{
+  if math.IsNaN(float64(v))||math.IsInf(float64(v),0){return false}
+ }
+ if math.Abs(float64(e.X))>10000||math.Abs(float64(e.Y))>10000||math.Abs(float64(e.Z))>10000||math.Abs(float64(e.Heading))>360{return false}
+ if math.Abs(float64(e.VX))>150||math.Abs(float64(e.VY))>150||math.Abs(float64(e.VZ))>150{return false}
+ if e.Kind==worldPlayer && e.ID!=e.Owner{return false}
+ return true
+}
+
+func encodeWorldRecord(e WorldEntity) []byte {
+ b:=make([]byte,worldRecordSize)
+ binary.BigEndian.PutUint64(b[0:8],e.ID);binary.BigEndian.PutUint64(b[8:16],e.Owner)
+ b[16]=e.Kind;b[17]=e.Op;binary.BigEndian.PutUint16(b[18:20],e.Flags)
+ binary.BigEndian.PutUint32(b[20:24],e.Model)
+ for i,v:=range []float32{e.X,e.Y,e.Z,e.Heading,e.VX,e.VY,e.VZ}{
+  binary.BigEndian.PutUint32(b[24+i*4:28+i*4],math.Float32bits(v))
+ }
+ binary.BigEndian.PutUint16(b[52:54],e.Health);binary.BigEndian.PutUint16(b[54:56],e.State)
+ binary.BigEndian.PutUint32(b[56:60],e.Animation);binary.BigEndian.PutUint32(b[60:64],e.Target)
+ return b
+}
+
+func parseWorldPacket(b []byte, peer uint64) (uint32,uint16,uint16,[]WorldEntity,bool) {
+ if len(b)<worldHeaderSize||string(b[:8])!=worldMagic||binary.BigEndian.Uint64(b[8:16])!=peer{return 0,0,0,nil,false}
+ seq:=binary.BigEndian.Uint32(b[16:20])
+ count:=binary.BigEndian.Uint16(b[20:22])
+ chunk:=binary.BigEndian.Uint16(b[22:24])
+ chunks:=binary.BigEndian.Uint16(b[24:26])
+ if count>worldMaxRecords||chunks==0||chunks>worldMaxChunks||chunk>=chunks||len(b)!=worldHeaderSize+int(count)*worldRecordSize{return 0,0,0,nil,false}
+ records:=make([]WorldEntity,0,count)
+ for i:=0;i<int(count);i++{
+  e,ok:=decodeWorldRecord(b[worldHeaderSize+i*worldRecordSize:worldHeaderSize+(i+1)*worldRecordSize])
+  if !ok||e.Owner!=peer{return 0,0,0,nil,false}
+  records=append(records,e)
+ }
+ return seq,chunk,chunks,records,true
+}
+
+func marshalWorldSnapshot(recipient uint64,seq uint32,chunk,chunks uint16,records []WorldEntity) []byte {
+ if len(records)>worldMaxRecords{records=records[:worldMaxRecords]}
+ b:=make([]byte,worldHeaderSize+len(records)*worldRecordSize)
+ copy(b[:8],worldSnapshotMagic);binary.BigEndian.PutUint64(b[8:16],recipient)
+ binary.BigEndian.PutUint32(b[16:20],seq);binary.BigEndian.PutUint16(b[20:22],uint16(len(records)))
+ binary.BigEndian.PutUint16(b[22:24],chunk);binary.BigEndian.PutUint16(b[24:26],chunks)
+ for i,e:=range records{copy(b[worldHeaderSize+i*worldRecordSize:],encodeWorldRecord(e))}
+ return b
+}
+
+func applyWorldEntity(world map[uint64]WorldEntity,e WorldEntity,peer uint64,now time.Time) bool {
+ if !validWorldEntity(e)||e.Owner!=peer{return false}
+ old,exists:=world[e.ID]
+ switch e.Op{
+ case worldSpawn:
+  if exists&&(old.Owner!=peer||old.Kind!=e.Kind||old.Op==worldDespawn){return false}
+  if !exists{
+   if len(world)>=worldEntityCap{return false}
+   owned:=0;for _,v:=range world{if v.Owner==peer&&v.Op!=worldDespawn{owned++}}
+   if owned>=worldPeerEntityCap{return false}
+   // Two clients may independently discover the same ambient pedestrian.
+   // Keep the first owner for near-identical model/position candidates so
+   // the shared world does not accumulate duplicate copies.
+   if e.Kind==worldPed{
+    for _,v:=range world{
+     if v.Op==worldDespawn||v.Owner==peer||v.Kind!=worldPed||v.Model!=e.Model{continue}
+     dx,dy,dz:=float64(v.X-e.X),float64(v.Y-e.Y),float64(v.Z-e.Z)
+     if dx*dx+dy*dy+dz*dz<1.5625{return false}
+    }
+   }
+  }
+ case worldUpdate:
+  if !exists||old.Owner!=peer||old.Kind!=e.Kind||old.Op==worldDespawn{return false}
+ case worldDespawn:
+  if !exists||old.Owner!=peer||old.Kind!=e.Kind||old.Op==worldDespawn{return false}
+ }
+ e.Seen=now
+ world[e.ID]=e
+ return true
+}
+
+func expireWorldEntities(world map[uint64]WorldEntity,now time.Time) {
+ for id,e:=range world{
+  if e.Op==worldDespawn {
+   if now.Sub(e.Seen)>worldEntityTTL{delete(world,id)}
+  }else if now.Sub(e.Seen)>worldEntityTTL{
+   e.Op=worldDespawn;e.Seen=now;world[id]=e
+  }
+ }
+}
+
+func removeWorldOwner(world map[uint64]WorldEntity,owner uint64,now time.Time) {
+ for id,e:=range world{if e.Owner==owner&&e.Op!=worldDespawn{e.Op=worldDespawn;e.Seen=now;world[id]=e}}
+}
+
+func worldSnapshotForPeer(world map[uint64]WorldEntity,p nativePeer,peerID uint64) []WorldEntity {
+ px:=float64(math.Float32frombits(binary.BigEndian.Uint32(p.data[20:24])))
+ py:=float64(math.Float32frombits(binary.BigEndian.Uint32(p.data[24:28])))
+ pz:=float64(math.Float32frombits(binary.BigEndian.Uint32(p.data[28:32])))
+ out:=make([]WorldEntity,0,len(world))
+ for _,e:=range world{
+  dx,dy,dz:=float64(e.X)-px,float64(e.Y)-py,float64(e.Z)-pz
+  if dx*dx+dy*dy+dz*dz>worldInterestRadius*worldInterestRadius{continue}
+  out=append(out,e)
+ }
+ sort.Slice(out,func(i,j int)bool{return out[i].ID<out[j].ID})
+ return out
+}
+
+func sendWorldSnapshots(c *net.UDPConn,peers map[string]nativePeer,world map[uint64]WorldEntity,sequence *uint32) {
+ *sequence++
+ for key,p:=range peers{
+  records:=worldSnapshotForPeer(world,p,p.id)
+  chunks:=(len(records)+worldMaxRecords-1)/worldMaxRecords
+  if chunks==0{chunks=1}
+  for chunk:=0;chunk<chunks;chunk++{
+   start:=chunk*worldMaxRecords;end:=start+worldMaxRecords;if end>len(records){end=len(records)}
+   packet:=marshalWorldSnapshot(p.id,*sequence,uint16(chunk),uint16(chunks),records[start:end])
+   _,_=c.WriteToUDP(packet,p.address)
+  }
+  _=key
+ }
+}

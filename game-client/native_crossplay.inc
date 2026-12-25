@@ -1,10 +1,10 @@
 // SPDX-License-Identifier: GPL-3.0-only
 // LLMP native-port interoperability mode. Separate from iv-coop's ENet sessions.
-struct LLMPNativeConfig {std::string host;unsigned port=0;bool cars=false;bool requested=false;std::string bind,token;std::filesystem::path request;};
+struct LLMPNativeConfig {std::string host;unsigned port=0;bool cars=false;bool requested=false;std::string bind,token,nickname;std::filesystem::path request;};
 const LLMPNativeConfig& llmp_native_config(){
   static const LLMPNativeConfig cfg=[] {
     LLMPNativeConfig c;
-    if(const char* env=std::getenv("LLMP_NATIVE_HOST");env){c.requested=true;c.host=env;c.cars=llmp_native::vehicles_enabled();return c;}
+    if(const char* env=std::getenv("LLMP_NATIVE_HOST");env){c.requested=true;c.host=env;c.cars=llmp_native::vehicles_enabled();c.nickname=llmp_native::configured_nickname();return c;}
     wchar_t exe[MAX_PATH]{};DWORD len=GetModuleFileNameW(nullptr,exe,MAX_PATH);
     if(!len||len>=MAX_PATH)return c;
     const auto path=std::filesystem::path(exe).parent_path()/"plugins"/"llmp-native-host.txt";
@@ -15,41 +15,345 @@ const LLMPNativeConfig& llmp_native_config(){
     if(!(in>>c.host>>c.port)||c.host.size()>15||c.port<1024||c.port>65535){c.host.clear();return c;}
     int cars=0;if(in>>cars)c.cars=(cars==1);
     if(in>>c.bind>>c.token){if(c.token.size()==32&&std::all_of(c.token.begin(),c.token.end(),[](char ch){return (ch>='0'&&ch<='9')||(ch>='A'&&ch<='F')||(ch>='a'&&ch<='f');}))c.request=path.parent_path()/("llmp-menu-request-"+c.token+".txt");}
+    if(in){std::string remainder;std::getline(in,remainder);std::string name;std::getline(in,name);if(!name.empty()&&name.back()=='\r')name.pop_back();if(llmp_native::valid_nickname(name))c.nickname=name;}
     return c;
   }();return cfg;
 }
 const std::string& llmp_native_host(){return llmp_native_config().host;}
+enum class LLMPReplicaMode { Safe, PlayerTasks, Full };
+static LLMPReplicaMode llmp_replica_mode(){
+  static const auto mode=[] {
+    const char* value=std::getenv("LLMP_WINDOWS_REPLICA_MODE");
+    const std::string s=value?value:"safe";
+    if(s=="full")return LLMPReplicaMode::Full;
+    if(s=="player-tasks")return LLMPReplicaMode::PlayerTasks;
+    return LLMPReplicaMode::Safe;
+  }();return mode;
+}
 // Set once by the activation worker before any hooks are enabled.
 static int llmp_activation=0;
+// Windows trainer. It deliberately uses GTA IV's script HUD natives on the
+// existing WAIT/game thread; no second D3D9 hook is installed.
+struct WindowsTrainer {
+ using Clock=llmp_native::Clock;
+ enum Page {Home,Player,Wanted,Vehicles,VehicleOptions,Weapons,World,Chaos};
+ enum Action {OpenPage=1,Back,God,NeverWanted,NeverTired,Heal,Cash100k,Cash1m,Teleport,
+              WantedChange,WantedMax,WantedClear,Spawn,FixCar,CarGod,Boost,Flip,Colour,
+              ExplodeCar,GiveAll,GiveWeapon,TimeChange,WeatherChange,SlowMo,EmptyStreets,
+              PedsFlee,MoonGravity,Windscreen,Launch,ExplosionFront,StarsGod};
+ struct Row {std::string title,detail;int action=0,arg=0,extra=0;std::string model;};
+ struct Weapon {const char* name;uint32_t id,ammo;};
+ bool shown=false,god=false,never_wanted=false,never_tired=false,car_god=false;
+ bool slow_mo=false,no_traffic=false,peds_flee=false,low_gravity=false,windscreen=false;
+ bool was_connected=false;
+ int weather=-1;
+ Page page=Home;
+ size_t cursor=0;
+ std::vector<Page> stack{Home};
+ float animation=0.f;
+ Clock::time_point last_frame{};
+ std::string loading,notice;
+ uint32_t loading_model=0,loading_frames=0;
+
+ static uint32_t model_hash(std::string_view value){
+  uint32_t h=0;for(char ch:value){h+=uint8_t(ch>='A'&&ch<='Z'?ch+32:ch);h+=h<<10;h^=h>>6;}
+  h+=h<<3;h^=h>>11;h+=h<<15;return h;
+ }
+ static uint32_t current_car(n::Ped ped){
+  if(!ped||!n::IsCharInAnyCar(ped))return 0;
+  return n::StoreCarCharIsInNoSave(ped);
+ }
+ static uint32_t wanted_level(uint32_t player){
+  uint32_t level=0;n::invoke(0x12AA6D71,player,&level);return level;
+ }
+ void set_god(n::Ped ped,bool on){
+  god=on;n::invoke(0x2A58578B,ped,on);
+  n::invoke(0x76F25B4B,ped,on,on,on,on,on);
+ }
+ void set_wanted(uint32_t player,uint32_t level){
+  n::invoke(0x205622AC,player);
+  if(level){n::invoke(0x60C80EC9,player,level);n::invoke(0x705A6ED9,player);}
+ }
+ void set_never_wanted(uint32_t player,bool on){
+  never_wanted=on;n::invoke(0x5D622498,on?0u:6u);n::invoke(0x619D51D3,player,on);
+  if(on)n::invoke(0x205622AC,player);
+ }
+ void set_car_god(uint32_t car,bool on){
+  if(!car)return;
+  n::invoke(0x137C35BA,car,on,on,on,on,on);
+  n::invoke(0x394E733E,car,!on);n::invoke(0x4727446B,car,!on);
+ }
+ void heal(n::Ped ped){n::invoke(0x575E2880,ped,200);n::invoke(0x1C623537,ped,100);notice="Health and armour restored";}
+ void fix_car(n::Ped ped){
+  const uint32_t car=current_car(ped);if(!car){notice="Get into a vehicle first";return;}
+  n::invoke(0x3D562F78,car);n::invoke(0x02A57428,car,0.f);notice="Vehicle repaired";
+ }
+ void teleport(n::Ped ped){
+  const uint32_t blip=n::invoke<uint32_t>(0x3BD729E9,8);
+  if(!blip||!n::invoke<bool>(0x590A6FF4,blip)){notice="Place a waypoint on the map first";return;}
+  n::Vector3 p{};n::invoke(0x4C1E75DB,blip,&p);p.z+=1.5f;
+  const uint32_t car=current_car(ped);
+  if(car)n::invoke(0x567B6C56,car,p.x,p.y,p.z);
+  else n::invoke(0x689D0F5F,ped,p.x,p.y,p.z);
+  notice="Teleported to waypoint";
+ }
+ void request_spawn(const std::string& model){
+  if(loading_model){notice="A vehicle is already loading";return;}
+  const uint32_t hash=model_hash(model);
+  if(!n::IsModelInCdimage(hash)){notice="Vehicle model is unavailable";return;}
+  loading=model;loading_model=hash;loading_frames=0;n::RequestModel(hash);
+  notice="Loading "+model+"...";
+ }
+ void spawn_tick(n::Ped ped){
+  if(!loading_model||!ped)return;
+  n::RequestModel(loading_model);
+  if(!n::HasModelLoaded(loading_model)){
+   if(++loading_frames>600){notice="Vehicle loading timed out";loading.clear();loading_model=loading_frames=0;}
+   return;
+  }
+  const bool heli=n::invoke<bool>(0x62EA75E0,loading_model);
+  float x=0,y=0,z=0;n::invoke(0x737F24F9,ped,0.f,heli?9.f:5.f,0.f,&x,&y,&z);
+  const float heading=n::GetCharHeading(ped);
+  const uint32_t car=n::CreateCar(loading_model,{x,y,z});
+  if(car){
+   n::invoke(0x75E40528,car,heading);
+   if(!heli)n::invoke(0x0E717E98,car);
+   n::WarpCharIntoCar(ped,car);
+   if(heli)n::invoke(0x557C3641,car);
+   if(car_god)set_car_god(car,true);
+   uint32_t released=car;n::invoke(0x20C76FD1,&released);
+   notice="Spawned "+loading;
+  }else notice="Could not spawn "+loading;
+  n::MarkModelAsNoLongerNeeded(loading_model);loading.clear();loading_model=loading_frames=0;
+ }
+ void reset_for_multiplayer(n::Ped ped,uint32_t player){
+  if(god)set_god(ped,false);
+  if(never_wanted)set_never_wanted(player,false);
+  if(never_tired)n::invoke(0x0DDC19F4,player,false);
+  if(car_god)set_car_god(current_car(ped),false);
+  if(slow_mo)n::invoke(0x24D467CC,1.f);
+  if(no_traffic){n::invoke(0x0AA73A12,1.f);n::invoke(0x540F2DF7,1.f);}
+  if(peds_flee)n::invoke(0x110957EF,player,false);
+  if(low_gravity)n::invoke(0x3CDA1A07,false);
+  if(windscreen)n::invoke(0x6FC75ABD,ped,false);
+  if(weather>=0)n::invoke(0x3A115D9D);
+  god=never_wanted=never_tired=car_god=slow_mo=no_traffic=peds_flee=low_gravity=windscreen=false;
+  weather=-1;loading.clear();loading_model=loading_frames=0;notice="Trainer effects reset for co-op";
+ }
+ std::vector<Row> rows(n::Ped ped,uint32_t player){
+  std::vector<Row> r;
+  switch(page){
+   case Home:
+    r={{"Player","Health, armour and character options",OpenPage,Player},
+       {"Wanted level","Police attention and stars",OpenPage,Wanted},
+       {"Spawn vehicle","Cars, bikes, emergency and aircraft",OpenPage,Vehicles},
+       {"My vehicle","Repair, boost and protection",OpenPage,VehicleOptions},
+       {"Weapons","Give individual weapons or the full set",OpenPage,Weapons},
+       {"World","Time, weather and traffic",OpenPage,World},
+       {"Chaos","Gravity, pedestrians and explosions",OpenPage,Chaos}};
+    break;
+   case Player:
+    r={{"God mode",god?"ON":"OFF",God},{"Never wanted",never_wanted?"ON":"OFF",NeverWanted},
+       {"Never tired",never_tired?"ON":"OFF",NeverTired},{"Heal + full armour","Restore health and armour",Heal},
+       {"Add $100,000","Increase story cash",Cash100k},{"Add $1,000,000","Increase story cash",Cash1m},
+       {"Teleport to map marker","Use the waypoint on the map",Teleport},{"Back","Trainer home",Back}};
+    break;
+   case Wanted:{
+    const auto level=wanted_level(player);
+    r={{"Wanted level","< "+std::to_string(level)+" >",WantedChange,int(level)},
+       {"Maximum wanted","Set six stars",WantedMax},{"Clear wanted","Remove all stars",WantedClear},
+       {"Never wanted",never_wanted?"ON":"OFF",NeverWanted},{"Back","Trainer home",Back}};
+    break;
+   }
+   case Vehicles:{
+    static const char* models[]={"infernus","turismo","comet","banshee","sultanrs","police","noose",
+      "ambulance","firetruk","nrg900","sanchez","maverick","annihilator","dinghy","patriot","taxi"};
+    for(const char* m:models)r.push_back({m,"Spawn and enter",Spawn,0,0,m});
+    r.push_back({"Back","Trainer home",Back});break;
+   }
+   case VehicleOptions:{
+    const uint32_t car=current_car(ped);
+    r={{"Fix + clean",car?"Repair current vehicle":"Not in a vehicle",FixCar},
+       {"Indestructible",car_god?"ON":"OFF",CarGod},
+       {"Boost","Add forward speed",Boost},{"Flip upright","Put the vehicle on its wheels",Flip},
+       {"Random colour","Change primary and secondary paint",Colour},
+       {"Explode it","Destroy current vehicle",ExplodeCar},{"Back","Trainer home",Back}};
+    break;
+   }
+   case Weapons:{
+    r.push_back({"Give ALL weapons","Full weapon set and ammunition",GiveAll});
+    static const Weapon weapons[]={{"Baseball bat",1,1},{"Knife",3,1},{"Grenades",4,25},
+      {"Molotovs",5,25},{"Pistol",7,500},{"Desert Eagle",9,500},{"Pump shotgun",10,250},
+      {"Combat shotgun",11,250},{"Micro SMG",12,1000},{"SMG",13,1000},{"AK-47",14,1000},
+      {"M4",15,1000},{"Combat sniper",16,200},{"Sniper rifle",17,200},{"Rocket launcher",18,50}};
+    for(const auto& w:weapons)r.push_back({w.name,std::to_string(w.ammo)+" rounds",GiveWeapon,int(w.id),int(w.ammo)});
+    r.push_back({"Back","Trainer home",Back});break;
+   }
+   case World:{
+    uint32_t hour=12,minute=0;n::invoke(0x384B3876,&hour,&minute);
+    static const char* weather_names[]={"Extra sunny","Sunny","Sunny & windy","Cloudy","Rain","Drizzle","Fog","Thunderstorm","Extra sunny 2","Sunny & windy 2"};
+    const std::string weather_label=weather<0?"Normal":weather_names[std::clamp(weather,0,9)];
+    r={{"Time","< "+std::to_string(hour%24)+":00 >",TimeChange,int(hour%24)},
+       {"Weather","< "+weather_label+" >",WeatherChange,weather},
+       {"Slow motion",slow_mo?"ON":"OFF",SlowMo},{"Empty streets",no_traffic?"ON":"OFF",EmptyStreets},
+       {"Back","Trainer home",Back}};
+    break;
+   }
+   case Chaos:
+    r={{"Everyone runs from you",peds_flee?"ON":"OFF",PedsFlee},
+       {"Moon gravity",low_gravity?"ON":"OFF",MoonGravity},
+       {"Fly through windscreen",windscreen?"ON":"OFF",Windscreen},
+       {"Launch me into the sky","On foot only",Launch},
+       {"Explosion in front","Create an explosion",ExplosionFront},
+       {"6 stars + god mode","Maximum wanted and invincibility",StarsGod},
+       {"Back","Trainer home",Back}};
+    break;
+  }
+  return r;
+ }
+ void act(const Row& row,int dir,n::Ped ped,uint32_t player,bool connected){
+  if(row.action==Back){if(stack.size()>1)stack.pop_back();page=stack.back();cursor=0;return;}
+  if(row.action==OpenPage){page=Page(row.arg);stack.push_back(page);cursor=0;return;}
+  if(connected){notice="Trainer actions are local-only; disconnect before using";return;}
+  const uint32_t car=current_car(ped);
+  switch(row.action){
+   case God:set_god(ped,!god);break;
+   case NeverWanted:set_never_wanted(player,!never_wanted);break;
+   case NeverTired:never_tired=!never_tired;n::invoke(0x0DDC19F4,player,never_tired);break;
+   case Heal:heal(ped);break;
+   case Cash100k:n::invoke(0x537379A8,player,100000);notice="Added $100,000";break;
+   case Cash1m:n::invoke(0x537379A8,player,1000000);notice="Added $1,000,000";break;
+   case Teleport:teleport(ped);break;
+   case WantedChange:{const int next=std::clamp(row.arg+(dir==0?1:dir),0,6);set_wanted(player,uint32_t(next));notice="Wanted level: "+std::to_string(next);break;}
+   case WantedMax:set_wanted(player,6);notice="Six stars";break;
+   case WantedClear:set_wanted(player,0);notice="Wanted level cleared";break;
+   case Spawn:request_spawn(row.model);break;
+   case FixCar:fix_car(ped);break;
+   case CarGod:car_god=!car_god;if(car)set_car_god(car,car_god);notice=car_god?"Vehicle protection ON":"Vehicle protection OFF";break;
+   case Boost:if(car){float speed=0;n::invoke(0x16DD2D00,car,&speed);n::invoke(0x65BB0060,car,speed+30.f);notice="Vehicle boosted";}else notice="Get into a vehicle first";break;
+   case Flip:if(car){n::invoke(0x0E717E98,car);notice="Vehicle flipped upright";}else notice="Get into a vehicle first";break;
+   case Colour:if(car){n::invoke(0x06441EAF,car,uint32_t(std::rand()%134),uint32_t(std::rand()%134));notice="Vehicle colour changed";}else notice="Get into a vehicle first";break;
+   case ExplodeCar:if(car){n::invoke(0x505518A2,car,true,false);notice="Vehicle destroyed";}else notice="Get into a vehicle first";break;
+   case GiveAll:{static const Weapon weapons[]={{"Bat",1,1},{"Knife",3,1},{"Grenades",4,25},{"Molotovs",5,25},{"Pistol",7,500},{"Deagle",9,500},{"Shotgun",10,250},{"Combat shotgun",11,250},{"Micro SMG",12,1000},{"SMG",13,1000},{"AK",14,1000},{"M4",15,1000},{"Combat sniper",16,200},{"Sniper",17,200},{"RPG",18,50}};for(const auto& w:weapons)n::invoke(0x03E90416,ped,w.id,w.ammo,false);notice="All weapons granted";break;}
+   case GiveWeapon:n::invoke(0x03E90416,ped,uint32_t(row.arg),uint32_t(row.extra),false);notice=row.title+" granted";break;
+   case TimeChange:{uint32_t hour=12,minute=0;n::invoke(0x384B3876,&hour,&minute);const int h=(int(hour%24)+(dir==0?1:dir)+24)%24;n::invoke(0x52100540,uint32_t(h),0);notice="Time set to "+std::to_string(h)+":00";break;}
+   case WeatherChange:weather+=dir==0?1:dir;if(weather>9)weather=-1;if(weather<-1)weather=9;if(weather<0)n::invoke(0x3A115D9D);else n::invoke(0x63737D31,uint32_t(weather));notice=weather<0?"Weather: normal":"Weather: "+std::to_string(weather);break;
+   case SlowMo:slow_mo=!slow_mo;n::invoke(0x24D467CC,slow_mo?.35f:1.f);notice=slow_mo?"Slow motion ON":"Slow motion OFF";break;
+   case EmptyStreets:no_traffic=!no_traffic;n::invoke(0x0AA73A12,no_traffic?0.f:1.f);n::invoke(0x540F2DF7,no_traffic?0.f:1.f);notice=no_traffic?"Traffic reduced":"Traffic restored";break;
+   case PedsFlee:peds_flee=!peds_flee;n::invoke(0x110957EF,player,peds_flee);notice=peds_flee?"Pedestrians flee":"Pedestrians normal";break;
+   case MoonGravity:low_gravity=!low_gravity;n::invoke(0x3CDA1A07,low_gravity);notice=low_gravity?"Moon gravity ON":"Moon gravity OFF";break;
+   case Windscreen:windscreen=!windscreen;n::invoke(0x6FC75ABD,ped,windscreen);notice=windscreen?"Windscreen ejection ON":"Windscreen ejection OFF";break;
+   case Launch:if(!car){n::invoke(0x07C76803,ped,0.f,0.f,40.f);notice="Launched";}else notice="Exit the vehicle first";break;
+   case ExplosionFront:{float x=0,y=0,z=0;n::invoke(0x737F24F9,ped,0.f,10.f,0.f,&x,&y,&z);n::invoke(0x32DA5E3A,x,y,z,0,6.f,true,false,1.f);notice="Explosion created";break;}
+   case StarsGod:set_god(ped,true);set_wanted(player,6);notice="God mode + six stars";break;
+  }
+ }
+ template<class Key,class Rect,class Text>
+ void frame(llmp_native::Client& client,llmp_native::Menu& multiplayer,n::Ped ped,uint32_t player,
+            Clock::time_point now,Key key,Rect rect,Text text){
+  const bool f4=key(0x73);
+  if(f4){if(multiplayer.open())multiplayer.toggle();shown=!shown;page=Home;stack={Home};cursor=0;}
+  if(multiplayer.open()&&shown)shown=false;
+  const bool connected=client.connected(now)||multiplayer.active();
+  if(connected&&!was_connected)reset_for_multiplayer(ped,player);
+  was_connected=connected;
+  if(!shown&&!multiplayer.open()){
+   if(!connected){
+    if(key(0x74))set_god(ped,!god);
+    if(key(0x75))set_wanted(player,std::min(wanted_level(player)+1,6u));
+    if(key(0x76))set_wanted(player,0);
+    static const char* quick[]={"infernus","turismo","comet","sultanrs","banshee","nrg900","maverick","police","bus"};
+    static size_t quick_index=0;
+    if(key(0x77)){request_spawn(quick[quick_index]);quick_index=(quick_index+1)%(sizeof quick/sizeof quick[0]);}
+    if(key(0x78)){heal(ped);fix_car(ped);}
+   }
+  }
+  if(!connected)spawn_tick(ped);
+  if(god&&!connected)set_god(ped,true);
+  if(never_wanted&&!connected&&wanted_level(player))n::invoke(0x205622AC,player);
+  if(never_tired&&!connected)n::invoke(0x0DDC19F4,player,true);
+  if(windscreen&&!connected)n::invoke(0x6FC75ABD,ped,true);
+  if(car_god&&!connected)set_car_god(current_car(ped),true);
+  if(no_traffic&&!connected){n::invoke(0x0AA73A12,0.f);n::invoke(0x540F2DF7,0.f);}
+  float dt=.016f;if(last_frame!=Clock::time_point{})dt=std::clamp(std::chrono::duration<float>(now-last_frame).count(),0.f,.10f);
+  last_frame=now;animation+=( (shown?1.f:0.f)-animation )*(1.f-std::exp(-dt*14.f));
+  if(!shown&&animation<.004f){animation=0;return;}
+  if(shown){
+   const bool up=key(0x26),down=key(0x28),left=key(0x25),right=key(0x27),enter=key(0x0d),back=key(0x08);
+   auto items=rows(ped,player);if(items.empty())return;cursor=std::min(cursor,items.size()-1);
+   if(up)cursor=(cursor+items.size()-1)%items.size();
+   if(down)cursor=(cursor+1)%items.size();
+   if(back){if(stack.size()>1){stack.pop_back();page=stack.back();cursor=0;}else shown=false;}
+   else if(enter||left||right){const Row selected=items[cursor];const int dir=left?-1:right?1:0;act(selected,dir,ped,player,connected);}
+   items=rows(ped,player);if(!items.empty())cursor=std::min(cursor,items.size()-1);
+   const float e=std::clamp(animation,0.f,1.f),slide=(1.f-e)*.06f;
+   const float x=.625f+slide,y=.12f+(1.f-e)*.018f,w=.335f,h=.72f;
+   const auto alpha=[&](float v){return unsigned(std::clamp(v*e,0.f,255.f));};
+   rect(x-.004f,y-.004f,w+.008f,h+.008f,10,10,12,alpha(125));
+   rect(x,y,w,h,22,23,25,alpha(247));rect(x,y,w,.105f,36,38,41,alpha(255));
+   rect(x,y,.005f,h,250,189,64,alpha(255));rect(x,y+.102f,w,.003f,250,189,64,alpha(190));
+   text(x+.020f,y+.018f,"LL / LIBERTYLINK TRAINER",.36f,247,251,255);
+   text(x+.020f,y+.064f,connected?"LOCKED IN CO-OP":"SINGLE PLAYER",.22f,connected?244u:104u,connected?174u:216u,connected?103u:162u);
+   const char* page_name=page==Home?"TRAINER HOME":page==Player?"PLAYER":page==Wanted?"WANTED LEVEL":page==Vehicles?"SPAWN VEHICLE":page==VehicleOptions?"MY VEHICLE":page==Weapons?"WEAPONS":page==World?"WORLD":"CHAOS";
+   text(x+.020f,y+.128f,page_name,.28f,250,189,64);
+   const size_t visible=9,first=cursor>=visible?cursor-visible+1:0;
+   for(size_t i=first;i<items.size()&&i<first+visible;++i){
+    const float ry=y+.174f+float(i-first)*.050f;
+    if(i==cursor){rect(x+.012f,ry-.002f,w-.024f,.046f,84,62,27,alpha(215));rect(x+.012f,ry-.002f,.003f,.046f,250,189,64,alpha(255));}
+    text(x+.026f,ry+.002f,items[i].title,.275f,246,249,253);
+    text(x+.026f,ry+.024f,items[i].detail,.205f,i==cursor?244u:189u,i==cursor?225u:186u,i==cursor?182u:177u);
+   }
+   text(x+.020f,y+.648f,connected?"Disconnect to use local trainer actions":"UP/DOWN SELECT  LEFT/RIGHT ADJUST  ENTER APPLY",.19f,connected?244u:170u,connected?174u:191u,connected?103u:207u);
+   text(x+.020f,y+.682f,"F4 CLOSE    BACKSPACE BACK",.19f,250,189,64);
+   if(!notice.empty())text(x+.020f,y+.615f,notice,.20f,244,190,106);
+  }else if(animation>0.f){
+   const float e=std::clamp(animation,0.f,1.f),x=.625f+(1.f-e)*.06f,y=.12f+(1.f-e)*.018f,w=.335f,h=.72f;
+   rect(x,y,w,h,22,23,25,unsigned(247*e));rect(x,y,w,.105f,36,38,41,unsigned(255*e));
+  }
+ }
+};
+
 void llmp_native_tick() {
   using namespace llmp_native;
   if(llmp_native_host().empty()){static bool logged=false;if(!logged){logged=true;log::error("LLMP: native mode selected but configuration is invalid");}return;}
   static bool entered=false;if(!entered){entered=true;log::info("LLMP: native crossplay frame active (LLN3), server {}",llmp_native_host());}
-  // Do not touch the game natives or join the relay during story initialization.
-  // The user explicitly arms crossplay after the playable world has loaded.
-  static bool armed=false, activate_key=true, direct_key=true;
+  const auto replica_mode=llmp_replica_mode();
+  const bool safe_replica=replica_mode==LLMPReplicaMode::Safe;
+  const bool full_replica=replica_mode==LLMPReplicaMode::Full;
+  static bool mode_logged=false;if(!mode_logged){mode_logged=true;log::info("LLMP: Windows replica diagnostic mode {}",safe_replica?"safe":full_replica?"full":"player-tasks");}
+  // The launcher has already passed the LLN3 port preflight. Install the hook
+  // early, but do not call gameplay natives or join until a live player ped has
+  // existed for two seconds on the main script WAIT thread.
+  static bool armed=false, direct_key=true;
+  static unsigned playable_frames=0;
   static Menu menu;
   static Client client;
+  static const bool nickname_initialized=client.set_nickname(llmp_native_config().nickname);
+  (void)nickname_initialized;
+  static WindowsTrainer trainer;
   menu.init(llmp_native_host(),llmp_native_config().port,llmp_native_config().cars);
   const auto& config=llmp_native_config();menu.controls(config.bind,menu.target().port,config.request,config.token);
   static bool told=false;
-  if(!told){told=true;log::info("LLMP: waiting for F10 after loading into the playable world; no multiplayer natives called yet");}
-  if(!armed){
-    bool direct=llmp_activation==2;
-    if(!llmp_activation&&!input::pressed(VK_F10,activate_key))return;
-    armed=true;
-    if(direct)menu.join_configured(client);else menu.toggle();
-    log::info("LLMP: activation accepted: {}",direct?"direct join":"open menu");
-  }
+  if(!told){told=true;log::info("LLMP: automatic join armed; waiting for the playable story world");}
   if(!n::available())return;
+  if(!armed){
+    const auto player=n::GetPlayerId();
+    if(!n::IsPlayerPlaying(player)){playable_frames=0;return;}
+    const auto ped=n::GetPlayerChar(player);
+    if(!ped||!n::DoesCharExist(ped)){playable_frames=0;return;}
+    if(++playable_frames<120)return;
+    armed=true;
+    const bool direct=llmp_activation==2;
+    if(direct)menu.join_configured(client);else menu.toggle();
+    log::info("LLMP: playable world stable; {}",direct?"joining configured server":"opening multiplayer menu");
+  }
   // Stable text buffers: native draw commands may consume text later in the frame.
   static std::array<std::array<std::array<char,128>,40>,2> lines{};
   static size_t bank=0,line=0;bank^=1;line=0;
   static bool keys[256]{};
-  static bool first_menu_frame=true;if(first_menu_frame){first_menu_frame=false;keys[VK_F10]=true;direct_key=true;}
+  static bool first_menu_frame=true;if(first_menu_frame){first_menu_frame=false;keys[VK_F10]=true;keys[VK_F4]=true;direct_key=true;}
   if(input::pressed(VK_F11,direct_key)&&!menu.active()){menu.join_configured(client);log::info("LLMP: F11 direct join requested");}
   auto key=[&](int vk){return input::pressed(vk,keys[vk]);};
-  // First F10 has already been consumed by the startup gate.
   auto draw_rect=[](float x,float y,float w,float h,unsigned r,unsigned g,unsigned b,unsigned a){
     n::invoke(0x3B2526E3,x+w/2,y+h/2,w,h,r,g,b,a);
   };
@@ -59,24 +363,34 @@ void llmp_native_tick() {
     n::invoke(0x75363BB5,0);n::invoke(0x15585A65,1);n::invoke(0x02C069E5,scale*.66f,scale);n::invoke(0x19C967B5,r,g,b,255);n::invoke(0x58F5023F,1,0,0,0,200);
     n::invoke(0x661B239A,x,y,"STRING",dest.data());
   };
-  static bool draw_ready=[] {for(uint32_t hash:{0x3B2526E3u,0x75363BB5u,0x15585A65u,0x02C069E5u,0x19C967B5u,0x58F5023Fu,0x661B239Au})if(!n::handler(hash))return false;return true;}();
-  if(draw_ready)menu.frame(client,Clock::now(),key,draw_rect,draw_text);
-  else {static bool logged=false;if(!logged){logged=true;log::error("LLMP: missing menu draw natives; use F11 direct join");}}
+  static bool draw_ready=false;
+  static Clock::time_point last_draw_probe{};
+  const auto frame_now=Clock::now();
+  if(!draw_ready&&(last_draw_probe==Clock::time_point{}||frame_now-last_draw_probe>=std::chrono::seconds(2))){
+    last_draw_probe=frame_now;draw_ready=true;
+    for(uint32_t hash:{0x3B2526E3u,0x75363BB5u,0x15585A65u,0x02C069E5u,0x19C967B5u,0x58F5023Fu,0x661B239Au})
+      if(!n::handler(hash)){draw_ready=false;break;}
+  }
+  if(draw_ready)menu.frame(client,frame_now,key,draw_rect,draw_text);
+  else {static bool logged=false;if(!logged){logged=true;log::warn("LLMP: menu draw natives not ready yet; retrying");}}
   static bool ever_joined=false;
   if(menu.active())ever_joined=true;
-  if(!ever_joined)return;
-  struct Avatar {uint64_t id=0;n::Ped ped=0;n::Vehicle car=0;uint32_t car_kind=0;Pose current{};Clock::time_point applied{};};
+  struct Avatar {uint64_t id=0;n::Ped ped=0;n::Vehicle car=0;uint32_t car_kind=0;Pose current{};Clock::time_point applied{};uint32_t model=0,weapon=0;Clock::time_point last_task{};uint32_t blip=0;};
+  struct AmbientPed {n::Ped ped=0;uint32_t model=0;bool adopted=false;Clock::time_point seen{},last_task{};};
   static std::array<Avatar,3> avatars{};
+  static std::unordered_map<uint64_t,AmbientPed> ambient_peds;
+  static std::vector<WorldEntity> ambient_out;
+  static Clock::time_point last_ambient_scan{};
   static uint64_t riding=0;static Clock::time_point ride_since{};static bool ride_key=true;
   static std::array<bool,12> car_requested{};
   static bool last_connected=false,model_requested=false;
   static bool ready=false;
   static Clock::time_point last_probe{};
   if(!ready){const auto probe_now=Clock::now();if(last_probe!=Clock::time_point{}&&probe_now-last_probe<std::chrono::seconds(2))return;last_probe=probe_now;}
-  if(!ready)ready=[] {for(uint32_t h:{0x62E319C6u,0x08274BA4u,0x511454A9u,0x46531797u,0x2B5C06E6u,0x057A3AC7u,0x68FF7165u,0x0A3D60CEu,0x0E2438E5u,0x771C2838u,0x502B5185u,0x4E61480Au,0x00FA0E33u,0x4A673763u,0x0E3B49BFu,0x76247429u,0x20266A86u,0x2A7413EBu,0x2A58578Bu,0x57C758F0u,0x46B5523Bu})if(!n::handler(h)){log::warn("LLMP: missing player native {} (retrying)",h);return false;}return true;}();
+  if(!ready)ready=[] {for(uint32_t h:{0x62E319C6u,0x08274BA4u,0x511454A9u,0x46531797u,0x2B5C06E6u,0x057A3AC7u,0x68FF7165u,0x0A3D60CEu,0x0E2438E5u,0x771C2838u,0x502B5185u,0x4E61480Au,0x00FA0E33u,0x4A673763u,0x0E3B49BFu,0x76247429u,0x20266A86u,0x2A7413EBu,0x2A58578Bu,0x57C758F0u,0x46B5523Bu,0x0F4B0239u})if(!n::handler(h)){log::warn("LLMP: missing player native {} (retrying)",h);return false;}return true;}();
   if(!ready)return;
   static const bool car_natives=[] {for(uint32_t h:{0x71184DA3u,0x21CC647Fu,0x67A42263u,0x22457083u,0x5FF84497u,0x2D432EABu,0x46803CFAu,0x295C4C52u,0x6A9033B3u,0x394E733Eu,0x7F71342Du,0x2F1D6843u,0x73D3504Au,0x12D64378u,0x75E40528u,0x172376FEu,0x6A77506Au,0x1BDA0DA5u,0x554014F1u,0x5E756B51u})if(!n::handler(h)){log::error("LLMP: missing vehicle native {}",h);return false;}return true;}();
-  const bool cars_ready=car_natives&&menu.vehicles();
+  const bool cars_ready=full_replica&&car_natives&&menu.vehicles();
   const auto player=n::GetPlayerId();
   if(!n::IsPlayerPlaying(player))return;
   const n::Ped me=n::GetPlayerChar(player);
@@ -89,6 +403,21 @@ void llmp_native_tick() {
     if(!replica){const auto kind=car_id(n::GetCarModel(local_car));if(kind){auto v=n::GetCarCoordinates(local_car);own={v.x,v.y,v.z,n::GetCarHeading(local_car),kind};}}
   }
   auto now=Clock::now();
+  static bool trainer_keys[256]{};
+  auto trainer_key=[&](int vk){return input::pressed(vk,trainer_keys[vk]);};
+  auto trainer_text=[&](float x,float y,const std::string& value,float scale,unsigned r,unsigned g,unsigned b){draw_text(x,y,ui_text(value),scale,r,g,b);};
+  if(draw_ready)trainer.frame(client,menu,me,player,now,trainer_key,draw_rect,trainer_text);
+  if(!ever_joined)return;
+  static bool radar_native=false,blip_natives=false,tag_native=false;
+  static Clock::time_point last_hud_probe{};
+  if((!radar_native||!blip_natives||!tag_native)&&(last_hud_probe==Clock::time_point{}||now-last_hud_probe>=std::chrono::seconds(2))){
+    last_hud_probe=now;
+    radar_native=bool(n::handler(0x17920FA7u));
+    blip_natives=bool(n::handler(0x3E7D3074u))&&bool(n::handler(0x3D91564Eu))&&bool(n::handler(0x590A6FF4u))&&bool(n::handler(0x7BBF3625u))&&bool(n::handler(0x3ACC1794u))&&bool(n::handler(0x6A90123Du))&&bool(n::handler(0x2ED90276u));
+    tag_native=bool(n::handler(0x287A49A5u))&&bool(n::handler(0x25271044u));
+    if(!radar_native||!blip_natives||!tag_native)log::warn("LLMP: some player HUD natives are unavailable; retrying");
+  }
+  if(menu.active()&&radar_native)n::invoke(0x17920FA7,true);
   auto seat_of=[&](n::Vehicle v,n::Ped p)->uint32_t{
     if(!v||!n::DoesVehicleExist(v))return 0;
     for(uint32_t s=0;s<std::min(n::GetMaximumNumberOfPassengers(v),8u);++s)
@@ -106,37 +435,129 @@ void llmp_native_tick() {
     if(riding!=own.owner){riding=own.owner;ride_since=now;}
   }else riding=0;
   if(menu.active())client.tick(own,now,menu.target().ip.c_str(),menu.target().port);
+  if(menu.active()&&n::handler(0x2BC64736u))client.send_story_sample(n::invoke<bool>(0x2BC64736u),now);
+  if(menu.active()&&client.identity()){
+    const auto velocity=n::GetCharVelocity(me);
+    const float speed=std::sqrt(velocity.x*velocity.x+velocity.y*velocity.y+velocity.z*velocity.z);
+    uint16_t state=0;if(speed>.25f)state|=1;if(speed>2.2f)state|=2;if(speed>4.0f)state|=4;
+    if(n::invoke<bool>(0x324D1594,me))state|=8;
+    if(n::IsPedRagdoll(me))state|=16;
+    if(n::IsPlayerTargettingAnything(player))state|=32;
+    if(n::IsCharInAnyCar(me))state|=64;
+    if(n::IsPlayerDead(player))state|=128;
+    WorldEntity self{};self.id=self.owner=client.identity();self.kind=WorldPlayer;self.op=WorldSpawn;
+    self.model=n::GetCharModel(me);self.x=own.x;self.y=own.y;self.z=own.z;self.heading=own.h;
+    self.vx=velocity.x;self.vy=velocity.y;self.vz=velocity.z;self.health=uint16_t(std::min(n::GetCharHealth(me),65535u));
+    self.state=state;self.animation=n::GetCurrentCharWeapon(me);
+    if(full_replica&&n::handler(0x0F4B0239u)&&now-last_ambient_scan>=std::chrono::milliseconds(300)){
+      last_ambient_scan=now;client.begin_world_scan();std::vector<WorldEntity> found;std::vector<n::Ped> scanned;
+      for(int gx=-1;gx<=1;++gx)for(int gy=-1;gy<=1;++gy){
+        const n::Vector3 center{own.x+float(gx)*28.f,own.y+float(gy)*28.f,own.z};
+        n::Ped candidate=0;
+        if(!n::invoke<bool>(0x0F4B0239,center.x,center.y,center.z,22.f,true,false,&candidate)||!candidate||candidate==me||!n::DoesCharExist(candidate))continue;
+        if(std::find(scanned.begin(),scanned.end(),candidate)!=scanned.end())continue;
+        bool replica=false;for(const auto& a:avatars)if(a.ped==candidate)replica=true;
+        for(const auto& kv:ambient_peds)if(kv.second.ped==candidate)replica=true;
+        if(replica)continue;
+        const auto pos=n::GetCharCoordinates(candidate);const float dx=pos.x-own.x,dy=pos.y-own.y,dz=pos.z-own.z;
+        if(dx*dx+dy*dy+dz*dz>95.f*95.f)continue;
+        const uint32_t model=n::GetCharModel(candidate);if(!model)continue;
+        bool already_networked=false;
+        for(const auto& remote:client.world_entities)if(remote.kind==WorldPed&&remote.owner!=client.identity()&&remote.op!=WorldDespawn&&remote.model==model){
+          const float ex=remote.x-pos.x,ey=remote.y-pos.y,ez=remote.z-pos.z;if(ex*ex+ey*ey+ez*ez<2.25f){already_networked=true;break;}
+        }
+        if(already_networked)continue;
+        scanned.push_back(candidate);
+        WorldEntity e{};e.id=client.track_local_entity(WorldPed,uint32_t(candidate));e.owner=client.identity();e.kind=WorldPed;e.op=WorldSpawn;e.model=model;
+        e.x=pos.x;e.y=pos.y;e.z=pos.z;e.heading=n::GetCharHeading(candidate);
+        const auto v=n::GetCharVelocity(candidate);e.vx=v.x;e.vy=v.y;e.vz=v.z;
+        e.health=uint16_t(std::min(n::GetCharHealth(candidate),65535u));
+        const float sp=std::sqrt(v.x*v.x+v.y*v.y+v.z*v.z);if(sp>.25f)e.state|=1;if(sp>2.2f)e.state|=2;if(sp>4.f)e.state|=4;
+        if(n::invoke<bool>(0x324D1594,candidate))e.state|=8;if(n::IsPedRagdoll(candidate))e.state|=16;
+        e.animation=n::GetCurrentCharWeapon(candidate);client.remember_local_entity(WorldPed,uint32_t(candidate),e);if(e.id)found.push_back(e);
+      }
+      auto gone=client.end_world_scan();found.insert(found.end(),gone.begin(),gone.end());ambient_out=std::move(found);
+    }
+    std::vector<WorldEntity> outgoing=ambient_out;if(self.model)outgoing.push_back(self);
+    client.send_world(outgoing,now);
+  }
   static auto last_wait=Clock::time_point{};if(menu.active()&&!client.connected(now)&&(last_wait==Clock::time_point{}||now-last_wait>=std::chrono::seconds(5))){last_wait=now;log::info("LLMP: awaiting LAN server {}",menu.target().label());}
   const bool denied=own.seat&&client.acknowledged_at>ride_since+std::chrono::milliseconds(400)&&
     (client.acknowledged.owner!=own.owner||client.acknowledged.seat!=own.seat);
   if(denied){n::WarpCharFromCarToCoord(me,{own.x+2.5f,own.y,own.z+0.2f});riding=0;}
   bool connected=client.connected(now);if(connected!=last_connected){log::info("LLMP native: {}",connected?"server acknowledged":"server timed out");last_connected=connected;}
-  const auto model=n::GetHashKey("m_y_business_01");
-  auto ours=[&](n::Ped ped){return ped&&ped!=me&&n::DoesCharExist(ped)&&n::GetCharModel(ped)==model;};
+  static PeerMapMarkers peer_map;
+  if(blip_natives)peer_map.tick(client.peers,connected&&menu.active(),now,
+    [&](const Pose& p)->uint32_t{int handle=0;n::invoke(0x3E7D3074,p.x,p.y,p.z,&handle);if(handle<=0)return 0;
+      n::invoke(0x3ACC1794,handle,2);n::invoke(0x6A90123D,handle,6);n::invoke(0x2ED90276,handle,false);return uint32_t(handle);},
+    [&](uint32_t h,const Pose& p){n::invoke(0x3D91564E,h,p.x,p.y,p.z);},
+    [&](uint32_t h){n::invoke(0x7BBF3625,h);},
+    [&](uint32_t h){return h&&n::invoke<bool>(0x590A6FF4,h);});
+  auto ours=[&](const Avatar& a){return a.ped&&a.ped!=me&&n::DoesCharExist(a.ped)&&n::GetCharModel(a.ped)==a.model;};
   auto car_ours=[&](const Avatar& a){return a.car&&n::DoesVehicleExist(a.car)&&n::GetCarModel(a.car)==car_hash(a.car_kind);};
   auto release_car=[&](Avatar& a){if(car_ours(a)){
     if(a.car==local_car){auto v=n::GetCarCoordinates(a.car);n::WarpCharFromCarToCoord(me,{v.x+2.5f,v.y,v.z+0.2f});}
-    for(auto& q:avatars)if(ours(q.ped)&&n::IsCharInAnyCar(q.ped)&&n::StoreCarCharIsInNoSave(q.ped)==a.car){auto v=n::GetCarCoordinates(a.car);n::WarpCharFromCarToCoord(q.ped,{v.x,v.y,v.z});}
+    for(auto& q:avatars)if(ours(q)&&n::IsCharInAnyCar(q.ped)&&n::StoreCarCharIsInNoSave(q.ped)==a.car){auto v=n::GetCarCoordinates(a.car);n::WarpCharFromCarToCoord(q.ped,{v.x,v.y,v.z});}
     if(!n::IsCharInAnyCar(me)||n::StoreCarCharIsInNoSave(me)!=a.car)n::DeleteCar(a.car);
     else {n::FreezeCarPosition(a.car,false);n::SetCarCollision(a.car,true);n::SetCarCanBeDamaged(a.car,true);}
   }a.car=0;a.car_kind=0;};
-  auto remove=[&](Avatar& a){if(ours(a.ped))n::DeleteChar(a.ped);release_car(a);a={};};
+  auto remove_blip=[&](Avatar& a){if(a.blip){if(blip_natives)n::invoke(0x7BBF3625,a.blip);a.blip=0;}};
+  auto remove=[&](Avatar& a){remove_blip(a);if(ours(a))n::DeleteChar(a.ped);release_car(a);a={};};
   bool needs_model=false;std::array<bool,12> car_needed{};
   for(size_t i=0;i<avatars.size();++i){auto& a=avatars[i];const auto& r=client.peers[i];
+    const auto* meta=client.world_entity(r.id);
+    if(!meta||meta->kind!=WorldPlayer||meta->op==WorldDespawn){remove(a);continue;}
+    const uint32_t remote_model=meta->model;
     float dx=r.goal.x-own.x,dy=r.goal.y-own.y,dz=r.goal.z-own.z;
     if(!connected||!r.id||!valid(own)||dx*dx+dy*dy+dz*dz>120.f*120.f){remove(a);continue;}
 
     if(a.id!=r.id)remove(a);
-    if(a.ped&&!ours(a.ped)){release_car(a);a={};}
+    if(a.ped&&a.model!=remote_model)remove(a);
+    if(a.ped&&!ours(a)){remove_blip(a);release_car(a);a={};}
     if(a.car&&(!driving(r.goal)||a.car_kind!=r.goal.car||!car_ours(a))){remove(a);}
-    if(!a.ped){needs_model=true;if(!n::IsModelInCdimage(model)||!n::IsThisModelAPed(model))continue;
-      n::RequestModel(model);model_requested=true;if(!n::HasModelLoaded(model))continue;
-      n::Ped ped=0;n::invoke(0x4A673763,4,model,r.goal.x,r.goal.y,r.goal.z,&ped,true);
-      if(!ours(ped))continue;
-      a={r.id,ped,0,0,r.goal,now};n::SetBlockingOfNonTemporaryEvents(ped,true);n::FreezeCharPosition(ped,true);n::SetCharCollision(ped,false);n::SetCharInvincible(ped,true);log::info("LLMP native: remote avatar created");
+    if(!a.ped){needs_model=true;if(!n::IsModelInCdimage(remote_model)||!n::IsThisModelAPed(remote_model))continue;
+      n::RequestModel(remote_model);model_requested=true;if(!n::HasModelLoaded(remote_model))continue;
+      n::Ped ped=0;n::invoke(0x4A673763,4,remote_model,r.goal.x,r.goal.y,r.goal.z,&ped,true);
+      if(!ped||ped==me||!n::DoesCharExist(ped)||n::GetCharModel(ped)!=remote_model)continue;
+      a={r.id,ped,0,0,r.goal,now,remote_model,0,{}};
+      n::SetBlockingOfNonTemporaryEvents(ped,true);n::FreezeCharPosition(ped,safe_replica);n::SetCharCollision(ped,!safe_replica);n::SetCharInvincible(ped,true);
+      log::info("LLMP native: remote player ped created with replicated model");
     }
     float dt=std::chrono::duration<float>(now-a.applied).count();a.applied=now;
     a.current=approach(a.current,r.goal,1.f-std::exp(-std::clamp(dt,0.f,.25f)*12.f));
+    if(safe_replica){
+      if(ours(a)&&now-a.last_task>=std::chrono::milliseconds(100)){
+        n::SetCharCoordinatesNoOffset(a.ped,{a.current.x,a.current.y,a.current.z});
+        n::SetCharHeading(a.ped,a.current.h);a.last_task=now;
+      }
+      continue;
+    }
+    if(!r.goal.car){
+      if(meta->animation&&meta->animation!=a.weapon){
+        n::RemoveAllCharWeapons(a.ped);n::GiveWeaponToChar(a.ped,meta->animation,9999);
+        n::SetCurrentCharWeapon(a.ped,meta->animation);a.weapon=meta->animation;
+      }
+      if(now-a.last_task>=std::chrono::milliseconds(250)){
+        const float speed=std::sqrt(meta->vx*meta->vx+meta->vy*meta->vy+meta->vz*meta->vz);
+        const n::Vector3 aim{a.current.x+std::sin(a.current.h*3.14159265f/180.f)*8.f,a.current.y+std::cos(a.current.h*3.14159265f/180.f)*8.f,a.current.z};
+        if(meta->state&32)n::TaskAimGunAtCoord(a.ped,aim,600);
+        else if(speed>.25f){
+          const auto movement=speed>4.f?n::MoveState::Sprint:speed>2.f?n::MoveState::Run:n::MoveState::Walk;
+          n::TaskGoStraightToCoord(a.ped,{a.current.x,a.current.y,a.current.z},movement,700);
+        }else{
+          n::ClearCharTasks(a.ped);n::SetCharHeading(a.ped,a.current.h);
+          const auto here=n::GetCharCoordinates(a.ped);
+          const float ex=a.current.x-here.x,ey=a.current.y-here.y,ez=a.current.z-here.z;
+          if(ex*ex+ey*ey+ez*ez>9.f)n::SetCharCoordinatesNoOffset(a.ped,{a.current.x,a.current.y,a.current.z});
+        }
+        a.last_task=now;
+      }
+      if(meta->state&8){
+        const n::Vector3 aim{a.current.x+std::sin(a.current.h*3.14159265f/180.f)*12.f,a.current.y+std::cos(a.current.h*3.14159265f/180.f)*12.f,a.current.z};
+        n::FirePedWeapon(a.ped,aim);
+      }
+      if(meta->health)n::SetCharHealth(a.ped,meta->health);
+    }
     if(cars_ready&&driving(r.goal)){
       const auto hash=car_hash(r.goal.car);
       if(!a.car&&n::IsModelInCdimage(hash)){
@@ -149,17 +570,74 @@ void llmp_native_tick() {
       }
       if(car_ours(a)){n::SetCarCoordinatesNoOffset(a.car,{a.current.x,a.current.y,a.current.z});n::invoke(0x75E40528,a.car,a.current.h);continue;}
     }
-    if(!r.goal.seat){
+    if(!r.goal.car){
       if(cars_ready&&n::IsCharInAnyCar(a.ped))n::WarpCharFromCarToCoord(a.ped,{a.current.x,a.current.y,a.current.z});
-      n::FreezeCharPosition(a.ped,true);
-      n::SetCharCoordinatesNoOffset(a.ped,{a.current.x,a.current.y,a.current.z});n::SetCharHeading(a.ped,a.current.h);
+      const auto here=n::GetCharCoordinates(a.ped);const float ex=a.current.x-here.x,ey=a.current.y-here.y,ez=a.current.z-here.z;
+      if(ex*ex+ey*ey+ez*ez>36.f)n::SetCharCoordinatesNoOffset(a.ped,{a.current.x,a.current.y,a.current.z});
+    }
+  }
+  if(menu.active()&&tag_native&&draw_ready){
+    int viewport=0;n::invoke(0x25271044,&viewport);
+    for(const auto& a:avatars)if(ours(a)&&a.id){
+      const auto pos=n::GetCharCoordinates(a.ped);
+      float sx=0.f,sy=0.f;
+      if(!n::invoke<bool>(0x287A49A5,pos.x,pos.y,pos.z+1.35f,viewport,&sx,&sy))continue;
+      if(!std::isfinite(sx)||!std::isfinite(sy)||sx<.015f||sx>.985f||sy<.025f||sy>.94f)continue;
+      char fallback[32]{};std::snprintf(fallback,sizeof fallback,"PLAYER %04X",unsigned(a.id&0xffffu));
+      const auto nickname=client.peer_nickname(a.id);const std::string label=nickname.empty()?std::string(fallback):nickname;
+      const float label_width=std::clamp(.015f+float(label.size())*.0065f,.09f,.19f);
+      const float left=std::clamp(sx-label_width/2,.01f,.99f-label_width),top=std::clamp(sy-.064f,.02f,.91f);
+      draw_rect(left,top,label_width,.027f,22,23,25,220);
+      draw_rect(left,top,.003f,.027f,250,189,64,255);
+      draw_text(left+.008f,top+.004f,label,.235f,245,249,255);
+    }
+  }
+  auto ambient_used=[&](n::Ped ped,uint64_t except){for(const auto& kv:ambient_peds)if(kv.first!=except&&kv.second.ped==ped)return true;for(const auto& a:avatars)if(a.ped==ped)return true;return ped==me;};
+  auto release_ambient=[&](AmbientPed& a){if(a.ped&&!a.adopted&&n::DoesCharExist(a.ped))n::DeleteChar(a.ped);a={};};
+  if(!connected||!menu.active()||!full_replica||!n::handler(0x0F4B0239u)){
+    for(auto& kv:ambient_peds)release_ambient(kv.second);
+    ambient_peds.clear();
+  }else{
+    for(const auto& e:client.world_entities){
+      if(e.kind!=WorldPed||e.owner==client.identity())continue;
+      auto it=ambient_peds.find(e.id);
+      if(e.op==WorldDespawn){if(it!=ambient_peds.end()){release_ambient(it->second);ambient_peds.erase(it);}continue;}
+      auto& a=ambient_peds[e.id];a.seen=now;
+      if(a.ped&&(!n::DoesCharExist(a.ped)||a.model!=e.model)){release_ambient(a);}
+      if(!a.ped){
+        n::Ped candidate=0;
+        if(n::invoke<bool>(0x0F4B0239,e.x,e.y,e.z,4.0f,true,false,&candidate)&&candidate&&!ambient_used(candidate,e.id)&&n::DoesCharExist(candidate)&&n::GetCharModel(candidate)==e.model){
+          const auto pos=n::GetCharCoordinates(candidate);const float dx=pos.x-e.x,dy=pos.y-e.y,dz=pos.z-e.z;
+          if(dx*dx+dy*dy+dz*dz<25.f){a.ped=candidate;a.model=e.model;a.adopted=true;}
+        }
+        if(!a.ped&&n::IsModelInCdimage(e.model)&&n::IsThisModelAPed(e.model)){
+          n::RequestModel(e.model);
+          if(n::HasModelLoaded(e.model)){a.ped=n::CreateChar(n::kPedTypeCivMale,e.model,{e.x,e.y,e.z});if(a.ped&&n::DoesCharExist(a.ped)){a.model=e.model;a.adopted=false;n::SetBlockingOfNonTemporaryEvents(a.ped,true);n::SetCharCollision(a.ped,true);n::SetCharInvincible(a.ped,false);n::MarkModelAsNoLongerNeeded(e.model);}else a.ped=0;}
+        }
+      }
+      if(!a.ped)continue;
+      const auto pos=n::GetCharCoordinates(a.ped);const float dx=e.x-pos.x,dy=e.y-pos.y,dz=e.z-pos.z;
+      const float speed=std::sqrt(e.vx*e.vx+e.vy*e.vy+e.vz*e.vz);
+      if(dx*dx+dy*dy+dz*dz>25.f)n::SetCharCoordinatesNoOffset(a.ped,{e.x,e.y,e.z});
+      else if(speed>.25f&&now-a.last_task>=std::chrono::milliseconds(400)){
+        const auto movement=speed>4.f?n::MoveState::Sprint:speed>2.f?n::MoveState::Run:n::MoveState::Walk;
+        n::TaskGoStraightToCoord(a.ped,{e.x,e.y,e.z},movement,900);a.last_task=now;
+      }else if(speed<=.25f&&now-a.last_task>=std::chrono::milliseconds(500)){
+        n::ClearCharTasks(a.ped);n::SetCharHeading(a.ped,e.heading);a.last_task=now;
+      }
+      if(e.health&&std::abs(int(n::GetCharHealth(a.ped))-int(e.health))>8)n::SetCharHealth(a.ped,e.health);
+      if(e.animation&&n::GetCurrentCharWeapon(a.ped)!=e.animation){n::RemoveAllCharWeapons(a.ped);n::GiveWeaponToChar(a.ped,e.animation,9999);n::SetCurrentCharWeapon(a.ped,e.animation);}
+      if(e.state&8){const float rad=e.heading*3.14159265f/180.f;n::FirePedWeapon(a.ped,{e.x+std::sin(rad)*10.f,e.y+std::cos(rad)*10.f,e.z});}
+    }
+    for(auto it=ambient_peds.begin();it!=ambient_peds.end();){
+      if(now-it->second.seen>std::chrono::seconds(3)){release_ambient(it->second);it=ambient_peds.erase(it);}else ++it;
     }
   }
   // Passenger replicas use the driver's single network car, never spawn their own car.
   if(cars_ready){
     for(size_t i=0;i<avatars.size();++i){
       auto& a=avatars[i];const auto& r=client.peers[i];
-      if(!a.id||a.id!=r.id||!ours(a.ped)||!r.goal.seat)continue;
+      if(!a.id||a.id!=r.id||!ours(a)||!r.goal.seat)continue;
       n::Vehicle target=0;
       if(r.goal.owner==client.identity()&&local_car&&driving(own)&&own.car==r.goal.car)target=local_car;
       for(const auto& d:avatars)if(d.id==r.goal.owner&&car_ours(d)&&d.car_kind==r.goal.car)target=d.car;
@@ -189,6 +667,6 @@ void llmp_native_tick() {
     }
   }
   for(size_t i=0;i<car_requested.size();++i)if(car_requested[i]&&!car_needed[i]){n::MarkModelAsNoLongerNeeded(car_hash(uint32_t(i+1)));car_requested[i]=false;}
-  if(!needs_model&&model_requested){n::MarkModelAsNoLongerNeeded(model);model_requested=false;}
+  if(!needs_model&&model_requested){for(const auto& a:avatars)if(a.model)n::MarkModelAsNoLongerNeeded(a.model);model_requested=false;}
   if(!menu.active())ever_joined=false;
 }

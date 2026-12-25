@@ -9,6 +9,11 @@
 #include <cstring>
 #include <random>
 #include <algorithm>
+#include <vector>
+#include <unordered_map>
+#include <initializer_list>
+#include <utility>
+#include <string>
 #ifdef _WIN32
 #include <winsock2.h>
 #include <ws2tcpip.h>
@@ -40,6 +45,10 @@ inline bool driving(Pose p){return p.car!=0&&p.seat==0;}
 using Packet=std::array<uint8_t,52>;
 inline void put32(Packet& b,int i,uint32_t v){for(int j=0;j<4;++j)b[i+j]=uint8_t(v>>(24-8*j));}
 inline uint32_t get32(const Packet& b,int i){uint32_t v=0;for(int j=0;j<4;++j)v=(v<<8)|b[i+j];return v;}
+inline void put16(uint8_t* b,uint16_t v){b[0]=uint8_t(v>>8);b[1]=uint8_t(v);}
+inline uint16_t get16(const uint8_t* b){return uint16_t(uint16_t(b[0])<<8|b[1]);}
+inline void put64(uint8_t* b,uint64_t v){for(int i=0;i<8;++i)b[i]=uint8_t(v>>(56-8*i));}
+inline uint64_t get64(const uint8_t* b){uint64_t v=0;for(int i=0;i<8;++i)v=(v<<8)|b[i];return v;}
 inline uint32_t fbits(float f){uint32_t v;std::memcpy(&v,&f,4);return v;}
 inline float unbits(uint32_t v){float f;std::memcpy(&f,&v,4);return f;}
 inline uint64_t id(const Packet& b){return uint64_t(get32(b,8))<<32 | get32(b,12);}
@@ -48,24 +57,117 @@ inline Packet packet(uint64_t id,uint32_t seq,Pose p){Packet b{};std::memcpy(b.d
 inline bool local(uint32_t x){return (x>>24)==10||(x>>24)==127||(x>>20)==0xac1||(x>>16)==0xc0a8||(x>>16)==0xa9fe||(x>>22)==0x191;}
 inline bool vehicles_enabled(){const char* v=std::getenv("LLMP_NATIVE_VEHICLES");return v&&std::strcmp(v,"1")==0;}
 inline bool enabled(){const char* h=std::getenv("LLMP_NATIVE_HOST");return h&&*h;}
-struct Remote {uint64_t id=0;uint32_t seq=0;Pose goal{};Clock::time_point seen{};};
+enum : uint8_t {WorldPed=1,WorldVehicle=2,WorldObject=3,WorldPlayer=4,WorldSpawn=1,WorldUpdate=2,WorldDespawn=3};
+struct WorldEntity {
+ uint64_t id=0,owner=0;
+ uint8_t kind=0,op=0;
+ uint16_t flags=0;
+ uint32_t model=0;
+ float x=0,y=0,z=0,heading=0,vx=0,vy=0,vz=0;
+ uint16_t health=0,state=0;
+ uint32_t animation=0,target=0;
+ Clock::time_point seen{};
+};
+inline constexpr size_t world_header_size=28,world_record_size=64,world_max_records=14,world_max_chunks=40;
+inline bool valid_world(const WorldEntity& e){
+ if(!e.id||!e.owner||e.kind<WorldPed||e.kind>WorldPlayer||e.op<WorldSpawn||e.op>WorldDespawn)return false;
+ if(e.op!=WorldDespawn&&!e.model)return false;
+ for(float v:{e.x,e.y,e.z,e.heading,e.vx,e.vy,e.vz})if(!std::isfinite(v))return false;
+ return std::abs(e.x)<=10000&&std::abs(e.y)<=10000&&std::abs(e.z)<=10000&&std::abs(e.heading)<=360&&std::abs(e.vx)<=150&&std::abs(e.vy)<=150&&std::abs(e.vz)<=150&&(e.kind!=WorldPlayer||e.id==e.owner);
+}
+inline void encode_world_record(uint8_t* b,const WorldEntity& e){
+ put64(b,e.id);put64(b+8,e.owner);b[16]=e.kind;b[17]=e.op;put16(b+18,e.flags);
+ auto w32=[&](int at,uint32_t v){for(int j=0;j<4;++j)b[at+j]=uint8_t(v>>(24-8*j));};
+ auto wf=[&](int at,float v){uint32_t u;std::memcpy(&u,&v,4);w32(at,u);};
+ w32(20,e.model);wf(24,e.x);wf(28,e.y);wf(32,e.z);wf(36,e.heading);wf(40,e.vx);wf(44,e.vy);wf(48,e.vz);
+ put16(b+52,e.health);put16(b+54,e.state);w32(56,e.animation);w32(60,e.target);
+}
+inline bool decode_world_record(const uint8_t* b,WorldEntity& e){
+ e.id=get64(b);e.owner=get64(b+8);e.kind=b[16];e.op=b[17];e.flags=get16(b+18);
+ auto r32=[&](int at){uint32_t v=0;for(int j=0;j<4;++j)v=(v<<8)|b[at+j];return v;};
+ auto rf=[&](int at){uint32_t u=r32(at);float v;std::memcpy(&v,&u,4);return v;};
+ e.model=r32(20);e.x=rf(24);e.y=rf(28);e.z=rf(32);e.heading=rf(36);e.vx=rf(40);e.vy=rf(44);e.vz=rf(48);
+ e.health=get16(b+52);e.state=get16(b+54);e.animation=r32(56);e.target=r32(60);
+ return valid_world(e);
+}
+// Optional LLP1 nickname side channel; legacy LLN3 peers ignore unknown packet types.
+inline constexpr size_t nickname_max=24,nickname_packet_size=17+nickname_max;
+using NicknamePacket=std::array<uint8_t,nickname_packet_size>;
+inline bool nickname_char(char ch){
+ return (ch>='A'&&ch<='Z')||(ch>='a'&&ch<='z')||(ch>='0'&&ch<='9')||ch=='_'||ch=='-'||ch==' ';
+}
+inline bool valid_nickname(const std::string& value){
+ if(value.size()>nickname_max)return false;
+ if(value.empty())return true; // empty requests roster, with normal ID fallback
+ if(value.front()==' '||value.back()==' ')return false;
+ return std::all_of(value.begin(),value.end(),nickname_char);
+}
+inline NicknamePacket nickname_packet(uint64_t who,const std::string& name,bool down=false){
+ NicknamePacket b{};std::memcpy(b.data(),down?"LLP1NAMD":"LLP1NAMU",8);put64(b.data()+8,who);
+ if(valid_nickname(name)){b[16]=uint8_t(name.size());std::copy(name.begin(),name.end(),b.begin()+17);}
+ return b;
+}
+inline bool parse_nickname(const uint8_t* b,size_t n,bool down,uint64_t& who,std::string& name){
+ if(n!=nickname_packet_size||std::memcmp(b,down?"LLP1NAMD":"LLP1NAMU",8)||!get64(b+8)||b[16]>nickname_max)return false;
+ const size_t count=b[16];for(size_t i=17+count;i<n;++i)if(b[i])return false;
+ std::string value(reinterpret_cast<const char*>(b+17),count);if(!valid_nickname(value))return false;
+ who=get64(b+8);name=std::move(value);return true;
+}
+inline std::string configured_nickname(){
+ const char* raw=std::getenv("LLMP_NICKNAME");if(!raw)return {};
+ std::string value(raw);return valid_nickname(value)?value:std::string{};
+}
+struct Remote {uint64_t id=0;uint32_t seq=0;Pose goal{};Clock::time_point seen{};std::string nickname;Clock::time_point named_at{};};
+// Accept each snapshot chunk once; reject stale batches (including across uint32 wrap).
+struct WorldChunkWindow {
+ uint32_t seq=0;uint16_t chunks=0;uint64_t mask=0;bool initialized=false;
+ bool accept(uint32_t s,uint16_t chunk,uint16_t count){
+  if(!count||count>world_max_chunks||chunk>=count)return false;
+  if(!initialized||int32_t(s-seq)>0){seq=s;chunks=count;mask=0;initialized=true;}
+  else if(s!=seq||count!=chunks)return false;
+  const uint64_t bit=uint64_t(1)<<chunk;if(mask&bit)return false;mask|=bit;return true;
+ }
+};
+inline constexpr size_t story_packet_size=24;
+struct HostStoryState {uint64_t id=0;uint32_t epoch=0;bool active=false;Clock::time_point seen{};};
+inline std::array<uint8_t,story_packet_size> story_sample(uint64_t id,bool active){
+ std::array<uint8_t,story_packet_size> b{};std::memcpy(b.data(),"LLS1UP00",8);put64(b.data()+8,id);b[16]=active?1:0;return b;
+}
+inline bool parse_host_story(const uint8_t* b,size_t n,HostStoryState& s){
+ if(n!=story_packet_size||std::memcmp(b,"LLS1DN00",8)||b[20]>1||b[21]||b[22]||b[23])return false;
+ s.id=get64(b+8);s.epoch=0;for(size_t i=16;i<20;++i)s.epoch=(s.epoch<<8)|b[i];
+ s.active=b[20]==1;return (!s.id&&!s.active)||(s.id&&s.epoch);
+}
 class Client {
  Socket fd=invalid;uint64_t own=0;
 #ifdef _WIN32
  bool winsock=false;
 #endif
- uint32_t seq=0,ack_seq=0;Clock::time_point sent{},attempt{},ack{};
+ uint32_t seq=0,ack_seq=0,world_seq=0;Clock::time_point sent{},attempt{},ack{},world_sent{},nickname_sent{},story_sent{};
+ std::string nickname_=configured_nickname();
+ std::unordered_map<uint64_t,WorldEntity> world_map;
+ WorldChunkWindow snapshot_window;
+ HostStoryState host_story{};
+ struct LocalTrack {uint64_t id=0;uint8_t kind=0,missed=0;uint32_t handle=0;bool seen=false;WorldEntity last{};};
+ std::unordered_map<uint64_t,LocalTrack> local_tracks;
+ uint32_t local_entity_sequence=1;
  struct Sent {uint32_t seq=0;Clock::time_point at{};};
  std::array<Sent,64> history{};
  int rtt=-1;
  public:
  std::array<Remote,3> peers{};
+ std::vector<WorldEntity> world_entities;
  Pose acknowledged{};Clock::time_point acknowledged_at{};
  uint64_t identity()const{return own;}
  int ping_ms()const{return rtt;}
+ HostStoryState story(Clock::time_point now)const{return host_story.seen!=Clock::time_point{}&&now>=host_story.seen&&now-host_story.seen<std::chrono::seconds(3)?host_story:HostStoryState{};}
+ void send_story_sample(bool active,Clock::time_point now){if(fd==invalid||!own||!connected(now)||(story_sent!=Clock::time_point{}&&now-story_sent<std::chrono::milliseconds(500)))return;auto b=story_sample(own,active);(void)send(fd,reinterpret_cast<const char*>(b.data()),static_cast<int>(b.size()),0);story_sent=now;}
+ bool set_nickname(const std::string& value){if(!valid_nickname(value))return false;nickname_=value;nickname_sent={};return true;}
+ const std::string& nickname()const{return nickname_;}
+ std::string peer_nickname(uint64_t id)const{for(const auto& p:peers)if(p.id==id&&Clock::now()-p.named_at<std::chrono::seconds(4))return p.nickname;return {};}
  void disconnect(){
   if(fd!=invalid){close_socket(fd);fd=invalid;}
-  own=0;seq=ack_seq=0;sent=attempt=ack={};peers={};acknowledged={};acknowledged_at={};history={};rtt=-1;
+  own=0;seq=ack_seq=world_seq=0;sent=attempt=ack=world_sent=nickname_sent=story_sent={};host_story={};peers={};world_map.clear();snapshot_window={};world_entities.clear();local_tracks.clear();local_entity_sequence=1;acknowledged={};acknowledged_at={};history={};rtt=-1;
  }
  Client()=default;Client(const Client&)=delete;Client& operator=(const Client&)=delete;
  ~Client(){if(fd!=invalid)close_socket(fd);
@@ -86,15 +188,128 @@ class Client {
   fd=s;return true;
  }
  bool connected(Clock::time_point now)const{return ack!=Clock::time_point{}&&now-ack<std::chrono::seconds(3);}
+ const WorldEntity* world_entity(uint64_t entity)const{
+  for(const auto& e:world_entities)if(e.id==entity)return &e;
+  return nullptr;
+ }
+ void begin_world_scan(){for(auto& kv:local_tracks)kv.second.seen=false;}
+ uint64_t track_local_entity(uint8_t kind,uint32_t handle){
+  if(!own||!handle||kind<WorldPed||kind>WorldObject)return 0;
+  const uint64_t key=(uint64_t(kind)<<32)|handle;
+  auto& track=local_tracks[key];
+  if(!track.id){
+   uint32_t serial=local_entity_sequence++;
+   if(!serial)serial=local_entity_sequence++;
+   track.id=(own&0xffffffff00000000ull)|serial;
+   if(track.id==own){serial=local_entity_sequence++;track.id=(own&0xffffffff00000000ull)|serial;}
+   track.kind=kind;track.handle=handle;
+  }
+  track.seen=true;track.missed=0;
+  return track.id;
+ }
+ void remember_local_entity(uint8_t kind,uint32_t handle,const WorldEntity& snapshot){
+  const uint64_t key=(uint64_t(kind)<<32)|handle;
+  auto it=local_tracks.find(key);if(it==local_tracks.end())return;
+  it->second.last=snapshot;it->second.last.id=it->second.id;it->second.last.owner=own;
+  it->second.last.kind=kind;it->second.last.op=WorldSpawn;
+ }
+ std::vector<WorldEntity> end_world_scan(){
+  std::vector<WorldEntity> gone;
+  for(auto it=local_tracks.begin();it!=local_tracks.end();){
+   auto& track=it->second;
+   if(track.seen){++it;continue;}
+   if(++track.missed<3){++it;continue;}
+   WorldEntity e=track.last;e.id=track.id;e.owner=own;e.kind=track.kind;e.op=WorldDespawn;gone.push_back(e);
+   it=local_tracks.erase(it);
+  }
+  return gone;
+ }
+ void send_world(const std::vector<WorldEntity>& records,Clock::time_point now=Clock::now()){
+  if(fd==invalid||!own||!connected(now)||records.empty()||(world_sent!=Clock::time_point{}&&now-world_sent<std::chrono::milliseconds(100)))return;
+  std::vector<WorldEntity> validRecords;validRecords.reserve(records.size());
+  for(auto e:records)if(e.owner==own&&valid_world(e))validRecords.push_back(e);
+  if(validRecords.empty())return;
+  if(validRecords.size()>world_max_records*world_max_chunks)validRecords.resize(world_max_records*world_max_chunks);
+  const size_t chunks=(validRecords.size()+world_max_records-1)/world_max_records;
+  const uint32_t batch=++world_seq;
+  for(size_t chunk=0;chunk<chunks;++chunk){
+   const size_t start=chunk*world_max_records,end=std::min(start+world_max_records,validRecords.size());
+   std::vector<uint8_t> b(world_header_size+(end-start)*world_record_size);
+   std::memcpy(b.data(),"LLW1ENT0",8);put64(b.data()+8,own);
+   for(int j=0;j<4;++j)b[16+j]=uint8_t(batch>>(24-8*j));
+   put16(b.data()+20,uint16_t(end-start));put16(b.data()+22,uint16_t(chunk));put16(b.data()+24,uint16_t(chunks));
+   for(size_t i=start;i<end;++i)encode_world_record(b.data()+world_header_size+(i-start)*world_record_size,validRecords[i]);
+   (void)send(fd,reinterpret_cast<const char*>(b.data()),static_cast<int>(b.size()),0);
+  }
+  world_sent=now;
+ }
  void tick(Pose p,Clock::time_point now=Clock::now(),const char* host=nullptr,unsigned explicit_port=0){
   using namespace std::chrono;
   for(auto& q:peers)if(q.id&&now-q.seen>seconds(3))q={};
+  for(auto it=world_map.begin();it!=world_map.end();){if(now-it->second.seen>seconds(3))it=world_map.erase(it);else ++it;}
+  world_entities.clear();world_entities.reserve(world_map.size());for(const auto& kv:world_map)world_entities.push_back(kv.second);
   if(fd==invalid){if(attempt!=Clock::time_point{}&&now-attempt<seconds(2))return;attempt=now;unsigned port=explicit_port?explicit_port:27890;const char* s=std::getenv("LLMP_NATIVE_PORT");if(!explicit_port&&s&&*s){char* end=nullptr;auto v=std::strtoul(s,&end,10);if(*end||v<1024||v>65535)return;port=unsigned(v);}if(!open(host?host:std::getenv("LLMP_NATIVE_HOST"),port))return;}
   if(valid(p)&&(sent==Clock::time_point{}||now-sent>=milliseconds(50))){auto b=packet(own,++seq,p);history[seq%history.size()]={seq,now};(void)send(fd,reinterpret_cast<const char*>(b.data()),static_cast<int>(b.size()),0);sent=now;}
-  for(int i=0;i<16;++i){std::array<uint8_t,256> data{};auto n=recv(fd,reinterpret_cast<char*>(data.data()),static_cast<int>(data.size()),0);if(n<0)break;if(n!=static_cast<decltype(n)>(Packet{}.size()))continue;Packet b{};std::copy_n(data.begin(),b.size(),b.begin());if(std::memcmp(b.data(),"LLN3DN00",8)!=0||!id(b)||!wire_valid(pose(b),id(b)))continue;
+  if(connected(now)&&(nickname_sent==Clock::time_point{}||now-nickname_sent>=seconds(1))){auto b=nickname_packet(own,nickname_);(void)send(fd,reinterpret_cast<const char*>(b.data()),static_cast<int>(b.size()),0);nickname_sent=now;}
+  for(int i=0;i<32;++i){std::array<uint8_t,1200> data{};auto n=recv(fd,reinterpret_cast<char*>(data.data()),static_cast<int>(data.size()),0);if(n<0)break;
+   if(n==static_cast<decltype(n)>(story_packet_size)&&std::memcmp(data.data(),"LLS1DN00",8)==0){
+    HostStoryState state{};if(!parse_host_story(data.data(),size_t(n),state))continue;
+    if(host_story.epoch&&int32_t(state.epoch-host_story.epoch)<0&&now-host_story.seen<std::chrono::seconds(3))continue;
+    state.seen=now;host_story=state;continue;
+   }
+   if(n==static_cast<decltype(n)>(nickname_packet_size)&&std::memcmp(data.data(),"LLP1NAMD",8)==0){
+    uint64_t who=0;std::string name;if(!parse_nickname(data.data(),size_t(n),true,who,name)||who==own)continue;
+    for(auto& peer:peers)if(peer.id==who){peer.nickname=std::move(name);peer.named_at=now;break;}
+    continue;
+   }
+   if(n>=static_cast<decltype(n)>(world_header_size)&&std::memcmp(data.data(),"LLW1SNAP",8)==0){
+    if(get64(data.data()+8)!=own)continue;
+    const uint16_t count=get16(data.data()+20),chunk=get16(data.data()+22),chunks=get16(data.data()+24);
+    if(count>world_max_records||!chunks||chunks>world_max_chunks||chunk>=chunks||n!=static_cast<decltype(n)>(world_header_size+size_t(count)*world_record_size))continue;
+    uint32_t snapshot_seq=0;for(size_t i=16;i<20;++i)snapshot_seq=(snapshot_seq<<8)|data[i];
+    std::vector<WorldEntity> decoded;decoded.reserve(count);
+    for(uint16_t j=0;j<count;++j){WorldEntity e{};if(!decode_world_record(data.data()+world_header_size+size_t(j)*world_record_size,e))break;decoded.push_back(e);}
+    if(decoded.size()!=count||!snapshot_window.accept(snapshot_seq,chunk,chunks))continue;
+    for(auto e:decoded){
+     auto it=world_map.find(e.id);
+     // A newer batch may refresh the same entity but not change its owner/kind.
+     if(it!=world_map.end()&&(it->second.owner!=e.owner||it->second.kind!=e.kind||(it->second.op==WorldDespawn&&e.op!=WorldDespawn)))continue;
+     if(it==world_map.end()&&world_map.size()>=512)continue;
+     e.seen=now;world_map[e.id]=e;
+    }
+    world_entities.clear();world_entities.reserve(world_map.size());for(const auto& kv:world_map)world_entities.push_back(kv.second);
+    continue;
+   }
+   if(n!=static_cast<decltype(n)>(Packet{}.size()))continue;Packet b{};std::copy_n(data.begin(),b.size(),b.begin());if(std::memcmp(b.data(),"LLN3DN00",8)!=0||!id(b)||!wire_valid(pose(b),id(b)))continue;
    if(id(b)==own){auto q=get32(b,16);if(int32_t(q-seq)<=0&&(ack==Clock::time_point{}||int32_t(q-ack_seq)>0)){ack=now;ack_seq=q;acknowledged=pose(b);acknowledged_at=now;const auto& stamp=history[q%history.size()];if(stamp.seq==q&&stamp.at!=Clock::time_point{})rtt=static_cast<int>(duration_cast<milliseconds>(now-stamp.at).count());}continue;}
    Remote* q=nullptr;for(auto& x:peers)if(x.id==id(b)){q=&x;break;}if(!q)for(auto& x:peers)if(!x.id){q=&x;break;}if(!q)continue;
-   auto nseq=get32(b,16);if(q->id&&int32_t(nseq-q->seq)<=0)continue;*q={id(b),nseq,pose(b),now};
+   auto nseq=get32(b,16);if(q->id&&int32_t(nseq-q->seq)<=0)continue;if(!q->id)*q={};q->id=id(b);q->seq=nseq;q->goal=pose(b);q->seen=now;
+  }
+ }
+};
+// Radar marker lifetime follows fresh network peer IDs, not streamed avatars.
+// Keep this independent from engine natives so it can be regression-tested.
+class PeerMapMarkers {
+ struct Entry {uint32_t handle=0;Clock::time_point updated{};};
+ std::unordered_map<uint64_t,Entry> entries;
+ public:
+ template<class Peers,class Create,class Update,class Remove,class Exists>
+ void tick(const Peers& peers,bool connected,Clock::time_point now,Create create,Update update,Remove remove,Exists exists){
+  auto fresh=[&](const Remote& p){return connected&&p.id&&valid(p.goal)&&p.seen!=Clock::time_point{}&&now>=p.seen&&now-p.seen<std::chrono::seconds(3);};
+  for(auto it=entries.begin();it!=entries.end();){
+   if(std::none_of(peers.begin(),peers.end(),[&](const Remote& p){return p.id==it->first&&fresh(p);})||!exists(it->second.handle)){
+    if(it->second.handle&&exists(it->second.handle))remove(it->second.handle);
+    it=entries.erase(it);
+   }else ++it;
+  }
+  for(const auto& p:peers)if(fresh(p)){
+   auto it=entries.find(p.id);
+   if(it==entries.end()){
+    const uint32_t handle=create(p.goal);
+    if(handle)entries.emplace(p.id,Entry{handle,now});
+   }else if(now-it->second.updated>=std::chrono::milliseconds(250)){
+    update(it->second.handle,p.goal);it->second.updated=now;
+   }
   }
  }
 };

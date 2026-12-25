@@ -1,11 +1,29 @@
 name: LibertyLink CI
 
 on:
+  pull_request:
+    branches: [main]
+    paths:
+      - '.github/workflows/**'
+      - 'dedicated-server/**'
+      - 'desktop/**'
+      - 'game-adapters/**'
+      - 'game-client/**'
+      - 'tests/**'
+      - 'tools/**'
+      - 'VERSION'
+      - 'LICENSE'
   push:
-    paths-ignore:
-      - '**/*.md'
-      - 'docs/**'
-      - '.github/ISSUE_TEMPLATE/**'
+    branches: [main]
+    paths:
+      - '.github/workflows/**'
+      - 'dedicated-server/**'
+      - 'desktop/**'
+      - 'game-adapters/**'
+      - 'game-client/**'
+      - 'tests/**'
+      - 'tools/**'
+      - 'VERSION'
       - 'LICENSE'
   workflow_dispatch:
     inputs:
@@ -31,9 +49,23 @@ jobs:
     timeout-minutes: 90
     steps:
       - uses: actions/checkout@v4
-      - uses: actions/setup-python@v5
-        with:
-          python-version: '3.12'
+      - name: Install verified portable Python 3.12.10
+        shell: pwsh
+        run: |
+          $zip = Join-Path $env:RUNNER_TEMP 'python-3.12.10-embed-amd64.zip'
+          $pythonDir = Join-Path $env:RUNNER_TEMP 'python-3.12.10'
+          Invoke-WebRequest 'https://www.python.org/ftp/python/3.12.10/python-3.12.10-embed-amd64.zip' -OutFile $zip
+          $expected = '4acbed6dd1c744b0376e3b1cf57ce906f9dc9e95e68824584c8099a63025a3c3'
+          if ((Get-FileHash $zip -Algorithm SHA256).Hash.ToLowerInvariant() -ne $expected) { throw 'Python embeddable archive checksum mismatch.' }
+          if (Test-Path $pythonDir) { Remove-Item $pythonDir -Recurse -Force }
+          New-Item -ItemType Directory -Force $pythonDir | Out-Null
+          Expand-Archive -LiteralPath $zip -DestinationPath $pythonDir -Force
+          $pythonExe = Join-Path $pythonDir 'python.exe'
+          if (!(Test-Path $pythonExe)) { throw 'Verified Python archive did not contain python.exe.' }
+          Add-Content -Path $env:GITHUB_PATH -Value $pythonDir
+          $env:PATH = "$pythonDir;$env:PATH"
+          & $pythonExe --version
+          & $pythonExe -c "import ast, json, pathlib, re, sys; print('Portable Python ready:', sys.version)"
       - uses: actions/setup-dotnet@v4
         with:
           dotnet-version: '8.0.x'
@@ -41,6 +73,31 @@ jobs:
         with:
           go-version: '1.23.x'
           cache: false
+      - name: Test dedicated server
+        working-directory: dedicated-server
+        shell: pwsh
+        run: go test -count=1 ./...
+      - name: Verify Windows build prerequisites
+        shell: pwsh
+        run: |
+          $vswhere = "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.exe"
+          if (!(Test-Path $vswhere)) { throw 'Visual Studio 2022 Build Tools with the C++ workload are required.' }
+          $vs = & $vswhere -latest -products * -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath
+          if (!$vs) { throw 'MSVC x86/x64 C++ build tools were not found.' }
+          $cmake = Get-Command cmake -ErrorAction SilentlyContinue
+          if (!$cmake) {
+            $candidates = @(
+              (Join-Path $vs 'Common7\IDE\CommonExtensions\Microsoft\CMake\CMake\bin'),
+              (Join-Path $env:ProgramFiles 'CMake\bin')
+            )
+            $cmakeDir = $candidates | Where-Object { Test-Path (Join-Path $_ 'cmake.exe') } | Select-Object -First 1
+            if (!$cmakeDir) { throw 'CMake 3.24+ is required. Install CMake and add it to the system PATH.' }
+            Add-Content -Path $env:GITHUB_PATH -Value $cmakeDir
+          }
+          $iscc = "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe"
+          if (!(Test-Path $iscc)) { throw 'Inno Setup 6 is required at Program Files (x86)\Inno Setup 6.' }
+          Write-Host "Visual Studio: $vs"
+          Write-Host "CMake: $((Get-Command cmake -ErrorAction SilentlyContinue).Source)"
       - name: Build patched game integration (once)
         shell: pwsh
         run: ./tools/build-engine.ps1
@@ -51,6 +108,11 @@ jobs:
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           New-Item -ItemType Directory -Force dist-windows/portable/payload | Out-Null
           Copy-Item dist/game-client/* dist-windows/portable/payload/
+          Copy-Item VERSION dist-windows/portable/payload/LibertyLink-Version.txt
+          $manifest = Get-Content dist-windows/portable/payload/LibertyLink-Version.txt
+          if ($manifest -notcontains 'LibertyLink=0.4.0' -or $manifest -notcontains 'Protocol=LLN3') {
+            throw 'Windows payload version/protocol manifest is missing or incorrect.'
+          }
           Push-Location dedicated-server
           go build -trimpath -o ../dist-windows/portable/LibertyLink-Server.exe .
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }

@@ -2,8 +2,11 @@
 #include <cassert>
 #include <vector>
 #include <iostream>
+#include <limits>
 using namespace llmp_native;
 int main(){
+ assert(menu_toggle_key(0x79));
+ assert(!menu_toggle_key(0x73)); // F4 belongs to the trainer, not the multiplayer menu
  Menu m;Client c;m.init("192.168.1.73",27890,true);
  int pressed=0;std::vector<std::string> labels;
  auto key=[&](int k){return k==pressed;};
@@ -29,6 +32,48 @@ int main(){
  assert(m.active()&&m.target().ip=="127.0.0.1"&&std::filesystem::exists(path));
  std::ifstream req(path);std::string token,action;std::getline(req,token);std::getline(req,action);
  assert(token=="0123456789abcdef0123456789abcdef"&&action=="host");req.close();std::filesystem::remove(path);
+ // LLW1 world-entity record codec and stable local entity lifecycle.
+ WorldEntity world{};world.id=0x100000001ull;world.owner=world.id;world.kind=WorldPlayer;world.op=WorldSpawn;
+ world.model=0x12345678;world.x=12.5f;world.y=-4.25f;world.z=7.f;world.heading=90.f;
+ world.vx=1.5f;world.vy=-.25f;world.health=100;world.state=3;world.animation=0xabcdef01;
+ std::array<uint8_t,world_record_size> wire{};encode_world_record(wire.data(),world);
+ WorldEntity decoded{};assert(decode_world_record(wire.data(),decoded));
+ assert(decoded.id==world.id&&decoded.owner==world.owner&&decoded.model==world.model);
+ assert(decoded.x==world.x&&decoded.vx==world.vx&&decoded.state==world.state&&decoded.animation==world.animation);
+ world.x=std::numeric_limits<float>::quiet_NaN();assert(!valid_world(world));
+ Client tracker;assert(tracker.open("127.0.0.1",27890));tracker.begin_world_scan();
+ const auto stable=tracker.track_local_entity(WorldPed,1234);assert(stable!=0);tracker.end_world_scan();
+ tracker.begin_world_scan();assert(tracker.track_local_entity(WorldPed,1234)==stable);tracker.end_world_scan();
+ tracker.begin_world_scan();assert(tracker.end_world_scan().empty());
+ tracker.begin_world_scan();assert(tracker.end_world_scan().empty());
+ tracker.begin_world_scan();auto gone=tracker.end_world_scan();assert(gone.size()==1&&gone[0].id==stable&&gone[0].op==WorldDespawn);
+ tracker.disconnect();
+ uint64_t who=0;std::string nick;auto names=nickname_packet(7,"Player_2",true);
+ assert(parse_nickname(names.data(),names.size(),true,who,nick)&&who==7&&nick=="Player_2");
+ assert(!valid_nickname("~r~")&&!valid_nickname(" leading")&&!valid_nickname(std::string(25,'a')));
+ names.back()=1;assert(!parse_nickname(names.data(),names.size(),true,who,nick));
+ assert(c.set_nickname("Martin")&&!c.set_nickname("bad\nname")&&c.nickname()=="Martin");
+ MenuKeyEdges first_key,second_key;assert(first_key.pressed(13,true)&&second_key.pressed(13,true)&&!first_key.pressed(13,true));
+ HostStoryState story{};std::array<uint8_t,story_packet_size> state{};std::memcpy(state.data(),"LLS1DN00",8);put64(state.data()+8,123);state[19]=2;state[20]=1;
+ assert(parse_host_story(state.data(),state.size(),story)&&story.id==123&&story.epoch==2&&story.active);
+ state[21]=1;assert(!parse_host_story(state.data(),state.size(),story));
+ auto sample=story_sample(123,true);assert(get64(sample.data()+8)==123&&sample[16]==1);
+ WorldChunkWindow chunks;assert(chunks.accept(0xffffffffu,1,2));assert(chunks.accept(0xffffffffu,0,2));assert(!chunks.accept(0xffffffffu,0,2));assert(!chunks.accept(0xffffffffu,0,3));assert(chunks.accept(0,0,1));assert(!chunks.accept(0xffffffffu,1,2));assert(!chunks.accept(1,0,41));assert(chunks.accept(1,0,1));
+ // Coordinate markers survive distant avatars and are removed on stale/disconnect.
+ PeerMapMarkers markers;std::array<Remote,4> remote{};auto now=Clock::now();
+ remote[0].id=42;remote[0].goal={1000.f,2000.f,30.f,90.f};remote[0].seen=now;
+ unsigned made=0,updated=0,removed=0;bool live=false;
+ auto create=[&](const Pose& p){assert(p.x>=1000.f);++made;live=true;return 7u;};
+ auto update=[&](uint32_t h,const Pose& p){assert(h==7&&p.x==1001.f);++updated;};
+ auto remove=[&](uint32_t h){assert(h==7);++removed;live=false;};
+ auto exists=[&](uint32_t h){return live&&h==7;};
+ markers.tick(remote,true,now,create,update,remove,exists);assert(made==1);
+ remote[0].goal.x=1001.f;
+ markers.tick(remote,true,now+std::chrono::milliseconds(100),create,update,remove,exists);assert(updated==0);
+ markers.tick(remote,true,now+std::chrono::milliseconds(300),create,update,remove,exists);assert(updated==1);
+ markers.tick(remote,true,now+std::chrono::seconds(4),create,update,remove,exists);assert(removed==1);
+ remote[0].seen=now+std::chrono::seconds(4);markers.tick(remote,true,remote[0].seen,create,update,remove,exists);assert(made==2);
+ markers.tick(remote,false,remote[0].seen,create,update,remove,exists);assert(removed==2);
  c.disconnect();assert(!c.connected(Clock::now())&&c.identity()==0&&c.ping_ms()==-1);
  std::cout<<"Native menu state and discovery parser checks passed\n";
 }

@@ -1,0 +1,5 @@
+# Host story protocol milestone (not story co-op yet)
+
+Optional 24-byte LLS1 packets communicate observed host mission active/free-roam with a transition epoch. The relay accepts authority only from the registered native peer whose source IP matches the explicit address on which the local relay is bound. LAN clients cannot become host by joining first. The host samples only the audited `IS_PLAYER_ON_MISSION` native on the script thread and does not transmit or write any save data. F10 Players exposes host status. Old servers and clients are backward compatible (unknown status).
+
+This is a first, intentionally read-only story synchronization milestone; it does not identify a script or objective, synchronize mission state, teleport players, alter their saves, advance missions or implement shared campaign persistence. Actual complete host-authoritative co-op requires mission-specific state and script synchronization with actual gameplay tests, including reload and backups. Never infer mission completion from this flag.

@@ -1,5 +1,5 @@
 package main
-import("encoding/binary";"math";"net";"testing";"time";"sync/atomic";"bytes")
+import("encoding/binary";"errors";"math";"net";"testing";"time";"sync/atomic";"bytes")
 func sampleNative(id uint64,seq uint32,x float32)[]byte{
  b:=make([]byte,nativePacket);copy(b,nativeUp)
  binary.BigEndian.PutUint64(b[8:16],id);binary.BigEndian.PutUint32(b[16:20],seq);binary.BigEndian.PutUint32(b[20:24],math.Float32bits(x));return b
@@ -11,21 +11,155 @@ func TestNativePacketValidation(t *testing.T){
  bad:=sampleNative(1,1,1);binary.BigEndian.PutUint32(bad[36:],13);if validNativePacket(bad,nativeUp){t.Fatal("unknown model accepted")}
  if !nativeNewer(0,0xffffffff)||nativeNewer(7,7)||nativeNewer(6,7){t.Fatal("sequence comparison")}
 }
-func TestNativeServerRelay(t *testing.T){
- c,e:=net.ListenUDP("udp4",&net.UDPAddr{IP:net.IPv4(127,0,0,1)});if e!=nil{t.Fatal(e)}
- done:=make(chan error,1);go func(){done<-nativeServe(c)}();defer func(){c.Close();<-done}()
- dial:=func()*net.UDPConn{p,e:=net.DialUDP("udp4",nil,c.LocalAddr().(*net.UDPAddr));if e!=nil{t.Fatal(e)};t.Cleanup(func(){p.Close()});return p}
- a,b:=dial(),dial()
- read:=func(p *net.UDPConn)[]byte{t.Helper();p.SetReadDeadline(time.Now().Add(time.Second));r:=make([]byte,128);n,e:=p.Read(r);if e!=nil{t.Fatal(e)};if !validNativePacket(r[:n],nativeDown){t.Fatal("bad relay")};return r[:n]}
- a.Write(sampleNative(100,1,123));r:=read(a);if binary.BigEndian.Uint64(r[8:16])!=100{t.Fatal("missing ack")}
- b.Write(sampleNative(200,1,456));ids:=map[uint64]bool{}
- for i:=0;i<2;i++{r=read(b);ids[binary.BigEndian.Uint64(r[8:16])]=true}
- if !ids[100]||!ids[200]{t.Fatal(ids)}
- time.Sleep(25*time.Millisecond);a.Write(sampleNative(100,2,321));ids=map[uint64]bool{}
- for i:=0;i<2;i++{r=read(a);ids[binary.BigEndian.Uint64(r[8:16])]=true}
- if !ids[100]||!ids[200]{t.Fatal(ids)}
- a.Write(sampleNative(100,1,999));a.SetReadDeadline(time.Now().Add(80*time.Millisecond));if _,e:=a.Read(make([]byte,128));e==nil{t.Fatal("replay accepted")}
+func TestNativeServerRelay(t *testing.T) {
+	relay, err := net.ListenUDP("udp4", &net.UDPAddr{IP: net.IPv4(127, 0, 0, 1)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	done := make(chan error, 1)
+	go func() { done <- nativeServe(relay) }()
+	t.Cleanup(func() {
+		relay.Close()
+		if err := <-done; !errors.Is(err, net.ErrClosed) {
+			t.Errorf("relay shutdown: %v", err)
+		}
+	})
+	dial := func() *net.UDPConn {
+		conn, err := net.DialUDP("udp4", nil, relay.LocalAddr().(*net.UDPAddr))
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { conn.Close() })
+		return conn
+	}
+	a, b := dial(), dial()
+	const aID, bID = 100, 200
+	send := func(conn *net.UDPConn, packet []byte) {
+		t.Helper()
+		if _, err := conn.Write(packet); err != nil {
+			t.Fatal(err)
+		}
+	}
+	read := func(conn *net.UDPConn) []byte {
+		t.Helper()
+		var buf [1200]byte
+		n, err := conn.Read(buf[:])
+		if err != nil {
+			t.Fatal(err)
+		}
+		return buf[:n]
+	}
+	deadline := func(conn *net.UDPConn) {
+		t.Helper()
+		if err := conn.SetReadDeadline(time.Now().Add(2 * time.Second)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	receive := func(conn *net.UDPConn, recipient uint64, wantPoses map[uint64]uint32, wantSnapshots int) map[uint64]WorldEntity {
+		t.Helper()
+		deadline(conn)
+		seenPoses := make(map[uint64]uint32)
+		newest := make(map[uint64]WorldEntity)
+		var newestSeq uint32
+		snapshots := 0
+		for i := 0; i < len(wantPoses)+wantSnapshots; i++ {
+			packet := read(conn)
+			if validNativePacket(packet, nativeDown) {
+				id := binary.BigEndian.Uint64(packet[8:16])
+				seq := binary.BigEndian.Uint32(packet[16:20])
+				_, duplicate := seenPoses[id]
+				if want, ok := wantPoses[id]; !ok || seq != want || duplicate {
+					t.Fatalf("unexpected pose for peer %d at sequence %d", id, seq)
+				}
+				seenPoses[id] = seq
+				continue
+			}
+			if len(packet) < worldHeaderSize || string(packet[:8]) != worldSnapshotMagic ||
+				binary.BigEndian.Uint64(packet[8:16]) != recipient {
+				t.Fatalf("unexpected relay datagram (%d bytes)", len(packet))
+			}
+			count := int(binary.BigEndian.Uint16(packet[20:22]))
+			if count > worldMaxRecords || len(packet) != worldHeaderSize+count*worldRecordSize ||
+				binary.BigEndian.Uint16(packet[22:24]) != 0 || binary.BigEndian.Uint16(packet[24:26]) != 1 {
+				t.Fatal("invalid single-chunk snapshot")
+			}
+			records := make(map[uint64]WorldEntity, count)
+			for j := 0; j < count; j++ {
+				offset := worldHeaderSize + j*worldRecordSize
+				rec, ok := decodeWorldRecord(packet[offset : offset+worldRecordSize])
+				if !ok {
+					t.Fatal("invalid snapshot record")
+				}
+				records[rec.ID] = rec
+			}
+			seq := binary.BigEndian.Uint32(packet[16:20])
+			if snapshots == 0 || nativeNewer(seq, newestSeq) {
+				newest, newestSeq = records, seq
+			}
+			snapshots++
+		}
+		if snapshots != wantSnapshots || len(seenPoses) != len(wantPoses) {
+			t.Fatalf("got %d poses and %d snapshots", len(seenPoses), snapshots)
+		}
+		return newest
+	}
+	checkPosition := func(records map[uint64]WorldEntity, id uint64, want float32) {
+		t.Helper()
+		if entity, ok := records[id]; !ok || entity.X != want {
+			t.Fatalf("world entity %d: got %+v, want position %v", id, entity, want)
+		}
+	}
+
+	send(a, sampleNative(aID, 1, 10))
+	receive(a, aID, map[uint64]uint32{aID: 1}, 1)
+	send(b, sampleNative(bID, 1, 15))
+	receive(b, bID, map[uint64]uint32{aID: 1, bID: 1}, 1)
+	receive(a, aID, nil, 1)
+
+	entityA := WorldEntity{ID: aID, Owner: aID, Kind: worldPlayer, Op: worldSpawn, Model: 1, X: 10}
+	entityB := WorldEntity{ID: bID, Owner: bID, Kind: worldPlayer, Op: worldSpawn, Model: 2, X: 15}
+	send(a, sampleWorldUp(aID, 10, 0, 1, entityA))
+	checkPosition(receive(a, aID, nil, 1), aID, 10)
+	checkPosition(receive(b, bID, nil, 1), aID, 10)
+
+	// The relay limits pose updates from each peer to one per 15 ms.
+	time.Sleep(25 * time.Millisecond)
+	sent := make(chan error, 1)
+	go func() {
+		_, err := b.Write(sampleWorldUp(bID, 20, 0, 1, entityB))
+		sent <- err
+	}()
+	send(a, sampleNative(aID, 2, 11))
+	if err := <-sent; err != nil {
+		t.Fatal(err)
+	}
+	poses := map[uint64]uint32{aID: 2, bID: 1}
+	for _, state := range []map[uint64]WorldEntity{receive(a, aID, poses, 2), receive(b, bID, nil, 2)} {
+		checkPosition(state, aID, 10)
+		checkPosition(state, bID, 15)
+	}
+
+	// A malformed higher sequence must neither affect the world nor advance
+	// its sequence. The preceding LLN3 pose must not allow an older LLW1 update.
+	entityA.Op = worldUpdate
+	entityA.X = 30
+	send(a, sampleWorldUp(aID, 100, 0, 0, entityA))
+	send(a, sampleWorldUp(aID, 9, 0, 1, entityA))
+	time.Sleep(25 * time.Millisecond)
+	send(a, sampleNative(aID, 1, 999))
+	ping := append([]byte("LLN3PING"), []byte("0123456789abcdef")...)
+	send(a, ping)
+	deadline(a)
+	if reply := read(a); !bytes.Equal(reply, append([]byte("LLN3PONG"), ping[8:]...)) {
+		t.Fatalf("relay replied to malformed or stale data (%d bytes)", len(reply))
+	}
+
+	entityA.X = 12
+	send(a, sampleWorldUp(aID, 11, 0, 1, entityA))
+	checkPosition(receive(a, aID, nil, 1), aID, 12)
+	checkPosition(receive(b, bID, nil, 1), aID, 12)
 }
+
 func TestNativeDiscovery(t *testing.T){
  c,e:=net.ListenUDP("udp4",&net.UDPAddr{IP:net.IPv4(127,0,0,1)});if e!=nil{t.Fatal(e)};defer c.Close()
  var count atomic.Int32;count.Store(2);go nativeDiscoveryServe(c,net.IPv4(127,0,0,1),27890,&count)
@@ -57,4 +191,42 @@ func TestPassengerAuthority(t *testing.T){
  if car,_,_:=vehicle(a.data[:]);car!=0{t.Fatal("missing driver accepted")}
  bad:=frame(3,1,0)
  if validNativePacket(bad.data[:],nativeUp){t.Fatal("invalid owner accepted")}
+}
+
+func TestNicknamePacketAndAuthority(t *testing.T) {
+ now:=time.Now()
+ peers:=map[string]nativePeer{"a":{id:7,seen:now},"b":{id:8,seen:now}}
+ frame:=nicknamePacket(7,"Martin-7","LLP1NAMU")
+ if len(frame)!=nicknamePacketSize{t.Fatal("valid nickname not encoded")}
+ if id,name,ok:=parseNickname(frame,"LLP1NAMU");!ok||id!=7||name!="Martin-7"{t.Fatal("nickname roundtrip failed")}
+ if applyNickname(peers,"b",frame,now){t.Fatal("foreign nickname accepted")}
+ if applyNickname(peers,"unknown",frame,now){t.Fatal("unregistered endpoint accepted")}
+ if !applyNickname(peers,"a",frame,now)||peers["a"].nickname!="Martin-7"{t.Fatal("owner nickname rejected")}
+ if applyNickname(peers,"a",nicknamePacket(7,"new","LLP1NAMU"),now){t.Fatal("rate limit missing")}
+ if !applyNickname(peers,"a",nicknamePacket(7,"new","LLP1NAMU"),now.Add(time.Second)){t.Fatal("valid periodic update rejected")}
+ if applyNickname(peers,"a",frame,now.Add(4*time.Second)){t.Fatal("expired peer accepted")}
+ for _,bad:=range []string{"~r~", "a\n", " trailing ", "1234567890123456789012345"}{
+  if validNickname(bad)||nicknamePacket(7,bad,"LLP1NAMU")!=nil{t.Fatalf("invalid nickname accepted: %q",bad)}
+ }
+ invalid:=append([]byte(nil),frame...);invalid[40]=1
+ if _,_,ok:=parseNickname(invalid,"LLP1NAMU");ok{t.Fatal("nonzero padding accepted")}
+ if _,_,ok:=parseNickname(frame[:len(frame)-1],"LLP1NAMU");ok{t.Fatal("short packet accepted")}
+ if _,name,ok:=parseNickname(nicknamePacket(7,"","LLP1NAMU"),"LLP1NAMU");!ok||name!=""{t.Fatal("blank nickname fallback rejected")}
+}
+
+func TestHostStoryAuthority(t *testing.T){
+ now:=time.Now();hostIP:=net.IPv4(192,168,0,10)
+ local:=nativePeer{id:1,address:&net.UDPAddr{IP:hostIP},seen:now}
+ remote:=nativePeer{id:2,address:&net.UDPAddr{IP:net.IPv4(192,168,0,11)},seen:now}
+ var h storyHost
+ if updateStoryHost(&h,hostIP,remote,2,true,now){t.Fatal("remote client elected itself host")}
+ if !updateStoryHost(&h,hostIP,local,1,false,now)||h.id!=1||h.active||h.epoch!=1{t.Fatal("host state rejected")}
+ if updateStoryHost(&h,hostIP,local,1,true,now){t.Fatal("rate limit missing")}
+ if !updateStoryHost(&h,hostIP,local,1,true,now.Add(time.Second))||!h.active||h.epoch!=2{t.Fatal("mission edge lost")}
+ if updateStoryHost(&h,hostIP,local,99,false,now.Add(time.Second)){t.Fatal("foreign ID accepted")}
+ packet:=storyStatePacket(h)
+ if string(packet[:8])!="LLS1DN00"||binary.BigEndian.Uint64(packet[8:16])!=1||binary.BigEndian.Uint32(packet[16:20])!=2||packet[20]!=1{t.Fatal("bad host snapshot")}
+ up:=make([]byte,storyPacketSize);copy(up,"LLS1UP00");binary.BigEndian.PutUint64(up[8:16],1);up[16]=1
+ if id,active,ok:=parseStoryUp(up);!ok||id!=1||!active{t.Fatal("story sample rejected")}
+ up[23]=1;if _,_,ok:=parseStoryUp(up);ok{t.Fatal("invalid reserved field accepted")}
 }

@@ -1,0 +1,10 @@
+# Integration validation — development only
+
+This branch reconciles Tomáš's animated F10 HUD and Windows F4 trainer with the LLW1 sequence fix, nickname protocol and launcher controls, Mac F4 independent key edges, Windows crash isolation, Czech/English labels and charcoal/amber identity. It fixes Windows trainer references to `loading_model_` (the field is `loading_model`). The radar gets coordinate markers from fresh remote peer poses, independent of streamed avatars; their lifetime is tested with mock natives. Nameplates consume the nickname with ID fallback.
+
+Local source checks on Apple silicon: Go relay tests with race detector, C++ shared menu and network/coordinate marker tests in both languages, compile-only Mac frame fixture, pinned upstream trainer transformation, Mac Swift type check, Windows x86 MinGW native source syntax check against pinned upstream native declarations. Windows launcher/ASI actual linking, game simulation, rendered HUD and mission progression are not proven by these checks.
+
+Windows defaults to conservative pose-only diagnostic replication. `LLMP_WINDOWS_REPLICA_MODE=player-tasks` and `full` remain explicit experimental modes; they are not yet established as crash-free. Native radar and nameplate calls need verification on genuine game installations, including long-range and stale peer cleanup. Full host-authoritative story/save replication and robust vehicle/NPC sync remain open. No original game or music is packaged.
+
+LLW1 follow-up: each world batch permits out-of-order chunks exactly once, rejects stale/replayed or inconsistent batches, caps chunk counts and snapshot cache size, and refuses owner/kind changes or resurrection of a live tombstone. Go relay regression tests passed five times with race detector; shared C++ tests passed in both languages and Windows native source syntax check and Mac fixture passed. This is stability infrastructure, not a proof of complete live sync.
+Windows self-contained launcher built locally using isolated Microsoft .NET SDK 8.0.428, Windows x64 PE binary. Mac DMG built locally. No actual Windows ASI link or in-game verification yet.
