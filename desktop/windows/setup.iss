@@ -1,7 +1,7 @@
 [Setup]
 AppId=LibertyLinkDevelopment
 AppName=LibertyLink
-AppVersion=0.3.2
+AppVersion=0.4.0
 DefaultDirName={localappdata}\LibertyLink
 PrivilegesRequired=lowest
 ArchitecturesAllowed=x64compatible

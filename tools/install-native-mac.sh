@@ -36,6 +36,9 @@ git -C "$repo" checkout --detach FETCH_HEAD
 bash "$ROOT/tools/build-native-mac.sh" "$repo" "$pin" "$game"
 app="$repo/out/build/release/Liberty Pro Max.app"
 test -x "$app/Contents/MacOS/gtaiv"
+mkdir -p "$app/Contents/Resources"
+cp "$ROOT/VERSION" "$app/Contents/Resources/LibertyLink-Version.txt"
+codesign --force --sign - "$app"
 codesign --verify --strict "$app"
 file "$app/Contents/MacOS/gtaiv" | grep -i arm64
 # Transactional pointer update: retain older build and never overwrite original LPM app.

@@ -2,8 +2,13 @@
 """Apply LLMP to a clean checkout of the pinned, MIT-licensed DanOSG/iv-coop revision. Abort on source drift."""
 from pathlib import Path
 import sys, re, subprocess
+
+# Embeddable Python on Windows may omit the script directory from sys.path.
+TOOLS_DIR=Path(__file__).resolve().parent
+if str(TOOLS_DIR) not in sys.path:
+    sys.path.insert(0,str(TOOLS_DIR))
 from verify_upstream import verify
-ROOT=Path(__file__).resolve().parents[1]
+ROOT=TOOLS_DIR.parent
 def once(text, old, new):
     if text.count(old)!=1: raise ValueError(f'Expected exactly one occurrence of {old!r}')
     return text.replace(old,new,1)
@@ -23,26 +28,18 @@ def transform(r,m,p,h):
     old_version = '  const GameVersion ver = query_game_version();\n  log::info("Host exe version {}", ver.str());\n  const bool version_ok = ver == kSupportedVersion;\n  if (!version_ok) log::warn("Untested game version (expected {}); expect breakage", kSupportedVersion.str());'
     m=once(m,old_version,'')
     m=once(m,'  instance::install_named_object_hooks(cfg.isolate_named_objects);', '  const GameVersion ver = query_game_version();\n  log::info("Host exe version {}", ver.str());\n  const bool version_ok = ver == kSupportedVersion;\n  if (!version_ok) { log::error("LibertyLink: unsupported executable; expected {}", kSupportedVersion.str()); return; }\n  instance::install_named_object_hooks(cfg.isolate_named_objects);')
-    m=once(m,'  script::set_host_scripts(cfg.host_scripts);','  if (coop::native_mode_requested()) {\n    log::info("LibertyLink: native crossplay only; story and phone hooks disabled");\n    script::on_tick([] { if (script::current_script_name() == "main") coop::native_tick(); });\n    return;\n  }\n  script::set_host_scripts(cfg.host_scripts);')
+    # Native crossplay overlays the existing Liberty City instance. Do not clear areas,
+    # suppress ambient population, seed a second world, or alter the user's story save.
+    # The original game continues to run its own ambient and mission systems.
+    m=once(m,'  script::set_host_scripts(cfg.host_scripts);','  if (coop::native_mode_requested()) {\n    log::info("LibertyLink: original GTA IV world retained; native crossplay overlay only");\n    script::on_tick([] { if (script::current_script_name() == "main") coop::native_tick(); });\n    return;\n  }\n  script::set_host_scripts(cfg.host_scripts);')
     m=once(m,'  d3d9_hook::install();','  if (!coop::native_mode_requested()) d3d9_hook::install();')
     m=once(m,'  instance::install_named_object_hooks(cfg.isolate_named_objects);','  if (!coop::native_mode_requested()) instance::install_named_object_hooks(cfg.isolate_named_objects);')
-    # Native crossplay must not detour the game's initialization. Use a worker
-    # only to latch the user's activation after the playable world has loaded.
-    # All actual game natives run on the script thread inside WAIT.
+    # Start script hooks on a worker after process attach. The game-thread WAIT
+    # callback waits for a stable playable player before touching gameplay.
     m=once(m,'// Runs inside DllMain, before the game\'s own startup:', '''DWORD WINAPI llmp_deferred_start(void*) {
   using namespace ivc;
-  log::info("LLMP: deferred activation ready. F10 opens menu; F11 joins configured server. Press only in the playable world.");
-  bool f10=true, f11=true;
-  bool direct=false;
-  for (;;) {
-    const bool menu=input::pressed(VK_F10,f10);
-    const bool join=input::pressed(VK_F11,f11);
-    if(menu||join){direct=join;break;}
-    Sleep(20);
-  }
-  log::info("LLMP: activation key detected; installing game hooks now");
-  // Let the activation key go before handing over to game-thread hotkeys.
-  while((GetAsyncKeyState(VK_F10)&0x8000)||(GetAsyncKeyState(VK_F11)&0x8000))Sleep(20);
+  log::info("LLMP: automatic startup; gameplay natives remain gated until the story world is stable");
+  const bool direct=true;
   crash::install();
   if(MH_Initialize()!=MH_OK||!game::resolve_addresses()){
     log::error("LLMP: deferred initialization failed");return 0;
@@ -51,6 +48,7 @@ def transform(r,m,p,h):
   static unsigned long long frame=0, ran=0;
   static bool installed=false, reported=false;
   native_hooks::on(0x266716AC,"LLMP_WAIT",[](const native_hooks::Call& call){
+    coop::native_observe_script(call.script);
     if(call.script!="main"||ran==frame)return;
     ran=frame;
     if(!reported){reported=true;log::info("LLMP: active inside main script WAIT");}
@@ -81,8 +79,8 @@ def transform(r,m,p,h):
     if(worker)CloseHandle(worker);else log::error("LLMP: could not start activation worker");
     return;
   }''')
-    h=once(h,'void native_tick();','void native_tick();\nvoid native_activate(bool direct);')
-    r=once(r,'void native_tick() { llmp_native_tick(); }','void native_tick() { llmp_native_tick(); }\nvoid native_activate(bool direct) { llmp_activation = direct ? 2 : 1; }')
+    h=once(h,'void native_tick();','void native_tick();\nvoid native_activate(bool direct);\nvoid native_observe_script(const std::string& name);')
+    r=once(r,'void native_tick() { llmp_native_tick(); }','void native_tick() { llmp_native_tick(); }\nvoid native_activate(bool direct) { llmp_activation = direct ? 2 : 1; }\nvoid native_observe_script(const std::string& name) { llmp_native::mission_observation().observe(name,llmp_native::Clock::now()); }')
     p=once(p,'kProtocolVersion = 6;','kProtocolVersion = 0x4c01;')
     return r,m,p,h
 

@@ -9,6 +9,160 @@
 #include <fstream>
 #include <utility>
 namespace llmp_native {
+// Display-only translation. Protocol strings and launcher commands remain unchanged.
+inline bool czech_ui(){
+ static const bool cs=[]{
+#ifdef _WIN32
+  if(const char* dir=std::getenv("LOCALAPPDATA")){
+   std::ifstream f(std::filesystem::path(dir)/"LibertyLink"/"ui-language.txt");
+   std::string code;if(f>>code)return code=="cs";
+  }
+#endif
+  const char* code=std::getenv("LLMP_UI_LANGUAGE");
+  return code&&std::string(code)=="cs";
+ }();
+ return cs;
+}
+inline std::string ui_text(const std::string& s){
+ if(!czech_ui())return s;
+ const auto footer=s.find("   Enter pick   Backspace back   F4 close");
+ if(footer!=std::string::npos)return s.substr(0,footer)+"   Enter vyber   Backspace zpet   F4 zavrit";
+ static const std::pair<const char*,const char*> labels[]={
+  {"Host mission active","Host je v misi"},{"Host free roam","Host mimo misi"},{"Host story unavailable","Stav pribehu neznamy"},{"Host story","Pribeh hostitele"},{"Observed status only","Pouze stav"},{"Observed mission script","Pozorovany skript mise"},{"Script unknown / ambiguous","Skript neznamy / nejednoznacny"},
+  {"OVERVIEW","PREHLED"},{"SERVER BROWSER","SERVERY"},{"PLAYERS","HRACI"},{"SETTINGS","NASTAVENI"},{"INVITES","POZVANKY"},
+  {"SESSION ONLINE","HRA ONLINE"},{"CONNECTING TO HOST","PRIPOJUJI K HOSTITELI"},{"LIVE SESSION","PROBIHA HRA"},{"Live session roster","Seznam hracu"},
+  {"TRAINER HOME","HLAVNI MENU TRAINERU"},{"LOCKED IN CO-OP","ZAMKNUTO V CO-OP"},{"SINGLE PLAYER","HRA JEDNOHO HRACE"},{"CHAOS","CHAOS"},
+  {"UP/DOWN  NAVIGATE    ENTER  SELECT    BACKSPACE  BACK","NAHORU/DOLU VYBER   ENTER POTVRDIT   BACKSPACE ZPET"},
+  {"F10  MULTIPLAYER MENU   /   F4  TRAINER","F10 HRA V SITI  /  F4 TRAINER"},
+  {"PLAYER","HRAC"},{"WANTED LEVEL","HLEDANOST"},{"SPAWN VEHICLE","VYTVORIT VOZIDLO"},
+  {"MY VEHICLE","MOJE VOZIDLO"},{"WEAPONS","ZBRANE"},{"WORLD","SVET"},
+  {"Keep the desktop launcher running","Nech spusteny launcher"},
+  {"Previous launcher request still pending","Predchozi pozadavek stale ceka"},
+  {"Cannot contact launcher","Launcher neodpovida"},
+  {"Request sent to launcher","Pozadavek odeslan"},
+  {"CONNECTED","PRIPOJENO"},
+  {"CONNECTING","PRIPOJOVANI"},
+  {"Reconnect","Pripojit znovu"},
+  {"Join configured server","Pripojit k serveru"},
+  {"Server browser","Servery"},
+  {"Find LAN sessions","Najit hry v LAN"},
+  {"Host Game","Zalozit hru"},
+  {"Open desktop launcher","Otevrit launcher"},
+  {"Players","Hraci"},
+  {"Session roster","Seznam hracu"},
+  {"Friends","Pratele"},
+  {"Share your session address","Sdilet adresu hry"},
+  {"Settings","Nastaveni"},
+  {"Crossplay options","Hra mezi platformami"},
+  {"Disconnect","Odpojit"},
+  {"Leave multiplayer","Opustit hru vice hracu"},
+  {"Stop hosting","Ukoncit hostovani"},
+  {"Stop your local relay","Zastavit mistni server"},
+  {"Close menu","Zavrit menu"},
+  {"Trainer","Trainer"},
+  {"Offline practice only","Pouze offline trenink"},
+  {"LOCAL TRAINER","MISTNI TRAINER"},
+  {"Heal and armour","Uzdravit a doplnit vestu"},
+  {"Clear wanted level","Zrusit hledanost"},
+  {"Repair current car","Opravit aktualni vozidlo"},
+  {"Set noon","Nastavit poledne"},
+  {"Set midnight","Nastavit pulnoc"},
+  {"Sunny weather","Slunecno"},
+  {"Restore normal weather","Obnovit normalni pocasi"},
+  {"Disconnect first","Nejdrive se odpoj"},
+  {"Trainer disabled during missions","Trainer je behem misi vypnuty"},
+  {"Trainer action unavailable","Funkce traineru neni dostupna"},
+  {"No current vehicle","Nejsi ve vozidle"},
+  {"Trainer action applied locally","Funkce traineru provedena mistne"},
+  {"Acts only on your local game","Pouze ve tve mistni hre"},
+  {"Return to game","Zpet do hry"},
+  {"SCANNING LOCAL NETWORK","HLEDANI V MISTNI SITI"},
+  {"LAN / VIRTUAL LAN","LAN / VIRTUALNI LAN"},
+  {"Refresh","Obnovit"},
+  {"Search local broadcast and configured IP","Prohledat LAN a nastavenou IP"},
+  {"Direct connection","Prime pripojeni"},
+  {" ms discovery"," ms odezva"},
+  {"Back","Zpet"},
+  {"Main menu","Hlavni menu"},
+  {"LIVE SESSION","PROBIHA HRA"},
+  {"NOT CONNECTED","NEPRIPOJENO"},
+  {"You","Ty"},
+  {"Local player","Mistni hrac"},
+  {"Passenger","Spolujezdec"},
+  {"Driving","Ridic"},
+  {"On foot","Pesky"},
+  {"SESSION SETTINGS","NASTAVENI HRY"},
+  {"Vehicle replication","Synchronizace vozidel"},
+  {"Enabled","Zapnuto"},
+  {"Disabled","Vypnuto"},
+  {"Voice chat","Hlasovy chat"},
+  {"Not available in this build","V teto verzi nedostupne"},
+  {"INVITE VIA LAN","POZVAT PRES LAN"},
+  {"Server address","Adresa serveru"},
+  {"Copy invite address","Kopirovat pozvanku"},
+  {"Copy current IP and port via launcher","Kopirovat IP a port pres launcher"},
+  {"Network","Sit"},
+  {"Same LAN or private virtual LAN","Stejna LAN nebo soukroma virtualni LAN"},
+  {"Player","Hrac"},
+  {"Wanted level","Hledanost"},
+  {"Spawn vehicle","Vytvorit vozidlo"},
+  {"My vehicle","Moje vozidlo"},
+  {"Weapons","Zbrane"},
+  {"World","Svet"},
+  {"God mode","Nesmrtelnost"},
+  {"Never wanted","Bez hledanosti"},
+  {"Never tired","Bez unavy"},
+  {"Heal + full armour","Uzdravit a doplnit vestu"},
+  {"Add $100,000","Pridat $100,000"},
+  {"Add $1,000,000","Pridat $1,000,000"},
+  {"Teleport to map marker","Presun na znacku mapy"},
+  {"Max it (6 stars)","Maximum (6 hvezd)"},
+  {"Clear","Zrusit"},
+  {"Fix + clean","Opravit a umyt"},
+  {"Indestructible","Neznicitelne"},
+  {"Boost!","Zrychlit!"},
+  {"Flip upright","Otocit na kola"},
+  {"Random colour","Nahodna barva"},
+  {"Explode it","Odpalit"},
+  {"Give ALL weapons","Vsechny zbrane"},
+  {"Slow motion","Zpomaleny cas"},
+  {"Empty streets","Prazdne ulice"},
+  {"Everyone runs from you","Vsichni utikaji"},
+  {"Moon gravity","Mesicni gravitace"},
+  {"Fly through windscreen","Pruletem pres sklo"},
+  {"Launch me into the sky","Vystrelit do nebe"},
+  {"Explosion in front","Vyber explozi pred hracem"},
+  {"6 stars + god mode","6 hvezd a nesmrtelnost"},
+  {"Disconnect before changing vehicle settings","Pred zmenou vozidel se odpoj"},
+  {"LIBERTYLINK  /  MULTIPLAYER","LIBERTYLINK  /  HRA V SITI"},
+  {"UP/DOWN  Select    ENTER  Confirm    F10  Close","NAHORU/DOLU  Vyber    ENTER  Potvrdit    F10  Zavrit"},
+  {"On","Zap"},
+  {"Off","Vyp"},
+  {"Weather","Pocasi"},
+  {"Time","Cas"},
+ };
+ for(auto entry:labels)if(s==entry.first)return entry.second;
+ if(s.rfind("Player ",0)==0)return "Hrac "+s.substr(7);
+ if(s.rfind("Players ",0)==0)return "Hraci "+s.substr(8);
+ if(s.size()>=13&&s.compare(s.size()-13,13," ms discovery")==0)return s.substr(0,s.size()-13)+" ms odezva";
+ return s;
+}
+// Separate key edge state, so the F10 menu cannot consume legacy F4 trainer input.
+struct MenuKeyEdges {
+ std::array<bool,256> down_{};
+ bool pressed(int key,bool down){if(key<0||key>=int(down_.size()))return false;const bool hit=down&&!down_[key];down_[key]=down;return hit;}
+};
+// Poll keyboard edge state every gameplay frame, even when a menu is hidden.
+// Prevent a held gameplay key from being misread as a fresh trainer action.
+struct TrainerKeyFrame {
+ std::array<bool,256> hit{};
+ template<class Edge> void sample(Edge edge){
+  hit.fill(false);
+  for(int vk:{0x73,0x74,0x75,0x76,0x77,0x78,0x26,0x28,0x25,0x27,0x0d,0x08})hit[vk]=edge(vk);
+ }
+ bool pressed(int vk)const{return vk>=0&&vk<int(hit.size())&&hit[vk];}
+};
+inline bool multiplayer_menu_open=false;
 struct Endpoint {
  std::string ip; unsigned port=27890; unsigned count=0; int ping=-1;
  std::string label()const{return ip+":"+std::to_string(port);}
@@ -77,12 +231,15 @@ class Browser {
   if(now-started>=std::chrono::milliseconds(1400))stop();
  }
 };
+inline constexpr bool menu_toggle_key(int vk) { return vk==0x79; } // F10; F4 belongs to the trainer
 class Menu {
  enum Page {Home,Servers,Players,Settings,Friends};
  Page page=Home;
  size_t cursor=0;
  bool initialized=false,shown=false;
  bool active_=false,vehicles_=false;
+ float open_amount_=0.f;
+ Clock::time_point last_frame_{};
  Endpoint target_,host_endpoint_;
  std::filesystem::path request_path_;
  std::string token_,notice_;
@@ -115,18 +272,29 @@ class Menu {
  void toggle(){shown=!shown;page=Home;cursor=0;if(!shown)browser.stop();}
  // Key is a rising-edge predicate for virtual-key codes; Rect/Text use normalized screen coordinates.
  template<class Key,class Rect,class Text>
- void frame(Client& client,Clock::time_point now,Key key,Rect rect,Text text){
-  const bool toggle_key=key(0x79),up=key(0x26),down=key(0x28),enter=key(0x0d),back=key(0x08);
+ void frame(Client& client,Clock::time_point now,Key key,Rect rect,Text render){
+  auto text=[&](float x,float y,const std::string& value,float scale,unsigned r,unsigned g,unsigned b){render(x,y,ui_text(value),scale,r,g,b);};
+  const bool toggle_key=menu_toggle_key(0x79)&&key(0x79);
+  const bool up_hit=key(0x26),down_hit=key(0x28),enter_hit=key(0x0d),back_hit=key(0x08);
+  const bool up=shown&&!toggle_key&&up_hit,down=shown&&!toggle_key&&down_hit,
+    enter=shown&&!toggle_key&&enter_hit,back=shown&&!toggle_key&&back_hit;
   if(toggle_key)toggle();
-  if(!shown)return;
-  browser.poll(now);
-  if(back){if(page==Home)toggle();else{page=Home;cursor=0;}return;}
+
+  float dt=.016f;
+  if(last_frame_!=Clock::time_point{})dt=std::clamp(std::chrono::duration<float>(now-last_frame_).count(),0.f,.10f);
+  last_frame_=now;
+  const float target_open=shown?1.f:0.f;
+  open_amount_+=(target_open-open_amount_)*(1.f-std::exp(-dt*14.f));
+  if(!shown&&open_amount_<.004f){open_amount_=0.f;return;}
+  if(shown)browser.poll(now);
+
+  if(back){if(page==Home)toggle();else{page=Home;cursor=0;}}
   const bool connected=client.connected(now);
   std::vector<Row> rows;
   std::string subtitle;
   if(page==Home){
    subtitle=connected?"CONNECTED":active_?"CONNECTING":"OFFLINE";
-   rows={{active_?"Reconnect":"Join configured server",target_.label(),Join},{"Server browser","Find LAN sessions",Scan},{"Host Game",request_path_.empty()?"Open desktop launcher":host_endpoint_.label(),Host},{"Players","Session roster",PlayerList},{"Friends","Share your session address",Invite},{"Settings","Crossplay options",Options},{"Disconnect","Leave multiplayer",Leave},{"Stop hosting","Stop your local relay",StopHost},{"Close menu","Return to game",Close}};
+   rows={{active_?"Reconnect":"Join configured server",target_.label(),Join},{"Server browser","Find LAN sessions",Scan},{"Host Game",request_path_.empty()?"Open desktop launcher":host_endpoint_.label(),Host},{"Players","Live session roster",PlayerList},{"Friends","Share your session address",Invite},{"Settings","Crossplay options",Options},{"Disconnect","Leave multiplayer",Leave},{"Stop hosting","Stop your local relay",StopHost},{"Close menu","Return to game",Close}};
   }else if(page==Servers){
    subtitle=browser.scanning()?"SCANNING LOCAL NETWORK":"LAN / VIRTUAL LAN";
    rows.push_back({"Refresh","Search local broadcast and configured IP",Scan});
@@ -135,7 +303,8 @@ class Menu {
    rows.push_back({"Back","Main menu",Back});
   }else if(page==Players){
    subtitle=connected?"LIVE SESSION":"NOT CONNECTED";
-   if(connected){rows.push_back({"You","Local player",0});for(const auto& p:client.peers)if(p.id&&now-p.seen<std::chrono::seconds(3)){char id[24]{};std::snprintf(id,sizeof id,"Player %08X",unsigned(p.id&0xffffffffu));rows.push_back({id,p.goal.car?(p.goal.seat?"Passenger":"Driving"):"On foot",0});}}
+   if(connected){rows.push_back({"You",client.nickname().empty()?"Local player":client.nickname(),0});for(const auto& p:client.peers)if(p.id&&now-p.seen<std::chrono::seconds(3)){char id[24]{};std::snprintf(id,sizeof id,"Player %04X",unsigned(p.id&0xffffu));auto nickname=client.peer_nickname(p.id);rows.push_back({nickname.empty()?std::string(id):nickname,p.goal.car?(p.goal.seat?"Passenger":"Driving"):"On foot",0});}}
+   if(connected){const auto story=client.story(now);rows.push_back({"Host story",story.id?(story.active?"Host mission active":"Host free roam"):"Host story unavailable",0});if(story.active){const auto label=mission_script_label(client.observed_host_mission(now));rows.push_back({"Observed mission script",label.empty()?"Script unknown / ambiguous":std::string(label),0});}}
    rows.push_back({"Back","Main menu",Back});
   }else if(page==Settings){
    subtitle="SESSION SETTINGS";
@@ -146,41 +315,70 @@ class Menu {
   }
   if(rows.empty())return;
   cursor=std::min(cursor,rows.size()-1);
-  if(up)cursor=(cursor+rows.size()-1)%rows.size();
-  if(down)cursor=(cursor+1)%rows.size();
-  if(enter){
+  if(shown&&up)cursor=(cursor+rows.size()-1)%rows.size();
+  if(shown&&down)cursor=(cursor+1)%rows.size();
+  if(shown&&enter){
    int a=rows[cursor].action;
-   if(a==Close){shown=false;browser.stop();return;}
-   if(a==Back){page=Home;cursor=0;return;}
-   if(a==Scan){page=Servers;cursor=0;browser.start(target_);return;}
-   if(a==PlayerList){page=Players;cursor=0;return;}
-   if(a==Options){page=Settings;cursor=0;return;}
-   if(a==Invite){page=Friends;cursor=0;return;}
-   if(a==Leave){active_=false;client.disconnect();page=Home;cursor=0;return;}
-   if(a==Host){if(request("host")){target_=host_endpoint_;a=Join;}else return;}
-   if(a==StopHost){if(request("stop")){if(target_.same(host_endpoint_)){active_=false;client.disconnect();}}return;}
-   if(a==CopyInvite){request("copy",target_.label());return;}
-   if(a==ToggleCars){if(!active_)vehicles_=!vehicles_;else notice_="Disconnect before changing vehicle settings";return;}
-   if(a>=Choose&&size_t(a-Choose)<browser.results.size()){target_=browser.results[size_t(a-Choose)];a=Join;}
-   if(a==Join){client.disconnect();active_=true;shown=false;browser.stop();return;}
+   if(a==Close){shown=false;browser.stop();}
+   else if(a==Back){page=Home;cursor=0;}
+   else if(a==Scan){page=Servers;cursor=0;browser.start(target_);}
+   else if(a==PlayerList){page=Players;cursor=0;}
+   else if(a==Options){page=Settings;cursor=0;}
+   else if(a==Invite){page=Friends;cursor=0;}
+   else if(a==Leave){active_=false;client.disconnect();page=Home;cursor=0;}
+   else if(a==Host){if(request("host")){target_=host_endpoint_;a=Join;}else a=0;}
+   else if(a==StopHost){if(request("stop")&&target_.same(host_endpoint_)){active_=false;client.disconnect();}}
+   else if(a==CopyInvite){request("copy",target_.label());}
+   else if(a==ToggleCars){if(!active_)vehicles_=!vehicles_;else notice_="Disconnect before changing vehicle settings";}
+   else if(a>=Choose&&size_t(a-Choose)<browser.results.size()){target_=browser.results[size_t(a-Choose)];a=Join;}
+   if(a==Join){client.disconnect();active_=true;shown=false;browser.stop();}
   }
-  constexpr size_t visible=8;
-  const size_t first=cursor>=visible?cursor-visible+1:0;
-  rect(.035f,.09f,.39f,.54f,13,19,29,235);
-  rect(.035f,.09f,.39f,.075f,28,101,151,255);
-  text(.052f,.10f,"LIBERTYLINK  /  MULTIPLAYER",.49f,245,249,255);
-  text(.052f,.143f,subtitle,.29f,220,239,250);
+
+  const float e=std::clamp(open_amount_,0.f,1.f);
+  const float slide=(1.f-e)*.065f;
+  const float x=.052f-slide,y=.075f+(1.f-e)*.018f,w=.525f,h=.735f;
+  const auto alpha=[&](float value){return unsigned(std::clamp(value*e,0.f,255.f));};
+  rect(x-.004f,y-.004f,w+.008f,h+.008f,10,10,12,alpha(125));
+  rect(x,y,w,h,22,23,25,alpha(247));
+  rect(x,y,w,.112f,36,38,41,alpha(255));
+  rect(x,y,.006f,h,250,189,64,alpha(255));
+  rect(x,y+.109f,w,.003f,250,189,64,alpha(190));
+  text(x+.026f,y+.018f,"LL / LIBERTYLINK",.48f,247,251,255);
+  text(x+.027f,y+.067f,"ORIGINAL LIBERTY CITY  /  CO-OP",.25f,196,192,181);
+
+  const std::string status=connected?"SESSION ONLINE":active_?"CONNECTING TO HOST":"NOT CONNECTED";
+  const unsigned sr=connected?72u:active_?242u:154u,sg=connected?218u:active_?181u:169u,sb=connected?157u:active_?82u:184u;
+  rect(x+.365f,y+.025f,.012f,.012f,sr,sg,sb,alpha(255));
+  text(x+.385f,y+.022f,status,.245f,sr,sg,sb);
   const std::string ping=connected&&client.ping_ms()>=0?std::to_string(client.ping_ms())+" ms":"--";
   unsigned count=connected?1u:0u;if(connected)for(const auto& p:client.peers)if(p.id&&now-p.seen<std::chrono::seconds(3))++count;
-  text(.052f,.177f,"Players "+std::to_string(count)+"/4    RTT "+ping,.32f,141,203,244);
+  text(x+.027f,y+.135f,"PLAYERS  "+std::to_string(count)+" / 4",.30f,245,245,240);
+  text(x+.335f,y+.135f,"RTT  "+ping,.28f,250,189,64);
+  rect(x+.027f,y+.173f,w-.054f,.002f,74,72,65,alpha(150));
+
+  const char* page_name=page==Home?"OVERVIEW":page==Servers?"SERVER BROWSER":page==Players?"PLAYERS":page==Settings?"SETTINGS":"INVITES";
+  text(x+.027f,y+.190f,page_name,.30f,250,189,64);
+  text(x+.027f,y+.219f,subtitle,.235f,191,188,179);
+  constexpr size_t visible=7;
+  const size_t first=cursor>=visible?cursor-visible+1:0;
+  const float row_top=y+.258f,row_height=.054f;
+  const float pulse=.5f+.5f*std::sin(std::chrono::duration<float>(now.time_since_epoch()).count()*3.8f);
   for(size_t i=first;i<rows.size()&&i<first+visible;++i){
-   float y=.214f+float(i-first)*.041f;
-   if(i==cursor)rect(.045f,y-.002f,.37f,.039f,39,103,143,225);
-   text(.054f,y,rows[i].title,.34f,245,248,255);
-   text(.054f,y+.019f,rows[i].detail,.25f,183,203,218);
+   const float ry=row_top+float(i-first)*row_height;
+   if(i==cursor){
+    rect(x+.018f,ry-.003f,w-.036f,.049f,84,62,27,alpha(215));
+    rect(x+.018f,ry-.003f,.004f,.049f,250,189,64,alpha(255));
+    rect(x+.023f,ry+.044f,(w-.046f)*(.18f+.12f*pulse),.002f,250,189,64,alpha(210));
+   }else{
+    rect(x+.026f,ry+.047f,w-.052f,.001f,64,63,59,alpha(90));
+   }
+   text(x+.035f,ry+.002f,rows[i].title,.315f,246,249,253);
+   text(x+.035f,ry+.025f,rows[i].detail,.225f,i==cursor?244u:189u,i==cursor?225u:186u,i==cursor?182u:177u);
   }
-  text(.052f,.556f,"UP/DOWN  Select    ENTER  Confirm    F10  Close",.26f,180,210,228);
-  if(!notice_.empty())text(.052f,.589f,notice_,.26f,141,203,244);
+  rect(x+.027f,y+.672f,w-.054f,.002f,74,72,65,alpha(150));
+  text(x+.027f,y+.688f,"UP/DOWN  NAVIGATE    ENTER  SELECT    BACKSPACE  BACK",.205f,193,192,186);
+  text(x+.027f,y+.713f,"F10  MULTIPLAYER MENU   /   F4  TRAINER",.205f,250,189,64);
+  if(!notice_.empty())text(x+.027f,y+.644f,notice_,.22f,244,190,106);
  }
 };
 }

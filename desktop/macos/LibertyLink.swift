@@ -11,11 +11,38 @@ struct LocalAddress: Codable, Identifiable, Hashable {
     let name: String; let ip: String
     var id: String { "\(name):\(ip)" }
 }
+struct PortDiagnostic: Decodable {
+    let ok: Bool
+    let latencyMs: Int64
+    let error: String?
+}
+struct NetworkDiagnostic: Decodable {
+    let protocolName: String
+    let gamePort: PortDiagnostic
+    let discoveryPort: PortDiagnostic
+    let success: Bool
+    let recommendations: [String]?
+    enum CodingKeys: String, CodingKey {
+        case protocolName = "protocol", gamePort, discoveryPort, success, recommendations
+    }
+}
+struct DiagnosticIssuePayload: Encodable {
+    let title: String
+    let body: String
+}
 
 @MainActor final class Installer: ObservableObject {
     @Published var game = UserDefaults.standard.string(forKey: "game") ?? ""
     @Published var host = UserDefaults.standard.string(forKey: "host") ?? "127.0.0.1"
     @Published var port = UserDefaults.standard.string(forKey: "port") ?? "27890"
+    @Published var nickname = UserDefaults.standard.string(forKey: "nickname") ?? ""
+    var nicknameValid: Bool {
+        guard nickname.utf8.count <= 24, nickname.first != " ", nickname.last != " " else { return false }
+        return nickname.utf8.allSatisfy { (65...90).contains($0) || (97...122).contains($0) || (48...57).contains($0) || [32,45,95].contains($0) }
+    }
+    @Published var autoResumeStory = UserDefaults.standard.object(forKey: "autoResumeStory") as? Bool ?? true {
+        didSet { UserDefaults.standard.set(autoResumeStory, forKey: "autoResumeStory") }
+    }
     @Published var servers: [LANServer] = []
     @Published var interfaces: [LocalAddress] = []
     @Published var scanBusy = false
@@ -23,16 +50,22 @@ struct LocalAddress: Codable, Identifiable, Hashable {
     @Published var bind = ""
     @Published var networkMessage = "Search your local network"
     @Published var busy = false
+    @Published var launching = false
+    @Published var shareDiagnostics = UserDefaults.standard.bool(forKey: "shareDiagnostics") {
+        didSet { UserDefaults.standard.set(shareDiagnostics, forKey: "shareDiagnostics") }
+    }
     @Published var log = "Select your own GTA IV 1.0.8.0 game folder.\n"
     @Published var status = "Not installed"
     private var server: Process?
     private var gameProcess: Process?
+    private var playTask: Task<Void,Never>?
     private var serverEndpoint = ""
     private var requestTimer: Timer?
     private var requestFile: URL?
     private var requestToken = ""
     private var requestBind = ""
     private var requestPort = ""
+    private let expectedGameSHA = "3d90e7c516fa450ca002e5031e62c0f66b404590f33e6cc9793b0da4fffbfd0f"
     private let base = FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent("Library/Application Support/LibertyLink")
     private var root: URL { Bundle.main.resourceURL!.appendingPathComponent("project") }
     private var nativeApp: URL? {
@@ -61,6 +94,7 @@ struct LocalAddress: Codable, Identifiable, Hashable {
         UserDefaults.standard.set(game, forKey: "game")
         UserDefaults.standard.set(host, forKey: "host")
         UserDefaults.standard.set(port, forKey: "port")
+        if nicknameValid { UserDefaults.standard.set(nickname, forKey: "nickname") }
     }
     func append(_ text: String) {
         log += text
@@ -106,6 +140,16 @@ struct LocalAddress: Codable, Identifiable, Hashable {
         append("Only trusted LAN/private IPv4 networks are supported.\n")
         return false
     }
+    nonisolated static func githubToken() throws -> String {
+        let candidates = ["/opt/homebrew/bin/gh", "/usr/local/bin/gh"]
+        guard let path = candidates.first(where: { FileManager.default.isExecutableFile(atPath: $0) }) else {
+            throw NSError(domain: "LibertyLink.GitHub", code: 1, userInfo: [NSLocalizedDescriptionKey: "GitHub CLI (gh) is not installed."])
+        }
+        let data = try query(URL(fileURLWithPath: path), ["auth", "token"])
+        let token = String(data: data, encoding: .utf8)?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        guard !token.isEmpty else { throw NSError(domain: "LibertyLink.GitHub", code: 2, userInfo: [NSLocalizedDescriptionKey: "GitHub CLI is not signed in."]) }
+        return token
+    }
     nonisolated static func query(_ executable: URL, _ args: [String]) throws -> Data {
         let p = Process(), pipe = Pipe()
         p.executableURL = executable; p.arguments = args; p.standardOutput = pipe
@@ -122,7 +166,8 @@ struct LocalAddress: Codable, Identifiable, Hashable {
             do {
                 let data = try await Task.detached { try Self.query(exe, ["interfaces"]) }.value
                 self.interfaces = try JSONDecoder().decode([LocalAddress].self, from: data)
-                if !self.interfaces.contains(where: {$0.ip == self.bind}) { self.bind = self.interfaces.first?.ip ?? "127.0.0.1" }
+                if !self.interfaces.contains(where: {$0.ip == self.bind}) { self.bind = self.interfaces.first?.ip ?? "" }
+                if self.interfaces.isEmpty { self.append("No eligible non-loopback LAN IPv4 interface was found.\n") }
             } catch { self.append("Interface detection failed: \(error)\n") }
         }
     }
@@ -145,12 +190,20 @@ struct LocalAddress: Codable, Identifiable, Hashable {
         if join { play() }
     }
     func startServer() {
-        if !bind.isEmpty { host = bind }
+        guard interfaces.contains(where: {$0.ip == bind}), bind != "127.0.0.1" else {
+            append("Choose an eligible local IPv4 interface before hosting; loopback is not a LAN address.\n")
+            return
+        }
+        host = bind
         guard endpoint() else { return }
         save()
         startServerAt(host, port)
     }
     private func startServerAt(_ ip: String, _ port: String) {
+        guard ip != "127.0.0.1", interfaces.contains(where: {$0.ip == ip}) else {
+            append("Host LAN requires a selected non-loopback local IPv4 interface.\n")
+            return
+        }
         let address = "\(ip):\(port)"
         if serverRunning {
             if serverEndpoint != address { append("Another local server is already running at \(serverEndpoint).\n") }
@@ -169,8 +222,11 @@ struct LocalAddress: Codable, Identifiable, Hashable {
             let code = process.terminationStatus
             Task { @MainActor in self.server = nil; self.append("Server stopped (\(code)).\n"); self.objectWillChange.send() }
         }
-        do { try p.run(); server = p; serverEndpoint = address; objectWillChange.send(); discover() }
-        catch { append("Server failed: \(error)\n") }
+        do {
+            try p.run(); server = p; serverEndpoint = address; objectWillChange.send(); discover()
+            networkMessage = "Host started; verifying both UDP ports…"
+            Task { await self.verifyServer(ip, port) }
+        } catch { append("Server failed: \(error)\n") }
     }
     func stopServer() { server?.terminate() }
     private func clearGameRequest() {
@@ -202,43 +258,199 @@ struct LocalAddress: Codable, Identifiable, Hashable {
             }
         } catch { append("Game menu request: \(error)\n") }
     }
+    private func runDiagnostics(_ ip: String, _ port: String, timeoutMS: Int = 1200) async throws -> NetworkDiagnostic {
+        let exe = root.appendingPathComponent("bin/LibertyLink-Server")
+        let args = ["diagnose", "--target", ip, "--port", port, "--discovery-port", "27891", "--timeout-ms", String(timeoutMS)]
+        let data = try await Task.detached { try Self.query(exe, args) }.value
+        return try JSONDecoder().decode(NetworkDiagnostic.self, from: data)
+    }
+    private func showDiagnostics(_ report: NetworkDiagnostic) {
+        append("Protocol: \(report.protocolName)\n")
+        append("UDP 27890: \(report.gamePort.ok ? "PASS" : "FAIL")\(report.gamePort.ok ? " — \(report.gamePort.latencyMs) ms" : " — \(report.gamePort.error ?? "unknown error")")\n")
+        append("UDP 27891: \(report.discoveryPort.ok ? "PASS" : "FAIL")\(report.discoveryPort.ok ? " — \(report.discoveryPort.latencyMs) ms" : " — \(report.discoveryPort.error ?? "unknown error")")\n")
+        for item in report.recommendations ?? [] { append("Repair: \(item)\n") }
+    }
+    private var reporting = false
+    private func uploadDiagnostics(_ report: NetworkDiagnostic) async {
+        guard shareDiagnostics, !reporting else { return }
+        reporting = true
+        defer { reporting = false }
+        let key = "diagnosticAttempt.v1." + (report.gamePort.ok ? "1" : "0") + (report.discoveryPort.ok ? "1" : "0")
+        let defaults = UserDefaults.standard
+        guard Date().timeIntervalSince1970 - defaults.double(forKey: key) >= 86400 else { return }
+        do {
+            // Read the token from the user's GitHub CLI session; never save it or include it in a report.
+            let token = try await Task.detached { try Self.githubToken() }.value
+            let repoURL = URL(string: "https://api.github.com/repos/thomasek983-maker/LibertyLink")!
+            var check = URLRequest(url: repoURL)
+            check.setValue("Bearer \(token)", forHTTPHeaderField: "Authorization")
+            check.setValue("application/vnd.github+json", forHTTPHeaderField: "Accept")
+            check.setValue("2022-11-28", forHTTPHeaderField: "X-GitHub-Api-Version")
+            let (repoData, repoResponse) = try await URLSession.shared.data(for: check)
+            guard let repoHTTP = repoResponse as? HTTPURLResponse, repoHTTP.statusCode == 200,
+                  let repoInfo = try JSONSerialization.jsonObject(with: repoData) as? [String: Any],
+                  repoInfo["private"] as? Bool == true,
+                  repoInfo["id"] as? Int == 1510728080,
+                  repoInfo["full_name"] as? String == "thomasek983-maker/LibertyLink" else {
+                throw NSError(domain: "LibertyLink.GitHub", code: 3, userInfo: [NSLocalizedDescriptionKey: "The destination repository could not be verified as private; upload was blocked."])
+            }
+            // Never serialize peer-supplied strings, errors, recommendations or logs.
+            let game = report.gamePort.ok ? "PASS" : "FAIL"
+            let discovery = report.discoveryPort.ok ? "PASS" : "FAIL"
+            let body = "macOS arm64 • UDP 27890: " + game + " • UDP 27891: " + discovery + "\n"
+            let issue = DiagnosticIssuePayload(title: "LibertyLink 0.4.0 macOS diagnostics — \(report.success ? "passed" : "failed")", body: body)
+            var upload = URLRequest(url: repoURL.appendingPathComponent("issues"))
+            upload.httpMethod = "POST"
+            upload.setValue("Bearer \(token)", forHTTPHeaderField: "Authorization")
+            upload.setValue("application/vnd.github+json", forHTTPHeaderField: "Accept")
+            upload.setValue("2022-11-28", forHTTPHeaderField: "X-GitHub-Api-Version")
+            upload.setValue("application/json", forHTTPHeaderField: "Content-Type")
+            upload.httpBody = try JSONEncoder().encode(issue)
+            guard shareDiagnostics, (upload.httpBody?.count ?? 0) <= 1024 else { return }
+            upload.timeoutInterval = 12
+            defaults.set(Date().timeIntervalSince1970, forKey: key)
+            let (_, response) = try await URLSession.shared.data(for: upload)
+            guard let http = response as? HTTPURLResponse, http.statusCode == 201 else {
+                throw NSError(domain: "LibertyLink.GitHub", code: 4, userInfo: [NSLocalizedDescriptionKey: "GitHub did not accept the private diagnostic report."])
+            }
+            append("Anonymized diagnostics uploaded to the verified private LibertyLink repository.\n")
+        } catch {
+            append("Anonymized diagnostics upload skipped: \(error.localizedDescription)\n")
+        }
+    }
+    private func verifyServer(_ ip: String, _ port: String) async {
+        for attempt in 1...3 {
+            do {
+                let report = try await runDiagnostics(ip, port, timeoutMS: 500)
+                showDiagnostics(report)
+                if report.success && report.protocolName == "LLN3" {
+                    networkMessage = "Host verified — LLN3 / both UDP ports reachable"
+                    return
+                }
+            } catch { append("Host verification attempt \(attempt): \(error)\n") }
+            if attempt < 3 { try? await Task.sleep(nanoseconds: 300_000_000) }
+        }
+        networkMessage = "Host started, but UDP verification failed. Check Diagnostics."
+    }
     func play(offline: Bool = false) {
         guard !busy && !gameRunning, let app = nativeApp, !game.isEmpty else { return }
         if !offline && !endpoint() { return }
-        save()
-        let p = Process(), pipe = Pipe()
-        p.executableURL = app.appendingPathComponent("Contents/MacOS/gtaiv")
-        p.arguments = ["--no-launcher", "--game-dir", game]
-        var env = ProcessInfo.processInfo.environment
-        if offline { env.removeValue(forKey: "LLMP_NATIVE_HOST"); env.removeValue(forKey: "LLMP_NATIVE_PORT"); env.removeValue(forKey: "LLMP_NATIVE_VEHICLES") }
-        else {
-            env["LLMP_NATIVE_HOST"] = host; env["LLMP_NATIVE_PORT"] = port; env["LLMP_NATIVE_VEHICLES"] = "1"
-            clearGameRequest()
-            let token = UUID().uuidString.replacingOccurrences(of:"-",with:"").lowercased()
-            let file = base.appendingPathComponent("menu-request-\(token).txt")
-            requestFile=file;requestToken=token;requestBind=bind.isEmpty ? "127.0.0.1" : bind;requestPort=port
-            env["LLMP_LOCAL_BIND"]=requestBind;env["LLMP_MENU_REQUEST"]=file.path;env["LLMP_MENU_TOKEN"]=token
-            requestTimer=Timer.scheduledTimer(withTimeInterval:0.5,repeats:true){[weak self] _ in
-                Task { @MainActor in self?.pollGameRequest() }
+        guard nicknameValid else { networkMessage = "Nickname: use up to 24 ASCII letters, digits, spaces, - or _."; return }
+        busy = true
+        launching = true
+        networkMessage = offline ? "Launching offline diagnostic…" : "Checking game, mod and both UDP ports…"
+        playTask = Task { [self] in
+            defer { self.busy = false; self.launching = false; self.playTask = nil }
+            do {
+                if !offline {
+                    let executable = URL(fileURLWithPath: self.game).appendingPathComponent("GTAIV.exe")
+                    guard FileManager.default.fileExists(atPath: executable.path) else {
+                        throw NSError(domain: "LibertyLink.Install", code: 1, userInfo: [NSLocalizedDescriptionKey: "GTAIV.exe was not found in the selected game folder."])
+                    }
+                    let digestData = try await Task.detached { try Self.query(URL(fileURLWithPath: "/usr/bin/shasum"), ["-a", "256", executable.path]) }.value
+                    try Task.checkCancellation()
+                    let digest = String(data: digestData, encoding: .utf8)?.split(separator: " ").first.map(String.init) ?? ""
+                    guard digest == self.expectedGameSHA else {
+                        throw NSError(domain: "LibertyLink.Install", code: 2, userInfo: [NSLocalizedDescriptionKey: "Unsupported or modified GTA IV executable. This native build requires the verified 1.0.8.0 executable."])
+                    }
+                    let manifest = app.appendingPathComponent("Contents/Resources/LibertyLink-Version.txt")
+                    let version = (try? String(contentsOf: manifest, encoding: .utf8)) ?? ""
+                    guard version.contains("LibertyLink=0.4.0") && version.contains("Protocol=LLN3") else {
+                        throw NSError(domain: "LibertyLink.Install", code: 3, userInfo: [NSLocalizedDescriptionKey: "The installed native build is outdated. Rebuild Liberty Pro Max from Game setup before joining."])
+                    }
+                    let report = try await self.runDiagnostics(self.host, self.port)
+                    try Task.checkCancellation()
+                    self.showDiagnostics(report)
+                    if self.shareDiagnostics { Task { await self.uploadDiagnostics(report) } }
+                    guard report.success && report.protocolName == "LLN3" else {
+                        self.networkMessage = "Preflight failed — game was not started"
+                        self.append("PLAY cancelled. Fix the reported UDP/protocol problem and retry.\n")
+                        return
+                    }
+                    self.networkMessage = "Preflight passed — launching and waiting for the playable story world…"
+                }
+                self.save()
+                let p = Process(), pipe = Pipe()
+                p.executableURL = app.appendingPathComponent("Contents/MacOS/gtaiv")
+                p.arguments = ["--no-launcher", "--game-dir", self.game]
+                var env = ProcessInfo.processInfo.environment
+                env["LLMP_NICKNAME"] = self.nickname
+                // --no-launcher skips Liberty Pro Max's renderer selection.
+                // Its native Metal path preserves destination alpha for the round radar.
+                env["LLMP_UI_LANGUAGE"] = UserDefaults.standard.string(forKey:"LLMP_UI_LANGUAGE") ?? (Locale.current.language.languageCode?.identifier == "cs" ? "cs" : "en")
+                if env["GTAIV_GFX"] == nil { env["GTAIV_GFX"] = "metal" }
+                if offline {
+                    for key in ["LLMP_NATIVE_HOST","LLMP_NATIVE_PORT","LLMP_NATIVE_VEHICLES","LLMP_AUTO_JOIN","LLMP_LOCAL_BIND","LLMP_MENU_REQUEST","LLMP_MENU_TOKEN"] { env.removeValue(forKey: key) }
+                } else {
+                    guard let localBind = self.interfaces.first(where: {$0.ip == self.bind})?.ip else {
+                        throw NSError(domain: "LibertyLink.Network", code: 4, userInfo: [NSLocalizedDescriptionKey: "No eligible local IPv4 interface is selected. Refresh interfaces and try again."])
+                    }
+                    // Only the relay launched by this app can opt into the primary profile.
+                    // A guest receives an isolated copy of local saves, never the host save.
+                    let role: MacSaveProtection.Role = self.serverRunning && self.serverEndpoint == "\(self.host):\(self.port)" ? .host : .guest
+                    let sourceDataHome = try MacSaveProtection.dataHome(environment: env, home: FileManager.default.homeDirectoryForCurrentUser)
+                    let protectionRoot = self.base
+                    let protected = try await Task.detached {
+                        try MacSaveProtection.prepare(role: role, sourceDataHome: sourceDataHome, protectionRoot: protectionRoot)
+                    }.value
+                    try Task.checkCancellation()
+                    if let isolated = protected.dataHome {
+                        env["XDG_DATA_HOME"] = isolated.path
+                        self.append("Guest session: \(protected.slots) local save slots copied; primary profile stays separate. Hosting from the game menu in this session keeps progress in its isolated copy.\n")
+                    } else if protected.backup != nil {
+                        self.append("Host session: \(protected.slots) save slots backed up and verified locally.\n")
+                    } else { self.append("Host session: no existing save slots to back up.\n") }
+                    env["LLMP_NATIVE_HOST"] = self.host
+                    env["LLMP_NATIVE_PORT"] = self.port
+                    env["LLMP_NATIVE_VEHICLES"] = "1"
+                    env["LLMP_AUTO_JOIN"] = "1"
+                    // The native --no-launcher path does not otherwise continue the latest save.
+                    // If there is no save, the game keeps its normal story chooser.
+                    env["GTAIV_CONTINUE"] = self.autoResumeStory ? "1" : "0"
+                    if self.autoResumeStory { env["GTAIV_SKIP_INTRO"] = "1" }
+                    self.clearGameRequest()
+                    let token = UUID().uuidString.replacingOccurrences(of:"-",with:"").lowercased()
+                    let file = self.base.appendingPathComponent("menu-request-\(token).txt")
+                    self.requestFile=file;self.requestToken=token;self.requestBind=localBind;self.requestPort=self.port
+                    env["LLMP_LOCAL_BIND"]=localBind;env["LLMP_MENU_REQUEST"]=file.path;env["LLMP_MENU_TOKEN"]=token
+                    self.requestTimer=Timer.scheduledTimer(withTimeInterval:0.5,repeats:true){[weak self] _ in
+                        Task { @MainActor in self?.pollGameRequest() }
+                    }
+                }
+                env["GTAIV_SAVE_SYNC"] = "0"
+                env["GTAIV_ACHIEVEMENTS"] = "0"
+                env["GTAIV_STEAM_ACHIEVEMENTS"] = "0"
+                p.environment = env
+                p.standardOutput = pipe; p.standardError = pipe
+                pipe.fileHandleForReading.readabilityHandler = { handle in
+                    let data = handle.availableData
+                    if let text = String(data: data, encoding: .utf8), !text.isEmpty { Task { @MainActor in self.append(text) } }
+                }
+                p.terminationHandler = { process in
+                    pipe.fileHandleForReading.readabilityHandler = nil
+                    let code = process.terminationStatus
+                    Task { @MainActor in self.gameProcess = nil; self.clearGameRequest(); self.append("Game exited (\(code)).\n"); self.objectWillChange.send() }
+                }
+                try Task.checkCancellation()
+                try p.run()
+                self.gameProcess = p
+                self.objectWillChange.send()
+                self.append(offline ? "Offline game requested.\n" : "Preflight passed. LibertyLink will auto-join after the playable story world is stable. F10 opens multiplayer; F4 opens the native trainer.\n")
+            } catch is CancellationError {
+                self.networkMessage = "Join attempt cancelled"
+                self.append("Join attempt cancelled before the game started.\n")
+            } catch {
+                self.networkMessage = "Launch/preflight failed"
+                self.append("Launch cancelled: \(error.localizedDescription)\n")
             }
         }
-        // Preserve the port defaults instead of forcing a renderer.
-        env["GTAIV_SAVE_SYNC"] = "0"
-        env["GTAIV_ACHIEVEMENTS"] = "0"
-        env["GTAIV_STEAM_ACHIEVEMENTS"] = "0"
-        p.environment = env
-        p.standardOutput = pipe; p.standardError = pipe
-        pipe.fileHandleForReading.readabilityHandler = { handle in
-            let data = handle.availableData
-            if let text = String(data: data, encoding: .utf8), !text.isEmpty { Task { @MainActor in self.append(text) } }
-        }
-        p.terminationHandler = { process in
-            pipe.fileHandleForReading.readabilityHandler = nil
-            let code = process.terminationStatus
-            Task { @MainActor in self.gameProcess = nil; self.clearGameRequest(); self.append("Game exited (\(code)).\n"); self.objectWillChange.send() }
-        }
-        do { try p.run(); gameProcess = p; objectWillChange.send(); append(offline ? "Offline game requested.\n" : "Load into the playable world, then press F10 and select Join for \(host):\(port).\n") }
-        catch { clearGameRequest(); append("Game launch failed: \(error)\n") }
+    }
+    func cancelPlay() {
+        guard launching else { return }
+        playTask?.cancel()
+        clearGameRequest()
+        networkMessage = "Cancelling join attempt…"
+        append("Cancellation requested; no new game process will be started.\n")
     }
     func openDiagnostics() {
         try? FileManager.default.createDirectory(at: base, withIntermediateDirectories: true)
@@ -252,47 +464,60 @@ struct ContentView: View {
     @StateObject private var model = Installer()
     @State private var installConfirm = false
     @State private var page = "Servers"
-    private let accent = Color(red: 0.34, green: 0.74, blue: 1.0)
-    private let panel = Color(red: 0.09, green: 0.12, blue: 0.16)
+    @AppStorage("LLMP_UI_LANGUAGE") private var language = Locale.current.language.languageCode?.identifier == "cs" ? "cs" : "en"
+    private var cz: Bool { language == "cs" }
+    private let accent = Color(red: 0.98, green: 0.74, blue: 0.25)
+    private let panel = Color(red: 0.14, green: 0.15, blue: 0.16)
     var body: some View {
         HStack(spacing: 0) {
             VStack(alignment: .leading, spacing: 16) {
-                Text("LIBERTY").font(.system(size: 24, weight: .black))
-                Text("LINK").font(.system(size: 24, weight: .black)).foregroundStyle(accent).padding(.top,-20)
-                Text("CROSSPLAY").font(.caption.monospaced()).foregroundStyle(.secondary)
+                HStack(alignment: .center, spacing: 10) {
+                    Text("LL").font(.system(size: 23, weight: .black, design: .monospaced))
+                        .foregroundStyle(Color.black).frame(width: 44, height: 44)
+                        .background(accent, in: RoundedRectangle(cornerRadius: 2)).accessibilityHidden(true)
+                    VStack(alignment: .leading, spacing: 0) {
+                        Text("LIBERTY").font(.system(size: 20, weight: .black))
+                        Text("LINK").font(.system(size: 20, weight: .black)).foregroundStyle(accent)
+                    }
+                }.accessibilityLabel("LibertyLink")
+                Text("/// LIBERTY CITY / CO-OP").font(.system(size: 10, weight: .semibold, design: .monospaced)).foregroundStyle(.secondary)
                 Divider()
                 ForEach(["Servers", "Game setup", "Diagnostics"], id: \.self) { item in
                     Button { page = item } label: {
-                        HStack { Image(systemName: item == "Servers" ? "network" : item == "Game setup" ? "gamecontroller" : "terminal"); Text(item); Spacer() }
-                            .padding(12).background(page == item ? accent.opacity(0.18) : Color.clear).clipShape(RoundedRectangle(cornerRadius: 8))
+                        HStack { Image(systemName: item == "Servers" ? "network" : item == "Game setup" ? "gamecontroller" : "terminal"); Text(cz ? (["Servers":"Servery","Game setup":"Nastavení hry","Diagnostics":"Diagnostika"][item] ?? item) : item); Spacer(); if page == item { Rectangle().fill(accent).frame(width: 3,height: 16) } }
+                            .padding(12).background(page == item ? accent.opacity(0.18) : Color.clear).clipShape(RoundedRectangle(cornerRadius: 3))
                     }.buttonStyle(.plain)
                 }
                 Spacer()
-                HStack { Circle().fill(model.installed ? .green : .orange).frame(width: 8,height: 8); Text(model.installed ? "Game built locally" : "Setup required").font(.caption) }
-                Text("0.3.2 • development").font(.caption2).foregroundStyle(.secondary)
-            }.padding(24).frame(width: 215).background(Color(red: 0.045, green: 0.065, blue: 0.09))
+                HStack { Circle().fill(model.installed ? .green : .orange).frame(width: 8,height: 8); Text(model.installed ? (cz ? "Hra sestavena" : "Game built locally") : (cz ? "Nastav hru" : "Setup required")).font(.caption) }
+                Picker("Language / Jazyk",selection:$language) {
+                    Text("CZ").tag("cs")
+                    Text("EN").tag("en")
+                }.labelsHidden().pickerStyle(.segmented)
+                Text("0.4.0 • development").font(.caption2).foregroundStyle(.secondary)
+            }.padding(24).frame(width: 215).background(Color(red: 0.055, green: 0.059, blue: 0.063))
             VStack(alignment: .leading, spacing: 18) {
                 if page == "Servers" { serverPage }
                 else if page == "Game setup" { gamePage }
                 else { diagnosticsPage }
             }.padding(28).frame(maxWidth: .infinity,maxHeight: .infinity,alignment: .topLeading)
-        }.background(Color(red: 0.06, green: 0.08, blue: 0.11))
+        }.background(Color(red: 0.086, green: 0.09, blue: 0.098)).tint(accent)
         .frame(minWidth: 970, minHeight: 610)
         .onAppear { model.refresh(); model.loadInterfaces(); model.discover() }
-        .alert("Install local native game?", isPresented: $installConfirm) {
-            Button("Install") { model.install() }
-            Button("Cancel", role: .cancel) {}
-        } message: { Text("Downloads pinned open-source code and builds from your own GTA IV locally. Does not upload game files.") }
+        .alert((cz ? "Nainstalovat nativní hru?" : "Install local native game?"), isPresented: $installConfirm) {
+            Button((cz ? "Instalovat" : "Install")) { model.install() }
+            Button((cz ? "Zrušit" : "Cancel"), role: .cancel) {}
+        } message: { Text((cz ? "Stáhne ověřenou verzi zdrojového kódu a sestaví hru na tomto Macu z vlastní kopie GTA IV. Herní soubory se neodesílají." : "Downloads pinned open-source code and builds from your own GTA IV locally. Does not upload game files.")) }
     }
     var serverPage: some View {
         VStack(alignment: .leading, spacing: 16) {
             HStack {
                 VStack(alignment: .leading,spacing:4) {
-                    Text("Server browser").font(.system(size: 30, weight: .bold))
-                    Text("Discover sessions and double-click to join.").foregroundStyle(.secondary)
+                    Text(cz ? "Servery" : "Server browser").font(.system(size: 30, weight: .bold))
+                    Text(cz ? "Vyber server. Po kontrole připojení se spustí GTA IV a připojí tě do příběhu." : "Select a server to run diagnostics, launch GTA IV and auto-join the story world.").foregroundStyle(.secondary)
                 }
                 Spacer()
-                Button { model.discover() } label: { Label("Refresh", systemImage: "arrow.clockwise") }.disabled(model.scanBusy)
+                Button { model.discover() } label: { Label(cz ? "Obnovit" : "Refresh", systemImage: "arrow.clockwise") }.disabled(model.scanBusy)
                 if model.scanBusy { ProgressView().controlSize(.small) }
             }
             HStack {
@@ -302,7 +527,7 @@ struct ContentView: View {
             }
             HStack {
                 Text("SERVER").frame(maxWidth:.infinity,alignment:.leading)
-                Text("PLAYERS").frame(width:75)
+                Text(cz ? "HRÁČI" : "PLAYERS").frame(width:75)
                 Text("PING*").frame(width:65)
             }.font(.caption.weight(.medium)).foregroundStyle(.secondary).padding(.horizontal,12)
             ScrollView {
@@ -310,8 +535,8 @@ struct ContentView: View {
                     if model.servers.isEmpty {
                         VStack(spacing:12) {
                             Image(systemName:"network.slash").font(.system(size:32)).foregroundStyle(.secondary)
-                            Text("No servers found").font(.headline)
-                            Text("Host a session or enter a friend's virtual LAN IP below.").font(.caption).foregroundStyle(.secondary)
+                            Text(cz ? "Žádný server nenalezen" : "No servers found").font(.headline)
+                            Text(cz ? "Založ hru nebo níže zadej IP adresu spoluhráče." : "Host a session or enter a friend's virtual LAN IP below.").font(.caption).foregroundStyle(.secondary)
                         }.frame(maxWidth:.infinity,minHeight:175)
                     }
                     ForEach(model.servers) { server in
@@ -322,62 +547,75 @@ struct ContentView: View {
                             }.frame(maxWidth:.infinity,alignment:.leading)
                             Text("\(server.players)/\(server.cap)").frame(width:75)
                             Text("\(server.pingMs) ms").frame(width:65).foregroundStyle(.green)
-                        }.padding(12).background(model.selectedServer == server.id ? accent.opacity(0.20) : panel).clipShape(RoundedRectangle(cornerRadius:8))
+                        }.padding(12).background(model.selectedServer == server.id ? accent.opacity(0.20) : panel).clipShape(RoundedRectangle(cornerRadius: 3))
                         .contentShape(Rectangle())
-                        .onTapGesture(count:2) { model.choose(server,join:true) }
-                        .onTapGesture { model.choose(server) }
+                        .onTapGesture { model.choose(server,join:true) }
                     }
                 }
             }.frame(maxHeight:.infinity)
-            Text("*Discovery response time; not in-game latency. Global public directory is not connected.").font(.caption2).foregroundStyle(.secondary)
+            Text((cz ? "*Odezva při vyhledání serveru. Veřejný seznam není připojen." : "*Discovery response time; not in-game latency. Global public directory is not connected.")).font(.caption2).foregroundStyle(.secondary)
             VStack(alignment:.leading,spacing:10) {
-                Text("Direct connect").font(.headline)
+                Text(cz ? "Přímé připojení" : "Direct connect").font(.headline)
+                Toggle(cz ? "Při připojení pokračovat z poslední místní pozice" : "Resume latest local save on join", isOn: $model.autoResumeStory)
+                    .font(.caption).disabled(model.launching || model.gameRunning)
+                TextField(cz ? "Přezdívka (volitelná)" : "Nickname (optional)", text: $model.nickname).textFieldStyle(.roundedBorder)
+                    .onChange(of: model.nickname) { if model.nicknameValid { model.save() } }
+                if !model.nicknameValid { Text(cz ? "Max. 24 znaků: A–Z, číslice, mezera, - a _." : "Max 24 ASCII letters, digits, interior spaces, - and _.").font(.caption).foregroundStyle(.orange) }
                 HStack {
-                    TextField("Friend's IPv4 address",text:$model.host).textFieldStyle(.roundedBorder)
+                    TextField((cz ? "IPv4 adresa spoluhráče" : "Friend's IPv4 address"),text:$model.host).textFieldStyle(.roundedBorder)
                     TextField("Port",text:$model.port).frame(width:80).textFieldStyle(.roundedBorder)
-                    Button("JOIN") { model.play() }.buttonStyle(.borderedProminent).tint(accent).disabled(!model.installed || model.busy || model.gameRunning)
+                    Button { model.play() } label: {
+                        Text(cz ? "PŘIPOJIT" : "JOIN").font(.headline.weight(.bold))
+                            .padding(.horizontal, 14).padding(.vertical, 7)
+                            .foregroundStyle(Color.black).background(accent, in: RoundedRectangle(cornerRadius: 3))
+                    }.buttonStyle(.plain).disabled(!model.installed || model.busy || model.gameRunning || !model.nicknameValid)
+                    if model.launching { Button((cz ? "Zrušit" : "Cancel")) { model.cancelPlay() } }
                 }
                 Divider()
                 HStack {
-                    Text("Host on")
-                    Picker("Network",selection:$model.bind) {
+                    Text((cz ? "Hostovat na" : "Host on"))
+                    Picker((cz ? "Síť" : "Network"),selection:$model.bind) {
                         ForEach(model.interfaces) { ip in Text("\(ip.ip) — \(ip.name)").tag(ip.ip) }
                     }.labelsHidden()
-                    if model.serverRunning { Button("Stop hosting") {model.stopServer()} }
-                    else { Button("Host LAN") {model.startServer()} }
+                    if model.serverRunning { Button((cz ? "Ukončit server" : "Stop hosting")) {model.stopServer()} }
+                    else { Button(cz ? "Založit LAN" : "Host LAN") {model.startServer()} }
                 }
-            }.padding(16).background(panel).clipShape(RoundedRectangle(cornerRadius:12))
+            }.padding(16).background(panel).clipShape(RoundedRectangle(cornerRadius: 3))
         }
     }
     var gamePage: some View {
         VStack(alignment:.leading,spacing:16) {
-            Text("Game setup").font(.system(size:30,weight:.bold))
+            Text(cz ? "Nastavení hry" : "Game setup").font(.system(size:30,weight:.bold))
             Text("Native Apple Silicon • GTA IV 1.0.8.0").foregroundStyle(.secondary)
-            Text("Game folder").font(.headline)
-            HStack { TextField("Folder containing GTAIV.exe",text:$model.game).textFieldStyle(.roundedBorder); Button("Browse") {model.select()} }
-            Text("Your original Liberty Pro Max application is not replaced. Apple Command Line Tools and Homebrew are required.").font(.caption).foregroundStyle(.secondary)
+            Text((cz ? "Složka hry" : "Game folder")).font(.headline)
+            HStack { TextField((cz ? "Složka s GTAIV.exe" : "Folder containing GTAIV.exe"),text:$model.game).textFieldStyle(.roundedBorder); Button((cz ? "Vybrat" : "Browse")) {model.select()} }
+            Text((cz ? "Původní aplikace Liberty Pro Max zůstane zachována. Vyžaduje Apple Command Line Tools a Homebrew." : "Your original Liberty Pro Max application is not replaced. Apple Command Line Tools and Homebrew are required.")).font(.caption).foregroundStyle(.secondary)
             HStack {
-                Button(model.installed ? "Rebuild native game" : "Install native game") {installConfirm = true}.buttonStyle(.borderedProminent).disabled(model.busy || model.gameRunning || model.game.isEmpty)
-                Button("Launch offline (diagnostic)") {model.play(offline:true)}.disabled(!model.installed || model.busy || model.gameRunning)
+                Button(model.installed ? (cz ? "Znovu sestavit hru" : "Rebuild native game") : (cz ? "Nainstalovat hru" : "Install native game")) {installConfirm = true}.buttonStyle(.borderedProminent).disabled(model.busy || model.gameRunning || model.game.isEmpty)
+                Button((cz ? "Spustit offline (diagnostika)" : "Launch offline (diagnostic)")) {model.play(offline:true)}.disabled(!model.installed || model.busy || model.gameRunning)
                 if model.busy {ProgressView().controlSize(.small)}
             }
+            Text(cz ? "Hostitel spuštěný z launcheru používá běžné savy po vytvoření zálohy. Hosté hrají v oddělené místní kopii. Společný postup misí zatím není synchronizován." : "A host started from this launcher uses the normal saves after backup. Guests use a separate local copy. Shared mission progress is not synchronized yet.")
+                .font(.caption).foregroundStyle(.secondary)
             Text(model.status).foregroundStyle(.secondary)
             Spacer()
         }
     }
     var diagnosticsPage: some View {
         VStack(alignment:.leading,spacing:16) {
-            HStack {Text("Diagnostics").font(.system(size:30,weight:.bold));Spacer();Button("Export log"){model.openDiagnostics()}}
-            Text("The game must report LLMP native: server acknowledged before crossplay is connected.").font(.caption).foregroundStyle(.secondary)
+            HStack {Text(cz ? "Diagnostika" : "Diagnostics").font(.system(size:30,weight:.bold));Spacer();Button((cz ? "Exportovat protokol" : "Export log")){model.openDiagnostics()}}
+            Toggle((cz ? "Odeslat výsledky kontroly portů pod vlastním účtem do soukromého projektu GitHub" : "Share port results as a private GitHub issue under your account"), isOn: $model.shareDiagnostics)
+            Text("Optional and off by default. Requires GitHub CLI (gh) signed in. Upload is blocked unless GitHub confirms the destination repository is private; only protocol/port results and redacted errors are sent.").font(.caption).foregroundStyle(.secondary)
+            Text((cz ? "Připojení vyžaduje úspěšnou kontrolu obou UDP portů a načtení postavy v příběhu." : "Join is gated until both nonce-based UDP handshakes pass and the story player is stable.")).font(.caption).foregroundStyle(.secondary)
             ScrollView {
                 Text(model.log).font(.system(size:11,design:.monospaced)).textSelection(.enabled).frame(maxWidth:.infinity,alignment:.leading).padding(14)
-            }.frame(maxHeight:.infinity).background(panel).clipShape(RoundedRectangle(cornerRadius:10))
+            }.frame(maxHeight:.infinity).background(panel).clipShape(RoundedRectangle(cornerRadius: 3))
         }
     }
 }
 @main struct LibertyLinkApp: App {
     var body: some Scene {
-        WindowGroup { ContentView().preferredColorScheme(.dark) }
+        WindowGroup { LibertyLinkDashboard().preferredColorScheme(.dark) }
             .windowResizability(.contentMinSize)
     }
 }

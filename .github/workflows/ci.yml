@@ -1,22 +1,51 @@
 name: LibertyLink CI
 
 on:
+  pull_request:
+    branches: [main]
+    paths:
+      - '.github/workflows/**'
+      - 'dedicated-server/**'
+      - 'desktop/**'
+      - 'game-adapters/**'
+      - 'game-client/**'
+      - 'tests/**'
+      - 'tools/**'
+      - 'VERSION'
+      - 'LICENSE'
   push:
-    paths-ignore:
-      - '**/*.md'
-      - 'docs/**'
-      - '.github/ISSUE_TEMPLATE/**'
+    branches: [main]
+    paths:
+      - '.github/workflows/**'
+      - 'dedicated-server/**'
+      - 'desktop/**'
+      - 'game-adapters/**'
+      - 'game-client/**'
+      - 'tests/**'
+      - 'tools/**'
+      - 'VERSION'
       - 'LICENSE'
   workflow_dispatch:
     inputs:
-      build_hosted_platforms:
-        description: 'Also run macOS and Linux hosted builds (uses GitHub Actions minutes)'
+      build_windows:
+        description: 'Rebuild Windows installer on the self-hosted Windows runner.'
+        required: false
+        type: boolean
+        default: false
+      build_macos:
+        description: 'Build macOS ARM64 launcher/server on the existing self-hosted Apple Silicon runner.'
+        required: false
+        type: boolean
+        default: false
+      build_linux:
+        description: 'Build Linux server on GitHub-hosted runner (uses Actions minutes).'
         required: false
         type: boolean
         default: false
 
 permissions:
   contents: read
+  pull-requests: read
 
 # A newer push to the same branch replaces an older in-progress build.
 concurrency:
@@ -25,32 +54,246 @@ concurrency:
 
 
 jobs:
+  # Detect which platform actually needs rebuilding. Workflow-only changes
+  # must not waste the already-working Windows runner/build.
+  changes:
+    name: Detect changed platform files (self-hosted Windows)
+    runs-on: [self-hosted, Windows, X64]
+    outputs:
+      windows: ${{ steps.filter.outputs.windows }}
+      macos: ${{ steps.filter.outputs.macos }}
+      linux: ${{ steps.filter.outputs.linux }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dorny/paths-filter@v3
+        id: filter
+        with:
+          filters: |
+            windows:
+              - '.github/workflows/ci.yml'
+              - 'desktop/windows/**'
+              - 'desktop/launcher/**'
+              - 'game-adapters/**'
+              - 'game-client/**'
+              - 'tools/build-engine.ps1'
+              - 'tools/patch_engine.py'
+              - 'tools/verify_upstream.py'
+              - 'tests/native_frame_compile.cpp'
+              - 'tests/native_menu_test.cpp'
+              - 'dedicated-server/**'
+              - 'VERSION'
+              - 'LICENSE'
+            macos:
+              - '.github/workflows/ci.yml'
+              - 'desktop/launcher/**'
+              - 'desktop/macos/**'
+              - 'game-adapters/liberty-pro-max/**'
+              - 'tools/build-native-mac.sh'
+              - 'tools/install-native-mac.sh'
+              - 'tools/patch_liberty_pro_max.py'
+              - 'tools/verify_upstream.py'
+              - 'tests/native_frame_compile.cpp'
+              - 'tests/native_menu_test.cpp'
+              - 'dedicated-server/**'
+              - 'VERSION'
+              - 'LICENSE'
+            linux:
+              - 'dedicated-server/**'
+
   windows:
+    needs: changes
+    # CI workflow changes also rebuild Windows so the real runner path is verified.
+    # Docs-only and macOS-only changes do not rebuild Windows.
+    if: (needs.changes.outputs.windows == 'true' && (github.event_name == 'push' || github.event_name == 'pull_request')) || (github.event_name == 'workflow_dispatch' && inputs.build_windows)
     name: Windows client, installer and server
-    runs-on: [self-hosted, Windows, X64, libertylink-windows]
+    runs-on: [self-hosted, Windows, X64]
     timeout-minutes: 90
     steps:
       - uses: actions/checkout@v4
-      - uses: actions/setup-python@v5
-        with:
-          python-version: '3.12'
+      - name: Install verified portable Python 3.12.10
+        shell: powershell
+        run: |
+          $zip = Join-Path $env:RUNNER_TEMP 'python-3.12.10-embed-amd64.zip'
+          $pythonDir = Join-Path $env:RUNNER_TEMP 'python-3.12.10'
+          Invoke-WebRequest 'https://www.python.org/ftp/python/3.12.10/python-3.12.10-embed-amd64.zip' -OutFile $zip
+          $expected = '4acbed6dd1c744b0376e3b1cf57ce906f9dc9e95e68824584c8099a63025a3c3'
+          if ((Get-FileHash $zip -Algorithm SHA256).Hash.ToLowerInvariant() -ne $expected) { throw 'Python embeddable archive checksum mismatch.' }
+          if (Test-Path $pythonDir) { Remove-Item $pythonDir -Recurse -Force }
+          New-Item -ItemType Directory -Force $pythonDir | Out-Null
+          Expand-Archive -LiteralPath $zip -DestinationPath $pythonDir -Force
+          $pythonExe = Join-Path $pythonDir 'python.exe'
+          if (!(Test-Path $pythonExe)) { throw 'Verified Python archive did not contain python.exe.' }
+          Add-Content -Path $env:GITHUB_PATH -Value $pythonDir
+          $env:PATH = "$pythonDir;$env:PATH"
+          & $pythonExe --version
+          & $pythonExe -c "import ast, json, pathlib, re, sys; print('Portable Python ready:', sys.version)"
       - uses: actions/setup-dotnet@v4
+        env:
+          DOTNET_INSTALL_DIR: ${{ runner.temp }}\dotnet
         with:
           dotnet-version: '8.0.x'
-      - uses: actions/setup-go@v5
-        with:
-          go-version: '1.23.x'
-          cache: false
+      - name: Install verified portable Go 1.27.5
+        timeout-minutes: 8
+        shell: powershell
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $ProgressPreference = 'SilentlyContinue'
+          $zip = Join-Path $env:RUNNER_TEMP 'go1.27.5.windows-amd64.zip'
+          $installDir = Join-Path $env:RUNNER_TEMP 'go1.27.5'
+          $url = 'https://go.dev/dl/go1.27.5.windows-amd64.zip'
+          $expected = 'd32fac0b088b92c35df5c230fd5e8a71f3b68c5196c5c53dd349cbcb989e1847'
+          $curl = Get-Command curl.exe -ErrorAction SilentlyContinue
+          if (!$curl) { throw 'curl.exe is required on the Windows runner.' }
+          Write-Host 'Downloading official Go 1.27.5 Windows x64 archive (about 76 MB)...'
+          & $curl.Source --fail --location --show-error --retry 3 --retry-all-errors --connect-timeout 20 --max-time 240 --progress-bar --output $zip $url
+          if ($LASTEXITCODE -ne 0) { throw "Go download failed; curl exit code: $LASTEXITCODE" }
+          if (!(Test-Path $zip) -or (Get-Item $zip).Length -lt 70000000) { throw 'Go archive download is missing or unexpectedly small.' }
+          Write-Host "Download complete: $((Get-Item $zip).Length) bytes. Verifying SHA-256..."
+          $actual = (Get-FileHash $zip -Algorithm SHA256).Hash.ToLowerInvariant()
+          if ($actual -ne $expected) { throw "Go archive checksum mismatch: $actual" }
+          Write-Host 'SHA-256 verified. Extracting Go...'
+          if (Test-Path $installDir) { Remove-Item $installDir -Recurse -Force }
+          New-Item -ItemType Directory -Force $installDir | Out-Null
+          Expand-Archive -LiteralPath $zip -DestinationPath $installDir -Force
+          $goRoot = Join-Path $installDir 'go'
+          $goBin = Join-Path $goRoot 'bin'
+          $goExe = Join-Path $goBin 'go.exe'
+          if (!(Test-Path $goExe)) { throw 'Verified Go archive did not contain go.exe.' }
+          Add-Content -Path $env:GITHUB_ENV -Value "GOROOT=$goRoot"
+          Add-Content -Path $env:GITHUB_PATH -Value $goBin
+          $env:GOROOT = $goRoot
+          $env:PATH = "$goBin;$env:PATH"
+          & $goExe version
+          if ($LASTEXITCODE -ne 0) { throw 'Portable Go verification failed.' }
+      - name: Test dedicated server
+        working-directory: dedicated-server
+        shell: powershell
+        run: go test -count=1 ./...
+      - name: Run Windows installer and save-protection regression fixtures
+        shell: powershell
+        run: |
+          dotnet run --project tests/installer-config/ConfigTests.csproj -c Release
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          dotnet run --project tests/windows_install_fixture/Fixture.csproj -c Release
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          dotnet run --project tests/windows_guest_session_fixture/Fixture.csproj -c Release
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          ./tests/windows_generator_test.ps1
+      - name: Install verified portable CMake 4.2.1 (Visual Studio 18 support)
+        timeout-minutes: 6
+        shell: powershell
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $ProgressPreference = 'SilentlyContinue'
+          $zip = Join-Path $env:RUNNER_TEMP 'cmake-4.2.1-windows-x86_64.zip'
+          $installDir = Join-Path $env:RUNNER_TEMP 'cmake-4.2.1'
+          $cmakeBin = Join-Path $installDir 'cmake-4.2.1-windows-x86_64\bin'
+          $url = 'https://github.com/Kitware/CMake/releases/download/v4.2.1/cmake-4.2.1-windows-x86_64.zip'
+          $expected = 'dfc2b2afac257555e3b9ce375b12b2883964283a366c17fec96cf4d17e4f1677'
+          $curl = Get-Command curl.exe -ErrorAction SilentlyContinue
+          if (!$curl) { throw 'curl.exe is required to download portable CMake.' }
+          Write-Host 'Downloading official CMake 4.2.1 Windows x64 archive (Visual Studio 18 generator support)...'
+          & $curl.Source --fail --location --show-error --retry 3 --retry-all-errors --connect-timeout 20 --max-time 180 --progress-bar --output $zip $url
+          if ($LASTEXITCODE -ne 0) { throw "CMake download failed; curl exit code: $LASTEXITCODE" }
+          if (!(Test-Path $zip) -or (Get-Item $zip).Length -lt 20000000) { throw 'CMake archive is missing or unexpectedly small.' }
+          $actual = (Get-FileHash $zip -Algorithm SHA256).Hash.ToLowerInvariant()
+          if ($actual -ne $expected) { throw "CMake SHA-256 mismatch: $actual" }
+          if (Test-Path $installDir) { Remove-Item $installDir -Recurse -Force }
+          New-Item -ItemType Directory -Force $installDir | Out-Null
+          Expand-Archive -LiteralPath $zip -DestinationPath $installDir -Force
+          $cmakeExe = Join-Path $cmakeBin 'cmake.exe'
+          if (!(Test-Path $cmakeExe)) { throw "CMake executable not found after extraction: $cmakeExe" }
+          Add-Content -Path $env:GITHUB_PATH -Value $cmakeBin
+          $env:PATH = "$cmakeBin;$env:PATH"
+          & $cmakeExe --version
+          if ($LASTEXITCODE -ne 0) { throw 'Portable CMake verification failed.' }
+      - name: Extract verified portable Inno Setup 7.1.1
+        timeout-minutes: 5
+        shell: powershell
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $ProgressPreference = 'SilentlyContinue'
+          $installer = Join-Path $env:RUNNER_TEMP 'innosetup-7.1.1-x64.exe'
+          $installDir = Join-Path $env:RUNNER_TEMP 'innosetup-7.1.1'
+          $log = Join-Path $env:RUNNER_TEMP 'innosetup-extract.log'
+          $url = 'https://github.com/jrsoftware/issrc/releases/download/is-7_1_1/innosetup-7.1.1-x64.exe'
+          $expected = '8a5a6711c3766a6e5fb74f280ba0e3551e719ce94538d901fdbd1f8f9920b3f0'
+          $curl = Get-Command curl.exe -ErrorAction SilentlyContinue
+          if (!$curl) { throw 'curl.exe is required to download Inno Setup.' }
+          Write-Host 'Downloading official Inno Setup 7.1.1 x64...'
+          & $curl.Source --fail --location --show-error --retry 3 --retry-all-errors --connect-timeout 20 --max-time 180 --progress-bar --output $installer $url
+          if ($LASTEXITCODE -ne 0) { throw "Inno Setup download failed; curl exit code: $LASTEXITCODE" }
+          if (!(Test-Path $installer) -or (Get-Item $installer).Length -lt 10000000) { throw 'Inno Setup installer is missing or unexpectedly small.' }
+          $actual = (Get-FileHash $installer -Algorithm SHA256).Hash.ToLowerInvariant()
+          if ($actual -ne $expected) { throw "Inno Setup SHA-256 mismatch: $actual" }
+          if (Test-Path $installDir) { Remove-Item $installDir -Recurse -Force }
+          New-Item -ItemType Directory -Force $installDir | Out-Null
+          Write-Host 'SHA-256 verified. Extracting Inno Setup in portable mode (no machine-wide install)...'
+          $arguments = @(
+            '/CURRENTUSER',
+            '/LANG="English"',
+            '/PORTABLE=1',
+            '/NOICONS',
+            '/TASKS=""',
+            ('/DIR="{0}"' -f $installDir),
+            '/SILENT',
+            '/SP-',
+            ('/LOG="{0}"' -f $log)
+          )
+          $process = Start-Process -FilePath $installer -ArgumentList $arguments -Wait -PassThru
+          if ($process.ExitCode -ne 0) {
+            if (Test-Path $log) { Get-Content $log -Tail 80 | Write-Host }
+            throw "Inno Setup portable extraction failed; exit code: $($process.ExitCode)"
+          }
+          $required = @('ISCC.exe','ISCmplr.dll','ISPP.dll','ISPPBuiltins.iss','Default.isl','Setup.e64','SetupLdr.e64','islzma-x64.dll')
+          $missing = @($required | Where-Object { !(Test-Path (Join-Path $installDir $_)) })
+          if ($missing.Count -gt 0) {
+            Write-Host 'Extracted directory contents:'
+            Get-ChildItem -Path $installDir -Force -Recurse | Select-Object -First 100 FullName | Format-Table -AutoSize | Out-String | Write-Host
+            if (Test-Path $log) { Get-Content $log -Tail 80 | Write-Host }
+            throw "Inno Setup portable extraction is incomplete. Missing: $($missing -join ', ')"
+          }
+          Add-Content -Path $env:GITHUB_ENV -Value "INNO_SETUP_DIR=$installDir"
+          Write-Host "Inno Setup portable compiler verified: $(Join-Path $installDir 'ISCC.exe')"
+      - name: Verify Windows build prerequisites
+        shell: powershell
+        run: |
+          $vswhere = "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.exe"
+          if (!(Test-Path $vswhere)) { throw 'Visual Studio Installer (vswhere.exe) is missing.' }
+          $vs = & $vswhere -latest -products * -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath
+          if (!$vs) { throw 'Visual Studio 18 with MSVC x86/x64 C++ build tools is required.' }
+          $cmake = Get-Command cmake -ErrorAction SilentlyContinue
+          if (!$cmake) {
+            $candidates = @(
+              (Join-Path $vs 'Common7\IDE\CommonExtensions\Microsoft\CMake\CMake\bin'),
+              (Join-Path $env:ProgramFiles 'CMake\bin')
+            )
+            $cmakeDir = $candidates | Where-Object { Test-Path (Join-Path $_ 'cmake.exe') } | Select-Object -First 1
+            if (!$cmakeDir) { throw 'CMake 3.24+ is required. Install CMake and add it to the system PATH.' }
+            Add-Content -Path $env:GITHUB_PATH -Value $cmakeDir
+          }
+          $iscc = Join-Path $env:INNO_SETUP_DIR 'ISCC.exe'
+          if (!(Test-Path $iscc)) { throw "Portable Inno Setup compiler is missing: $iscc" }
+          Write-Host "Visual Studio: $vs"
+          $cmakeCommand = Get-Command cmake -ErrorAction Stop
+          & $cmakeCommand.Source --version
+          if ($LASTEXITCODE -ne 0) { throw 'CMake verification failed.' }
+          Write-Host "CMake: $($cmakeCommand.Source)"
       - name: Build patched game integration (once)
-        shell: pwsh
+        shell: powershell
         run: ./tools/build-engine.ps1
       - name: Build standalone Windows desktop and server
-        shell: pwsh
+        shell: powershell
         run: |
           dotnet publish desktop/windows/LibertyLink.csproj -c Release -o dist-windows/portable
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           New-Item -ItemType Directory -Force dist-windows/portable/payload | Out-Null
           Copy-Item dist/game-client/* dist-windows/portable/payload/
+          Copy-Item VERSION dist-windows/portable/payload/LibertyLink-Version.txt
+          $manifest = Get-Content dist-windows/portable/payload/LibertyLink-Version.txt
+          if ($manifest -notcontains 'LibertyLink=0.4.0' -or $manifest -notcontains 'Protocol=LLN3') {
+            throw 'Windows payload version/protocol manifest is missing or incorrect.'
+          }
           Push-Location dedicated-server
           go build -trimpath -o ../dist-windows/portable/LibertyLink-Server.exe .
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
@@ -61,7 +304,7 @@ jobs:
           $serverHash = (Get-FileHash dist-windows/server/LibertyLink-Server.exe -Algorithm SHA256).Hash.ToLowerInvariant()
           Set-Content -Encoding ascii dist-windows/server/SHA256SUMS.txt "$serverHash  LibertyLink-Server.exe"
       - name: Fetch pinned MIT ASI loader and verify archive
-        shell: pwsh
+        shell: powershell
         run: |
           $zip = "$env:RUNNER_TEMP/loader.zip"
           Invoke-WebRequest 'https://github.com/ThirteenAG/Ultimate-ASI-Loader/releases/download/v10.1.4/Ultimate-ASI-Loader-NoPDB.zip' -OutFile $zip
@@ -76,10 +319,10 @@ jobs:
           Set-Content -Encoding ascii dist-windows/portable/payload/LOADER-SHA256.txt "$h  dinput8.dll"
           Copy-Item desktop/windows/ASI-LOADER-LICENSE.txt dist-windows/portable/payload/
       - name: Build installer and checksums
-        shell: pwsh
+        shell: powershell
         run: |
-          $iscc = "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe"
-          if (!(Test-Path $iscc)) { throw 'Inno Setup not available' }
+          $iscc = Join-Path $env:INNO_SETUP_DIR 'ISCC.exe'
+          if (!(Test-Path $iscc)) { throw "Portable Inno Setup compiler is missing: $iscc" }
           & $iscc desktop/windows/setup.iss
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           Compress-Archive dist-windows/portable/* dist-windows/LibertyLink-portable.zip
@@ -104,26 +347,90 @@ jobs:
           path: dist-windows/server/
           if-no-files-found: error
 
+
   macos:
-    if: github.event_name == 'workflow_dispatch' && inputs.build_hosted_platforms
-    name: macOS launcher and server
-    runs-on: macos-15
+    needs: changes
+    if: needs.changes.outputs.macos == 'true' || (github.event_name == 'workflow_dispatch' && inputs.build_macos)
+    name: macOS ARM64 legacy + Tauri launcher, server and native adapter checks
+    runs-on: [self-hosted, macOS, ARM64, libertylink-mac-build]
+    timeout-minutes: 75
+    env:
+      RUNNER_TOOL_CACHE: ${{ runner.temp }}/toolcache
     steps:
       - uses: actions/checkout@v4
+      - name: Prepare writable tool cache for the isolated runner
+        shell: bash
+        run: mkdir -p "$RUNNER_TOOL_CACHE"
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
       - uses: actions/setup-go@v5
         with:
           go-version: '1.23.x'
           cache: false
-      - name: Build native launcher, server and DMG
-        run: bash desktop/macos/package.sh
-      - name: Verify DMG
-        run: hdiutil verify dist-mac/LibertyLink-arm64.dmg
-      - name: Prepare standalone server artifact from the already-built app
+      - name: Verify self-hosted Apple Silicon runner and toolchain
+        shell: bash
         run: |
+          set -euo pipefail
+          test "$(uname -s)" = Darwin
+          test "$(uname -m)" = arm64
+          echo "macOS: $(sw_vers -productVersion)"
+          echo "Architecture: $(uname -m)"
+          xcode-select -p
+          xcrun --find swiftc
+          xcrun --show-sdk-path
+          swiftc --version
+          go version
+          test "$(go env GOOS)" = darwin
+          test "$(go env GOARCH)" = arm64
+          command -v clang++
+          command -v lipo
+          command -v codesign
+          command -v hdiutil
+      - name: Test dedicated server
+        working-directory: dedicated-server
+        run: go test -count=1 ./...
+      - name: Build native launcher, ARM64 server and DMG
+        run: bash desktop/macos/package.sh
+      - name: Verify DMG, app bundle, signatures and ARM64 executables
+        shell: bash
+        run: |
+          set -euo pipefail
+          app="dist-mac/LibertyLink.app"
+          dmg="dist-mac/LibertyLink-arm64.dmg"
+          launcher="$app/Contents/MacOS/LibertyLink"
+          server="$app/Contents/Resources/project/bin/LibertyLink-Server"
+          test -d "$app"
+          test -x "$launcher"
+          test -x "$server"
+          test -s "$dmg"
+          test "$(lipo -archs "$launcher")" = arm64
+          test "$(lipo -archs "$server")" = arm64
+          codesign --verify --deep --strict "$app"
+          plutil -lint "$app/Contents/Info.plist"
+          /usr/libexec/PlistBuddy -c 'Print :CFBundleShortVersionString' "$app/Contents/Info.plist" | grep -Fx '0.4.0'
+          hdiutil verify "$dmg"
+          (cd dist-mac && shasum -a 256 -c SHA256SUMS.txt)
+          mount="$RUNNER_TEMP/libertylink-dmg"
+          mkdir -p "$mount"
+          hdiutil attach -readonly -nobrowse -mountpoint "$mount" "$dmg"
+          trap 'hdiutil detach "$mount" -quiet || true' EXIT
+          test -d "$mount/LibertyLink.app"
+          test "$(lipo -archs "$mount/LibertyLink.app/Contents/MacOS/LibertyLink")" = arm64
+          test "$(lipo -archs "$mount/LibertyLink.app/Contents/Resources/project/bin/LibertyLink-Server")" = arm64
+          codesign --verify --deep --strict "$mount/LibertyLink.app"
+          hdiutil detach "$mount" -quiet
+          trap - EXIT
+      - name: Prepare and verify standalone macOS ARM64 server artifact
+        shell: bash
+        run: |
+          set -euo pipefail
           mkdir -p dist-mac-server
-          cp dist-mac/LibertyLink.app/Contents/Resources/project/bin/LibertyLink-Server dist-mac-server/
-          cp LICENSE dist-mac-server/LICENSE
-          (cd dist-mac-server && shasum -a 256 LibertyLink-Server > SHA256SUMS.txt)
+          install -m 755 dist-mac/LibertyLink.app/Contents/Resources/project/bin/LibertyLink-Server dist-mac-server/LibertyLink-Server
+          cp LICENSE VERSION dist-mac-server/
+          printf '%s\n' 'LibertyLink 0.4.0 dedicated server' 'Target: macOS arm64 (Apple Silicon)' 'This is a LAN relay; do not expose it directly to the public internet.' > dist-mac-server/README.txt
+          (cd dist-mac-server && shasum -a 256 LibertyLink-Server > SHA256SUMS.txt && shasum -a 256 -c SHA256SUMS.txt)
+          test "$(lipo -archs dist-mac-server/LibertyLink-Server)" = arm64
       - uses: actions/upload-artifact@v4
         with:
           name: LibertyLink-macOS-launcher-development
@@ -131,15 +438,66 @@ jobs:
             dist-mac/LibertyLink-arm64.dmg
             dist-mac/SHA256SUMS.txt
           if-no-files-found: error
+          retention-days: 30
       - uses: actions/upload-artifact@v4
         with:
           name: LibertyLink-server-macos-arm64-development
           path: dist-mac-server/
           if-no-files-found: error
+          retention-days: 30
+      - name: Apply the pinned Liberty Pro Max adapter to upstream source (no GTA IV data)
+        shell: bash
+        run: |
+          set -euo pipefail
+          git init "$RUNNER_TEMP/lpm"
+          git -C "$RUNNER_TEMP/lpm" remote add origin https://github.com/Awis13/liberty-pro-max.git
+          git -C "$RUNNER_TEMP/lpm" fetch --depth 1 origin 9bc800e54577fe1d6b11d122e1e016a362473b6e
+          git -C "$RUNNER_TEMP/lpm" checkout --detach FETCH_HEAD
+          python3 tools/patch_liberty_pro_max.py "$RUNNER_TEMP/lpm" 9bc800e54577fe1d6b11d122e1e016a362473b6e
+          git -C "$RUNNER_TEMP/lpm" diff --check
+      - name: Compile the real patched trainer translation unit for ARM64
+        shell: bash
+        run: |
+          set -euo pipefail
+          runtime="$RUNNER_TEMP/lpm/vendor/x86recomp"
+          git init "$runtime"
+          git -C "$runtime" remote add origin https://github.com/Awis13/x86recomp.git
+          pin=$(cut -d' ' -f2 "$RUNNER_TEMP/lpm/X86RECOMP")
+          test "$pin" = 81f4bd71c2bf61ebb39fc3ec361c2be406ad91e3
+          git -C "$runtime" fetch --depth 1 origin "$pin"
+          git -C "$runtime" checkout --detach FETCH_HEAD
+          clang++ -std=c++20 -arch arm64 -O2 -I "$runtime/src" -I "$RUNNER_TEMP/lpm/src" -c "$RUNNER_TEMP/lpm/src/trainer.cpp" -o "$RUNNER_TEMP/trainer.o"
+          file "$RUNNER_TEMP/trainer.o" | grep -i arm64
+          shasum -a 256 "$RUNNER_TEMP/trainer.o"
+      - name: Compile and run native adapter fixture tests
+        shell: bash
+        run: |
+          set -euo pipefail
+          clang++ -arch arm64 -std=c++20 -Wall -Wextra -Werror tests/native_frame_compile.cpp -o "$RUNNER_TEMP/native_frame"
+          file "$RUNNER_TEMP/native_frame" | grep -i arm64
+          "$RUNNER_TEMP/native_frame"
+          clang++ -arch arm64 -std=c++20 -Wall -Wextra -Werror tests/native_menu_test.cpp -o "$RUNNER_TEMP/native_menu"
+          file "$RUNNER_TEMP/native_menu" | grep -i arm64
+          "$RUNNER_TEMP/native_menu"
+      - name: Validate native build scripts and record exact build scope
+        shell: bash
+        run: |
+          set -euo pipefail
+          for script in tools/build-native-mac.sh tools/install-native-mac.sh desktop/macos/package.sh; do bash -n "$script"; done
+          {
+            echo "Self-hosted runner: ${RUNNER_NAME} (${RUNNER_OS}/${RUNNER_ARCH}) / $(uname -m)"
+            echo "Built: SwiftUI macOS app bundle, ARM64 Go relay server, verified DMG and SHA-256 files."
+            echo "Native adapter: patched pinned Liberty Pro Max trainer translation unit compiled for ARM64; adapter fixture tests executed."
+            echo "Not built: the full GTA IV/Liberty Pro Max game executable. That build requires the user's licensed GTA IV 1.0.8.0 files, which are intentionally not present in GitHub cloud."
+            echo "World model: no second map/world is created; LibertyLink remains an overlay on each player's original Liberty City. Full mission, traffic, vehicle physics, police/wanted-level and ambient-world synchronization are not claimed as complete."
+            echo "Gameplay: compilation and source tests do not prove live Windows-to-macOS gameplay."
+          } >> "$GITHUB_STEP_SUMMARY"
 
   linux-server:
-    if: github.event_name == 'workflow_dispatch' && inputs.build_hosted_platforms
-    name: Linux dedicated server
+    needs: changes
+    # Avoid consuming hosted minutes on PRs; build on main or by explicit opt-in.
+    if: github.event_name == 'workflow_dispatch' && inputs.build_linux
+    name: Linux dedicated server (GitHub-hosted)
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -163,47 +521,82 @@ jobs:
           path: dist-linux/
           if-no-files-found: error
 
-  native-mac-checks:
-    if: github.event_name == 'workflow_dispatch' && inputs.build_hosted_platforms
-    name: Native Mac source checks
-    runs-on: macos-15
+  publish-release:
+    name: Publish LibertyLink v0.4.0 RC2 (Windows + macOS)
+    needs: [windows, macos]
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main' && needs.windows.result == 'success' && needs.macos.result == 'success'
+    runs-on: [self-hosted, Windows, X64]
+    permissions:
+      contents: write
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-python@v5
+      - uses: actions/download-artifact@v4
         with:
-          python-version: '3.12'
-      - name: Require actual ARM64 runner
-        run: test "$(uname -m)" = arm64
-      - name: Apply patch to pinned real upstream source
+          pattern: LibertyLink-*
+          path: release-assets
+          merge-multiple: false
+      - name: Assemble and verify release assets
+        shell: powershell
         run: |
-          git init "$RUNNER_TEMP/lpm"
-          git -C "$RUNNER_TEMP/lpm" remote add origin https://github.com/Awis13/liberty-pro-max.git
-          git -C "$RUNNER_TEMP/lpm" fetch --depth 1 origin 9bc800e54577fe1d6b11d122e1e016a362473b6e
-          git -C "$RUNNER_TEMP/lpm" checkout --detach FETCH_HEAD
-          python3 tools/patch_liberty_pro_max.py "$RUNNER_TEMP/lpm" 9bc800e54577fe1d6b11d122e1e016a362473b6e
-          git -C "$RUNNER_TEMP/lpm" diff --check
-      - name: Compile real patched trainer translation unit with upstream runtime headers
-        run: |
-          runtime="$RUNNER_TEMP/lpm/vendor/x86recomp"
-          git init "$runtime"
-          git -C "$runtime" remote add origin https://github.com/Awis13/x86recomp.git
-          pin=$(cut -d' ' -f2 "$RUNNER_TEMP/lpm/X86RECOMP")
-          test "$pin" = 81f4bd71c2bf61ebb39fc3ec361c2be406ad91e3
-          git -C "$runtime" fetch --depth 1 origin "$pin"
-          git -C "$runtime" checkout --detach FETCH_HEAD
-          clang++ -std=c++20 -arch arm64 -O2 -I "$runtime/src" -I "$RUNNER_TEMP/lpm/src" -c "$RUNNER_TEMP/lpm/src/trainer.cpp" -o "$RUNNER_TEMP/trainer.o"
-          file "$RUNNER_TEMP/trainer.o" | grep -i arm64
-          shasum -a 256 "$RUNNER_TEMP/trainer.o"
-      - name: Compile and run independent ARM64 fixture (not gameplay)
-        run: |
-          clang++ -std=c++20 -Wall -Wextra -Werror tests/native_frame_compile.cpp -o "$RUNNER_TEMP/native_frame"
-          file "$RUNNER_TEMP/native_frame"
-          "$RUNNER_TEMP/native_frame"
-      - name: Compile and run shared in-game menu tests
-        run: |
-          clang++ -std=c++20 -Wall -Wextra -Werror tests/native_menu_test.cpp -o "$RUNNER_TEMP/native_menu"
-          "$RUNNER_TEMP/native_menu"
-      - name: Validate local build script
-        run: bash -n tools/build-native-mac.sh
-      - name: Record actual scope
-        run: echo 'Compiled patched upstream trainer translation unit against actual pinned runtime headers. Full native GTA build and gameplay require user-owned executable and data; no full game was built.' >> "$GITHUB_STEP_SUMMARY"
+          $ErrorActionPreference = 'Stop'
+          $source = Join-Path $PWD 'release-assets'
+          $dest = Join-Path $PWD 'release-files'
+          New-Item -ItemType Directory -Force $dest | Out-Null
+          function Copy-Required {
+            param([string]$RelativePath, [string]$Name)
+            $inputPath = Join-Path $source $RelativePath
+            if (!(Test-Path -LiteralPath $inputPath -PathType Leaf)) {
+              throw "Required release artifact is missing: $RelativePath"
+            }
+            Copy-Item -LiteralPath $inputPath -Destination (Join-Path $dest $Name) -Force
+          }
+          Copy-Required 'LibertyLink-Windows-installer-development/LibertyLink-Setup.exe' 'LibertyLink-Windows-Setup.exe'
+          Copy-Required 'LibertyLink-Windows-installer-development/LibertyLink-portable.zip' 'LibertyLink-Windows-portable.zip'
+          Copy-Required 'LibertyLink-Windows-installer-development/SHA256SUMS.txt' 'SHA256SUMS-Windows-build.txt'
+          Copy-Required 'LibertyLink-macOS-launcher-development/LibertyLink-arm64.dmg' 'LibertyLink-macOS-arm64.dmg'
+          Copy-Required 'LibertyLink-macOS-launcher-development/SHA256SUMS.txt' 'SHA256SUMS-macOS-build.txt'
+          Copy-Required 'LibertyLink-server-windows-x64-development/LibertyLink-Server.exe' 'LibertyLink-Server-Windows-x64.exe'
+          Copy-Required 'LibertyLink-server-windows-x64-development/SHA256SUMS.txt' 'SHA256SUMS-Server-Windows.txt'
+          Copy-Required 'LibertyLink-server-macos-arm64-development/LibertyLink-Server' 'LibertyLink-Server-macOS-arm64'
+          Copy-Required 'LibertyLink-server-macos-arm64-development/README.txt' 'README-Server-macOS.txt'
+          Copy-Required 'LibertyLink-server-macos-arm64-development/SHA256SUMS.txt' 'SHA256SUMS-Server-macOS.txt'
+          $gameClient = Join-Path $source 'LibertyLink-game-client-development'
+          if (!(Test-Path -LiteralPath $gameClient -PathType Container)) {
+            throw 'Windows game-client artifact is missing.'
+          }
+          if (@(Get-ChildItem -LiteralPath $gameClient -Force).Count -eq 0) {
+            throw 'Windows game-client artifact is empty.'
+          }
+          Compress-Archive -Path (Join-Path $gameClient '*') -DestinationPath (Join-Path $dest 'LibertyLink-Game-Client-Windows.zip') -Force
+          $checksumLines = Get-ChildItem -LiteralPath $dest -File | Sort-Object Name | ForEach-Object {
+            $hash = (Get-FileHash -LiteralPath $_.FullName -Algorithm SHA256).Hash.ToLowerInvariant()
+            "$hash  $($_.Name)"
+          }
+          $checksumLines | Set-Content -LiteralPath (Join-Path $dest 'SHA256SUMS.txt') -Encoding ascii
+          Get-ChildItem -LiteralPath $dest -File | Sort-Object Name | Format-Table Name,Length
+      - name: Publish the cross-platform release candidate
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: v0.4.0-rc.2
+          target_commitish: ${{ github.sha }}
+          name: LibertyLink v0.4.0 RC2
+          prerelease: true
+          draft: false
+          fail_on_unmatched_files: true
+          files: release-files/*
+          body: |
+            LibertyLink 0.4.0 release candidate 2 — Windows x64 and macOS Apple Silicon.
+
+            Included:
+            - Windows native launcher installer and portable package.
+            - macOS ARM64 DMG with the SwiftUI dashboard and local save protection.
+            - Windows and macOS standalone LAN relay binaries.
+            - Windows game-client payload and SHA-256 checksums.
+
+            Safety and scope:
+            - macOS multiplayer launches use a verified local host-save backup or an isolated guest data directory.
+            - Windows creates a verified local snapshot before host play; remote guest launch remains blocked because full guest/cloud-save isolation is not yet verified.
+            - The original GTA IV Liberty City remains the only game world. Story saves are not synchronized or merged.
+            - The relay is for trusted LAN/private virtual LAN use only. Do not expose it directly to the public internet.
+            - This is not a complete campaign co-op release. Mission progression, traffic, police, damage and full vehicle/world synchronization are not claimed as complete.
+            - The Mac DMG is ad-hoc signed and not notarized; the Windows installer is not Authenticode-signed. Operating-system security warnings may appear.
+            - The experimental Tauri launcher is intentionally not bundled in this RC because its game-launch path does not yet use the same verified save-protection flow.

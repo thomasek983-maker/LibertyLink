@@ -1,0 +1,475 @@
+#![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
+
+use serde::{Deserialize, Serialize};
+use sha2::{Digest, Sha256};
+use std::{
+    collections::BTreeMap,
+    fs,
+    io::Write,
+    net::Ipv4Addr,
+    path::{Path, PathBuf},
+    process::{Child, Command, Stdio},
+    sync::Mutex,
+};
+use tauri::{AppHandle, Manager, State};
+use tempfile::NamedTempFile;
+use uuid::Uuid;
+
+const PROTOCOL: &str = "LLN3";
+const MAC_GAME_SHA256: &str = "3d90e7c516fa450ca002e5031e62c0f66b404590f33e6cc9793b0da4fffbfd0f";
+
+#[derive(Clone, Serialize, Deserialize)]
+#[serde(default, rename_all = "camelCase")]
+struct ServerRules {
+    server_name: String,
+    max_players: u8,
+    public: bool,
+    allow_cheats: bool,
+    cheat_permission: String,
+    friendly_fire: bool,
+    pvp: bool,
+    shared_wanted_level: bool,
+    npc_density: u8,
+    traffic_density: u8,
+}
+impl Default for ServerRules {
+    fn default() -> Self {
+        Self {
+            server_name: "LibertyLink Session".into(), max_players: 4, public: false,
+            allow_cheats: false, cheat_permission: "Host only".into(), friendly_fire: false,
+            pvp: true, shared_wanted_level: true, npc_density: 100, traffic_density: 100,
+        }
+    }
+}
+
+#[derive(Clone, Serialize, Deserialize)]
+#[serde(default, rename_all = "camelCase")]
+struct Settings {
+    game_path: String,
+    nickname: String,
+    host: String,
+    port: u16,
+    bind_ip: String,
+    language: String,
+    reduced_motion: bool,
+    keybinds: BTreeMap<String, String>,
+    server_rules: ServerRules,
+}
+impl Default for Settings {
+    fn default() -> Self {
+        let mut keybinds = BTreeMap::new();
+        for (action, key) in [
+            ("Control Center", "F4"), ("Quick Multiplayer Overlay", "F10"),
+            ("Chat", "T"), ("Team Chat", "Y"), ("Push to Talk", "U"),
+            ("Player List", "M"), ("Vehicle Menu", "F6"), ("Player Menu", "F7"),
+            ("Server Information", "F8"),
+        ] { keybinds.insert(action.into(), key.into()); }
+        Self {
+            game_path: String::new(), nickname: "Player".into(), host: "127.0.0.1".into(),
+            port: 27890, bind_ip: String::new(), language: "cs".into(),
+            reduced_motion: false, keybinds, server_rules: ServerRules::default(),
+        }
+    }
+}
+
+#[derive(Default)]
+struct AppState {
+    server: Mutex<Option<Child>>,
+    game: Mutex<Option<Child>>,
+    settings: Mutex<Settings>,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct RuntimeInfo { os: String, arch: String, version: String, protocol: String }
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct GameStatus {
+    game_detected: bool,
+    executable_exists: bool,
+    multiplayer_installed: bool,
+    details: String,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct HostResult { endpoint: String, pid: u32, rules_enforced: bool }
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct ServerStatus { running: bool, pid: Option<u32> }
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct ConnectionResult { endpoint: String, pid: u32, platform: String, message: String }
+
+#[derive(Deserialize, Serialize)]
+#[serde(rename_all = "PascalCase")]
+struct InstallEntry { relative_path: String, hash: String }
+
+#[derive(Deserialize, Serialize)]
+#[serde(rename_all = "PascalCase")]
+struct InstallReceipt { game_sha: String, files: Vec<InstallEntry>, config_hash: Option<String> }
+
+fn settings_path(app: &AppHandle) -> Result<PathBuf, String> {
+    app.path().app_config_dir().map(|p| p.join("settings.json")).map_err(|e| e.to_string())
+}
+
+fn write_atomic(path: &Path, bytes: &[u8]) -> Result<(), String> {
+    let parent = path.parent().ok_or("Target has no parent directory")?;
+    fs::create_dir_all(parent).map_err(|e| e.to_string())?;
+    let mut temp = NamedTempFile::new_in(parent).map_err(|e| e.to_string())?;
+    temp.write_all(bytes).map_err(|e| e.to_string())?;
+    temp.persist(path).map_err(|e| e.error.to_string())?;
+    Ok(())
+}
+
+fn resource_server_path(app: &AppHandle) -> Result<PathBuf, String> {
+    let name = if cfg!(windows) { "LibertyLink-Server.exe" } else { "LibertyLink-Server" };
+    let mut candidates = Vec::new();
+    if let Ok(resource) = app.path().resource_dir() {
+        candidates.push(resource.join(name));
+        candidates.push(resource.join("resources").join(name));
+        candidates.push(resource.join("bin").join(name));
+    }
+    let manifest = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
+    candidates.push(manifest.join("resources").join(name));
+    candidates.push(manifest.join("resources").join("bin").join(name));
+    if let Ok(exe) = std::env::current_exe() {
+        if let Some(parent) = exe.parent() {
+            candidates.push(parent.join(name));
+            candidates.push(parent.join("resources").join(name));
+        }
+    }
+    candidates.into_iter().find(|p| p.is_file()).ok_or_else(|| {
+        format!("LibertyLink server sidecar is missing ({name}). Reinstall the launcher package built by CI.")
+    })
+}
+
+fn run_server_tool(app: &AppHandle, args: &[String]) -> Result<String, String> {
+    let binary = resource_server_path(app)?;
+    let output = Command::new(binary).args(args).output().map_err(|e| e.to_string())?;
+    if !output.status.success() {
+        return Err(String::from_utf8_lossy(&output.stderr).trim().to_string());
+    }
+    String::from_utf8(output.stdout).map_err(|e| e.to_string())
+}
+
+fn valid_local_ip(value: &str) -> Result<Ipv4Addr, String> {
+    let ip: Ipv4Addr = value.parse().map_err(|_| "Enter a valid IPv4 address".to_string())?;
+    let o = ip.octets();
+    let cgnat = o[0] == 100 && (64..=127).contains(&o[1]);
+    if ip.is_loopback() || ip.is_link_local() || !(ip.is_private() || cgnat) {
+        return Err("Use a private LAN or virtual-LAN IPv4 address (not loopback/link-local)".into());
+    }
+    Ok(ip)
+}
+
+fn diagnose_value(app: &AppHandle, host: &str, port: u16) -> Result<serde_json::Value, String> {
+    valid_local_ip(host)?;
+    if port < 1024 { return Err("Port must be between 1024 and 65535".into()); }
+    let args = vec![
+        "diagnose".into(), "--target".into(), host.into(), "--port".into(), port.to_string(),
+        "--discovery-port".into(), "27891".into(), "--timeout-ms".into(), "1200".into(),
+    ];
+    let raw = run_server_tool(app, &args)?;
+    serde_json::from_str(&raw).map_err(|e| format!("Invalid diagnostic response: {e}"))
+}
+
+fn local_bind(app: &AppHandle, requested: &str) -> Result<String, String> {
+    let raw = run_server_tool(app, &["interfaces".into()])?;
+    let list: Vec<serde_json::Value> = serde_json::from_str(&raw).map_err(|e| e.to_string())?;
+    if !requested.is_empty() {
+        let exists = list.iter().any(|v| v.get("ip").and_then(|x| x.as_str()) == Some(requested));
+        if exists { valid_local_ip(requested)?; return Ok(requested.to_string()); }
+        return Err("Selected network interface is no longer available. Refresh interfaces.".into());
+    }
+    list.iter().filter_map(|v| v.get("ip").and_then(|x| x.as_str()))
+        .find(|ip| valid_local_ip(ip).is_ok()).map(str::to_string)
+        .ok_or_else(|| "No eligible non-loopback IPv4 interface was found.".into())
+}
+
+fn sha256_bytes(bytes: &[u8]) -> String { format!("{:x}", Sha256::digest(bytes)) }
+fn sha256_file(path: &Path) -> Result<String, String> {
+    let bytes = fs::read(path).map_err(|e| e.to_string())?;
+    Ok(sha256_bytes(&bytes))
+}
+
+fn normalize_game_folder(path: &str) -> PathBuf {
+    let mut folder = PathBuf::from(path);
+    if !folder.join("GTAIV.exe").is_file() && folder.join("GTAIV").join("GTAIV.exe").is_file() {
+        folder.push("GTAIV");
+    }
+    folder
+}
+
+fn valid_nickname(value: &str) -> bool {
+    value.len() <= 24 && (value.is_empty() || (!value.starts_with(' ') && !value.ends_with(' ')))
+        && value.chars().all(|c| c.is_ascii_alphanumeric() || c == ' ' || c == '-' || c == '_')
+}
+
+fn load_receipt(folder: &Path) -> Result<InstallReceipt, String> {
+    let path = folder.join("plugins/libertylink-install.json");
+    let bytes = fs::read(path).map_err(|_| "LibertyLink installation receipt not found. Install the existing game module first.".to_string())?;
+    let receipt: InstallReceipt = serde_json::from_slice(&bytes).map_err(|e| format!("Invalid installation receipt: {e}"))?;
+    if receipt.files.is_empty() || receipt.files.iter().any(|e| e.relative_path != "plugins/iv-coop.asi" && e.relative_path != "dinput8.dll") {
+        return Err("Installation receipt contains an unknown file entry; refusing to modify the game.".into());
+    }
+    let plugin = folder.join("plugins/iv-coop.asi");
+    let loader = folder.join("dinput8.dll");
+    if !plugin.is_file() || !loader.is_file() || !receipt.files.iter().any(|e| e.relative_path == "plugins/iv-coop.asi") {
+        return Err("The installed ASI module or loader is missing.".into());
+    }
+    let exe_hash = sha256_file(&folder.join("GTAIV.exe"))?;
+    if receipt.game_sha != exe_hash { return Err("GTA IV executable changed since LibertyLink installation.".into()); }
+    for entry in &receipt.files {
+        if sha256_file(&folder.join(&entry.relative_path))? != entry.hash {
+            return Err(format!("Installed file {} changed; refusing to overwrite it.", entry.relative_path));
+        }
+    }
+    Ok(receipt)
+}
+
+#[cfg(windows)]
+fn verify_windows_game(folder: &Path) -> Result<InstallReceipt, String> {
+    let exe = folder.join("GTAIV.exe");
+    if !exe.is_file() { return Err("GTAIV.exe not found in the selected folder.".into()); }
+    let output = Command::new("powershell.exe")
+        .args(["-NoProfile", "-NonInteractive", "-Command", "(Get-Item -LiteralPath $env:LLMP_GAME_EXE).VersionInfo.FileVersion"])
+        .env("LLMP_GAME_EXE", &exe)
+        .output().map_err(|e| e.to_string())?;
+    if !output.status.success() { return Err("Could not read GTA IV executable version.".into()); }
+    let version = String::from_utf8_lossy(&output.stdout).trim().to_string();
+    if !version.starts_with("1.2.0.59") {
+        return Err(format!("Unsupported GTA IV executable version: {version}. The current Windows adapter targets 1.2.0.59."));
+    }
+    load_receipt(folder)
+}
+
+#[cfg(windows)]
+fn configure_windows_game(folder: &Path, receipt: &mut InstallReceipt, host: &str, port: u16, bind: &str, nickname: &str) -> Result<(), String> {
+    let config = folder.join("plugins/llmp-native-host.txt");
+    let old_config = if config.exists() { Some(fs::read(&config).map_err(|e| e.to_string())?) } else { None };
+    let old_hash = receipt.config_hash.clone();
+    if let Some(bytes) = &old_config {
+        let expected = receipt.config_hash.as_ref().ok_or("Existing native configuration is not tracked; back it up before changing it.")?;
+        if sha256_bytes(bytes) != *expected { return Err("Native configuration was edited outside LibertyLink; refusing to overwrite it.".into()); }
+    }
+    let token = Uuid::new_v4().simple().to_string();
+    let bytes = format!("{host} {port} 1 {bind} {token}\n{nickname}\n").into_bytes();
+    receipt.config_hash = Some(sha256_bytes(&bytes));
+    write_atomic(&config, &bytes)?;
+    let receipt_path = folder.join("plugins/libertylink-install.json");
+    if let Err(error) = write_atomic(&receipt_path, &serde_json::to_vec(receipt).map_err(|e| e.to_string())?) {
+        receipt.config_hash = old_hash;
+        if let Some(old) = old_config { let _ = write_atomic(&config, &old); } else { let _ = fs::remove_file(&config); }
+        return Err(error);
+    }
+    Ok(())
+}
+
+#[cfg(target_os = "macos")]
+fn launch_mac_native(folder: &Path, host: &str, port: u16, bind: &str, nickname: &str, language: &str) -> Result<Child, String> {
+    let game_exe = folder.join("GTAIV.exe");
+    if !game_exe.is_file() { return Err("The selected source folder does not contain GTAIV.exe.".into()); }
+    if sha256_file(&game_exe)? != MAC_GAME_SHA256 {
+        return Err("The native Mac adapter requires the verified GTA IV 1.0.8.0 source executable. The selected file fingerprint does not match.".into());
+    }
+    let home = dirs::home_dir().ok_or("Cannot resolve the current user's home directory")?;
+    let support = home.join("Library/Application Support/LibertyLink");
+    let native_path = fs::read_to_string(support.join("native-app")).map_err(|_| "Native Liberty Pro Max build not found. Build/install it using the existing Mac setup first.".to_string())?;
+    let native_app = PathBuf::from(native_path.trim());
+    if !native_app.starts_with(support.join("builds")) { return Err("Native app path is outside the managed LibertyLink builds directory.".into()); }
+    let executable = native_app.join("Contents/MacOS/gtaiv");
+    if !executable.is_file() { return Err("The installed native Liberty Pro Max executable is missing.".into()); }
+    fs::create_dir_all(&support).map_err(|e| e.to_string())?;
+    let token = Uuid::new_v4().simple().to_string();
+    let request = support.join(format!("menu-request-{token}.txt"));
+    let mut command = Command::new(executable);
+    command.args(["--no-launcher", "--game-dir", folder.to_string_lossy().as_ref()])
+        .env("LLMP_NICKNAME", nickname)
+        .env("LLMP_UI_LANGUAGE", language)
+        .env("LLMP_NATIVE_HOST", host)
+        .env("LLMP_NATIVE_PORT", port.to_string())
+        .env("LLMP_NATIVE_VEHICLES", "1")
+        .env("LLMP_AUTO_JOIN", "1")
+        .env("LLMP_LOCAL_BIND", bind)
+        .env("LLMP_MENU_REQUEST", request)
+        .env("LLMP_MENU_TOKEN", token)
+        .env("GTAIV_GFX", "metal")
+        .env("GTAIV_SAVE_SYNC", "0")
+        .env("GTAIV_ACHIEVEMENTS", "0")
+        .env("GTAIV_STEAM_ACHIEVEMENTS", "0");
+    command.spawn().map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+fn runtime_info() -> RuntimeInfo {
+    RuntimeInfo { os: std::env::consts::OS.into(), arch: std::env::consts::ARCH.into(), version: env!("CARGO_PKG_VERSION").into(), protocol: PROTOCOL.into() }
+}
+
+#[tauri::command]
+fn load_settings(app: AppHandle, state: State<'_, AppState>) -> Result<Settings, String> {
+    let path = settings_path(&app)?;
+    let settings = match fs::read(&path) {
+        Ok(bytes) => serde_json::from_slice::<Settings>(&bytes).unwrap_or_default(),
+        Err(_) => Settings::default(),
+    };
+    *state.settings.lock().map_err(|e| e.to_string())? = settings.clone();
+    Ok(settings)
+}
+
+#[tauri::command]
+fn save_settings(app: AppHandle, state: State<'_, AppState>, settings: Settings) -> Result<Settings, String> {
+    let path = settings_path(&app)?;
+    write_atomic(&path, &serde_json::to_vec_pretty(&settings).map_err(|e| e.to_string())?)?;
+    *state.settings.lock().map_err(|e| e.to_string())? = settings.clone();
+    Ok(settings)
+}
+
+#[tauri::command]
+fn choose_game_folder() -> Option<String> {
+    rfd::FileDialog::new().set_title("Select your GTA IV folder").pick_folder()
+        .map(|path| path.to_string_lossy().to_string())
+}
+
+#[tauri::command]
+fn list_interfaces(app: AppHandle) -> Result<Vec<serde_json::Value>, String> {
+    let raw = run_server_tool(&app, &["interfaces".into()])?;
+    serde_json::from_str(&raw).map_err(|e| format!("Invalid interface response: {e}"))
+}
+
+#[tauri::command]
+fn discover_servers(app: AppHandle, target: String) -> Result<Vec<serde_json::Value>, String> {
+    let mut args = vec!["discover".into()];
+    if !target.trim().is_empty() { args.extend(["--target".into(), target.trim().into()]); }
+    let raw = run_server_tool(&app, &args)?;
+    serde_json::from_str(&raw).map_err(|e| format!("Invalid server discovery response: {e}"))
+}
+
+#[tauri::command]
+fn diagnose_server(app: AppHandle, host: String, port: u16) -> Result<serde_json::Value, String> {
+    diagnose_value(&app, &host, port)
+}
+
+#[tauri::command]
+fn host_server(app: AppHandle, state: State<'_, AppState>, name: String, bind_ip: String, port: u16, rules: ServerRules) -> Result<HostResult, String> {
+    let ip = valid_local_ip(&bind_ip)?;
+    if port < 1024 { return Err("Port must be between 1024 and 65535".into()); }
+    let path = app.path().app_config_dir().map_err(|e| e.to_string())?.join("server-rules.json");
+    let mut saved_rules = rules;
+    saved_rules.server_name = name;
+    write_atomic(&path, &serde_json::to_vec_pretty(&saved_rules).map_err(|e| e.to_string())?)?;
+    let mut slot = state.server.lock().map_err(|e| e.to_string())?;
+    if let Some(child) = slot.as_mut() {
+        if child.try_wait().map_err(|e| e.to_string())?.is_none() {
+            return Err("A local server is already running.".into());
+        }
+    }
+    let child = Command::new(resource_server_path(&app)?)
+        .args(["--bind", &ip.to_string(), "--port", &port.to_string()])
+        .stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null())
+        .spawn().map_err(|e| format!("Could not start the LAN relay: {e}"))?;
+    let pid = child.id();
+    *slot = Some(child);
+    Ok(HostResult { endpoint: format!("{}:{}", ip, port), pid, rules_enforced: false })
+}
+
+#[tauri::command]
+fn stop_server(state: State<'_, AppState>) -> Result<(), String> {
+    let mut slot = state.server.lock().map_err(|e| e.to_string())?;
+    if let Some(mut child) = slot.take() {
+        let _ = child.kill();
+        let _ = child.wait();
+    }
+    Ok(())
+}
+
+#[tauri::command]
+fn server_status(state: State<'_, AppState>) -> Result<ServerStatus, String> {
+    let mut slot = state.server.lock().map_err(|e| e.to_string())?;
+    if let Some(child) = slot.as_mut() {
+        match child.try_wait().map_err(|e| e.to_string())? {
+            None => return Ok(ServerStatus { running: true, pid: Some(child.id()) }),
+            Some(_) => { *slot = None; }
+        }
+    }
+    Ok(ServerStatus { running: false, pid: None })
+}
+
+#[tauri::command]
+fn game_status(game_path: String) -> GameStatus {
+    let folder = normalize_game_folder(&game_path);
+    let executable = folder.join("GTAIV.exe");
+    let exists = executable.is_file();
+    #[cfg(windows)]
+    let installed = folder.join("plugins/libertylink-install.json").is_file() && folder.join("plugins/iv-coop.asi").is_file();
+    #[cfg(target_os = "macos")]
+    let installed = dirs::home_dir().map(|h| h.join("Library/Application Support/LibertyLink/native-app").is_file()).unwrap_or(false);
+    #[cfg(not(any(windows, target_os = "macos")))]
+    let installed = false;
+    GameStatus {
+        game_detected: exists, executable_exists: exists, multiplayer_installed: installed,
+        details: if !exists { "GTAIV.exe was not found in the selected folder.".into() }
+            else if installed { "Game executable found; LibertyLink module marker detected.".into() }
+            else { "Game executable found; install/build the platform game module using the existing setup.".into() },
+    }
+}
+
+#[tauri::command]
+fn connect_server(app: AppHandle, state: State<'_, AppState>, game_path: String, host: String, port: u16, nickname: String, bind_ip: String, language: String) -> Result<ConnectionResult, String> {
+    if !valid_nickname(&nickname) { return Err("Nickname must contain up to 24 ASCII letters, digits, spaces, - or _.".into()); }
+    let ip = valid_local_ip(&host)?;
+    let report = diagnose_value(&app, &ip.to_string(), port)?;
+    if report.get("success").and_then(|v| v.as_bool()) != Some(true)
+        || report.get("protocol").and_then(|v| v.as_str()) != Some(PROTOCOL) {
+        return Err("LLN3 network preflight failed. Check UDP 27890 and discovery UDP 27891.".into());
+    }
+    let bind = local_bind(&app, &bind_ip)?;
+    let folder = normalize_game_folder(&game_path);
+    if !folder.is_dir() { return Err("Select a valid GTA IV game folder first.".into()); }
+
+    #[cfg(windows)]
+    {
+        let mut receipt = verify_windows_game(&folder)?;
+        configure_windows_game(&folder, &mut receipt, &ip.to_string(), port, &bind, &nickname)?;
+        let launcher = if folder.join("PlayGTAIV.exe").is_file() { folder.join("PlayGTAIV.exe") } else { folder.join("GTAIV.exe") };
+        let child = Command::new(&launcher).current_dir(&folder)
+            .env("LLMP_UI_LANGUAGE", &language)
+            .env("LLMP_NATIVE_HOST", ip.to_string())
+            .env("LLMP_NATIVE_PORT", port.to_string())
+            .env("LLMP_NATIVE_VEHICLES", "1")
+            .env("LLMP_AUTO_JOIN", "1")
+            .spawn().map_err(|e| format!("Could not launch GTA IV: {e}"))?;
+        let pid = child.id();
+        *state.game.lock().map_err(|e| e.to_string())? = Some(child);
+        return Ok(ConnectionResult { endpoint: format!("{}:{}", ip, port), pid, platform: "windows".into(), message: "GTA IV launch requested; LLN3 auto-join is configured.".into() });
+    }
+
+    #[cfg(target_os = "macos")]
+    {
+        let child = launch_mac_native(&folder, &ip.to_string(), port, &bind, &nickname, &language)?;
+        let pid = child.id();
+        *state.game.lock().map_err(|e| e.to_string())? = Some(child);
+        return Ok(ConnectionResult { endpoint: format!("{}:{}", ip, port), pid, platform: "macos-arm64".into(), message: "Native Liberty Pro Max launch requested; LLN3 auto-join is configured.".into() });
+    }
+
+    #[cfg(not(any(windows, target_os = "macos")))]
+    {
+        let _ = state;
+        Err("Launching GTA IV from this platform is not supported by this client.".into())
+    }
+}
+
+fn main() {
+    tauri::Builder::default()
+        .manage(AppState::default())
+        .invoke_handler(tauri::generate_handler![
+            runtime_info, load_settings, save_settings, choose_game_folder,
+            list_interfaces, discover_servers, diagnose_server, host_server,
+            stop_server, server_status, game_status, connect_server
+        ])
+        .run(tauri::generate_context!())
+        .expect("error while running LibertyLink");
+}
