@@ -69,10 +69,27 @@ jobs:
       - uses: actions/setup-dotnet@v4
         with:
           dotnet-version: '8.0.x'
-      - uses: actions/setup-go@v5
-        with:
-          go-version: '1.23.x'
-          cache: false
+          dotnet-install-dir: ${{ runner.temp }}\dotnet
+      - name: Install verified portable Go 1.27.5
+        shell: powershell
+        run: |
+          $zip = Join-Path $env:RUNNER_TEMP 'go1.27.5.windows-amd64.zip'
+          $installDir = Join-Path $env:RUNNER_TEMP 'go1.27.5'
+          Invoke-WebRequest 'https://go.dev/dl/go1.27.5.windows-amd64.zip' -OutFile $zip
+          $expected = 'd32fac0b088b92c35df5c230fd5e8a71f3b68c5196c5c53dd349cbcb989e1847'
+          if ((Get-FileHash $zip -Algorithm SHA256).Hash.ToLowerInvariant() -ne $expected) { throw 'Go archive checksum mismatch.' }
+          if (Test-Path $installDir) { Remove-Item $installDir -Recurse -Force }
+          New-Item -ItemType Directory -Force $installDir | Out-Null
+          Expand-Archive -LiteralPath $zip -DestinationPath $installDir -Force
+          $goRoot = Join-Path $installDir 'go'
+          $goBin = Join-Path $goRoot 'bin'
+          $goExe = Join-Path $goBin 'go.exe'
+          if (!(Test-Path $goExe)) { throw 'Verified Go archive did not contain go.exe.' }
+          Add-Content -Path $env:GITHUB_ENV -Value "GOROOT=$goRoot"
+          Add-Content -Path $env:GITHUB_PATH -Value $goBin
+          $env:GOROOT = $goRoot
+          $env:PATH = "$goBin;$env:PATH"
+          & $goExe version
       - name: Test dedicated server
         working-directory: dedicated-server
         shell: powershell
