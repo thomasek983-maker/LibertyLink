@@ -53,6 +53,22 @@ inline std::string ui_text(const std::string& s){
   {"Stop hosting","Ukoncit hostovani"},
   {"Stop your local relay","Zastavit mistni server"},
   {"Close menu","Zavrit menu"},
+  {"Trainer","Trainer"},
+  {"Offline practice only","Pouze offline trenink"},
+  {"LOCAL TRAINER","MISTNI TRAINER"},
+  {"Heal and armour","Uzdravit a doplnit vestu"},
+  {"Clear wanted level","Zrusit hledanost"},
+  {"Repair current car","Opravit aktualni vozidlo"},
+  {"Set noon","Nastavit poledne"},
+  {"Set midnight","Nastavit pulnoc"},
+  {"Sunny weather","Slunecno"},
+  {"Restore normal weather","Obnovit normalni pocasi"},
+  {"Disconnect first","Nejdrive se odpoj"},
+  {"Trainer disabled during missions","Trainer je behem misi vypnuty"},
+  {"Trainer action unavailable","Funkce traineru neni dostupna"},
+  {"No current vehicle","Nejsi ve vozidle"},
+  {"Trainer action applied locally","Funkce traineru provedena mistne"},
+  {"Acts only on your local game","Pouze ve tve mistni hre"},
   {"Return to game","Zpet do hry"},
   {"SCANNING LOCAL NETWORK","HLEDANI V MISTNI SITI"},
   {"LAN / VIRTUAL LAN","LAN / VIRTUALNI LAN"},
@@ -125,6 +141,11 @@ inline std::string ui_text(const std::string& s){
  if(s.size()>=13&&s.compare(s.size()-13,13," ms discovery")==0)return s.substr(0,s.size()-13)+" ms odezva";
  return s;
 }
+// Separate key edge state, so the F10 menu cannot consume legacy F4 trainer input.
+struct MenuKeyEdges {
+ std::array<bool,256> down_{};
+ bool pressed(int key,bool down){if(key<0||key>=int(down_.size()))return false;const bool hit=down&&!down_[key];down_[key]=down;return hit;}
+};
 inline bool multiplayer_menu_open=false;
 struct Endpoint {
  std::string ip; unsigned port=27890; unsigned count=0; int ping=-1;
@@ -194,12 +215,14 @@ class Browser {
   if(now-started>=std::chrono::milliseconds(1400))stop();
  }
 };
+enum class TrainerAction { None, Heal, ClearWanted, RepairCar, Noon, Midnight, Sunny, ReleaseWeather };
 class Menu {
- enum Page {Home,Servers,Players,Settings,Friends};
+ enum Page {Home,Servers,Players,Settings,Friends,Trainer};
  Page page=Home;
  size_t cursor=0;
  bool initialized=false,shown=false;
  bool active_=false,vehicles_=false;
+ TrainerAction trainer_pending_=TrainerAction::None;
  Endpoint target_,host_endpoint_;
  std::filesystem::path request_path_;
  std::string token_,notice_;
@@ -215,7 +238,7 @@ class Menu {
   notice_="Request sent to launcher";return true;
  }
  struct Row{std::string title,detail;int action;};
- enum {Join=1,Scan,PlayerList,Options,Invite,Leave,Close,Back,ToggleCars,Host,StopHost,CopyInvite,Choose=100};
+ enum {Join=1,Scan,PlayerList,Options,Invite,Leave,Close,Back,ToggleCars,Host,StopHost,CopyInvite,OpenTrainer,TrainerHeal,TrainerWanted,TrainerRepair,TrainerNoon,TrainerMidnight,TrainerSunny,TrainerWeatherNormal,Choose=100};
  public:
  void init(std::string host,unsigned port,bool cars){if(initialized)return;initialized=true;target_={std::move(host),port?port:27890,0,-1};vehicles_=cars;}
  void controls(std::string host,unsigned port,std::filesystem::path path,std::string token){
@@ -228,6 +251,8 @@ class Menu {
  bool open()const{return shown;}
  bool active()const{return active_;}
  bool vehicles()const{return vehicles_;}
+ TrainerAction take_trainer_action(){auto pending=trainer_pending_;trainer_pending_=TrainerAction::None;return pending;}
+ void trainer_notice(const std::string& value){notice_=value;}
  const Endpoint& target()const{return target_;}
  void toggle(){shown=!shown;page=Home;cursor=0;if(!shown)browser.stop();}
  // Key is a rising-edge predicate for virtual-key codes; Rect/Text use normalized screen coordinates.
@@ -246,7 +271,7 @@ class Menu {
   std::string subtitle;
   if(page==Home){
    subtitle=connected?"CONNECTED":active_?"CONNECTING":"OFFLINE";
-   rows={{active_?"Reconnect":"Join configured server",target_.label(),Join},{"Server browser","Find LAN sessions",Scan},{"Host Game",request_path_.empty()?"Open desktop launcher":host_endpoint_.label(),Host},{"Players","Session roster",PlayerList},{"Friends","Share your session address",Invite},{"Settings","Crossplay options",Options},{"Disconnect","Leave multiplayer",Leave},{"Stop hosting","Stop your local relay",StopHost},{"Close menu","Return to game",Close}};
+   rows={{active_?"Reconnect":"Join configured server",target_.label(),Join},{"Server browser","Find LAN sessions",Scan},{"Host Game",request_path_.empty()?"Open desktop launcher":host_endpoint_.label(),Host},{"Players","Session roster",PlayerList},{"Friends","Share your session address",Invite},{"Settings","Crossplay options",Options},{"Disconnect","Leave multiplayer",Leave},{"Stop hosting","Stop your local relay",StopHost},{"Trainer","Offline practice only",OpenTrainer},{"Close menu","Return to game",Close}};
   }else if(page==Servers){
    subtitle=browser.scanning()?"SCANNING LOCAL NETWORK":"LAN / VIRTUAL LAN";
    rows.push_back({"Refresh","Search local broadcast and configured IP",Scan});
@@ -260,6 +285,9 @@ class Menu {
   }else if(page==Settings){
    subtitle="SESSION SETTINGS";
    rows={{"Vehicle replication",vehicles_?"Enabled":"Disabled",ToggleCars},{"Voice chat","Not available in this build",0},{"Back","Main menu",Back}};
+  }else if(page==Trainer){
+   subtitle="LOCAL TRAINER";
+   rows={{"Heal and armour","Acts only on your local game",TrainerHeal},{"Clear wanted level","Acts only on your local game",TrainerWanted},{"Repair current car","Acts only on your local game",TrainerRepair},{"Set noon","Acts only on your local game",TrainerNoon},{"Set midnight","Acts only on your local game",TrainerMidnight},{"Sunny weather","Acts only on your local game",TrainerSunny},{"Restore normal weather","Acts only on your local game",TrainerWeatherNormal},{"Back","Main menu",Back}};
   }else{
    subtitle="INVITE VIA LAN";
    rows={{"Server address",target_.label(),0},{"Copy invite address","Copy current IP and port via launcher",CopyInvite},{"Network","Same LAN or private virtual LAN",0},{"Back","Main menu",Back}};
@@ -276,6 +304,11 @@ class Menu {
    if(a==PlayerList){page=Players;cursor=0;return;}
    if(a==Options){page=Settings;cursor=0;return;}
    if(a==Invite){page=Friends;cursor=0;return;}
+   if(a==OpenTrainer){page=Trainer;cursor=0;return;}
+   if(a>=TrainerHeal&&a<=TrainerWeatherNormal){
+    if(active_){notice_="Disconnect first";trainer_pending_=TrainerAction::None;return;}
+    trainer_pending_=static_cast<TrainerAction>(a-TrainerHeal+1);return;
+   }
    if(a==Leave){active_=false;client.disconnect();page=Home;cursor=0;return;}
    if(a==Host){if(request("host")){target_=host_endpoint_;a=Join;}else return;}
    if(a==StopHost){if(request("stop")){if(target_.same(host_endpoint_)){active_=false;client.disconnect();}}return;}

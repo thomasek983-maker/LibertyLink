@@ -13,7 +13,12 @@ void LLMPNativeFrame() {
       const char* path=std::getenv("LLMP_MENU_REQUEST"),*token=std::getenv("LLMP_MENU_TOKEN");
       if(path&&token)menu.controls(bind,port,std::filesystem::path(path),token);
     }
-    auto key=[](int vk){return Pressed(uint8_t(vk));};
+    static MenuKeyEdges llmp_keys;
+    auto key=[&](int vk){
+      const bool hit=llmp_keys.pressed(vk,recomp::g_key_down[uint8_t(vk)].load(std::memory_order_relaxed)!=0);
+      // Do not open F10 over the legacy F4 trainer. Its input has separate edge state.
+      return !g.menu&&hit;
+    };
     auto rect=[](float x,float y,float w,float h,unsigned r,unsigned gr,unsigned b,unsigned a){Rect(x,y,w,h,r,gr,b,a);};
     auto text=[](float x,float y,const std::string& value,float s,unsigned r,unsigned gr,unsigned b){Text(x,y,value,s,r,gr,b);};
     static bool draw_ready=false;
@@ -37,6 +42,34 @@ void LLMPNativeFrame() {
           WarnF("LLMP: playable story world stable; automatic join started\n");
         }
       }else playable_frames=0;
+    }
+    const auto trainer_action=menu.take_trainer_action();
+    if(trainer_action!=TrainerAction::None){
+      auto has=[](uint32_t h){return bool(natives::Find(*g_c,h));};
+      const bool playable=g.ped&&has(0x46531797u)&&B(0x46531797,{g.ped});
+      if(menu.active()||(!auto_joined&&auto_join&&std::strcmp(auto_join,"1")==0))menu.trainer_notice("Disconnect first");
+      else if(!playable||!has(0x2BC64736u))menu.trainer_notice("Trainer action unavailable");
+      else if(B(0x2BC64736,{}))menu.trainer_notice("Trainer disabled during missions");
+      else {
+        bool applied=false;bool no_car=false;
+        switch(trainer_action){
+          case TrainerAction::Heal:if(has(SET_CHAR_HEALTH)&&has(ADD_ARMOUR_TO_CHAR)){N(SET_CHAR_HEALTH,{g.ped,200});N(ADD_ARMOUR_TO_CHAR,{g.ped,100});applied=true;}break;
+          case TrainerAction::ClearWanted:if(has(CLEAR_WANTED_LEVEL)){N(CLEAR_WANTED_LEVEL,{g.player});applied=true;}break;
+          case TrainerAction::RepairCar:
+            if(has(IS_CHAR_IN_ANY_CAR)&&has(0x21CC647Fu)&&has(0x67A42263u)&&has(FIX_CAR)){
+              if(B(IS_CHAR_IN_ANY_CAR,{g.ped})){
+                Wr32(Out(4),0);N(0x21CC647F,{g.ped,Out(4)});auto car=OutVal(4);
+                if(car&&B(0x67A42263,{car})){N(FIX_CAR,{car});applied=true;}else no_car=true;
+              }else no_car=true;
+            }break;
+          case TrainerAction::Noon:case TrainerAction::Midnight:
+            if(has(SET_TIME_OF_DAY)){N(SET_TIME_OF_DAY,{trainer_action==TrainerAction::Noon?12u:0u,0});applied=true;}break;
+          case TrainerAction::Sunny:if(has(FORCE_WEATHER_NOW)){N(FORCE_WEATHER_NOW,{1});applied=true;}break;
+          case TrainerAction::ReleaseWeather:if(has(RELEASE_WEATHER)){N(RELEASE_WEATHER,{});applied=true;}break;
+          default:break;
+        }
+        menu.trainer_notice(applied?"Trainer action applied locally":no_car?"No current vehicle":"Trainer action unavailable");
+      }
     }
     static bool ever_joined=false;if(menu.active())ever_joined=true;if(!ever_joined)return;
     struct Avatar {uint64_t id=0;uint32_t ped=0,car=0,car_kind=0;Pose current{};Clock::time_point applied{};uint32_t model=0,weapon=0;Clock::time_point last_task{};};

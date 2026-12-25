@@ -24,6 +24,18 @@ int main(){
  for(int i=0;i<6;i++)frame(0x28);
  frame(0x0d);assert(!m.active()&&m.open());
  frame(0x79);assert(!m.open());
+ // Independent edge readers must never consume the other's key.
+ MenuKeyEdges edges_a,edges_b;assert(edges_a.pressed(0x0d,true));assert(edges_b.pressed(0x0d,true));
+ assert(!edges_a.pressed(0x0d,true));assert(!edges_b.pressed(0x0d,true));
+ assert(!edges_a.pressed(0x0d,false));assert(edges_a.pressed(0x0d,true));
+ // The offline trainer queues each action once, and blocks it when connected.
+ frame(0x79);for(int i=0;i<8;i++)frame(0x28);frame(0x0d);frame(0);
+ assert(std::find(labels.begin(),labels.end(),czech_ui()?"Uzdravit a doplnit vestu":"Heal and armour")!=labels.end());
+ frame(0x0d);assert(m.take_trainer_action()==TrainerAction::Heal);assert(m.take_trainer_action()==TrainerAction::None);
+ frame(0x08);m.join_configured(c);frame(0x79);for(int i=0;i<8;i++)frame(0x28);frame(0x0d);frame(0x0d);
+ assert(m.take_trainer_action()==TrainerAction::None);frame(0x79);c.disconnect();
+ // Reset the menu state before checking hosting actions.
+ frame(0x79);for(int i=0;i<6;i++)frame(0x28);frame(0x0d);frame(0x79);
  std::array<uint8_t,24> q{};std::memcpy(q.data(),"LLN3FIND",8);
  uint8_t b[32]{};std::memcpy(b,"LLN3HERE",8);b[24]=192;b[25]=168;b[26]=1;b[27]=73;b[28]=0x6c;b[29]=0xf2;b[30]=2;b[31]=4;
  Endpoint ep;assert(parse_discovery(b,sizeof b,q,0xc0a80149,12,ep));
