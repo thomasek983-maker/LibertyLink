@@ -12,6 +12,7 @@
 #include <vector>
 #include <unordered_map>
 #include "llmp_chat.h"
+#include "llmp_social.h"
 #include <initializer_list>
 #include <utility>
 #include <string>
@@ -774,6 +775,7 @@ inline bool accept_acl_state(ACLState& current,ACLState next,HostStoryState host
 class Client {
  Socket fd=invalid;uint64_t own=0;
  llmp_chat::Session chat_;
+ llmp_social::Session social_;
 #ifdef _WIN32
  bool winsock=false;
 #endif
@@ -898,6 +900,12 @@ class Client {
   acl_seq=sequence;acl_sent=now;return true;
  }
  bool chat_ready(Clock::time_point now)const{return fd!=invalid&&own&&connected(now)&&chat_.ready(now);}
+ const llmp_social::Session& social()const{return social_;}
+ bool social_live_peer(uint64_t id,Clock::time_point now)const{for(const auto& p:peers)if(p.id==id&&now-p.seen<std::chrono::seconds(3))return true;return false;}
+ bool social_send(std::vector<uint8_t> b){return fd!=invalid&&!b.empty()&&send(fd,reinterpret_cast<const char*>(b.data()),static_cast<int>(b.size()),0)==static_cast<int>(b.size());}
+ bool social_invite(uint64_t id,uint8_t activity,Clock::time_point now){return chat_ready(now)&&social_live_peer(id,now)&&social_send(social_.invite(id,activity,now));}
+ bool social_respond(uint64_t id,uint32_t invite,uint8_t decision,Clock::time_point now){return chat_ready(now)&&social_live_peer(id,now)&&social_send(social_.respond(id,invite,decision,now));}
+ bool social_stats(Clock::time_point now){return chat_ready(now)&&social_send(social_.query(own,now));}
  const std::deque<llmp_chat::Record>& chat_records()const{return chat_.records();}
  bool send_chat(std::string_view value,Clock::time_point now){
   if(!chat_ready(now)||!chat_.may_send(now,value))return false;
@@ -916,7 +924,7 @@ class Client {
    }
    close_socket(fd);fd=invalid;
   }
-  chat_.reset();
+  chat_.reset();social_.reset();
   own=0;seq=ack_seq=world_seq=story_seq=0;sent=attempt=ack=world_sent=nickname_sent=story_sent=mission_sent=waypoint_sent=environment_sent={};host_environment={};environment_seq=0;modules_={};modules_seq=0;modules_sent={};acl_={};acl_seq=0;acl_sent={};host_story={};host_mission_candidate={};mission_seq=0;host_mission_cue={};cue_seq=0;cue_sent={};host_waypoint={};waypoint_seq=0;host_route={};route_seq=0;route_sent={};host_result={};result_sent={};host_actors={};actors_sent={};actors_seq=0;peers={};world_map.clear();snapshot_window={};world_entities.clear();local_tracks.clear();local_entity_sequence=1;acknowledged={};acknowledged_at={};history={};rtt=-1;
  }
  Client()=default;Client(const Client&)=delete;Client& operator=(const Client&)=delete;
@@ -997,7 +1005,7 @@ class Client {
  }
  void tick(Pose p,Clock::time_point now=Clock::now(),const char* host=nullptr,unsigned explicit_port=0){
   using namespace std::chrono;
-  chat_.expire(now);
+  chat_.expire(now);social_.expire(now);
   for(auto& q:peers)if(q.id&&now-q.seen>seconds(3))q={};
   for(auto it=world_map.begin();it!=world_map.end();){if(now-it->second.seen>seconds(3))it=world_map.erase(it);else ++it;}
   world_entities.clear();world_entities.reserve(world_map.size());for(const auto& kv:world_map)world_entities.push_back(kv.second);
@@ -1008,6 +1016,7 @@ class Client {
   if(valid(p)&&(sent==Clock::time_point{}||now-sent>=milliseconds(50))){auto b=packet(own,++seq,p);history[seq%history.size()]={seq,now};(void)send(fd,reinterpret_cast<const char*>(b.data()),static_cast<int>(b.size()),0);sent=now;}
   // Only an acknowledged LLN3 gameplay identity may negotiate chat. This
   // is the same connected UDP socket, never a second endpoint or recipient.
+  if(own&&connected(now))social_.observe(own);
   if(own&&connected(now)&&chat_.registration_due(now)){
    chat_.register_attempt(now);const auto packet=llmp_chat::make(llmp_chat::Type::Register,own);
    if(!packet.empty())(void)send(fd,reinterpret_cast<const char*>(packet.data()),static_cast<int>(packet.size()),0);
@@ -1016,7 +1025,7 @@ class Client {
   if(modules_sent==Clock::time_point{}||now-modules_sent>=milliseconds(500))send_module(ModuleCommand::Poll,now);
   if(acl_sent==Clock::time_point{}||now-acl_sent>=milliseconds(500))send_acl(ACLCommand::Poll,now);
   for(int i=0;i<32;++i){std::array<uint8_t,1200> data{};auto n=recv(fd,reinterpret_cast<char*>(data.data()),static_cast<int>(data.size()),0);if(n<0)break;
-   if(n>=4&&!std::memcmp(data.data(),"LLC1",4)){if(connected(now))chat_.accept(data.data(),size_t(n),own,now);continue;}
+   if(n>=4&&!std::memcmp(data.data(),"LLC1",4)){if(connected(now)){if(n>=6&&data[5]>=8&&data[5]<=13){if(chat_ready(now))social_.accept(data.data(),size_t(n),now);}else chat_.accept(data.data(),size_t(n),own,now);}continue;}
    if(n==static_cast<decltype(n)>(acl_wire_size)&&!std::memcmp(data.data(),"LLA1DN00",8)){
     ACLState value{};if(parse_acl_state(data.data(),size_t(n),value))accept_acl_state(acl_,value,story(now),own,now);continue;
    }

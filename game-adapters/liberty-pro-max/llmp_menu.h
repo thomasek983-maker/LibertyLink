@@ -268,7 +268,7 @@ class Browser {
 };
 inline constexpr bool menu_toggle_key(int vk) { return vk==0x79; } // F10; F4 belongs to the trainer
 class Menu {
- enum Page {Home,Servers,Players,Settings,Friends,HostSettings,PlayerPermissions,Chat};
+ enum Page {Home,Servers,Players,Settings,Friends,HostSettings,PlayerPermissions,Chat,Social};
  llmp_chat::Editor chat_editor_;
  uint64_t selected_acl_player_=0;
  Page page=Home;
@@ -291,8 +291,9 @@ class Menu {
   if(ec){std::filesystem::remove(tmp,ec);notice_="Cannot contact launcher";return false;}
   notice_="Request sent to launcher";return true;
  }
- struct Row{std::string title,detail;int action;};
- enum {Join=1,Scan,PlayerList,Options,Invite,Leave,Close,Back,ToggleCars,Host,StopHost,CopyInvite,HostOptions,ACLDefaultHeal,ACLDefaultVehicle,ACLDefaultUnarmed,ACLPlayerHeal,ACLPlayerVehicle,ACLPlayerUnarmed,ACLPlayerInherit,ChatOpen,Choose=100,ACLChoose=200};
+ struct Row{std::string title,detail;int action;uint64_t peer=0;uint32_t invitation=0;uint8_t code=0;};
+ Row social_armed_{};
+ enum {Join=1,Scan,PlayerList,Options,Invite,Leave,Close,Back,ToggleCars,Host,StopHost,CopyInvite,HostOptions,ACLDefaultHeal,ACLDefaultVehicle,ACLDefaultUnarmed,ACLPlayerHeal,ACLPlayerVehicle,ACLPlayerUnarmed,ACLPlayerInherit,ChatOpen,SocialOpen,SocialInvite,SocialRespond,SocialStats,Choose=100,ACLChoose=200};
  public:
  void init(std::string host,unsigned port,bool cars){if(initialized)return;initialized=true;target_={std::move(host),port?port:27890,0,-1};vehicles_=cars;}
  void controls(std::string host,unsigned port,std::filesystem::path path,std::string token){
@@ -391,7 +392,7 @@ class Menu {
   std::string subtitle;
   if(page==Home){
    subtitle=connected?"CONNECTED":active_?"CONNECTING":"OFFLINE";
-   rows={{active_?"Reconnect":"Join configured server",target_.label(),Join},{"Server browser","Find LAN sessions",Scan},{"Host Game",request_path_.empty()?"Open desktop launcher":host_endpoint_.label(),Host},{"Players","Live session roster",PlayerList},{"Friends","Share your session address",Invite},{"Settings","Crossplay options",Options},{"Disconnect","Leave multiplayer",Leave},{"Stop hosting","Stop your local relay",StopHost},{label("Host settings","Nastaveni serveru"),own_acl?label("Manage player permissions","Sprava opravneni hracu"):label("View trainer permissions","Zobrazit opravneni traineru"),HostOptions},{label("LAN chat","LAN chat"),label("Text messages in your session","Textove zpravy v relaci"),ChatOpen},{"Close menu","Return to game",Close}};
+   rows={{active_?"Reconnect":"Join configured server",target_.label(),Join},{"Server browser","Find LAN sessions",Scan},{"Host Game",request_path_.empty()?"Open desktop launcher":host_endpoint_.label(),Host},{"Players","Live session roster",PlayerList},{"Friends","Share your session address",Invite},{"Settings","Crossplay options",Options},{"Disconnect","Leave multiplayer",Leave},{"Stop hosting","Stop your local relay",StopHost},{label("Host settings","Nastaveni serveru"),own_acl?label("Manage player permissions","Sprava opravneni hracu"):label("View trainer permissions","Zobrazit opravneni traineru"),HostOptions},{label("Invites and statistics","Pozvanky a statistiky"),label("Current LAN session","Aktualni LAN relace"),SocialOpen},{label("LAN chat","LAN chat"),label("Text messages in your session","Textove zpravy v relaci"),ChatOpen},{"Close menu","Return to game",Close}};
   }else if(page==Servers){
    subtitle=browser.scanning()?"SCANNING LOCAL NETWORK":"LAN / VIRTUAL LAN";
    rows.push_back({"Refresh","Search local broadcast and configured IP",Scan});
@@ -424,6 +425,21 @@ class Menu {
     rows={{label("Heal + armour","Zivot a vesta"),state_label(selected_acl->configured,aclHeal),ACLPlayerHeal},{label("Repair own car","Oprava vlastniho auta"),state_label(selected_acl->configured,aclVehicle),ACLPlayerVehicle},{label("Equip unarmed","Schovat zbran"),state_label(selected_acl->configured,aclUnarmed),ACLPlayerUnarmed},{label("Inherit server default","Dedit vychozi server"),selected_acl->override_set?label("Individual override","Vlastni nastaveni"):label("Already inherited","Jiz dedi"),ACLPlayerInherit}};
    }
    rows.push_back({"Back",label("Host settings","Nastaveni serveru"),Back});
+  }else if(page==Social){
+   subtitle=client.chat_ready(now)?label("SESSION INVITES / EXPLICIT CHOICE","POZVANKY / VLASTNI VOLBA"):label("Waiting for compatible server","Cekam na kompatibilni server");
+   auto social_name=[&](uint64_t id){auto n=llmp_chat::display(client.peer_nickname(id));return n.empty()?std::to_string(id):n;};
+   auto activity_name=[&](uint8_t type){return type==1?label("Party","Skupina"):type==2?label("Race","Zavod"):label("Time Trial spectator","Divak casovky");};
+   if(client.chat_ready(now)){
+    rows.push_back({label("Refresh my session stats","Obnovit moje statistiky"),label("Server-confirmed counters only","Pouze udaje serveru"),SocialStats});
+    const auto& stats=client.social().stats();if(stats.ready&&stats.found){rows.push_back({label("Time / messages","Cas / zpravy"),std::to_string(stats.counts[0])+"s  /  "+std::to_string(stats.counts[1])+" / "+std::to_string(stats.counts[2]),0});rows.push_back({label("Invites sent / received","Pozvanky odeslane / prijate"),std::to_string(stats.counts[3])+" / "+std::to_string(stats.counts[4]),0});rows.push_back({label("Accepted / declined / expired","Prijato / odmitnuto / vyprselo"),std::to_string(stats.counts[5])+" / "+std::to_string(stats.counts[6])+" / "+std::to_string(stats.counts[7]),0});}
+    for(auto it=client.social().invites().rbegin();it!=client.social().invites().rend();++it){const auto& inv=*it;using S=llmp_social::State;
+     std::string desc=activity_name(inv.activity)+" / "+social_name(inv.other);
+     if(inv.incoming&&inv.state==S::Pending){rows.push_back({label("Accept invitation","Prijmout pozvanku"),desc,SocialRespond,inv.other,inv.id,1});rows.push_back({label("Decline invitation","Odmitnout pozvanku"),desc,SocialRespond,inv.other,inv.id,2});}
+     else {auto status=inv.state==S::Sent?label("Sent, awaiting server","Odeslano, cekam na server"):inv.state==S::Pending?label("Pending reply","Ceka na odpoved"):inv.state==S::Responding?label("Response sent","Odpoved odeslana"):inv.state==S::Accepted?label("Accepted (no automatic join)","Prijato (bez auto pripojeni)"):inv.state==S::Declined?label("Declined","Odmitnuto"):inv.state==S::Expired?label("Expired","Vyprselo"):inv.state==S::Rejected?label("Rejected","Zamitnuto"):label("Outcome unknown","Vysledek neznamy");rows.push_back({status,desc,0});}
+    }
+    for(const auto& peer:client.peers)if(peer.id&&client.social_live_peer(peer.id,now))for(uint8_t kind=1;kind<=3;++kind)rows.push_back({label("Invite: ","Pozvat: ")+activity_name(kind),social_name(peer.id),SocialInvite,peer.id,0,kind});
+   }
+   rows.push_back({"Back","Main menu",Back});
   }else if(page==Settings){
    subtitle="SESSION SETTINGS";
    rows={{"Vehicle replication",vehicles_?"Enabled":"Disabled",ToggleCars},{"Voice chat","Not available in this build",0},{"Back","Main menu",Back}};
@@ -443,6 +459,12 @@ class Menu {
    else if(a==PlayerList){page=Players;cursor=0;}
    else if(a==Options){page=Settings;cursor=0;}
    else if(a==HostOptions){page=HostSettings;cursor=0;}
+   else if(a==SocialOpen){page=Social;cursor=0;social_armed_={};notice_.clear();}
+   else if(a==SocialStats||a==SocialInvite||a==SocialRespond){
+    const auto& row=rows[cursor];const bool same=social_armed_.action==a&&social_armed_.peer==row.peer&&social_armed_.invitation==row.invitation&&social_armed_.code==row.code;
+    if(!same||up||down)notice_=label("Selection changed; press Enter again","Vyber zmenen; stiskni Enter znovu");
+    else{bool ok=a==SocialStats?client.social_stats(now):a==SocialInvite?client.social_invite(row.peer,row.code,now):client.social_respond(row.peer,row.invitation,row.code,now);notice_=ok?label("Request sent (not confirmed)","Zadost odeslana (nepotvrzena)"):label("Not sent; refresh or wait","Neodeslano; obnov nebo pockej");}
+   }
    else if(a==ChatOpen){page=Chat;cursor=0;chat_editor_.clear();notice_.clear();}
    else if(a>=ACLChoose&&a<ACLChoose+4){if(own_acl&&size_t(a-ACLChoose)<acl.count){selected_acl_player_=acl.rows[size_t(a-ACLChoose)].id;page=PlayerPermissions;cursor=0;}}
    else if(a>=ACLDefaultHeal&&a<=ACLDefaultUnarmed){
@@ -466,6 +488,7 @@ class Menu {
    if(a==Join){trainer_session_rights=0;client.disconnect();active_=true;shown=false;browser.stop();}
   }
 
+  if(page==Social&&cursor<rows.size())social_armed_=rows[cursor];else social_armed_={};
   const float e=std::clamp(open_amount_,0.f,1.f);
   const float slide=(1.f-e)*.065f;
   const float x=.052f-slide,y=.075f+(1.f-e)*.018f,w=.525f,h=.735f;
@@ -484,7 +507,7 @@ class Menu {
   text(x+.335f,y+.135f,"RTT  "+ping,.28f,250,189,64);
   rect(x+.027f,y+.173f,w-.054f,.002f,74,72,65,alpha(150));
 
-  const char* page_name=page==Home?"OVERVIEW":page==Servers?"SERVER BROWSER":page==Players?"PLAYERS":page==Settings?"SETTINGS":page==HostSettings||page==PlayerPermissions?"SERVER SETTINGS":"INVITES";
+  const char* page_name=page==Home?"OVERVIEW":page==Servers?"SERVER BROWSER":page==Players?"PLAYERS":page==Settings?"SETTINGS":page==Social?"SOCIAL":page==HostSettings||page==PlayerPermissions?"SERVER SETTINGS":"INVITES";
   text(x+.027f,y+.190f,page_name,.30f,250,189,64);
   text(x+.027f,y+.219f,subtitle,.235f,191,188,179);
   constexpr size_t visible=7;
