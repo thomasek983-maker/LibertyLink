@@ -263,7 +263,7 @@ struct DiagnosticIssuePayload: Encodable {
     }
     private func sanitizedDiagnostic(_ raw: String?) -> String {
         guard var value = raw else { return "none" }
-        for pattern in [#"(?:\d{1,3}\.){3}\d{1,3}"#, #"(?:/[A-Za-z0-9._-]+)+"#] {
+        for pattern in [#"(?:\d{1,3}\.){3}\d{1,3}"#, #"(?:[0-9a-fA-F]{1,4}:){2,}[0-9a-fA-F:]{1,4}"#, #"(?:/[A-Za-z0-9._-]+)+"#] {
             if let regex = try? NSRegularExpression(pattern: pattern) {
                 value = regex.stringByReplacingMatches(in: value, range: NSRange(value.startIndex..., in: value), withTemplate: "[redacted]")
             }
