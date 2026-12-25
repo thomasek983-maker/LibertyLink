@@ -34,6 +34,9 @@ type nativePeer struct {
  worldChunkMask uint64
  nickname string
  nicknameSeen time.Time
+ storySeq uint32
+ storySeqSeen bool
+ storySeqReceived time.Time
 }
 func localIP(s string) bool {
  ip:=net.ParseIP(s)
@@ -144,6 +147,11 @@ func parseStoryUp(b []byte)(uint64,bool,bool){
  for _,v:=range b[17:]{if v!=0{return 0,false,false}}
  id:=binary.BigEndian.Uint64(b[8:16]);return id,b[16]==1,id!=0
 }
+// LLS1UP01 carries a sequence while UP00 remains a legacy fallback.
+func parseStorySequencedUp(b []byte)(uint64,bool,uint32,bool){
+ if len(b)!=storyPacketSize||string(b[:8])!="LLS1UP01"||b[16]>1||b[21]!=0||b[22]!=0||b[23]!=0{return 0,false,0,false}
+ id:=binary.BigEndian.Uint64(b[8:16]);return id,b[16]==1,binary.BigEndian.Uint32(b[17:21]),id!=0
+}
 func storyStatePacket(h storyHost)[]byte{
  b:=make([]byte,storyPacketSize);copy(b,"LLS1DN00");binary.BigEndian.PutUint64(b[8:16],h.id)
  binary.BigEndian.PutUint32(b[16:20],h.epoch)
@@ -155,6 +163,19 @@ func updateStoryHost(h *storyHost,local net.IP,p nativePeer,id uint64,active boo
  if h.id==id&&!h.seen.IsZero()&&now.Sub(h.seen)<250*time.Millisecond{return false}
  if h.id!=id||h.active!=active{h.advanceEpoch()}
  h.id,h.active,h.seen,h.endpoint=id,active,now,p.address.String();return true
+}
+// Keep the sequence watermark on the registered peer, not the ephemeral
+// story state. A stale packet cannot revive an expired host heartbeat.
+func applyStorySample(h *storyHost,local net.IP,p *nativePeer,id uint64,active bool,sequence uint32,sequenced bool,now time.Time)bool{
+ if id==0||p.id!=id||p.address==nil||!p.address.IP.Equal(local)||now.Sub(p.seen)>nativeTTL{return false}
+ if !sequenced{if p.storySeqSeen{return false};return updateStoryHost(h,local,*p,id,active,now)}
+ if h.id!=0&&h.id!=id&&now.Sub(h.seen)<=nativeTTL{return false}
+ if p.storySeqSeen&&(!nativeNewer(sequence,p.storySeq)||now.Sub(p.storySeqReceived)<250*time.Millisecond){return false}
+ // The first sequenced packet may supersede a legacy fallback which raced it.
+ if h.id!=id||h.active!=active{h.advanceEpoch()}
+ h.id,h.active,h.seen,h.endpoint=id,active,now,p.address.String()
+ p.storySeq,p.storySeqSeen,p.storySeqReceived=sequence,true,now
+ return true
 }
 // Host waypoint snapshots (coordinates only, never remote game handles).
 const waypointSize=36
@@ -207,11 +228,14 @@ func nativeServeCount(c *net.UDPConn,count *atomic.Int32)error{
    }
    continue
   }
-  if n==storyPacketSize&&string(buf[:8])=="LLS1UP00"{
-   id,active,valid:=parseStoryUp(buf[:n]);p,registered:=peers[a.String()]
+  if n==storyPacketSize&&(string(buf[:8])=="LLS1UP00"||string(buf[:8])=="LLS1UP01"){
+   sequenced:=string(buf[:8])=="LLS1UP01"
+   var id uint64;var active,valid bool;var sequence uint32
+   if sequenced{id,active,sequence,valid=parseStorySequencedUp(buf[:n])}else{id,active,valid=parseStoryUp(buf[:n])}
+   key:=a.String();p,registered:=peers[key]
    if !valid||!registered||p.id!=id||now.Sub(p.seen)>nativeTTL{continue}
    priorHost:=hostStory.id
-   _=updateStoryHost(&hostStory,c.LocalAddr().(*net.UDPAddr).IP,p,id,active,now)
+   if applyStorySample(&hostStory,c.LocalAddr().(*net.UDPAddr).IP,&p,id,active,sequence,sequenced,now){peers[key]=p}
    if priorHost!=hostStory.id&&hostStory.id!=0{restrictAmbientToHost(world,hostStory.id,now)}
    _,_=c.WriteToUDP(storyStatePacket(hostStory),a)
    continue

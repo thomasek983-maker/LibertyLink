@@ -7,7 +7,7 @@ using namespace llmp_native;
 int main(){
  assert(menu_toggle_key(0x79));
  assert(!menu_toggle_key(0x73)); // F4 belongs to the trainer, not the multiplayer menu
- Menu m;Client c;m.init("192.168.1.73",27890,true);
+ Menu m;Client c;m.init("192.168.0.10",27890,true);
  int pressed=0;std::vector<std::string> labels;
  auto key=[&](int k){return k==pressed;};
  auto rect=[](float,float,float,float,unsigned,unsigned,unsigned,unsigned){};
@@ -21,10 +21,10 @@ int main(){
  frame(0x0d);assert(!m.active()&&m.open());
  frame(0x79);assert(!m.open());
  std::array<uint8_t,24> q{};std::memcpy(q.data(),"LLN3FIND",8);
- uint8_t b[32]{};std::memcpy(b,"LLN3HERE",8);b[24]=192;b[25]=168;b[26]=1;b[27]=73;b[28]=0x6c;b[29]=0xf2;b[30]=2;b[31]=4;
- Endpoint ep;assert(parse_discovery(b,sizeof b,q,0xc0a80149,12,ep));
- assert(ep.ip=="192.168.1.73"&&ep.port==27890&&ep.count==2);
- b[8]=1;assert(!parse_discovery(b,sizeof b,q,0xc0a80149,12,ep));
+ uint8_t b[32]{};std::memcpy(b,"LLN3HERE",8);b[24]=192;b[25]=168;b[26]=0;b[27]=10;b[28]=0x6c;b[29]=0xf2;b[30]=2;b[31]=4;
+ Endpoint ep;assert(parse_discovery(b,sizeof b,q,0xc0a8000a,12,ep));
+ assert(ep.ip=="192.168.0.10"&&ep.port==27890&&ep.count==2);
+ b[8]=1;assert(!parse_discovery(b,sizeof b,q,0xc0a8000a,12,ep));
  // Host command is written atomically, and Join is activated only after a request is queued.
  auto path=std::filesystem::temp_directory_path()/("llmp-menu-test-"+std::to_string(Clock::now().time_since_epoch().count()));
  m.controls("127.0.0.1",27890,path,"0123456789abcdef0123456789abcdef");
@@ -71,6 +71,7 @@ int main(){
  assert(accept_host_story(latest,{0,1,false},storyNow+std::chrono::seconds(1)));
  assert(!accept_host_story(latest,{124,0xffffffffu,true},storyNow+std::chrono::seconds(2)));
  auto sample=story_sample(123,true);assert(get64(sample.data()+8)==123&&sample[16]==1);
+ auto sequenced=story_sample_sequenced(123,true,0x12345678u);assert(std::memcmp(sequenced.data(),"LLS1UP01",8)==0&&get64(sequenced.data()+8)==123&&sequenced[16]==1&&sequenced[17]==0x12&&sequenced[18]==0x34&&sequenced[19]==0x56&&sequenced[20]==0x78&&!sequenced[21]&&!sequenced[22]&&!sequenced[23]);
  auto wp=waypoint_sample(123,1,true,Pose{10.f,20.f,30.f,0.f});std::memcpy(wp.data(),"LLS2DN00",8);HostWaypoint mark{};
  assert(parse_host_waypoint(wp.data(),wp.size(),mark)&&mark.id==123&&mark.present&&mark.pose.x==10.f);
  wp[21]=1;assert(!parse_host_waypoint(wp.data(),wp.size(),mark));
