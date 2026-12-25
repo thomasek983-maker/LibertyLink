@@ -293,3 +293,65 @@ func TestHostVisualPedsHostOnlyAndMissionCleanupUDP(t *testing.T) {
  // No additional client pose is sent: the transition schedules the tombstone.
  waitPed(worldDespawn)
 }
+
+func TestMovingTrafficHostOnlyPoseAndMissionCleanupUDP(t *testing.T) {
+ t.Setenv("LLMP_SYNC_MOVING_TRAFFIC","1")
+ relay,err:=net.ListenUDP("udp4",&net.UDPAddr{IP:net.IPv4(127,0,0,1)})
+ if err!=nil{t.Fatal(err)}
+ done:=make(chan error,1);go func(){done<-nativeServe(relay)}()
+ defer func(){relay.Close();<-done}()
+ dial:=func()*net.UDPConn{
+  p,err:=net.DialUDP("udp4",nil,relay.LocalAddr().(*net.UDPAddr));if err!=nil{t.Fatal(err)}
+  t.Cleanup(func(){p.Close()});return p
+ }
+ host,guest:=dial(),dial()
+ readMagic:=func(p *net.UDPConn,magic string)[]byte{
+  t.Helper();_ = p.SetReadDeadline(time.Now().Add(2*time.Second))
+  for {var b [1200]byte;n,err:=p.Read(b[:]);if err!=nil{t.Fatal(err)};if n>=8&&string(b[:8])==magic{return b[:n]}}
+ }
+ send:=func(p *net.UDPConn,b []byte){t.Helper();if _,err:=p.Write(b);err!=nil{t.Fatal(err)}}
+ send(host,sampleNative(1,1,1));readMagic(host,nativeDown)
+ send(guest,sampleNative(2,1,2));readMagic(guest,nativeDown)
+ story:=func(seq uint32,active bool)[]byte{
+  b:=make([]byte,storyPacketSize);copy(b,"LLS1UP01");binary.BigEndian.PutUint64(b[8:16],1);binary.BigEndian.PutUint32(b[17:21],seq);if active{b[16]=1};return b
+ }
+ send(host,story(1,false));readMagic(host,"LLS1DN00")
+ remote:=WorldEntity{ID:91,Owner:2,Kind:worldVehicle,Op:worldSpawn,Flags:worldHostMovingVehicle,Model:0x4b5c5320,X:2}
+ local:=WorldEntity{ID:92,Owner:1,Kind:worldVehicle,Op:worldSpawn,Flags:worldHostMovingVehicle,Model:0x4b5c5320,X:3}
+ send(guest,sampleWorldUp(2,1,0,1,remote));send(host,sampleWorldUp(1,1,0,1,local))
+ waitVehicle:=func(want uint8,x float32){
+  t.Helper()
+  until:=time.Now().Add(2*time.Second)
+  for time.Now().Before(until){
+   b:=readMagic(guest,worldSnapshotMagic)
+   for offset:=worldHeaderSize;offset+worldRecordSize<=len(b);offset+=worldRecordSize{
+    e,ok:=decodeWorldRecord(b[offset:offset+worldRecordSize]);if !ok{t.Fatal("invalid world entity")}
+    if e.ID==91&&e.Op!=worldDespawn{t.Fatal("guest authored a moving car")}
+    if e.ID==92&&e.Op==want&&e.X==x{if want==worldUpdate&&(e.VX!=13||e.Heading!=45){t.Fatal("lost moving pose")};return}
+   }
+  }
+  t.Fatal("missing host car generation")
+ }
+ waitVehicle(worldSpawn,3)
+ local.Op=worldUpdate;local.X=7;local.Heading=45;local.VX=13
+ send(host,sampleWorldUp(1,2,0,1,local))
+ waitVehicle(worldUpdate,7)
+ time.Sleep(260*time.Millisecond)
+ send(host,story(2,true));readMagic(host,"LLS1DN00")
+ // No additional client pose is sent: the transition schedules the tombstone.
+ waitVehicle(worldDespawn,7)
+}
+func TestMovingTrafficRejectsInvalidOwnershipModelAndDuplicates(t *testing.T){
+ now:=time.Now();world:=map[uint64]WorldEntity{}
+ e:=WorldEntity{ID:91,Owner:1,Kind:worldVehicle,Op:worldSpawn,Flags:worldHostMovingVehicle,Model:0x4b5c5320,X:3,VX:10}
+ if !validWorldEntity(e)||!applyWorldEntity(world,e,1,now){t.Fatal("valid traffic rejected")}
+ for _,bad:=range []WorldEntity{
+  {ID:92,Owner:1,Kind:worldVehicle,Op:worldSpawn,Flags:worldHostMovingVehicle,Model:e.Model,X:3.1,VX:10},
+  {ID:93,Owner:1,Kind:worldVehicle,Op:worldSpawn,Flags:worldHostMovingVehicle,Model:1,X:30,VX:10},
+  {ID:94,Owner:1,Kind:worldVehicle,Op:worldSpawn,Flags:worldHostMovingVehicle,Model:e.Model,X:30,VX:65,VY:65},
+  {ID:95,Owner:1,Kind:worldVehicle,Op:worldSpawn,Flags:worldHostMovingVehicle,Model:e.Model,X:30,Health:100},
+ }{if applyWorldEntity(world,bad,1,now){t.Fatalf("invalid or duplicate traffic accepted: %+v",bad)}}
+ if applyWorldEntity(world,e,2,now){t.Fatal("foreign owner accepted")}
+ bad:=e;bad.Flags=0;bad.Op=worldUpdate;if applyWorldEntity(world,bad,1,now){t.Fatal("dynamic identity changed kind")}
+ removeWorldOwner(world,1,now);if world[e.ID].Op!=worldDespawn{t.Fatal("disconnect did not retire vehicle")}
+}

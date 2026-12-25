@@ -173,6 +173,7 @@ void LLMPNativeFrame(bool trainer_toggle) {
     static MissionActorReplicas objective_visuals;
     static DriverSeatPublisher driver_seats;
     static AmbientVehicleVisuals parked_visuals;
+    static TrafficObservations traffic_observations;
     static AmbientPedVisuals ambient_peds;
     static std::vector<WorldEntity> ambient_out;
     static auto last_ambient_scan=Clock::time_point{};
@@ -264,7 +265,7 @@ void LLMPNativeFrame(bool trainer_toggle) {
       if(ready){
         const auto story=client.story(now);const bool active=B(0x2BC64736u,{});
         SceneCamera sample{};
-        const auto camera=menu.active()&&client.connected(now)&&story.active&&story.id==client.identity()&&active?observation.camera(mission_observation().candidate(active,now)):0;
+        const auto camera=menu.active()&&client.connected(now)&&story.active&&story.id==client.identity()&&active&&!client.terminal_attempt(now)?observation.camera(mission_observation().candidate(active,now)):0;
         if(camera&&B(0x46953225u,{camera})&&B(0x348D7AF5u,{camera})){
           sample.candidate=mission_observation().candidate(active,now);
           for(int i=0;i<7;++i)Wr32(Out(i),0x7fc00000u);
@@ -293,8 +294,9 @@ void LLMPNativeFrame(bool trainer_toggle) {
       const bool local_active=natives::Find(*g_c,0x2BC64736u)&&B(0x2BC64736u,{});
       const auto story=client.story(now);
       auto& observation=mission_result_observation();
-      observation.frame(client.identity(),story,menu.active()&&client.connected(now),local_active,now);
-      if(menu.active())client.send_mission_result(observation.current(story,now),now);
+      mission_result_hooks_available()=true;
+      observation.frame(client.identity(),story,menu.active()&&client.connected(now),local_active,now,mission_observation().candidate(local_active,now));
+      if(menu.active())client.send_mission_result(observation.publication(story,now),now);
       const auto result=client.mission_result(now);
       if(draw_ready&&result.status&&result.id!=client.identity()&&!menu.open()&&!g.menu){
         rect(.29f,.08f,.42f,.035f,22,23,25,220);
@@ -308,7 +310,7 @@ void LLMPNativeFrame(bool trainer_toggle) {
       observation.frame(client.identity(),story,menu.active()&&client.connected(now),local_active);
       if(menu.active()&&client.actors_due(now)){
         std::vector<MissionActor> actors;
-        if(local_active&&story.active&&story.id==client.identity()&&natives::Find(*g_c,0x590A6FF4u)&&natives::Find(*g_c,0x5FD47B45u)&&natives::Find(*g_c,0x566D04C2u)&&natives::Find(*g_c,0x6A6B4F18u)){
+        if(local_active&&story.active&&story.id==client.identity()&&!client.terminal_attempt(now)&&natives::Find(*g_c,0x590A6FF4u)&&natives::Find(*g_c,0x5FD47B45u)&&natives::Find(*g_c,0x566D04C2u)&&natives::Find(*g_c,0x6A6B4F18u)){
           const auto candidate=mission_observation().candidate(local_active,now);
           actors=observation.snapshot(candidate,[&](const MissionActorRef& ref,MissionActor& a){
             if(!B(0x590A6FF4u,{ref.blip})||N(ref.kind==ActorPed?0x5FD47B45u:0x566D04C2u,{ref.blip})!=ref.entity)return false;
@@ -372,7 +374,8 @@ void LLMPNativeFrame(bool trainer_toggle) {
       if(!allowed||due)environment_follower.tick(allowed&&story.id!=client.identity(),client.environment(now),hour,minute,weather,now,
         [&](unsigned h,unsigned m){N(0x52100540u,{h,m});},[&](unsigned w){N(0x63737D31u,{w});},[&](){N(0x3A115D9Du,{});});
     }
-    const bool parked_natives=ambient_vehicle_sync_enabled()&&cars_ready&&natives::Find(*g_c,0x0A7E36E5u)&&natives::Find(*g_c,0x7A422E14u)&&natives::Find(*g_c,0x2AAB340Au)&&natives::Find(*g_c,0x2BC64736u);
+    const bool moving_traffic=moving_traffic_sync_enabled()&&natives::Find(*g_c,0x05801768u)&&natives::Find(*g_c,0x37C85316u)&&natives::Find(*g_c,0x6A6B4F18u);
+    const bool parked_natives=(ambient_vehicle_sync_enabled()||moving_traffic)&&cars_ready&&natives::Find(*g_c,0x0A7E36E5u)&&natives::Find(*g_c,0x7A422E14u)&&natives::Find(*g_c,0x2AAB340Au)&&natives::Find(*g_c,0x2BC64736u);
     const auto parked_story=client.story(now);
     const bool parked_allowed=parked_natives&&menu.active()&&!B(0x2BC64736u,{});
     const bool scan_parked=ambient_vehicle_host_allowed(parked_allowed,client.identity(),parked_story);
@@ -385,7 +388,7 @@ void LLMPNativeFrame(bool trainer_toggle) {
       for(uint32_t seat=0;seat<max_seats(car);++seat)if(!seat_free(car,seat))return true;
       return false;
     };
-    if(!scan_parked){client.forget_local_entities(WorldVehicle);ambient_out.erase(std::remove_if(ambient_out.begin(),ambient_out.end(),[](const WorldEntity& e){return e.kind==WorldVehicle;}),ambient_out.end());}
+    if(!scan_parked){traffic_observations.clear();client.forget_local_entities(WorldVehicle);ambient_out.erase(std::remove_if(ambient_out.begin(),ambient_out.end(),[](const WorldEntity& e){return e.kind==WorldVehicle;}),ambient_out.end());}
     if(menu.active()&&client.waypoint_due(now)){
       Pose wp{};bool present=false;
       if(client.story(now).id==client.identity()&&natives::Find(*g_c,0x3BD729E9u)&&natives::Find(*g_c,0x590A6FF4u)&&natives::Find(*g_c,0x4C1E75DBu)){
@@ -454,15 +457,22 @@ void LLMPNativeFrame(bool trainer_toggle) {
           for(int gx=-1;gx<=1;++gx)for(int gy=-1;gy<=1;++gy){
             Wr32(Out(6),0);N(0x0A7E36E5,{Bits(own.x+float(gx)*28.f),Bits(own.y+float(gy)*28.f),Bits(own.z),Bits(22.f),0,0,Out(6)});
             const uint32_t candidate=OutVal(6);
-            if(!candidate||candidate==local_car||!B(car_exists,{candidate})||occupied_car(candidate)||B(0x7A422E14,{candidate})||B(0x2AAB340A,{candidate})||parked_visuals.uses(candidate)||std::find(scanned_cars.begin(),scanned_cars.end(),candidate)!=scanned_cars.end())continue;
+            if(!candidate||candidate==local_car||!B(car_exists,{candidate})||B(0x7A422E14,{candidate})||B(0x2AAB340A,{candidate})||parked_visuals.uses(candidate)||std::find(scanned_cars.begin(),scanned_cars.end(),candidate)!=scanned_cars.end())continue;
             bool replica=false;for(const auto& a:avatars)if(a.car==candidate)replica=true;
             if(replica)continue;
             const uint32_t model=get_car_model(candidate);if(!car_id(model))continue;
+            Wr32(Out(6),0);N(driver,{candidate,Out(6)});const uint32_t traffic_driver=OutVal(6);
+            bool is_moving=moving_traffic&&civilian_traffic_model(model)&&traffic_driver&&traffic_driver!=g.ped&&B(exists,{traffic_driver})&&!B(0x6A6B4F18u,{traffic_driver})&&!B(0x05801768u,{traffic_driver})&&!B(0x37C85316u,{traffic_driver});
+            for(const auto& a:avatars)if(a.ped==traffic_driver)is_moving=false;
+            if(is_moving)for(uint32_t seat=0;seat<max_seats(candidate);++seat)if(!seat_free(candidate,seat))is_moving=false;
+            if(moving_traffic){if(!is_moving){client.retire_local_entity(WorldVehicle,candidate,found);continue;}}else if(occupied_car(candidate))continue;
             const Pose pos=car_position(candidate);
             const float dx=pos.x-own.x,dy=pos.y-own.y,dz=pos.z-own.z;if(!valid(pos)||dx*dx+dy*dy+dz*dz>95.f*95.f)continue;
             scanned_cars.push_back(candidate);
-            WorldEntity e{};e.id=client.track_local_entity(WorldVehicle,candidate);e.owner=client.identity();e.kind=WorldVehicle;e.op=WorldSpawn;e.model=model;
+            WorldEntity e{};e.kind=WorldVehicle;e.op=WorldSpawn;e.model=model;
             e.x=pos.x;e.y=pos.y;e.z=pos.z;e.heading=pos.h;
+            if(is_moving&&!traffic_observations.observe(candidate,traffic_driver,model,pos,now,e)){client.retire_local_entity(WorldVehicle,candidate,found);continue;}
+            e.id=client.track_local_entity(WorldVehicle,candidate);e.owner=client.identity();
             client.remember_local_entity(WorldVehicle,candidate,e);if(e.id)found.push_back(e);
           }
         }
@@ -688,6 +698,10 @@ void LLMPNativeFrame(bool trainer_toggle) {
     if(car_natives)parked_visuals.tick(ambient_vehicle_guest_allowed(parked_allowed&&connected,client.identity(),parked_story),parked_story.id,client.world_entities,now,
       [&](const WorldEntity& e)->uint32_t{
         if(!B(IS_MODEL_IN_CDIMAGE,{e.model}))return 0;
+        if(!moving_traffic_record(e)&&!ambient_vehicle_sync_enabled())return 0;
+        if(moving_traffic_record(e)){
+          Wr32(Out(6),0);N(0x0A7E36E5,{Bits(e.x),Bits(e.y),Bits(e.z),Bits(8.f),0,0,Out(6)});if(OutVal(6))return 0;
+        }
         N(REQUEST_MODEL,{e.model});if(!B(HAS_MODEL_LOADED,{e.model}))return 0;
         Wr32(Out(4),0);N(CREATE_CAR,{e.model,Bits(e.x),Bits(e.y),Bits(e.z),Out(4),replica_register_with_gta_network});const uint32_t h=OutVal(4);
         N(MARK_MODEL_AS_NO_LONGER_NEEDED,{e.model});

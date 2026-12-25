@@ -317,6 +317,7 @@ func applyHostWaypoint(w *hostWaypoint,in hostWaypoint,host storyHost,p nativePe
 }
 func nativeServe(c *net.UDPConn)error{return nativeServeCount(c,nil)}
 func nativeServeCount(c *net.UDPConn,count *atomic.Int32)error{
+ movingTrafficEnabled:=os.Getenv("LLMP_SYNC_MOVING_TRAFFIC")=="1"
  peers:=map[string]nativePeer{}
  world:=map[uint64]WorldEntity{}
  var worldSnapshotSequence uint32
@@ -364,6 +365,10 @@ func nativeServeCount(c *net.UDPConn,count *atomic.Int32)error{
   syncMissionActors(&actors,hostStory,now)
   syncMissionHits(&hits,hostStory,now)
   syncSceneCamera(&camera,hostStory)
+  if missionAttemptTerminal(result,hostStory){
+   // Remove only LibertyLink-owned mission snapshot/interaction data, not game state.
+   actors=hostMissionActors{};hits=missionHitState{};route=hostMissionRoute{};camera=sceneCamera{}
+  }
   syncEnvironment(&environment,hostStory,now)
   if waypoint.id!=hostStory.id||!waypoint.seen.IsZero()&&now.Sub(waypoint.seen)>nativeTTL{waypoint=hostWaypoint{}}
   if count!=nil{count.Store(int32(len(peers)))}
@@ -422,6 +427,7 @@ func nativeServeCount(c *net.UDPConn,count *atomic.Int32)error{
    continue
   }
   if n==sceneCameraSize&&string(buf[:8])=="LLSCUP01"{
+   if missionAttemptTerminal(result,hostStory){continue}
    sample,valid:=parseSceneCamera(buf[:n],"LLSCUP01");p,registered:=peers[a.String()]
    if !valid||!registered||p.id!=sample.id||now.Sub(p.seen)>nativeTTL||!hostStory.active||sample.epoch!=hostStory.epoch{continue}
    _=applySceneCamera(&camera,hostStory,missionCandidate,p,sample,now)
@@ -429,6 +435,7 @@ func nativeServeCount(c *net.UDPConn,count *atomic.Int32)error{
    continue
   }
   if n==missionHitSize&&(string(buf[:8])=="LLS9HIT0"||string(buf[:8])=="LLS9POLL"||string(buf[:8])=="LLS9ACK0"){
+   if missionAttemptTerminal(result,hostStory){continue}
    magic:=string(buf[:8]);event,valid:=parseMissionHit(buf[:n],magic);p,registered:=peers[a.String()]
    if !valid||!registered||now.Sub(p.seen)>nativeTTL{continue}
    switch magic{
@@ -446,6 +453,7 @@ func nativeServeCount(c *net.UDPConn,count *atomic.Int32)error{
    continue
   }
   if n>=missionActorHeader&&string(buf[:8])=="LLS8UP00"{
+   if missionAttemptTerminal(result,hostStory){continue}
    sample,valid:=parseMissionActors(buf[:n]);p,registered:=peers[a.String()]
    if !valid||!registered||p.id!=sample.id||now.Sub(p.seen)>nativeTTL{continue}
    _=applyMissionActors(&actors,hostStory,p,sample,now)
@@ -456,10 +464,11 @@ func nativeServeCount(c *net.UDPConn,count *atomic.Int32)error{
    sample,valid:=parseMissionResult(buf[:n]);p,registered:=peers[a.String()]
    if !valid||!registered||p.id!=sample.id||now.Sub(p.seen)>nativeTTL{continue}
    _=applyMissionResult(&result,hostStory,p,sample,now)
-   _,_=c.WriteToUDP(missionResultPacket(result,now),a)
+   _,_=c.WriteToUDP(missionResultPacketForStory(result,hostStory,now),a)
    continue
   }
   if n==missionRouteSize&&string(buf[:8])=="LLS6UP00"{
+   if missionAttemptTerminal(result,hostStory){continue}
    sample,valid:=parseMissionRoute(buf[:n]);p,registered:=peers[a.String()]
    if !valid||!registered||p.id!=sample.id||now.Sub(p.seen)>nativeTTL{continue}
    _=applyMissionRoute(&route,hostStory,p,sample,now)
@@ -495,6 +504,7 @@ func nativeServeCount(c *net.UDPConn,count *atomic.Int32)error{
    peers[key]=p
    for _,entity:=range records{
     if !hostAmbientAllowed(entity,hostStory.id){continue}
+    if movingTraffic(entity)&&(!movingTrafficEnabled||now.Sub(p.seen)>nativeTTL||now.Sub(hostStory.seen)>nativeTTL){continue}
     if isHostVisual(entity)&&entity.Op!=worldDespawn&&hostStory.active{continue}
     _ = applyWorldEntity(world,entity,p.id,now)
    }
@@ -531,6 +541,7 @@ func nativeServeCount(c *net.UDPConn,count *atomic.Int32)error{
   clearReservedPassengerClaims(peers,world,now)
   modules.pose(key,peers[key],now)
   modules.copsPose(peers,now)
+  modules.vipPose(peers,now)
   if count!=nil{count.Store(int32(len(peers)))}
   for _,q:=range peers{_,_=c.WriteToUDP(q.data[:],a)}
   snapshotClock.request()

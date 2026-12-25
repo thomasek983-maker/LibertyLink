@@ -226,9 +226,9 @@ def patch(repo,commit):
     if (repo/'src/llmp_draw_guard.h').exists() or 'src/crt_math.cpp' not in cm:
         raise ValueError('Unsupported Mac CRT draw-copy adapter layout')
     if 'src/trainer.cpp' not in cm:raise ValueError('Trainer not linked by this upstream build')
-    for name in ['llmp_native_net.h','llmp_menu.h','llmp_zombie.h','llmp_online_menu.h','llmp_minigames.h','llmp_trainer_policy.h','llmp_native_frame.inc']:
+    for name in ['llmp_native_net.h','llmp_chat.h','llmp_social.h','llmp_menu.h','llmp_zombie.h','llmp_online_menu.h','llmp_minigames.h','llmp_trainer_policy.h','llmp_native_frame.inc']:
         if (repo/'src'/name).exists():raise ValueError('Adapter already exists')
-    for name in ['llmp_native_net.h','llmp_menu.h','llmp_zombie.h','llmp_online_menu.h','llmp_minigames.h','llmp_trainer_policy.h','llmp_native_frame.inc']:
+    for name in ['llmp_native_net.h','llmp_chat.h','llmp_social.h','llmp_menu.h','llmp_zombie.h','llmp_online_menu.h','llmp_minigames.h','llmp_trainer_policy.h','llmp_native_frame.inc']:
         (repo/'src'/name).write_text((ADAPTER/name).read_text())
     manifest=repo/'manifest/gtaiv.manifest'
     data=manifest.read_text()

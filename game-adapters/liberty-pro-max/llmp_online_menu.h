@@ -3,8 +3,8 @@
 // Separate F3 online-mode controller. No native calls or save mutations.
 #include "llmp_native_net.h"
 namespace llmp_native {
-enum class OnlineMiniAction:uint8_t {GToggle,PartyToggle,TrialToggle,CopsToggle,Police,Runner,LeaveRole,StartCops,Join,AddPoint,ClearCourse,Laps,Start,StartTrial,Stop,Close};
-enum class OnlineMiniResult:uint8_t {RequestSent,CourseChanged,Closed,Unavailable,HostOnly,NeedTwoPoints,NeedParty,NeedTrial,NeedTeams,NeedSafePosition,TooClose,Full,Busy,Retry};
+enum class OnlineMiniAction:uint8_t {GToggle,PartyToggle,TrialToggle,CopsToggle,Police,Runner,LeaveRole,StartCops,VIPToggle,VIPDriver,Escort,StartVIP,Join,AddPoint,ClearCourse,Laps,Start,StartTrial,Stop,Close};
+enum class OnlineMiniResult:uint8_t {RequestSent,CourseChanged,Closed,Unavailable,HostOnly,NeedTwoPoints,NeedParty,NeedTrial,NeedTeams,NeedConvoy,NeedSafePosition,TooClose,Full,Busy,Retry};
 struct OnlineMiniController{
  uint64_t host=0;uint32_t epoch=0;std::vector<ModulePoint> course;uint8_t laps=1;
  void sync(const ModuleState& s,bool local_free_roam){
@@ -23,10 +23,13 @@ struct OnlineMiniController{
    if(s.joined)return OnlineMiniResult::RequestSent;
    return send(ModuleCommand::JoinParty,0,0,{})?OnlineMiniResult::RequestSent:OnlineMiniResult::Retry;
   }
-  if(action==OnlineMiniAction::Police||action==OnlineMiniAction::Runner||action==OnlineMiniAction::LeaveRole){
+  if(action==OnlineMiniAction::Police||action==OnlineMiniAction::Runner||action==OnlineMiniAction::LeaveRole||action==OnlineMiniAction::VIPDriver||action==OnlineMiniAction::Escort){
  if(s.race_active)return OnlineMiniResult::Busy;
- if(!(s.enabled&module_cops))return OnlineMiniResult::Unavailable;
- auto cmd=action==OnlineMiniAction::Police?ModuleCommand::RolePolice:action==OnlineMiniAction::Runner?ModuleCommand::RoleRunner:ModuleCommand::RoleLeave;
+ const bool vip=action==OnlineMiniAction::VIPDriver||action==OnlineMiniAction::Escort;
+ if(action==OnlineMiniAction::VIPDriver&&s.host!=self)return OnlineMiniResult::HostOnly;
+ if(action==OnlineMiniAction::Escort&&s.host==self)return OnlineMiniResult::NeedConvoy;
+ if(action==OnlineMiniAction::LeaveRole?!(s.enabled&(module_cops|module_vip)):!(s.enabled&(vip?module_vip:module_cops)))return OnlineMiniResult::Unavailable;
+ auto cmd=action==OnlineMiniAction::VIPDriver?ModuleCommand::RoleVIP:action==OnlineMiniAction::Escort?ModuleCommand::RoleEscort:action==OnlineMiniAction::Police?ModuleCommand::RolePolice:action==OnlineMiniAction::Runner?ModuleCommand::RoleRunner:ModuleCommand::RoleLeave;
  return send(cmd,0,0,{})?OnlineMiniResult::RequestSent:OnlineMiniResult::Retry;
  }
  if(s.host!=self)return OnlineMiniResult::HostOnly;
@@ -47,10 +50,21 @@ struct OnlineMiniController{
    if(!(s.supported&module_cops))return OnlineMiniResult::Unavailable;
    return send(ModuleCommand::Configure,s.enabled^module_cops,0,{})?OnlineMiniResult::RequestSent:OnlineMiniResult::Retry;
   case OnlineMiniAction::StartCops:{
-   if(!(s.enabled&module_cops)||!s.role)return OnlineMiniResult::NeedTeams;
+   if(!(s.enabled&module_cops)||!s.role||s.role>2)return OnlineMiniResult::NeedTeams;
    bool police=false,runner=false;for(size_t i=0;i<s.count&&i<s.standings.size();++i){police|=s.standings[i].role==1;runner|=s.standings[i].role==2;}
    if(!police||!runner)return OnlineMiniResult::NeedTeams;
    return send(ModuleCommand::StartCops,0,0,{})?OnlineMiniResult::RequestSent:OnlineMiniResult::Retry;
+  }
+  case OnlineMiniAction::VIPToggle:
+   if(!(s.supported&module_vip))return OnlineMiniResult::Unavailable;
+   return send(ModuleCommand::Configure,s.enabled^module_vip,0,{})?OnlineMiniResult::RequestSent:OnlineMiniResult::Retry;
+  case OnlineMiniAction::StartVIP:{
+   if(!(s.enabled&module_vip)||s.role!=3)return OnlineMiniResult::NeedConvoy;
+   bool escort=false;for(size_t i=0;i<s.count&&i<s.standings.size();++i)escort|=s.standings[i].role==4;
+   if(!escort)return OnlineMiniResult::NeedConvoy;
+   if(course.size()<2)return OnlineMiniResult::NeedTwoPoints;
+   if(!position_valid||!valid_module_point(pos))return OnlineMiniResult::NeedSafePosition;
+   return send(ModuleCommand::StartVIP,0,1,course)?OnlineMiniResult::RequestSent:OnlineMiniResult::Retry;
   }
   case OnlineMiniAction::AddPoint:
    if(!position_valid||!valid_module_point(pos))return OnlineMiniResult::NeedSafePosition;
@@ -84,6 +98,7 @@ inline std::string online_mini_status(OnlineMiniResult result,bool cs){
  case OnlineMiniResult::NeedParty:return cs?"Nejdrive pripojte alespon 2 hrace":"Join at least 2 players first";
  case OnlineMiniResult::NeedTrial:return cs?"Nejdrive zapni casovku":"Enable Time Trial first";
  case OnlineMiniResult::NeedTeams:return cs?"Zvolte policistu a lupice":"Select police and runner roles";
+ case OnlineMiniResult::NeedConvoy:return cs?"Hostitel VIP; nejmene jeden doprovod":"Host VIP and at least one escort";
  case OnlineMiniResult::NeedSafePosition:return cs?"Vyber bezpecne venkovni misto":"Choose a safe outdoor position";
  case OnlineMiniResult::TooClose:return cs?"Checkpointy min. 36 m od sebe":"Separate checkpoints by 36 m";
  case OnlineMiniResult::Full:return cs?"Maximalne 8 checkpointu":"Maximum 8 checkpoints";

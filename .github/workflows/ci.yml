@@ -1,20 +1,8 @@
 name: LibertyLink CI
 
 on:
-  pull_request:
-    branches: [main]
-    paths:
-      - '.github/workflows/**'
-      - 'dedicated-server/**'
-      - 'desktop/**'
-      - 'game-adapters/**'
-      - 'game-client/**'
-      - 'tests/**'
-      - 'tools/**'
-      - 'VERSION'
-      - 'LICENSE'
   push:
-    branches: [main]
+    branches: [main, 'integration/1.0']
     paths:
       - '.github/workflows/**'
       - 'dedicated-server/**'
@@ -35,22 +23,24 @@ on:
 
 permissions:
   contents: read
-  pull-requests: read
 
-# A newer push to the same branch replaces an older in-progress build.
+# Preserve in-progress integration validation; main retains its existing supersession policy.
 concurrency:
   group: libertylink-ci-${{ github.ref }}
-  cancel-in-progress: true
+  cancel-in-progress: ${{ github.ref != 'refs/heads/integration/1.0' }}
 
 
 jobs:
   windows:
+    if: github.repository == 'thomasek983-maker/LibertyLink' && (github.ref == 'refs/heads/main' || github.ref == 'refs/heads/integration/1.0')
     # RC5.1 keeps the reviewed Windows dashboard and builds current native/relay artifacts.
     name: Windows client, installer and server
     runs-on: [self-hosted, Windows, X64]
     timeout-minutes: 90
     steps:
       - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
       - name: Install verified portable Python 3.12.10
         shell: powershell
         run: |
@@ -298,6 +288,7 @@ jobs:
 
 
   macos:
+    if: github.repository == 'thomasek983-maker/LibertyLink' && (github.ref == 'refs/heads/main' || github.ref == 'refs/heads/integration/1.0')
     needs: windows
     permissions:
       actions: read
@@ -307,6 +298,8 @@ jobs:
     timeout-minutes: 75
     steps:
       - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
       - name: Prepare writable Mac tool cache and verify Python
         shell: bash
         run: |
@@ -456,11 +449,11 @@ jobs:
           kill "$cue_relay_pid" 2>/dev/null || true
           wait "$cue_relay_pid" 2>/dev/null || true
           trap - EXIT
-          for pure_fixture in online_menu_controller_test mac_draw_copy_guard_test trainer_permission_policy_test; do
+          for pure_fixture in online_menu_controller_test mac_draw_copy_guard_test trainer_permission_policy_test moving_traffic_test; do
             clang++ -arch arm64 -std=c++20 -Wall -Wextra -Werror "tests/$pure_fixture.cpp" -o "$RUNNER_TEMP/$pure_fixture"
             "$RUNNER_TEMP/$pure_fixture"
           done
-          for fixture in relay_host_visual_ped_integration relay_mission_route_integration relay_mission_result_integration relay_mission_actors_integration relay_mission_vehicle_seats_integration relay_mission_hits_integration online_modules_client_test host_permissions_client_test cops_robbers_client_test relay_scene_camera_integration; do
+          for fixture in relay_host_visual_ped_integration relay_mission_route_integration relay_mission_result_integration relay_mission_actors_integration relay_mission_vehicle_seats_integration relay_mission_hits_integration online_modules_client_test host_permissions_client_test cops_robbers_client_test relay_scene_camera_integration vip_convoy_client_test lan_chat_client_test lan_social_client_test relay_terminal_lifecycle_integration; do
             clang++ -arch arm64 -std=c++20 -Wall -Wextra -Werror "tests/$fixture.cpp" -o "$RUNNER_TEMP/$fixture"
             port="$(python3 -c 'import socket; s=socket.socket(socket.AF_INET,socket.SOCK_DGRAM); s.bind(("127.0.0.1",0)); print(s.getsockname()[1]); s.close()')"
             dist-mac/LibertyLink.app/Contents/Resources/project/bin/LibertyLink-Server --bind 127.0.0.1 --port "$port" --discovery-port 0 > "$RUNNER_TEMP/$fixture-relay.log" 2>&1 &
@@ -502,11 +495,13 @@ jobs:
 
   linux-server:
     # Linux is manual opt-in only; cross-platform validation uses self-hosted Windows and Mac builds.
-    if: github.event_name == 'workflow_dispatch' && inputs.build_linux
+    if: github.repository == 'thomasek983-maker/LibertyLink' && (github.ref == 'refs/heads/main' || github.ref == 'refs/heads/integration/1.0') && github.event_name == 'workflow_dispatch' && inputs.build_linux
     name: Linux dedicated server (GitHub-hosted)
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
       - uses: actions/setup-go@v5
         with:
           go-version: '1.23.x'
