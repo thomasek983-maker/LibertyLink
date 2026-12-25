@@ -40,6 +40,9 @@ struct DiagnosticIssuePayload: Encodable {
         guard nickname.utf8.count <= 24, nickname.first != " ", nickname.last != " " else { return false }
         return nickname.utf8.allSatisfy { (65...90).contains($0) || (97...122).contains($0) || (48...57).contains($0) || [32,45,95].contains($0) }
     }
+    @Published var autoResumeStory = UserDefaults.standard.object(forKey: "autoResumeStory") as? Bool ?? true {
+        didSet { UserDefaults.standard.set(autoResumeStory, forKey: "autoResumeStory") }
+    }
     @Published var servers: [LANServer] = []
     @Published var interfaces: [LocalAddress] = []
     @Published var scanBusy = false
@@ -386,6 +389,10 @@ struct DiagnosticIssuePayload: Encodable {
                     env["LLMP_NATIVE_PORT"] = self.port
                     env["LLMP_NATIVE_VEHICLES"] = "1"
                     env["LLMP_AUTO_JOIN"] = "1"
+                    // The native --no-launcher path does not otherwise continue the latest save.
+                    // If there is no save, the game keeps its normal story chooser.
+                    env["GTAIV_CONTINUE"] = self.autoResumeStory ? "1" : "0"
+                    if self.autoResumeStory { env["GTAIV_SKIP_INTRO"] = "1" }
                     self.clearGameRequest()
                     let token = UUID().uuidString.replacingOccurrences(of:"-",with:"").lowercased()
                     let file = self.base.appendingPathComponent("menu-request-\(token).txt")
@@ -534,6 +541,8 @@ struct ContentView: View {
             Text((cz ? "*Odezva při vyhledání serveru. Veřejný seznam není připojen." : "*Discovery response time; not in-game latency. Global public directory is not connected.")).font(.caption2).foregroundStyle(.secondary)
             VStack(alignment:.leading,spacing:10) {
                 Text(cz ? "Přímé připojení" : "Direct connect").font(.headline)
+                Toggle(cz ? "Při připojení pokračovat z poslední místní pozice" : "Resume latest local save on join", isOn: $model.autoResumeStory)
+                    .font(.caption).disabled(model.launching || model.gameRunning)
                 TextField(cz ? "Přezdívka (volitelná)" : "Nickname (optional)", text: $model.nickname).textFieldStyle(.roundedBorder)
                     .onChange(of: model.nickname) { if model.nicknameValid { model.save() } }
                 if !model.nicknameValid { Text(cz ? "Max. 24 znaků: A–Z, číslice, mezera, - a _." : "Max 24 ASCII letters, digits, interior spaces, - and _.").font(.caption).foregroundStyle(.orange) }
