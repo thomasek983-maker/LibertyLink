@@ -34,7 +34,7 @@ permissions:
 concurrency:
   # Website-only publishes use a separate group so they can deploy while a
   # long native Windows/macOS validation run is in progress.
-  group: "libertylink-${{ ((contains(toJSON(github.event.commits), 'website/') || contains(toJSON(github.event.commits), '.github/workflows/ci.yml') || (github.event_name == 'workflow_dispatch' && inputs.deploy_website)) && !contains(toJSON(github.event.commits), 'dedicated-server/') && !contains(toJSON(github.event.commits), 'desktop/') && !contains(toJSON(github.event.commits), 'game-adapters/') && !contains(toJSON(github.event.commits), 'game-client/') && !contains(toJSON(github.event.commits), 'tests/') && !contains(toJSON(github.event.commits), 'tools/') && !contains(toJSON(github.event.commits), 'VERSION') && !contains(toJSON(github.event.commits), 'LICENSE')) && 'pages' || 'ci' }}-${{ github.ref }}"
+  group: "libertylink-${{ ((contains(toJSON(github.event.commits), 'website/') || contains(toJSON(github.event.commits), '.github/workflows/ci.yml') || contains(github.event.head_commit.message, 'Run Pages-only CI') || (github.event_name == 'workflow_dispatch' && inputs.deploy_website)) && !contains(toJSON(github.event.commits), 'dedicated-server/') && !contains(toJSON(github.event.commits), 'desktop/') && !contains(toJSON(github.event.commits), 'game-adapters/') && !contains(toJSON(github.event.commits), 'game-client/') && !contains(toJSON(github.event.commits), 'tests/') && !contains(toJSON(github.event.commits), 'tools/') && !contains(toJSON(github.event.commits), 'VERSION') && !contains(toJSON(github.event.commits), 'LICENSE')) ? 'pages' : 'ci' }}-${{ github.ref }}"
   cancel-in-progress: ${{ github.ref != 'refs/heads/integration/1.0' }}
 
 
