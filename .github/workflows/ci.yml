@@ -8,12 +8,12 @@ on:
       - '.github/ISSUE_TEMPLATE/**'
       - 'LICENSE'
   workflow_dispatch:
-  inputs:
-    build_hosted_platforms:
-      description: 'Also run macOS and Linux hosted builds (uses GitHub Actions minutes)'
-      required: false
-      type: boolean
-      default: false
+    inputs:
+      build_hosted_platforms:
+        description: 'Also run macOS and Linux hosted builds (uses GitHub Actions minutes)'
+        required: false
+        type: boolean
+        default: false
 
 permissions:
   contents: read
