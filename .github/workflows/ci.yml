@@ -8,6 +8,12 @@ on:
       - '.github/ISSUE_TEMPLATE/**'
       - 'LICENSE'
   workflow_dispatch:
+  inputs:
+    build_hosted_platforms:
+      description: 'Also run macOS and Linux hosted builds (uses GitHub Actions minutes)'
+      required: false
+      type: boolean
+      default: false
 
 permissions:
   contents: read
@@ -19,33 +25,10 @@ concurrency:
 
 
 jobs:
-  cancel-obsolete-runs:
-    name: Cancel superseded runs on this branch
-    runs-on: ubuntu-latest
-    permissions:
-      actions: write
-    steps:
-      - name: Cancel older queued and running builds by this repository owner
-        env:
-          GH_TOKEN: ${{ github.token }}
-          OWNER_LOGIN: thomasek983-maker
-          TARGET_BRANCH: ${{ github.ref_name }}
-          CURRENT_RUN: ${{ github.run_id }}
-        shell: bash
-        run: |
-          set -euo pipefail
-          for status in queued in_progress; do
-            ids="$(gh api --paginate "repos/${GITHUB_REPOSITORY}/actions/runs?per_page=100&status=${status}" --jq '.workflow_runs[] | select(.actor.login == env.OWNER_LOGIN and .head_branch == env.TARGET_BRANCH) | .id')"
-            while read -r run_id; do
-              [[ -z "$run_id" || "$run_id" == "$CURRENT_RUN" ]] && continue
-              echo "Cancelling superseded workflow run $run_id"
-              gh api --silent -X POST "repos/${GITHUB_REPOSITORY}/actions/runs/${run_id}/cancel" || true
-            done <<< "$ids"
-          done
-
   windows:
     name: Windows client, installer and server
-    runs-on: windows-2022
+    runs-on: [self-hosted, Windows, X64, libertylink-windows]
+    timeout-minutes: 90
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
@@ -122,6 +105,7 @@ jobs:
           if-no-files-found: error
 
   macos:
+    if: github.event_name == 'workflow_dispatch' && inputs.build_hosted_platforms
     name: macOS launcher and server
     runs-on: macos-15
     steps:
@@ -154,6 +138,7 @@ jobs:
           if-no-files-found: error
 
   linux-server:
+    if: github.event_name == 'workflow_dispatch' && inputs.build_hosted_platforms
     name: Linux dedicated server
     runs-on: ubuntu-latest
     steps:
@@ -179,6 +164,7 @@ jobs:
           if-no-files-found: error
 
   native-mac-checks:
+    if: github.event_name == 'workflow_dispatch' && inputs.build_hosted_platforms
     name: Native Mac source checks
     runs-on: macos-15
     steps:
