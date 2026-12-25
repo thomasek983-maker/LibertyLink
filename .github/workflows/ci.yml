@@ -17,7 +17,212 @@ concurrency:
   group: libertylink-ci-${{ github.ref }}
   cancel-in-progress: true
 
+
 jobs:
+  cancel-obsolete-runs:
+    name: Cancel superseded runs on this branch
+    runs-on: ubuntu-latest
+    permissions:
+      actions: write
+    steps:
+      - name: Cancel older queued and running builds by this repository owner
+        env:
+          GH_TOKEN: ${{ github.token }}
+          OWNER_LOGIN: thomasek983-maker
+          TARGET_BRANCH: ${{ github.ref_name }}
+          CURRENT_RUN: ${{ github.run_id }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          for status in queued in_progress; do
+            gh api --paginate "repos/${GITHUB_REPOSITORY}/actions/runs?per_page=100&status=${status}" \
+              --jq '.workflow_runs[] | [.id, .actor.login, .head_branch] | @tsv' |
+            while IFS=
+    name: Windows client, installer and server
+    runs-on: windows-2022
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: '8.0.x'
+      - uses: actions/setup-go@v5
+        with:
+          go-version: '1.23.x'
+          cache: false
+      - name: Build patched game integration (once)
+        shell: pwsh
+        run: ./tools/build-engine.ps1
+      - name: Build standalone Windows desktop and server
+        shell: pwsh
+        run: |
+          dotnet publish desktop/windows/LibertyLink.csproj -c Release -o dist-windows/portable
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          New-Item -ItemType Directory -Force dist-windows/portable/payload | Out-Null
+          Copy-Item dist/game-client/* dist-windows/portable/payload/
+          Push-Location dedicated-server
+          go build -trimpath -o ../dist-windows/portable/LibertyLink-Server.exe .
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          Pop-Location
+          New-Item -ItemType Directory -Force dist-windows/server | Out-Null
+          Copy-Item dist-windows/portable/LibertyLink-Server.exe dist-windows/server/
+          Copy-Item LICENSE dist-windows/server/LICENSE
+          $serverHash = (Get-FileHash dist-windows/server/LibertyLink-Server.exe -Algorithm SHA256).Hash.ToLowerInvariant()
+          Set-Content -Encoding ascii dist-windows/server/SHA256SUMS.txt "$serverHash  LibertyLink-Server.exe"
+      - name: Fetch pinned MIT ASI loader and verify archive
+        shell: pwsh
+        run: |
+          $zip = "$env:RUNNER_TEMP/loader.zip"
+          Invoke-WebRequest 'https://github.com/ThirteenAG/Ultimate-ASI-Loader/releases/download/v10.1.4/Ultimate-ASI-Loader-NoPDB.zip' -OutFile $zip
+          $expected = '3b4b3a491ae0a55cb9c2a4ad0106dc4126368a7efb2e02d39d4f7119fd129a0a'
+          if ((Get-FileHash $zip -Algorithm SHA256).Hash.ToLowerInvariant() -ne $expected) { throw 'ASI loader archive checksum mismatch' }
+          Expand-Archive $zip "$env:RUNNER_TEMP/loader" -Force
+          $dlls = @(Get-ChildItem "$env:RUNNER_TEMP/loader" -Recurse -File -Filter dinput8.dll)
+          if ($dlls.Count -ne 1) { throw 'Expected exactly one dinput8.dll in pinned archive' }
+          $dest = 'dist-windows/portable/payload/dinput8.dll'
+          Copy-Item $dlls[0].FullName $dest
+          $h=(Get-FileHash $dest -Algorithm SHA256).Hash.ToLowerInvariant()
+          Set-Content -Encoding ascii dist-windows/portable/payload/LOADER-SHA256.txt "$h  dinput8.dll"
+          Copy-Item desktop/windows/ASI-LOADER-LICENSE.txt dist-windows/portable/payload/
+      - name: Build installer and checksums
+        shell: pwsh
+        run: |
+          $iscc = "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe"
+          if (!(Test-Path $iscc)) { throw 'Inno Setup not available' }
+          & $iscc desktop/windows/setup.iss
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          Compress-Archive dist-windows/portable/* dist-windows/LibertyLink-portable.zip
+          $lines=Get-ChildItem dist-windows/LibertyLink-Setup.exe,dist-windows/LibertyLink-portable.zip | ForEach-Object { "$((Get-FileHash $_.FullName -Algorithm SHA256).Hash.ToLowerInvariant())  $($_.Name)" }
+          Set-Content -Encoding ascii dist-windows/SHA256SUMS.txt $lines
+      - uses: actions/upload-artifact@v4
+        with:
+          name: LibertyLink-Windows-installer-development
+          path: |
+            dist-windows/LibertyLink-Setup.exe
+            dist-windows/LibertyLink-portable.zip
+            dist-windows/SHA256SUMS.txt
+          if-no-files-found: error
+      - uses: actions/upload-artifact@v4
+        with:
+          name: LibertyLink-game-client-development
+          path: dist/game-client/
+          if-no-files-found: error
+      - uses: actions/upload-artifact@v4
+        with:
+          name: LibertyLink-server-windows-x64-development
+          path: dist-windows/server/
+          if-no-files-found: error
+
+  macos:
+    name: macOS launcher and server
+    runs-on: macos-15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version: '1.23.x'
+          cache: false
+      - name: Build native launcher, server and DMG
+        run: bash desktop/macos/package.sh
+      - name: Verify DMG
+        run: hdiutil verify dist-mac/LibertyLink-arm64.dmg
+      - name: Prepare standalone server artifact from the already-built app
+        run: |
+          mkdir -p dist-mac-server
+          cp dist-mac/LibertyLink.app/Contents/Resources/project/bin/LibertyLink-Server dist-mac-server/
+          cp LICENSE dist-mac-server/LICENSE
+          (cd dist-mac-server && shasum -a 256 LibertyLink-Server > SHA256SUMS.txt)
+      - uses: actions/upload-artifact@v4
+        with:
+          name: LibertyLink-macOS-launcher-development
+          path: |
+            dist-mac/LibertyLink-arm64.dmg
+            dist-mac/SHA256SUMS.txt
+          if-no-files-found: error
+      - uses: actions/upload-artifact@v4
+        with:
+          name: LibertyLink-server-macos-arm64-development
+          path: dist-mac-server/
+          if-no-files-found: error
+
+  linux-server:
+    name: Linux dedicated server
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version: '1.23.x'
+          cache: false
+      - name: Test and build relay
+        working-directory: dedicated-server
+        run: |
+          go test -v -count=1 ./...
+          mkdir -p ../dist-linux
+          go build -trimpath -o ../dist-linux/LibertyLink-Server .
+      - name: Checksums and license
+        run: |
+          cp LICENSE dist-linux/LICENSE
+          (cd dist-linux && sha256sum LibertyLink-Server > SHA256SUMS.txt)
+      - uses: actions/upload-artifact@v4
+        with:
+          name: LibertyLink-server-linux-x64-development
+          path: dist-linux/
+          if-no-files-found: error
+
+  native-mac-checks:
+    name: Native Mac source checks
+    runs-on: macos-15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Require actual ARM64 runner
+        run: test "$(uname -m)" = arm64
+      - name: Apply patch to pinned real upstream source
+        run: |
+          git init "$RUNNER_TEMP/lpm"
+          git -C "$RUNNER_TEMP/lpm" remote add origin https://github.com/Awis13/liberty-pro-max.git
+          git -C "$RUNNER_TEMP/lpm" fetch --depth 1 origin 9bc800e54577fe1d6b11d122e1e016a362473b6e
+          git -C "$RUNNER_TEMP/lpm" checkout --detach FETCH_HEAD
+          python3 tools/patch_liberty_pro_max.py "$RUNNER_TEMP/lpm" 9bc800e54577fe1d6b11d122e1e016a362473b6e
+          git -C "$RUNNER_TEMP/lpm" diff --check
+      - name: Compile real patched trainer translation unit with upstream runtime headers
+        run: |
+          runtime="$RUNNER_TEMP/lpm/vendor/x86recomp"
+          git init "$runtime"
+          git -C "$runtime" remote add origin https://github.com/Awis13/x86recomp.git
+          pin=$(cut -d' ' -f2 "$RUNNER_TEMP/lpm/X86RECOMP")
+          test "$pin" = 81f4bd71c2bf61ebb39fc3ec361c2be406ad91e3
+          git -C "$runtime" fetch --depth 1 origin "$pin"
+          git -C "$runtime" checkout --detach FETCH_HEAD
+          clang++ -std=c++20 -arch arm64 -O2 -I "$runtime/src" -I "$RUNNER_TEMP/lpm/src" -c "$RUNNER_TEMP/lpm/src/trainer.cpp" -o "$RUNNER_TEMP/trainer.o"
+          file "$RUNNER_TEMP/trainer.o" | grep -i arm64
+          shasum -a 256 "$RUNNER_TEMP/trainer.o"
+      - name: Compile and run independent ARM64 fixture (not gameplay)
+        run: |
+          clang++ -std=c++20 -Wall -Wextra -Werror tests/native_frame_compile.cpp -o "$RUNNER_TEMP/native_frame"
+          file "$RUNNER_TEMP/native_frame"
+          "$RUNNER_TEMP/native_frame"
+      - name: Compile and run shared in-game menu tests
+        run: |
+          clang++ -std=c++20 -Wall -Wextra -Werror tests/native_menu_test.cpp -o "$RUNNER_TEMP/native_menu"
+          "$RUNNER_TEMP/native_menu"
+      - name: Validate local build script
+        run: bash -n tools/build-native-mac.sh
+      - name: Record actual scope
+        run: echo 'Compiled patched upstream trainer translation unit against actual pinned runtime headers. Full native GTA build and gameplay require user-owned executable and data; no full game was built.' >> "$GITHUB_STEP_SUMMARY"
+\t' read -r run_id actor branch; do
+              if [[ "$actor" == "$OWNER_LOGIN" && "$branch" == "$TARGET_BRANCH" && "$run_id" != "$CURRENT_RUN" ]]; then
+                echo "Cancelling superseded workflow run $run_id"
+                gh api --silent -X POST "repos/${GITHUB_REPOSITORY}/actions/runs/${run_id}/cancel" || true
+              fi
+            done
+          done
+
   windows:
     name: Windows client, installer and server
     runs-on: windows-2022
