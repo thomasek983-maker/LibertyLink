@@ -108,6 +108,34 @@ jobs:
         working-directory: dedicated-server
         shell: powershell
         run: go test -count=1 ./...
+      - name: Install verified portable CMake 3.31.12
+        timeout-minutes: 6
+        shell: powershell
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $ProgressPreference = 'SilentlyContinue'
+          $zip = Join-Path $env:RUNNER_TEMP 'cmake-3.31.12-windows-x86_64.zip'
+          $installDir = Join-Path $env:RUNNER_TEMP 'cmake-3.31.12'
+          $cmakeBin = Join-Path $installDir 'cmake-3.31.12-windows-x86_64\bin'
+          $url = 'https://github.com/Kitware/CMake/releases/download/v3.31.12/cmake-3.31.12-windows-x86_64.zip'
+          $expected = '0c4baa40f28b3f8225eb3fdf6946c987b4fe901403b4eaf2fbbd9378100aaa0c'
+          $curl = Get-Command curl.exe -ErrorAction SilentlyContinue
+          if (!$curl) { throw 'curl.exe is required to download portable CMake.' }
+          Write-Host 'Downloading official CMake 3.31.12 Windows x64 archive...'
+          & $curl.Source --fail --location --show-error --retry 3 --retry-all-errors --connect-timeout 20 --max-time 180 --progress-bar --output $zip $url
+          if ($LASTEXITCODE -ne 0) { throw "CMake download failed; curl exit code: $LASTEXITCODE" }
+          if (!(Test-Path $zip) -or (Get-Item $zip).Length -lt 20000000) { throw 'CMake archive is missing or unexpectedly small.' }
+          $actual = (Get-FileHash $zip -Algorithm SHA256).Hash.ToLowerInvariant()
+          if ($actual -ne $expected) { throw "CMake SHA-256 mismatch: $actual" }
+          if (Test-Path $installDir) { Remove-Item $installDir -Recurse -Force }
+          New-Item -ItemType Directory -Force $installDir | Out-Null
+          Expand-Archive -LiteralPath $zip -DestinationPath $installDir -Force
+          $cmakeExe = Join-Path $cmakeBin 'cmake.exe'
+          if (!(Test-Path $cmakeExe)) { throw "CMake executable not found after extraction: $cmakeExe" }
+          Add-Content -Path $env:GITHUB_PATH -Value $cmakeBin
+          $env:PATH = "$cmakeBin;$env:PATH"
+          & $cmakeExe --version
+          if ($LASTEXITCODE -ne 0) { throw 'Portable CMake verification failed.' }
       - name: Verify Windows build prerequisites
         shell: powershell
         run: |
@@ -128,7 +156,10 @@ jobs:
           $iscc = "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe"
           if (!(Test-Path $iscc)) { throw 'Inno Setup 6 is required at Program Files (x86)\Inno Setup 6.' }
           Write-Host "Visual Studio: $vs"
-          Write-Host "CMake: $((Get-Command cmake -ErrorAction SilentlyContinue).Source)"
+          $cmakeCommand = Get-Command cmake -ErrorAction Stop
+          & $cmakeCommand.Source --version
+          if ($LASTEXITCODE -ne 0) { throw 'CMake verification failed.' }
+          Write-Host "CMake: $($cmakeCommand.Source)"
       - name: Build patched game integration (once)
         shell: powershell
         run: ./tools/build-engine.ps1
