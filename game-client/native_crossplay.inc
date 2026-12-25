@@ -234,10 +234,10 @@ void llmp_native_tick() {
       }
       if(car_ours(a)){n::SetCarCoordinatesNoOffset(a.car,{a.current.x,a.current.y,a.current.z});n::invoke(0x75E40528,a.car,a.current.h);continue;}
     }
-    if(!r.goal.seat){
+    if(!r.goal.car){
       if(cars_ready&&n::IsCharInAnyCar(a.ped))n::WarpCharFromCarToCoord(a.ped,{a.current.x,a.current.y,a.current.z});
-      n::FreezeCharPosition(a.ped,true);
-      n::SetCharCoordinatesNoOffset(a.ped,{a.current.x,a.current.y,a.current.z});n::SetCharHeading(a.ped,a.current.h);
+      const auto here=n::GetCharCoordinates(a.ped);const float ex=a.current.x-here.x,ey=a.current.y-here.y,ez=a.current.z-here.z;
+      if(ex*ex+ey*ey+ez*ez>36.f)n::SetCharCoordinatesNoOffset(a.ped,{a.current.x,a.current.y,a.current.z});
     }
   }
   auto ambient_used=[&](n::Ped ped,uint64_t except){for(const auto& kv:ambient_peds)if(kv.first!=except&&kv.second.ped==ped)return true;for(const auto& a:avatars)if(a.ped==ped)return true;return ped==me;};

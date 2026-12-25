@@ -211,9 +211,11 @@ void LLMPNativeFrame() {
         }}
         if(car_ours(a)){N(car_move,{a.car,Bits(a.current.x),Bits(a.current.y),Bits(a.current.z)});N(SET_CAR_HEADING,{a.car,Bits(a.current.h)});continue;}
       }
-      if(!r.goal.seat){
+      if(!r.goal.car){
         if(cars_ready&&ped_car(a.ped))exit_car(a.ped,a.current);
-        N(freeze,{a.ped,1});N(move,{a.ped,Bits(a.current.x),Bits(a.current.y),Bits(a.current.z)});N(heading,{a.ped,Bits(a.current.h)});
+        for(int j=0;j<3;j++)Wr32(Out(j),0);N(coords,{a.ped,Out(0),Out(1),Out(2)});
+        const float ex=a.current.x-Float(OutVal(0)),ey=a.current.y-Float(OutVal(1)),ez=a.current.z-Float(OutVal(2));
+        if(ex*ex+ey*ey+ez*ez>36.f)N(move,{a.ped,Bits(a.current.x),Bits(a.current.y),Bits(a.current.z)});
       }
     }
     auto ambient_used=[&](uint32_t ped,uint64_t except){for(const auto& kv:ambient_peds)if(kv.first!=except&&kv.second.ped==ped)return true;for(const auto& a:avatars)if(a.ped==ped)return true;return ped==g.ped;};
