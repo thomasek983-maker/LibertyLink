@@ -18,15 +18,15 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          expected=81a71e0c5daf52bfed35b06692b192d626e7761b
-          for id in 51689695448 51689695483 51689695443; do
+          expected=f0a8a3d03e120e141a1ff573bb3df3069cde416e
+          for id in 51695064356 51695064396 51695064395 51695064368 51695064423; do
             test "$(gh run view "$id" --json headSha --jq .headSha)" = "$expected"
             test "$(gh run view "$id" --json conclusion --jq .conclusion)" = success
           done
           mkdir -p staging/{windows,mac,server,assets}
-          gh run download 51689695448 --name LibertyLink-Windows-installer-development --dir staging/windows
-          gh run download 51689695483 --name LibertyLink-macOS-launcher-development --dir staging/mac
-          gh run download 51689695443 --pattern 'LibertyLink-server-*-development' --dir staging/server
+          gh run download 51695064356 --name LibertyLink-Windows-installer-development --dir staging/windows
+          gh run download 51695064396 --name LibertyLink-macOS-launcher-development --dir staging/mac
+          gh run download 51695064395 --pattern 'LibertyLink-server-*-development' --dir staging/server
           (cd staging/windows && tr -d '\r' < SHA256SUMS.txt | sha256sum -c -)
           (cd staging/mac && sha256sum -c SHA256SUMS.txt)
           cp staging/windows/LibertyLink-Setup.exe staging/windows/LibertyLink-portable.zip staging/mac/LibertyLink-arm64.dmg staging/assets/
@@ -40,20 +40,27 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          tag=v0.3.1-untested
+          tag=v0.3.2-untested
           if gh release view "$tag" >/dev/null 2>&1; then
             echo "Release already exists; refusing to overwrite."
             exit 0
           fi
           cat > notes.md <<'EOF'
           **Untested development release — not LibertyLink 1.0.0.**
-          
-          Published at the owner's request before gameplay verification. Windows installer, macOS ARM64 launcher and dedicated server packages were built successfully. All assets originate from the same source revision and their checksums are verified.
-          
-          - Windows: GTA IV Complete Edition 1.2.0.59 only. The installer installs the launcher; use its Install / Repair button to install the game module.
-          - Apple Silicon: GTA IV 1.0.8.0 with the upstream Liberty Pro Max executable fingerprint. Drag the launcher into Applications. The native game must be built locally from your legally owned game files. Apple Command Line Tools and Homebrew are required. The DMG is ad-hoc signed, not notarized.
-          - Trusted LAN only. LLN3 protocol; default UDP game port 27890 and discovery port 27891. Do not mix with LLN2 builds or expose publicly.
-          
-          **Actual Windows–Mac gameplay, native game installation, shared passenger seats and full feature completeness have not been verified. NPCs, police, combat, story/game modes and wider edition support are not complete.** The newest Mac game adapter has not completed CI at publication time. Back up saves and use separate game installations for development testing. No game files are included.
+
+          All five matching source-revision build/check workflows succeeded. This does not establish real gameplay compatibility.
+
+          ### Changes
+          - Native F10 multiplayer menu on Windows and Apple Silicon: LAN discovery, connect, disconnect, peer list, RTT, vehicle setting, host/stop via desktop launcher, and copy invite address.
+          - Windows multiplayer startup is explicitly gated until the playable world and F10/Join, to investigate the reported loading hang.
+          - Improved desktop LAN discovery, automatic local network addresses, and double-click server selection.
+
+          ### Upgrade and play
+          - Windows: close GTA IV. If you renamed iv-coop.asi to iv-coop.asi.disabled for diagnosis, restore its original filename before upgrading. In LibertyLink use Uninstall mod for the previous recorded installation, install the new launcher, then Install / Repair. Requires GTA IV 1.2.0.59.
+          - Mac: replace LibertyLink.app in Applications, then use Game setup / Rebuild native game. The old locally built native game does not contain the new menu. Requires the reviewed GTA IV 1.0.8.0 executable, Apple Command Line Tools and Homebrew. DMG is ad-hoc signed, not notarized.
+          - Keep the desktop launcher running. Load into the playable world, press F10, and choose Join or Host Game. Use arrows, Enter and Backspace. A real relay acknowledgment confirms connectivity.
+          - Trusted LAN or private virtual LAN only; LLN3 UDP 27890 and discovery UDP 27891. Do not expose the relay publicly.
+
+          **Actual in-game menu rendering, Windows loading-hang resolution and crossplay gameplay remain unverified.** Global discovery, voice, synced NPCs/police/combat/story and broad edition support are not complete. Back up saves. No game files included.
           EOF
-          gh release create "$tag" staging/assets/* --target 81a71e0c5daf52bfed35b06692b192d626e7761b --prerelease --title "LibertyLink 0.3.1 — Untested" --notes-file notes.md
+          gh release create "$tag" staging/assets/* --target f0a8a3d03e120e141a1ff573bb3df3069cde416e --prerelease --title "LibertyLink 0.3.2 — Untested" --notes-file notes.md
