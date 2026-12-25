@@ -74,6 +74,24 @@ void test_mission_cue_trace() {
  assert(mission_cue_message(MissionCue::NoChange)==nullptr);
 }
 
+void test_mission_cue_wire(){
+ const auto now=Clock::now();HostStoryState host{42,3,false,now};
+ auto p=mission_cue_packet(42,3,7,2);
+ std::memcpy(p.data(),"LLS5DN00",8);HostMissionCue cue{},current{};
+ assert(parse_host_mission_cue(p.data(),p.size(),cue));
+ assert(cue.id==42&&cue.epoch==3&&cue.status==2);
+ assert(accept_host_mission_cue(current,cue,host,now));
+ assert(current_mission_cue(current,host,now)==2);
+ assert(current_mission_cue(current,host,now+std::chrono::seconds(4))==0);
+ auto wrong=cue;wrong.epoch=2;assert(!accept_host_mission_cue(current,wrong,host,now));
+ auto replay=cue;replay.revision=6;replay.status=1;assert(!accept_host_mission_cue(current,replay,host,now));
+ auto conflict=cue;conflict.status=1;assert(!accept_host_mission_cue(current,conflict,host,now));
+ auto fresh=cue;fresh.revision=8;fresh.status=0;assert(accept_host_mission_cue(current,fresh,host,now));
+ assert(current_mission_cue(current,host,now)==0);
+ p[24]=3;assert(!parse_host_mission_cue(p.data(),p.size(),cue));
+ p[24]=2;p[31]=1;assert(!parse_host_mission_cue(p.data(),p.size(),cue));
+ assert(cue_wire_value(MissionCue::Playing)==2&&cue_wire_value(MissionCue::Idle)==1&&cue_wire_value(MissionCue::Unavailable)==0);
+}
 void test_trainer_frame_keys(){
  MenuKeyEdges edges;TrainerKeyFrame frame;std::array<bool,256> physical{};
  auto sample=[&](){frame.sample([&](int vk){return edges.pressed(vk,physical[vk]);});};
@@ -88,6 +106,7 @@ void test_trainer_frame_keys(){
 int main(){
  test_trainer_frame_keys();
  test_mission_cue_trace();
+ test_mission_cue_wire();
  test_remote_passenger_hold();
  test_vehicle_replica_retirement();
  test_environment_sync();

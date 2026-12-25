@@ -112,14 +112,15 @@ void LLMPNativeFrame(bool trainer_toggle) {
     }
     if(own.seat){if(riding!=own.owner){riding=own.owner;ride_since=now;}}else riding=0;
     if(menu.active())client.tick(own,now,menu.target().ip.c_str(),menu.target().port);
+    static MissionCueTrace trace;
     if (mission_diagnostics_enabled()) {
-      static MissionCueTrace trace;
       const auto event=trace.sample(client.identity(),client.story(now).id,menu.active()&&client.connected(now),[&] {
         if (!natives::Find(*g_c,mission_complete_playing_native)) return MissionCue::Unavailable;
         return B(mission_complete_playing_native,{})?MissionCue::Playing:MissionCue::Idle;
       });
       if (const char* message=mission_cue_message(event)) WarnF("LLMP story diagnostic: %s\n",message);
     }
+    if(menu.active())client.send_mission_cue(mission_diagnostics_enabled()?trace.current():MissionCue::NoChange,now);
     if(menu.active()&&natives::Find(*g_c,0x2BC64736u)){const bool active=B(0x2BC64736u,{});client.send_story_sample(active,now);client.send_mission_candidate(mission_observation().candidate(active,now),now);}
     static EnvironmentFollower environment_follower;
     static const bool env_enabled=environment_sync_enabled();

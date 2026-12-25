@@ -28,7 +28,7 @@ inline std::string ui_text(const std::string& s){
  const auto footer=s.find("   Enter pick   Backspace back   F4 close");
  if(footer!=std::string::npos)return s.substr(0,footer)+"   Enter vyber   Backspace zpet   F4 zavrit";
  static const std::pair<const char*,const char*> labels[]={
-  {"Host mission active","Host je v misi"},{"Host free roam","Host mimo misi"},{"Host story unavailable","Stav pribehu neznamy"},{"Host story","Pribeh hostitele"},{"Observed status only","Pouze stav"},{"Observed mission script","Pozorovany skript mise"},{"Script unknown / ambiguous","Skript neznamy / nejednoznacny"},
+  {"Host mission active","Host je v misi"},{"Host free roam","Host mimo misi"},{"Host story unavailable","Stav pribehu neznamy"},{"Host story","Pribeh hostitele"},{"Observed status only","Pouze stav"},{"Observed mission script","Pozorovany skript mise"},{"Script unknown / ambiguous","Skript neznamy / nejednoznacny"},{"Host mission presentation","Prezentace mise hostitele"},{"Presentation playing (observed)","Prezentace probiha (pozorovani)"},{"Presentation idle (observed)","Prezentace neprobiha (pozorovani)"},
   {"OVERVIEW","PREHLED"},{"SERVER BROWSER","SERVERY"},{"PLAYERS","HRACI"},{"SETTINGS","NASTAVENI"},{"INVITES","POZVANKY"},
   {"SESSION ONLINE","HRA ONLINE"},{"CONNECTING TO HOST","PRIPOJUJI K HOSTITELI"},{"LIVE SESSION","PROBIHA HRA"},{"Live session roster","Seznam hracu"},
   {"TRAINER HOME","HLAVNI MENU TRAINERU"},{"LOCKED IN CO-OP","ZAMKNUTO V CO-OP"},{"SINGLE PLAYER","HRA JEDNOHO HRACE"},{"CHAOS","CHAOS"},
@@ -304,7 +304,7 @@ class Menu {
   }else if(page==Players){
    subtitle=connected?"LIVE SESSION":"NOT CONNECTED";
    if(connected){rows.push_back({"You",client.nickname().empty()?"Local player":client.nickname(),0});for(const auto& p:client.peers)if(p.id&&now-p.seen<std::chrono::seconds(3)){char id[24]{};std::snprintf(id,sizeof id,"Player %04X",unsigned(p.id&0xffffu));auto nickname=client.peer_nickname(p.id);rows.push_back({nickname.empty()?std::string(id):nickname,p.goal.car?(p.goal.seat?"Passenger":"Driving"):"On foot",0});}}
-   if(connected){const auto story=client.story(now);rows.push_back({"Host story",story.id?(story.active?"Host mission active":"Host free roam"):"Host story unavailable",0});if(story.active){const auto label=mission_script_label(client.observed_host_mission(now));rows.push_back({"Observed mission script",label.empty()?"Script unknown / ambiguous":std::string(label),0});}}
+   if(connected){const auto story=client.story(now);rows.push_back({"Host story",story.id?(story.active?"Host mission active":"Host free roam"):"Host story unavailable",0});if(story.active){const auto label=mission_script_label(client.observed_host_mission(now));rows.push_back({"Observed mission script",label.empty()?"Script unknown / ambiguous":std::string(label),0});}const auto cue=client.observed_host_mission_cue(now);if(cue)rows.push_back({"Host mission presentation",cue==2?"Presentation playing (observed)":"Presentation idle (observed)",0});}
    rows.push_back({"Back","Main menu",Back});
   }else if(page==Settings){
    subtitle="SESSION SETTINGS";

@@ -515,3 +515,53 @@ func TestPassengerSeatReclaimedAfterObservedDriverExitUDP(t *testing.T) {
  // seat was invalidated by the driver's exit. The new guest can claim it.
  sendWait(newGuest,pose(3,1,2,1,1),1)
 }
+
+func TestMissionCueHostAuthorityAcrossMissionEnd(t *testing.T) {
+ now:=time.Now();addr:=&net.UDPAddr{IP:net.IPv4(127,0,0,1),Port:10000}
+ host:=storyHost{id:17,epoch:4,active:false,seen:now,endpoint:addr.String()}
+ owner:=nativePeer{id:17,address:addr,seen:now}
+ guest:=nativePeer{id:18,address:&net.UDPAddr{IP:net.IPv4(127,0,0,1),Port:10001},seen:now}
+ var state hostMissionCue
+ if !applyMissionCue(&state,host,owner,missionCueSample{17,4,1,cuePlaying},now)||state.status!=cuePlaying{t.Fatal("valid post-mission presentation rejected")}
+ if applyMissionCue(&state,host,guest,missionCueSample{18,4,2,cueIdle},now.Add(time.Second)){t.Fatal("guest changed host cue")}
+ if applyMissionCue(&state,host,owner,missionCueSample{17,4,1,cueIdle},now.Add(time.Second)){t.Fatal("replay changed cue")}
+ later:=now.Add(nativeTTL+time.Millisecond);syncMissionCue(&state,host,later)
+ if state.status!=cueUnknown||state.revision!=2{t.Fatal("cue did not expire")}
+ owner.seen=later;host.seen=later
+ if applyMissionCue(&state,host,owner,missionCueSample{17,4,1,cuePlaying},later){t.Fatal("stale cue revived")}
+ if !applyMissionCue(&state,host,owner,missionCueSample{17,4,2,cueIdle},later){t.Fatal("fresh cue rejected")}
+ host.epoch=5;syncMissionCue(&state,host,later)
+ if state.status!=cueUnknown||state.epoch!=5||state.sequenceSeen{t.Fatal("cue leaked across story epoch")}
+ if applyMissionCue(&state,host,owner,missionCueSample{17,4,9,cuePlaying},later){t.Fatal("old epoch accepted")}
+ down:=missionCuePacket(hostMissionCue{id:17,epoch:5,revision:1,status:cuePlaying})
+ if len(down)!=missionCueSize||string(down[:8])!="LLS5DN00"||down[24]!=2{t.Fatal("cue downlink invalid")}
+ up:=append([]byte(nil),down...);copy(up,"LLS5UP00")
+ if p,ok:=parseMissionCue(up);!ok||p.id!=17||p.epoch!=5||p.status!=cuePlaying{t.Fatal("cue packet rejected")}
+ up[24]=3;if _,ok:=parseMissionCue(up);ok{t.Fatal("invalid status accepted")}
+ up[24]=2;up[31]=1;if _,ok:=parseMissionCue(up);ok{t.Fatal("reserved field accepted")}
+}
+
+func TestMissionCueActualRelay(t *testing.T) {
+ relay,err:=net.ListenUDP("udp4",&net.UDPAddr{IP:net.IPv4(127,0,0,1)})
+ if err!=nil{t.Fatal(err)}
+ done:=make(chan error,1);go func(){done<-nativeServe(relay)}()
+ defer func(){relay.Close();<-done}()
+ dial:=func()*net.UDPConn{
+  p,err:=net.DialUDP("udp4",nil,relay.LocalAddr().(*net.UDPAddr));if err!=nil{t.Fatal(err)}
+  t.Cleanup(func(){p.Close()});return p
+ }
+ host,guest:=dial(),dial()
+ readMagic:=func(p *net.UDPConn,magic string)[]byte{
+  t.Helper();_ = p.SetReadDeadline(time.Now().Add(2*time.Second))
+  for {var b [1200]byte;n,err:=p.Read(b[:]);if err!=nil{t.Fatal(err)};if n>=8&&string(b[:8])==magic{return b[:n]}}
+ }
+ send:=func(p *net.UDPConn,b []byte){t.Helper();if _,err:=p.Write(b);err!=nil{t.Fatal(err)}}
+ send(host,sampleNative(1,1,1));readMagic(host,nativeDown)
+ send(guest,sampleNative(2,1,2));readMagic(guest,nativeDown)
+ uplink:=make([]byte,storyPacketSize);copy(uplink,"LLS1UP01");binary.BigEndian.PutUint64(uplink[8:16],1);binary.BigEndian.PutUint32(uplink[17:21],1)
+ send(host,uplink);state:=readMagic(host,"LLS1DN00");epoch:=binary.BigEndian.Uint32(state[16:20])
+ sample:=func(id uint64,seq uint32,status byte)[]byte{b:=make([]byte,missionCueSize);copy(b,"LLS5UP00");binary.BigEndian.PutUint64(b[8:16],id);binary.BigEndian.PutUint32(b[16:20],epoch);binary.BigEndian.PutUint32(b[20:24],seq);b[24]=status;return b}
+ send(host,sample(1,1,cuePlaying));if b:=readMagic(host,"LLS5DN00");b[24]!=cuePlaying{t.Fatal("host cue not echoed")}
+ send(guest,sample(2,1,cueIdle));if b:=readMagic(guest,"LLS5DN00");b[24]!=cuePlaying{t.Fatal("guest wrote cue instead of polling")}
+ send(host,sample(1,1,cueIdle));if b:=readMagic(host,"LLS5DN00");b[24]!=cuePlaying{t.Fatal("replay overwrote presentation")}
+}

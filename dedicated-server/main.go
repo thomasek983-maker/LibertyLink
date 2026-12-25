@@ -226,6 +226,38 @@ func applyMissionCandidate(m *hostMissionCandidate,host storyHost,p nativePeer,s
 func missionCandidatePacket(m hostMissionCandidate)[]byte{
  b:=make([]byte,missionCandidateSize);copy(b,"LLS3DN00");binary.BigEndian.PutUint64(b[8:16],m.id);binary.BigEndian.PutUint32(b[16:20],m.epoch);binary.BigEndian.PutUint32(b[20:24],m.revision);b[24]=m.candidate;return b
 }
+// LLS5 optionally reports the host's read-only completion presentation cue,
+// including after the mission-active flag falls. It is not a mission result.
+const missionCueSize=32
+const cueUnknown byte=0
+const cueIdle byte=1
+const cuePlaying byte=2
+type missionCueSample struct {id uint64;epoch,seq uint32;status byte}
+type hostMissionCue struct {id uint64;epoch,revision,sequence uint32;sequenceSeen bool;status byte;seen time.Time}
+func parseMissionCue(b []byte)(missionCueSample,bool){
+ var m missionCueSample
+ if len(b)!=missionCueSize||string(b[:8])!="LLS5UP00"||b[24]>cuePlaying{return m,false}
+ for _,v:=range b[25:]{if v!=0{return m,false}}
+ m.id=binary.BigEndian.Uint64(b[8:16]);m.epoch=binary.BigEndian.Uint32(b[16:20]);m.seq=binary.BigEndian.Uint32(b[20:24]);m.status=b[24]
+ return m,m.id!=0&&m.epoch!=0
+}
+func (m *hostMissionCue) advanceRevision(){m.revision++;if m.revision==0{m.revision=1}}
+func syncMissionCue(m *hostMissionCue,host storyHost,now time.Time){
+ if host.id==0{*m=hostMissionCue{};return}
+ if m.id!=host.id||m.epoch!=host.epoch{*m=hostMissionCue{id:host.id,epoch:host.epoch};return}
+ if m.status!=cueUnknown&&now.Sub(m.seen)>nativeTTL{m.status=cueUnknown;m.advanceRevision()}
+}
+func applyMissionCue(m *hostMissionCue,host storyHost,p nativePeer,s missionCueSample,now time.Time)bool{
+ syncMissionCue(m,host,now)
+ if host.id==0||host.id!=p.id||s.id!=p.id||s.epoch!=host.epoch||p.address==nil||p.address.String()!=host.endpoint||now.Sub(host.seen)>nativeTTL||now.Sub(p.seen)>nativeTTL||s.status>cuePlaying{return false}
+ if m.sequenceSeen&&(!nativeNewer(s.seq,m.sequence)||now.Sub(m.seen)<250*time.Millisecond){return false}
+ if !m.sequenceSeen||m.status!=s.status{m.advanceRevision()}
+ m.sequence,m.sequenceSeen,m.status,m.seen=s.seq,true,s.status,now
+ return true
+}
+func missionCuePacket(m hostMissionCue)[]byte{
+ b:=make([]byte,missionCueSize);copy(b,"LLS5DN00");binary.BigEndian.PutUint64(b[8:16],m.id);binary.BigEndian.PutUint32(b[16:20],m.epoch);binary.BigEndian.PutUint32(b[20:24],m.revision);b[24]=m.status;return b
+}
 // Free-roam environment snapshots use the same host epoch as the story state.
 // Only the registered host may publish, with a retained sequence watermark.
 const environmentSize=32
@@ -291,6 +323,7 @@ func nativeServeCount(c *net.UDPConn,count *atomic.Int32)error{
  }
  var hostStory storyHost
  var missionCandidate hostMissionCandidate
+ var missionCue hostMissionCue
  var environment environmentState
  var waypoint hostWaypoint
  var buf [1200]byte
@@ -304,6 +337,7 @@ func nativeServeCount(c *net.UDPConn,count *atomic.Int32)error{
   expireWorldEntities(world,now)
   expireStoryHost(&hostStory,peers,now)
   syncMissionCandidate(&missionCandidate,hostStory,now)
+  syncMissionCue(&missionCue,hostStory,now)
   syncEnvironment(&environment,hostStory,now)
   if waypoint.id!=hostStory.id||!waypoint.seen.IsZero()&&now.Sub(waypoint.seen)>nativeTTL{waypoint=hostWaypoint{}}
   if count!=nil{count.Store(int32(len(peers)))}
@@ -342,6 +376,13 @@ func nativeServeCount(c *net.UDPConn,count *atomic.Int32)error{
     fmt.Printf("Host mission candidate observed: %d (epoch %d)\n",missionCandidate.candidate,missionCandidate.epoch)
    }
    _,_=c.WriteToUDP(missionCandidatePacket(missionCandidate),a)
+   continue
+  }
+  if n==missionCueSize&&string(buf[:8])=="LLS5UP00"{
+   sample,valid:=parseMissionCue(buf[:n]);p,registered:=peers[a.String()]
+   if !valid||!registered||p.id!=sample.id||now.Sub(p.seen)>nativeTTL{continue}
+   _=applyMissionCue(&missionCue,hostStory,p,sample,now)
+   _,_=c.WriteToUDP(missionCuePacket(missionCue),a)
    continue
   }
   if n==environmentSize&&string(buf[:8])=="LLS4UP00"{
