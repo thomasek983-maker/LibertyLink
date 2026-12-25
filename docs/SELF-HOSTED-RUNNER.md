@@ -6,7 +6,7 @@ The optional `trusted-local-build.yml` workflow is manual-only. It requires the 
 
 ### Mac
 
-Install Xcode and Apple command line tools, Go 1.23+, and configure the isolated build account. In an empty runner directory follow GitHub's displayed download/checksum/installation commands for macOS ARM64. Add `--ephemeral --labels libertylink-mac-build` to the displayed config command. Run `./run.sh` only when waiting for a reviewed build.
+Install Xcode and Apple command line tools, and configure the isolated build account. The manual workflow uses the full Xcode developer directory and installs a pinned Go SDK via GitHub's official setup-go action on the runner itself. It also checks the dedicated account and denies a runner that can traverse the personal home. In an empty runner directory follow GitHub's displayed download/checksum/installation commands for macOS ARM64. Add `--ephemeral --labels libertylink-mac-build` to the displayed config command. Run `./run.sh` only when waiting for a reviewed build.
 
 ### Windows
 
