@@ -110,7 +110,7 @@ func TestACLWireValidation(t *testing.T) {
 	if _, ok := parseACL(p); !ok {
 		t.Fatal("valid")
 	}
-	for _, q := range [][]byte{p[:127], aclSample(1, 0, 1, aclPoll, 0, 0), aclSample(1, 1, 1, aclSetPlayer, 8, 2), aclSample(1, 1, 1, aclSetPlayer, aclAll, 0), aclSample(1, 1, 0, aclSetDefault, aclAll, 0), aclSample(1, 1, 1, aclPoll, aclAll, 0), aclSample(1, 1, 1, aclClearPlayer, aclHeal, 2)} {
+	for _, q := range [][]byte{p[:127], aclSample(1, 0, 1, aclPoll, 0, 0), aclSample(1, 1, 1, aclSetPlayer, 16, 2), aclSample(1, 1, 1, aclSetPlayer, aclAll, 0), aclSample(1, 1, 0, aclSetDefault, aclAll, 0), aclSample(1, 1, 1, aclPoll, aclAll, 0), aclSample(1, 1, 1, aclClearPlayer, aclHeal, 2)} {
 		if _, ok := parseACL(q); ok {
 			t.Fatal("invalid accepted")
 		}
@@ -181,11 +181,46 @@ func TestACLActualRelay(t *testing.T) {
 	if r := send(guest, aclSample(2, 2, epoch, aclPoll, 0, 0)); binary.BigEndian.Uint16(r[14:16]) != aclHeal|aclVehicle {
 		t.Fatal("missing grant")
 	}
+	// A v1 client in a v2 server session still receives the original three
+	// capabilities, without the new cosmetic bit or a changed wire version.
+	send(host, aclSample(1, 2, epoch, aclSetPlayer, aclHeal|aclVehicle|aclAvatar, 2))
+	legacyPoll := aclSample(2, 3, epoch, aclPoll, 0, 0)
+	legacyPoll[8] = 1
+	if r := send(guest, legacyPoll); r[8] != 1 || binary.BigEndian.Uint16(r[10:12]) != aclLegacy || binary.BigEndian.Uint16(r[14:16]) != aclHeal|aclVehicle {
+		t.Fatal("v1 network compatibility")
+	}
 	story[16] = 1
 	binary.BigEndian.PutUint32(story[17:21], 2)
 	write(host, story)
 	read(host, "LLS1DN00")
-	if r := send(guest, aclSample(2, 3, epoch, aclPoll, 0, 0)); binary.BigEndian.Uint16(r[14:16]) != 0 {
+	if r := send(guest, aclSample(2, 4, epoch, aclPoll, 0, 0)); binary.BigEndian.Uint16(r[14:16]) != 0 {
 		t.Fatal("mission didn't suspend")
+	}
+}
+
+func TestACLVersionCompatibility(t *testing.T) {
+	now := time.Now()
+	addr := &net.UDPAddr{IP: net.IPv4(127, 0, 0, 1), Port: 1234}
+	peers := map[string]nativePeer{addr.String(): {id: 1, address: addr, seen: now}}
+	h := storyHost{id: 1, endpoint: addr.String(), epoch: 1, seen: now}
+	var a hostPermissions
+	p := aclSample(1, 1, 1, aclSetDefault, aclAvatar|aclHeal, 0)
+	r, ok := parseACL(p)
+	if !ok || r.version != 2 || !a.apply(h, peers, addr.String(), r, false, now) {
+		t.Fatal("v2 rejected")
+	}
+	v1 := append([]byte(nil), p...)
+	v1[8] = 1
+	if _, ok := parseACL(v1); ok {
+		t.Fatal("v1 accepted new capability")
+	}
+	binary.BigEndian.PutUint16(v1[10:12], aclHeal)
+	if _, ok := parseACL(v1); !ok {
+		t.Fatal("original v1 rights rejected")
+	}
+	legacy := a.packet(1, peers, now, 1)
+	modern := a.packet(1, peers, now, 2)
+	if legacy[8] != 1 || binary.BigEndian.Uint16(legacy[10:12]) != aclLegacy || binary.BigEndian.Uint16(legacy[14:16]) != aclHeal || modern[8] != 2 || binary.BigEndian.Uint16(modern[10:12]) != aclAll || binary.BigEndian.Uint16(modern[14:16]) != aclAvatar|aclHeal {
+		t.Fatal("versioned masks wrong")
 	}
 }

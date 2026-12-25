@@ -101,6 +101,7 @@ void LLMPMiniGamesOfflineFrame(bool trainer_toggle) {
 
 void LLMPNativeFrame(bool trainer_toggle) {
     using namespace llmp_native;
+    AvatarFrameGuard avatar_guard;
     trainer_local_vehicle=0;trainer_session_rights=0;
     static Client client;
     static Menu menu;
@@ -246,6 +247,8 @@ void LLMPNativeFrame(bool trainer_toggle) {
     // requested explicitly in F3 can mutate LLM1 state.
     const bool online_connected=menu.active()&&client.connected(now);
     const auto modules=online_connected?client.modules(now):ModuleState{};
+    const bool avatar_allowed=online_connected&&(client.trainer_rights(now)&aclAvatar)&&TrainerAvatarFreeRoam();
+    avatar_preference.observe(client.identity(),avatar_allowed);avatar_guard.refreshed=true;
     const auto local_online_access=(mini.open()||online_race_marker().engaged()||modules.supported)?LLMPMiniAccess(false):MiniAccess::Unavailable;
     const bool online_allowed=online_connected&&local_online_access==MiniAccess::Ready;
     const bool driver_pose=cars_ready&&driving(own)&&valid(own);
@@ -409,7 +412,7 @@ void LLMPNativeFrame(bool trainer_toggle) {
       Wr32(Out(5),0);N(get_model,{g.ped,Out(5)});const uint32_t player_model=OutVal(5);
       Wr32(Out(5),0);N(0x4B6C2256,{g.ped,Out(5)});const uint16_t health=uint16_t(std::min(OutVal(5),65535u));
       Wr32(Out(5),0);N(0x5AB8289F,{g.ped,Out(5)});
-      WorldEntity self{};self.id=self.owner=client.identity();self.kind=WorldPlayer;self.op=WorldSpawn;self.model=avatar_preference.advertised(player_model,[&](uint32_t h){return B(IS_MODEL_IN_CDIMAGE,{h})&&B(is_ped,{h});});
+      WorldEntity self{};self.id=self.owner=client.identity();self.kind=WorldPlayer;self.op=WorldSpawn;self.model=avatar_preference.advertised_session(player_model,client.identity(),avatar_allowed,[&](uint32_t h){return B(IS_MODEL_IN_CDIMAGE,{h})&&B(is_ped,{h});});
       self.x=own.x;self.y=own.y;self.z=own.z;self.heading=own.h;self.vx=vx;self.vy=vy;self.vz=vz;
       self.health=health;self.state=state;self.animation=OutVal(5);
       const auto seats=driver_seats.observe(cars_ready&&driving(own)?local_car:0,own.car,

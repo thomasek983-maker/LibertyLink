@@ -21,16 +21,20 @@ uint32_t TrainerOwnVehicle() {
   return trainer_vehicle_matches(trainer_local_vehicle,car,g.ped,OutVal(5),true)?car:0;
 }
 bool TrainerLocalFreeRoam() {
-  for (uint32_t h:{0x2BC64736u,0x46531797u,0x6A6B4F18u,0x59EE3A11u})
+  for (uint32_t h:{0x2BC64736u,0x46531797u,0x6A6B4F18u,0x59EE3A11u,0x028227F7u,0x5DE43980u,0x4ECE1AD2u})
     if (!natives::Find(*g_c,h)) return false;
-  return g.ped && B(0x46531797u,{g.ped}) && !B(0x6A6B4F18u,{g.ped}) &&
-         !B(0x59EE3A11u,{}) && !B(0x2BC64736u,{});
+  if(!g.ped||!g.loading.empty()||!B(0x46531797u,{g.ped})||B(0x6A6B4F18u,{g.ped})||B(0x59EE3A11u,{})||B(0x2BC64736u,{})||(B(0x5DE43980u,{})&&!B(0x4ECE1AD2u,{})))return false;
+  Wr32(Out(6),0xffffffffu);N(0x028227F7u,{g.ped,Out(6)});return OutVal(6)==0;
+}
+bool TrainerAvatarFreeRoam() {
+  for(uint32_t h:{0x71184DA3u,0x3E251ADEu})if(!natives::Find(*g_c,h))return false;
+  return TrainerLocalFreeRoam()&&!B(0x71184DA3u,{g.ped})&&!B(0x3E251ADEu,{g.ped});
 }
 bool TrainerMayAct(llmp_native::TrainerPermissionKind kind) {
   using namespace llmp_native;
   if (!trainer_network_active || kind==TrainerPermissionKind::Cosmetic) return true;
   if(kind==TrainerPermissionKind::OfflineOnly)return false;
-  return trainer_permission_allowed(true,trainer_session_rights,kind,TrainerLocalFreeRoam(),
+  return trainer_permission_allowed(true,trainer_session_rights,kind,kind==TrainerPermissionKind::Avatar?TrainerAvatarFreeRoam():TrainerLocalFreeRoam(),
       kind!=TrainerPermissionKind::Vehicle || TrainerOwnVehicle()!=0);
 }
 bool TrainerActionNatives(std::initializer_list<uint32_t> hashes) {
@@ -132,7 +136,8 @@ void ResetTrainerForLAN() {
 }''','''Item Action(const char* label, std::function<void()> f, llmp_native::TrainerPermissionKind permission=llmp_native::TrainerPermissionKind::OfflineOnly) {
   return {label, "", [f](int dir) { if (dir == 0) f(); }, -1,permission};
 }''')
-    s=once(s,'[i](int dir){if(!dir&&llmp_native::avatar_preference.choose(i))Say("Avatar selected for peers");}});','[i](int dir){if(!dir&&llmp_native::avatar_preference.choose(i))Say("Avatar selected for peers");},-1,llmp_native::TrainerPermissionKind::Cosmetic});')
+    s=once(s,'[i](int dir){if(!dir&&llmp_native::avatar_preference.choose(i))Say("Avatar selected for peers");}});','[i](int dir){if(dir)return;using namespace llmp_native;if(!trainer_network_active){if(avatar_preference.choose(i))Say("Avatar preference set (peers only)");return;}if(!TrainerAvatarFreeRoam()||!TrainerActionNatives({IS_MODEL_IN_CDIMAGE,0x0E2438E5u})||!avatar_preference.choose_session(i,[&](uint32_t h){return B(IS_MODEL_IN_CDIMAGE,{h})&&B(0x0E2438E5u,{h});})){Say("Host permission or model unavailable");return;}Say("Peer-visible avatar selected");},-1,llmp_native::TrainerPermissionKind::Avatar});')
+    s=once(s,'llmp_native::avatar_preference.selected==i','llmp_native::avatar_preference.visible_selected(llmp_native::trainer_network_active)==i')
     s=once(s,'Action("Heal + full armour", [] { Heal(); Say("Trainer: healed"); })','Action("Heal + full armour", [] { if(TrainerActionNatives({SET_CHAR_HEALTH,ADD_ARMOUR_TO_CHAR})){Heal();Say("Trainer: healed");}else Say("Native unavailable"); },llmp_native::TrainerPermissionKind::Heal)')
     s=once(s,'Action("Fix + clean", [] { FixCar(); })','Action("Fix + clean", [] { FixCar(); },llmp_native::TrainerPermissionKind::Vehicle)')
     s=once(s,'''if(llmp_native::trainer_network_active||!natives::Find(*g_c,0x2BC64736u)||B(0x2BC64736u,{})){Say("Offline free roam only");return;}
@@ -151,10 +156,10 @@ void ResetTrainerForLAN() {
         N(SET_CHAR_WILL_FLY_THROUGH_WINDSCREEN, {g.ped, b});''','''        g.windscreen=b;
         ClearTrainerWindscreen();
         if(b){g.windscreen_ped=g.ped;N(SET_CHAR_WILL_FLY_THROUGH_WINDSCREEN,{g.ped,1});}''')
-    s=once(s,'llmp_native::trainer_network_active?"Avatar changes are visual for peers":"LOCAL CHEATS / F4"','llmp_native::trainer_network_active?(llmp_native::trainer_session_rights?(llmp_native::czech_ui()?"POVOLENO HOSTITELEM / F4":"HOST PERMITTED / F4"):(llmp_native::czech_ui()?"POUZE AVATAR / F4":"Avatar only / F4")):"LOCAL CHEATS / F4"')
+    s=once(s,'llmp_native::trainer_network_active?"Avatar changes are visual for peers":"LOCAL CHEATS / F4"','llmp_native::trainer_network_active?(llmp_native::trainer_session_rights?(llmp_native::czech_ui()?"POVOLENO HOSTITELEM / F4":"HOST PERMITTED / F4"):(llmp_native::czech_ui()?"TRAINER ZAMCEN / F4":"Trainer locked / F4")):"LOCAL CHEATS / F4"')
     s=once(s,'  for(int i=first;i<first+shown;++i){','''  const bool lan=llmp_native::trainer_network_active, free=!lan||TrainerLocalFreeRoam(), own=!lan||TrainerOwnVehicle()!=0;
   for(int i=first;i<first+shown;++i){''')
-    s=once(s,'    Text(x+.026f,ry+.005f,it.label,.31f,245,245,241);','''    const bool locked=it.page<0&&it.act&&!llmp_native::trainer_permission_allowed(lan,llmp_native::trainer_session_rights,it.permission,free,own);
+    s=once(s,'    Text(x+.026f,ry+.005f,it.label,.31f,245,245,241);','''    const bool locked=it.page<0&&it.act&&!llmp_native::trainer_permission_allowed(lan,llmp_native::trainer_session_rights,it.permission,it.permission==llmp_native::TrainerPermissionKind::Avatar?(!lan||TrainerAvatarFreeRoam()):free,own);
     Text(x+.026f,ry+.005f,it.label,.31f,locked?142u:245u,locked?143u:245u,locked?143u:241u);''')
     s=once(s,'''    else if (it.act) it.act(0);
   } else if (!toggle && (left || right) && it.act) {
@@ -167,7 +172,7 @@ void ResetTrainerForLAN() {
     else Say(llmp_native::czech_ui()?"Nutne povoleni hostitele a volna hra":"Host permission or free roam required");''')
     s=once(s,'  if (!allow) return;\n  if (f5) {','  if (!allow || llmp_native::trainer_network_active) return;\n  if (f5) {')
     s=once(s,'  if (g.car_god)\n    if (const uint32_t car = CurrentCar()) CarGod(car, true);','  if (g.car_god) {\n    if (const uint32_t car = CurrentCar()) CarGod(car,true);\n    else ClearTrainerCarProtection();\n  }')
-    s=once(s,'llmp_native::trainer_network_active=false; LLMPMiniGamesOfflineFrame','llmp_native::trainer_network_active=false; llmp_native::trainer_session_rights=0; llmp_native::trainer_local_vehicle=0; LLMPMiniGamesOfflineFrame')
+    s=once(s,'llmp_native::trainer_network_active=false; LLMPMiniGamesOfflineFrame','llmp_native::trainer_network_active=false; llmp_native::trainer_session_rights=0; llmp_native::trainer_local_vehicle=0; llmp_native::avatar_preference.observe(0,false); LLMPMiniGamesOfflineFrame')
     s=once(s,'  MenuFrame(trainer_toggle,!multiplayer_open);','''  static bool trainer_was_network_active=false;
   const bool lan=llmp_native::trainer_network_active;
   if(lan&&!trainer_was_network_active)ResetTrainerForLAN();

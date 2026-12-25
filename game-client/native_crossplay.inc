@@ -116,9 +116,11 @@ struct WindowsTrainer {
   if(on&&ped){windscreen_ped=ped;n::invoke(0x6FC75ABD,ped,true);}
  }
  static bool local_free_roam(n::Ped ped){
-  for(uint32_t h:{0x2BC64736u,0x46531797u,0x6A6B4F18u,0x59EE3A11u,0x5DE43980u,0x4ECE1AD2u})if(!n::handler(h))return false;
-  return ped&&n::DoesCharExist(ped)&&!n::IsCharDead(ped)&&!n::invoke<bool>(0x2BC64736u)&&!n::invoke<bool>(0x59EE3A11u)&&
-      !(n::invoke<bool>(0x5DE43980u)&&!n::invoke<bool>(0x4ECE1AD2u));
+  for(uint32_t h:{0x2BC64736u,0x46531797u,0x6A6B4F18u,0x59EE3A11u,0x5DE43980u,0x4ECE1AD2u,0x028227F7u})if(!n::handler(h))return false;
+  if(!ped||!n::DoesCharExist(ped)||n::IsCharDead(ped)||n::invoke<bool>(0x2BC64736u)||n::invoke<bool>(0x59EE3A11u)||(n::invoke<bool>(0x5DE43980u)&&!n::invoke<bool>(0x4ECE1AD2u)))return false;
+  uint32_t interior=0xffffffffu;n::invoke(0x028227F7u,ped,&interior);return interior==0;
+ }
+ static bool avatar_free_roam(n::Ped ped){return n::handler(0x71184DA3u)&&n::handler(0x3E251ADEu)&&local_free_roam(ped)&&!n::IsCharInAnyCar(ped)&&!n::IsPedRagdoll(ped);
  }
  static uint32_t owned_vehicle(n::Ped ped){
   using namespace llmp_native;
@@ -129,14 +131,14 @@ struct WindowsTrainer {
  }
  static llmp_native::TrainerPermissionKind permission(int action){
   using Kind=llmp_native::TrainerPermissionKind;
-  switch(action){case Heal:return Kind::Heal;case FixCar:case StopVehicle:return Kind::Vehicle;case Unarmed:return Kind::Unarmed;case ChooseAvatar:return Kind::Cosmetic;default:return Kind::OfflineOnly;}
+  switch(action){case Heal:return Kind::Heal;case FixCar:case StopVehicle:return Kind::Vehicle;case Unarmed:return Kind::Unarmed;case ChooseAvatar:return Kind::Avatar;default:return Kind::OfflineOnly;}
  }
  static bool allowed(int action,bool connected,n::Ped ped){
   using namespace llmp_native;
-  if(!connected||action==OpenPage||action==Back||action==ChooseAvatar)return true;
+  if(!connected||action==OpenPage||action==Back )return true;
   const auto kind=permission(action);
   if(kind==TrainerPermissionKind::OfflineOnly)return false;
-  return trainer_permission_allowed(true,trainer_session_rights,kind,local_free_roam(ped),kind!=TrainerPermissionKind::Vehicle||owned_vehicle(ped)!=0);
+  return trainer_permission_allowed(true,trainer_session_rights,kind,kind==TrainerPermissionKind::Avatar?avatar_free_roam(ped):local_free_roam(ped),kind!=TrainerPermissionKind::Vehicle||owned_vehicle(ped)!=0);
  }
  static const char* permission_notice(){return llmp_native::czech_ui()?"Nutne povoleni hostitele a volna hra":"Host permission or free roam required";}
 
@@ -218,7 +220,7 @@ struct WindowsTrainer {
        {"Teleport to map marker","Use the waypoint on the map",Teleport},{"Back","Trainer home",Back}};
     break;
    case Avatars:{
-    for(size_t i=0;i<std::size(llmp_native::avatar_choices);++i)r.push_back({llmp_native::avatar_choices[i].label,llmp_native::avatar_preference.selected==i?"Selected":"Appearance for other players",ChooseAvatar,int(i)});
+    for(size_t i=0;i<std::size(llmp_native::avatar_choices);++i)r.push_back({llmp_native::avatar_choices[i].label,llmp_native::avatar_preference.visible_selected(was_connected)==i?"Selected":"Appearance for other players",ChooseAvatar,int(i)});
     r.push_back({"Back","Trainer home",Back});break;
    }
    case Wanted:{
@@ -278,10 +280,13 @@ struct WindowsTrainer {
  void act(const Row& row,int dir,n::Ped ped,uint32_t player,bool connected){
   if(row.action==Back){if(stack.size()>1)stack.pop_back();page=stack.back();cursor=0;return;}
   if(row.action==OpenPage){page=Page(row.arg);stack.push_back(page);cursor=0;return;}
-  if(row.action==ChooseAvatar){if(dir==0&&llmp_native::avatar_preference.choose(size_t(row.arg)))notice="Avatar selected for peers";return;}
+  if(row.action==ChooseAvatar){if(dir!=0)return;using namespace llmp_native;
+   if(!connected){if(avatar_preference.choose(size_t(row.arg)))notice="Avatar preference set (peers only)";return;}
+   if(!loading.empty()||!allowed(ChooseAvatar,true,ped)||!n::handler(0x771C2838u)||!n::handler(0x0E2438E5u)||!avatar_preference.choose_session(size_t(row.arg),[](uint32_t h){return n::IsModelInCdimage(h)&&n::IsThisModelAPed(h);})){notice="Host permission or model unavailable";return;}
+   notice="Peer-visible avatar selected";return;}
   if(connected){
    if(dir!=0)return; // Host-granted effects are explicit one-shot Enter actions.
-   if(!allowed(row.action,true,ped)){notice=permission_notice();return;}
+   if(!loading.empty()||!allowed(row.action,true,ped)){notice=permission_notice();return;}
    switch(row.action){
     case Heal:
      if(!n::handler(0x575E2880u)||!n::handler(0x1C623537u)){notice=permission_notice();return;}
@@ -344,6 +349,7 @@ struct WindowsTrainer {
  void update_session(llmp_native::Client& client,llmp_native::Menu& multiplayer,n::Ped ped,uint32_t player,Clock::time_point now){
   const bool connected=client.connected(now)||multiplayer.active();
   llmp_native::trainer_session_rights=connected?client.trainer_rights(now):0;
+  llmp_native::avatar_preference.observe(client.identity(),connected&&loading.empty()&&(llmp_native::trainer_session_rights&llmp_native::aclAvatar)&&avatar_free_roam(ped));
   if(connected&&!was_connected)reset_for_multiplayer(ped,player);
   was_connected=connected;
  }
@@ -387,7 +393,7 @@ struct WindowsTrainer {
    const float x=.625f+slide,y=.12f+(1.f-e)*.018f,w=.335f,h=.72f;
    llmp_native::HudTheme::panel_frame(rect,x,y,w,h,e);
    text(x+.020f,y+.018f,"LIBERTYLINK",.42f,245,245,241);
-   text(x+.020f,y+.064f,connected?(llmp_native::trainer_session_rights?(llmp_native::czech_ui()?"POVOLENO HOSTITELEM / F4":"HOST PERMITTED / F4"):"Avatar only / F4"):"LOCAL CHEATS / F4",.22f,connected?244u:104u,connected?174u:216u,connected?103u:162u);
+   text(x+.020f,y+.064f,connected?(llmp_native::trainer_session_rights?(llmp_native::czech_ui()?"POVOLENO HOSTITELEM / F4":"HOST PERMITTED / F4"):"Trainer locked / F4"):"LOCAL CHEATS / F4",.22f,connected?244u:104u,connected?174u:216u,connected?103u:162u);
    const char* page_name=page==Home?"TRAINER HOME":page==Player?"PLAYER":page==Wanted?"WANTED LEVEL":page==Vehicles?"SPAWN VEHICLE":page==VehicleOptions?"MY VEHICLE":page==Weapons?"WEAPONS":page==World?"WORLD":page==Avatars?"Avatar":"CHAOS";
    text(x+.020f,y+.128f,page_name,.28f,250,189,64);
    const size_t visible=9,first=cursor>=visible?cursor-visible+1:0;
@@ -475,6 +481,7 @@ void llmp_native_tick() {
   using namespace llmp_native;
   trainer_local_vehicle=0;
   trainer_session_rights=0;
+  AvatarFrameGuard avatar_guard;
   if(llmp_native_host().empty()){static bool logged=false;if(!logged){logged=true;log::error("LLMP: native mode selected but configuration is invalid");}return;}
   static bool entered=false;if(!entered){entered=true;log::info("LLMP: native crossplay frame active (LLN3), server {}",llmp_native_host());}
   const auto replica_mode=llmp_replica_mode();
@@ -613,7 +620,7 @@ void llmp_native_tick() {
   // Offline frame remains independent; never process a menu action twice.
   const bool network_trainer=menu.active()||client.connected(now);
   auto trainer_frame=[&](){
-   trainer.update_session(client,menu,me,player,now);
+   trainer.update_session(client,menu,me,player,now);avatar_guard.refreshed=true;
    if(draw_ready){reset_text_state();trainer.frame(client,menu,me,player,now,trainer_key,draw_rect,trainer_text);}
   };
   if(!network_trainer)trainer_frame();
@@ -796,7 +803,7 @@ void llmp_native_tick() {
     if(n::IsCharInAnyCar(me))state|=64;
     if(n::IsPlayerDead(player))state|=128;
     WorldEntity self{};self.id=self.owner=client.identity();self.kind=WorldPlayer;self.op=WorldSpawn;
-    self.model=avatar_preference.advertised(n::GetCharModel(me),[](uint32_t h){return n::IsModelInCdimage(h)&&n::IsThisModelAPed(h);});self.x=own.x;self.y=own.y;self.z=own.z;self.heading=own.h;
+    self.model=avatar_preference.advertised_session(n::GetCharModel(me),client.identity(),online_connected&&(client.trainer_rights(now)&aclAvatar)&&trainer.avatar_free_roam(me),[](uint32_t h){return n::IsModelInCdimage(h)&&n::IsThisModelAPed(h);});self.x=own.x;self.y=own.y;self.z=own.z;self.heading=own.h;
     self.vx=velocity.x;self.vy=velocity.y;self.vz=velocity.z;self.health=uint16_t(std::min(n::GetCharHealth(me),65535u));
     self.state=state;self.animation=n::GetCurrentCharWeapon(me);
     const auto seats=driver_seats.observe(cars_ready&&driving(own)?uint32_t(local_car):0,own.car,

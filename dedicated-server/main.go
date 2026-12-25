@@ -394,7 +394,7 @@ func nativeServeCount(c *net.UDPConn,count *atomic.Int32)error{
   }
   if n==aclSize && string(buf[:8])=="LLA1UP00"{
    request,valid:=parseACL(buf[:n]); if !valid||!permissions.apply(hostStory,peers,a.String(),request,!modules.start.IsZero(),now){continue}
-   _,_=c.WriteToUDP(permissions.packet(request.id,peers,now),a);continue
+   _,_=c.WriteToUDP(permissions.packet(request.id,peers,now,request.version),a);continue
   }
   if n==modPacket && string(buf[:8])=="LLM1UP00"{
    request,valid:=parseModRequest(buf[:n]); if !valid||!modules.apply(hostStory,peers,a.String(),request,now){continue}

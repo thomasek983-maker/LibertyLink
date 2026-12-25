@@ -629,7 +629,7 @@ inline bool accept_module_state(ModuleState& current,ModuleState next,HostStoryS
 // LLA1: host-controlled per-player trainer grants, trusted LAN only.
 // No arbitrary code/action is transported and legacy/missing state grants nothing.
 inline constexpr size_t acl_wire_size=128;
-inline constexpr uint16_t aclHeal=1,aclVehicle=2,aclUnarmed=4,aclAll=7;
+inline constexpr uint16_t aclHeal=1,aclVehicle=2,aclUnarmed=4,aclAvatar=8,aclLegacy=7,aclAll=15;
 enum class ACLCommand:uint8_t { Poll=0,SetDefault=1,SetPlayer=2,ClearPlayer=3 };
 struct ACLRow{uint64_t id=0;uint16_t configured=0,effective=0;bool override_set=false;};
 struct ACLState{
@@ -640,13 +640,13 @@ inline bool acl_request(ModulePacket& out,uint64_t id,uint32_t seq,uint32_t epoc
  if(!id||!seq||uint8_t(cmd)>3||(mask&~aclAll))return false;
  if(cmd==ACLCommand::Poll){if(mask||target)return false;}
  else if(!epoch||(cmd==ACLCommand::SetDefault?target!=0:target==0)||(cmd==ACLCommand::ClearPlayer&&mask))return false;
- out={};std::memcpy(out.data(),"LLA1UP00",8);out[8]=1;out[9]=uint8_t(cmd);put16(out.data()+10,mask);put64(out.data()+12,id);module_put32(out.data()+20,seq);module_put32(out.data()+24,epoch);put64(out.data()+28,target);return true;
+ out={};std::memcpy(out.data(),"LLA1UP00",8);out[8]=2;out[9]=uint8_t(cmd);put16(out.data()+10,mask);put64(out.data()+12,id);module_put32(out.data()+20,seq);module_put32(out.data()+24,epoch);put64(out.data()+28,target);return true;
 }
 inline bool parse_acl_state(const uint8_t* b,size_t n,ACLState& out){
- if(n!=acl_wire_size||std::memcmp(b,"LLA1DN00",8)||b[8]!=1||b[9]>1||b[40]>4)return false;
+ if(n!=acl_wire_size||std::memcmp(b,"LLA1DN00",8)||(b[8]!=1&&b[8]!=2)||b[9]>1||b[40]>4)return false;
  for(size_t i=41;i<64;i++)if(b[i])return false;
  ACLState s{};s.suspended=b[9]!=0;s.supported=get16(b+10);s.default_rights=get16(b+12);s.rights=get16(b+14);s.host=get64(b+16);s.epoch=module_get32(b+24);s.revision=module_get32(b+28);s.recipient=get64(b+32);s.count=b[40];
- if(!s.recipient||(s.supported&~aclAll)||(s.default_rights&~s.supported)||(s.rights&~s.supported)||(s.suspended&&s.rights)||(!s.host&&(!s.suspended||s.default_rights||s.rights)))return false;
+ if(!s.recipient||(s.supported&~(b[8]==1?aclLegacy:aclAll))||(s.default_rights&~s.supported)||(s.rights&~s.supported)||(s.suspended&&s.rights)||(!s.host&&(!s.suspended||s.default_rights||s.rights)))return false;
  uint64_t prior=0;bool matched=false;
  for(size_t i=0;i<4;i++){const auto* a=b+64+i*16;if(i>=s.count){for(size_t j=0;j<16;j++)if(a[j])return false;continue;}
   auto& r=s.rows[i];r={get64(a),get16(a+8),get16(a+10),a[12]!=0};

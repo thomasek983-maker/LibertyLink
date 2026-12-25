@@ -7,7 +7,7 @@ int main(int argc,char** argv){
  ModulePacket p{};
  assert(acl_request(p,42,1,1,ACLCommand::SetPlayer,aclAll,55));
  assert(!acl_request(p,42,1,1,ACLCommand::SetPlayer,aclAll,0));
- assert(!acl_request(p,42,1,1,ACLCommand::SetDefault,8,0));
+ assert(!acl_request(p,42,1,1,ACLCommand::SetDefault,16,0));
  if(argc!=2)return 0;
  Client host,guest;Menu menu;menu.init("127.0.0.1",27890,true);menu.join_configured(host);Pose h{},g{};
  const unsigned port=std::strtoul(argv[1],nullptr,10);bool mission=false;

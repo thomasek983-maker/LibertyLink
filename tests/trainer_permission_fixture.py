@@ -38,10 +38,10 @@ namespace llmp_native {
  using Clock=std::chrono::steady_clock;
 }
 using namespace llmp_native;
-struct State {uint32_t ped=9;bool menu=true;std::vector<int> pages{0};std::unordered_map<int,int> cursor;} g;
+struct State {uint32_t ped=9;std::string loading;bool menu=true;std::vector<int> pages{0};std::unordered_map<int,int> cursor;} g;
 static int context=0;static int* g_c=&context;
 static uint32_t car=11,driver=9,output=0,missing=0;
-static bool mission=false,vehicle_exists=true,ped_exists=true,dead=false,fade=false;
+static bool mission=false,vehicle_exists=true,ped_exists=true,dead=false,fade=false;static uint32_t interior=0;
 constexpr uint32_t IS_CHAR_IN_ANY_CAR=0x71184DA3,GET_CAR_CHAR_IS_USING=0x21CC647F;
 namespace natives {static bool Find(int&,uint32_t h){return h!=missing;}}
 static uint32_t CurrentCar(){return car;}
@@ -50,7 +50,7 @@ static bool B(uint32_t h,std::initializer_list<uint32_t>){
  case 0x46531797:return ped_exists;case 0x6A6B4F18:return dead;case 0x59EE3A11:return fade;default:return false;}
 }
 static uint32_t Out(int){return 1;}static uint32_t OutVal(int){return output;}static void Wr32(uint32_t,uint32_t v){output=v;}
-static void N(uint32_t h,std::initializer_list<uint32_t>){if(h==0x22457083u)output=driver;}
+static void N(uint32_t h,std::initializer_list<uint32_t>){if(h==0x22457083u)output=driver;if(h==0x028227F7u)output=interior;}
 ''' + policy + '\nstruct Item {' + item + '\n};\n' + r'''
 static float trainer_open_amount=0;static Clock::time_point trainer_last_draw{};
 constexpr int VK_UP=1,VK_DOWN=2,VK_LEFT=3,VK_RIGHT=4,VK_RETURN=5,VK_BACK=6;
@@ -71,6 +71,8 @@ int main(){
  kind=K::Heal;trainer_session_rights=0;MenuFrame(false,true);assert(calls==0&&notices==2);
  trainer_session_rights=1;MenuFrame(false,true);assert(calls==1);
  trainer_session_rights=7;mission=true;MenuFrame(false,true);assert(calls==1);
+ mission=false;interior=1;MenuFrame(false,true);assert(calls==1);interior=0;
+ g.loading="queued";MenuFrame(false,true);assert(calls==1);g.loading.clear();
  mission=false;missing=0x2BC64736u;MenuFrame(false,true);assert(calls==1);missing=0;
  kind=K::Vehicle;driver=7;MenuFrame(false,true);assert(calls==1);driver=9;
  trainer_local_vehicle=0;MenuFrame(false,true);assert(calls==1);trainer_local_vehicle=car;
@@ -93,7 +95,7 @@ win_test=r'''
 namespace n {
  using Ped=uint32_t;
  struct Vector3 {float x=0,y=0,z=0;};
- static bool mission=false,dead=false,exists=true,vehicle_exists=true;
+ static bool mission=false,dead=false,exists=true,vehicle_exists=true;static uint32_t interior=0;static bool model_ok=true,ragdoll=false;
  static uint32_t miss=0,car=11,driver=9;
  static std::vector<uint32_t> mutations;
  bool handler(uint32_t h){return h!=miss;}
@@ -111,7 +113,10 @@ namespace n {
  bool DoesVehicleExist(uint32_t h){return vehicle_exists&&h==car;}
  uint32_t GetCarModel(uint32_t){return 123;}
  uint32_t GetDriverOfCar(uint32_t){return driver;}
- bool IsModelInCdimage(uint32_t){return true;}
+ void invoke(uint32_t hash,uint32_t,uint32_t* out){if(hash==0x028227F7u){*out=interior;}else mutations.push_back(hash);}
+ bool IsModelInCdimage(uint32_t){return model_ok;}
+ bool IsThisModelAPed(uint32_t){return model_ok;}
+ bool IsPedRagdoll(uint32_t){return ragdoll;}
  void RequestModel(uint32_t){}
  bool HasModelLoaded(uint32_t){return true;}
  float GetCharHeading(uint32_t){return 0;}
@@ -143,6 +148,13 @@ int main(){
  trainer_session_rights=aclAll;n::mission=true;act(T::Heal);act(T::FixCar);act(T::Unarmed);expect({});n::mission=false;
  n::miss=0x2BC64736u;act(T::Heal);expect({});n::miss=0;
  n::dead=true;act(T::Heal);expect({});n::dead=false;
+ n::interior=1;act(T::Heal);expect({});n::interior=0;
+ trainer_session_rights=aclAvatar;n::car=0;avatar_preference.observe(42,true);T::Row avatar;avatar.action=T::ChooseAvatar;avatar.arg=1;
+ n::model_ok=false;t.act(avatar,0,9,1,true);assert(avatar_preference.session_selected==0);expect({});n::model_ok=true;
+ t.loading="queued";t.act(avatar,0,9,1,true);assert(avatar_preference.session_selected==0);expect({});t.loading.clear();
+ n::ragdoll=true;t.act(avatar,0,9,1,true);assert(avatar_preference.session_selected==0);expect({});n::ragdoll=false;
+ t.act(avatar,0,9,1,true);assert(avatar_preference.session_selected==1);expect({});
+ avatar_preference.observe(42,false);assert(avatar_preference.session_selected==0);n::car=11;
  trainer_session_rights=0;act(T::Heal,false);expect({0x575E2880,0x1C623537});
  act(T::God,false);expect({0x2A58578B,0x76F25B4B});
  act(T::CarGod,false);expect({0x137C35BA,0x394E733E,0x4727446B});

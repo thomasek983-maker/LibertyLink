@@ -171,14 +171,27 @@ inline uint32_t avatar_hash(std::string_view value){
  uint32_t h=0;for(char ch:value){h+=uint8_t(ch>='A'&&ch<='Z'?ch+32:ch);h+=h<<10;h^=h>>6;}h+=h<<3;h^=h>>11;h+=h<<15;return h;
 }
 struct AvatarPreference {
- size_t selected=0;
+ size_t selected=0,session_selected=0;uint64_t session_id=0;bool session_allowed=false;
  bool choose(size_t i){if(i>=std::size(avatar_choices))return false;selected=i;return true;}
+ void observe(uint64_t id,bool permitted){if(!permitted||!id||id!=session_id)session_selected=0;session_id=permitted?id:0;session_allowed=permitted&&id;}
+ size_t visible_selected(bool lan)const{return lan?session_selected:selected;}
+ template<class Valid> bool choose_session(size_t i,Valid valid){
+  if(!session_allowed||!session_id||i>=std::size(avatar_choices))return false;
+  if(i){const uint32_t h=avatar_hash(avatar_choices[i].model);if(!h||!valid(h))return false;}
+  session_selected=i;return true;
+ }
  template<class Valid> uint32_t advertised(uint32_t actual,Valid valid)const{
   if(!selected||selected>=std::size(avatar_choices))return actual;
   const uint32_t h=avatar_hash(avatar_choices[selected].model);return h&&valid(h)?h:actual;
  }
+ template<class Valid> uint32_t advertised_session(uint32_t actual,uint64_t id,bool permitted,Valid valid){
+  observe(id,permitted);if(!session_selected||session_selected>=std::size(avatar_choices))return actual;
+  const uint32_t h=avatar_hash(avatar_choices[session_selected].model);if(!h||!valid(h)){session_selected=0;return actual;}return h;
+ }
 };
 inline AvatarPreference avatar_preference;
+// A failed/early-return playable frame must drop the session-only override.
+struct AvatarFrameGuard {bool refreshed=false;~AvatarFrameGuard(){if(!refreshed)avatar_preference.observe(0,false);}};
 inline bool trainer_network_active=false;
 inline uint16_t trainer_session_rights=0;
 inline uint32_t trainer_local_vehicle=0;
@@ -291,7 +304,7 @@ class Menu {
   notice_="Request sent to launcher";return true;
  }
  struct Row{std::string title,detail;int action;};
- enum {Join=1,Scan,PlayerList,Options,Invite,Leave,Close,Back,ToggleCars,Host,StopHost,CopyInvite,HostOptions,ACLDefaultHeal,ACLDefaultVehicle,ACLDefaultUnarmed,ACLPlayerHeal,ACLPlayerVehicle,ACLPlayerUnarmed,ACLPlayerInherit,KickOpen,KickNow,Choose=100,ACLChoose=200};
+ enum {Join=1,Scan,PlayerList,Options,Invite,Leave,Close,Back,ToggleCars,Host,StopHost,CopyInvite,HostOptions,ACLDefaultHeal,ACLDefaultVehicle,ACLDefaultUnarmed,ACLDefaultAvatar,ACLPlayerHeal,ACLPlayerVehicle,ACLPlayerUnarmed,ACLPlayerAvatar,ACLPlayerInherit,KickOpen,KickNow,Choose=100,ACLChoose=200};
  public:
  void init(std::string host,unsigned port,bool cars){if(initialized)return;initialized=true;target_={std::move(host),port?port:27890,0,-1};vehicles_=cars;}
  void controls(std::string host,unsigned port,std::filesystem::path path,std::string token){
@@ -363,18 +376,22 @@ class Menu {
     rows.push_back({label("Default: heal + armour","Vychozi: zivot a vesta"),state_label(acl.default_rights,aclHeal),ACLDefaultHeal});
     rows.push_back({label("Default: repair own car","Vychozi: oprava vlastniho auta"),state_label(acl.default_rights,aclVehicle),ACLDefaultVehicle});
     rows.push_back({label("Default: equip unarmed","Vychozi: schovat zbran"),state_label(acl.default_rights,aclUnarmed),ACLDefaultUnarmed});
+    if(acl.supported&aclAvatar)rows.push_back({label("Default: peer appearance","Vychozi: vzhled pro spoluhrace"),state_label(acl.default_rights,aclAvatar),ACLDefaultAvatar});
     for(size_t i=0;i<acl.count;++i){const auto& r=acl.rows[i];rows.push_back({acl_name(r.id),r.override_set?label("Individual permissions","Vlastni opravneni"):label("Inherits default","Dedi vychozi"),ACLChoose+int(i)});}
    }else{
     rows.push_back({label("Heal + armour","Zivot a vesta"),state_label(acl.rights,aclHeal),0});
     rows.push_back({label("Repair own car","Oprava vlastniho auta"),state_label(acl.rights,aclVehicle),0});
     rows.push_back({label("Equip unarmed","Schovat zbran"),state_label(acl.rights,aclUnarmed),0});
+    if(acl.supported&aclAvatar)rows.push_back({label("Peer appearance","Vzhled pro spoluhrace"),state_label(acl.rights,aclAvatar),0});
    }
    if(acl.suspended&&acl.supported)rows.push_back({label("Permissions suspended","Opravneni pozastavena"),label("Mission or race in progress","Probiha mise nebo zavod"),0});
    rows.push_back({"Back","Main menu",Back});
   }else if(page==PlayerPermissions){
    subtitle=selected_acl?acl_name(selected_acl->id):label("Player left","Hrac se odpojil");
    if(own_acl&&selected_acl){
-    rows={{label("Heal + armour","Zivot a vesta"),state_label(selected_acl->configured,aclHeal),ACLPlayerHeal},{label("Repair own car","Oprava vlastniho auta"),state_label(selected_acl->configured,aclVehicle),ACLPlayerVehicle},{label("Equip unarmed","Schovat zbran"),state_label(selected_acl->configured,aclUnarmed),ACLPlayerUnarmed},{label("Inherit server default","Dedit vychozi server"),selected_acl->override_set?label("Individual override","Vlastni nastaveni"):label("Already inherited","Jiz dedi"),ACLPlayerInherit}};
+    rows={{label("Heal + armour","Zivot a vesta"),state_label(selected_acl->configured,aclHeal),ACLPlayerHeal},{label("Repair own car","Oprava vlastniho auta"),state_label(selected_acl->configured,aclVehicle),ACLPlayerVehicle},{label("Equip unarmed","Schovat zbran"),state_label(selected_acl->configured,aclUnarmed),ACLPlayerUnarmed}};
+    if(acl.supported&aclAvatar)rows.push_back({label("Peer appearance","Vzhled pro spoluhrace"),state_label(selected_acl->configured,aclAvatar),ACLPlayerAvatar});
+    rows.push_back({label("Inherit server default","Dedit vychozi server"),selected_acl->override_set?label("Individual override","Vlastni nastaveni"):label("Already inherited","Jiz dedi"),ACLPlayerInherit});
    }
    if(own_acl&&selected_acl&&selected_acl->id!=client.identity())rows.push_back({label("Remove player from LAN session","Odebrat hrace z LAN relace"),label("Requires confirmation; not a ban","Vyzaduje potvrzeni; nejde o ban"),KickOpen});
    rows.push_back({"Back",label("Host settings","Nastaveni serveru"),Back});
@@ -404,7 +421,7 @@ class Menu {
    else if(a==KickOpen){if(own_acl&&selected_acl&&selected_acl->id!=client.identity()){kick_target_=selected_acl->id;kick_epoch_=client.story(now).epoch;page=KickConfirm;cursor=0;}}
    else if(a==KickNow){if(!up&&!down&&own_acl&&selected_acl&&selected_acl->id==kick_target_&&client.send_kick(kick_target_,kick_epoch_,now)){notice_=label("Removal requested; awaiting relay","Odebrani vyzadano; cekam na server");page=HostSettings;cursor=0;}else notice_=label("Player or host changed; cancelled","Hrac nebo hostitel se zmenil; zruseno");}
    else if(a>=ACLChoose&&a<ACLChoose+4){if(own_acl&&size_t(a-ACLChoose)<acl.count){selected_acl_player_=acl.rows[size_t(a-ACLChoose)].id;page=PlayerPermissions;cursor=0;}}
-   else if(a>=ACLDefaultHeal&&a<=ACLDefaultUnarmed){
+   else if(a>=ACLDefaultHeal&&a<=ACLDefaultAvatar){
     const uint16_t bit=uint16_t(1u<<(a-ACLDefaultHeal));
     if(own_acl&&client.send_acl(ACLCommand::SetDefault,now,acl.default_rights^bit))notice_=label("Permission request sent","Zmena opravneni odeslana");
     else notice_=label("Wait for server, then retry","Pockej na server a zkus znovu");

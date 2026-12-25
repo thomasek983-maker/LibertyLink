@@ -11,7 +11,7 @@ import (
 // A modified client can ignore its own trainer restrictions: no anti-cheat claim.
 const (
 	aclSize               = 128
-	aclVersion            = 1
+	aclVersion            = 2
 	aclPoll        byte   = 0
 	aclSetDefault  byte   = 1
 	aclSetPlayer   byte   = 2
@@ -19,13 +19,16 @@ const (
 	aclHeal        uint16 = 1
 	aclVehicle     uint16 = 2
 	aclUnarmed     uint16 = 4
-	aclAll                = aclHeal | aclVehicle | aclUnarmed
+	aclAvatar      uint16 = 8
+	aclLegacy             = aclHeal | aclVehicle | aclUnarmed
+	aclAll                = aclLegacy | aclAvatar
 )
 
 type aclRequest struct {
 	id, target uint64
 	seq, epoch uint32
 	action     byte
+	version    byte
 	rights     uint16
 }
 type aclPeer struct {
@@ -45,16 +48,17 @@ type hostPermissions struct {
 
 func parseACL(b []byte) (aclRequest, bool) {
 	var r aclRequest
-	if len(b) != aclSize || string(b[:8]) != "LLA1UP00" || b[8] != aclVersion || b[9] > aclClearPlayer {
+	if len(b) != aclSize || string(b[:8]) != "LLA1UP00" || (b[8] != 1 && b[8] != aclVersion) || b[9] > aclClearPlayer {
 		return r, false
 	}
 	r.action = b[9]
+	r.version = b[8]
 	r.rights = binary.BigEndian.Uint16(b[10:12])
 	r.id = binary.BigEndian.Uint64(b[12:20])
 	r.seq = binary.BigEndian.Uint32(b[20:24])
 	r.epoch = binary.BigEndian.Uint32(b[24:28])
 	r.target = binary.BigEndian.Uint64(b[28:36])
-	if r.id == 0 || r.seq == 0 || r.rights & ^aclAll != 0 {
+	if r.id == 0 || r.seq == 0 || r.rights & ^aclMask(r.version) != 0 {
 		return r, false
 	}
 	for _, v := range b[36:] {
@@ -73,6 +77,15 @@ func parseACL(b []byte) (aclRequest, bool) {
 		return r, r.target != 0 && r.epoch != 0 && r.rights == 0
 	}
 	return r, false
+}
+func aclMask(version byte) uint16 {
+	if version == 1 {
+		return aclLegacy
+	}
+	if version == aclVersion {
+		return aclAll
+	}
+	return 0
 }
 func (a *hostPermissions) bump() {
 	a.revision++
@@ -182,16 +195,21 @@ func (a *hostPermissions) apply(h storyHost, peers map[string]nativePeer, key st
 	}
 	return true
 }
-func (a *hostPermissions) packet(id uint64, peers map[string]nativePeer, now time.Time) []byte {
+func (a *hostPermissions) packet(id uint64, peers map[string]nativePeer, now time.Time, versions ...byte) []byte {
+	version := byte(aclVersion)
+	if len(versions) > 0 {
+		version = versions[0]
+	}
+	mask := aclMask(version)
 	b := make([]byte, aclSize)
 	copy(b, "LLA1DN00")
-	b[8] = aclVersion
+	b[8] = version
 	if a.suspended {
 		b[9] = 1
 	}
-	binary.BigEndian.PutUint16(b[10:12], aclAll)
-	binary.BigEndian.PutUint16(b[12:14], a.all)
-	binary.BigEndian.PutUint16(b[14:16], a.effective(id))
+	binary.BigEndian.PutUint16(b[10:12], mask)
+	binary.BigEndian.PutUint16(b[12:14], a.all&mask)
+	binary.BigEndian.PutUint16(b[14:16], a.effective(id)&mask)
 	binary.BigEndian.PutUint64(b[16:24], a.host)
 	binary.BigEndian.PutUint32(b[24:28], a.epoch)
 	binary.BigEndian.PutUint32(b[28:32], a.revision)
@@ -210,8 +228,8 @@ func (a *hostPermissions) packet(id uint64, peers map[string]nativePeer, now tim
 	for i, x := range ids {
 		o := 64 + i*16
 		binary.BigEndian.PutUint64(b[o:o+8], x)
-		binary.BigEndian.PutUint16(b[o+8:o+10], a.requested(x))
-		binary.BigEndian.PutUint16(b[o+10:o+12], a.effective(x))
+		binary.BigEndian.PutUint16(b[o+8:o+10], a.requested(x)&mask)
+		binary.BigEndian.PutUint16(b[o+10:o+12], a.effective(x)&mask)
 		if _, ok := a.overrides[x]; ok {
 			b[o+12] = 1
 		}
