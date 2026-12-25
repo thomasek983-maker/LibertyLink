@@ -524,8 +524,16 @@ struct LibertyLinkDashboard: View {
             LibertyCard(title: cz ? "SÍŤOVÁ DIAGNOSTIKA" : "NETWORK DIAGNOSTICS") {
                 Text(cz ? "Před spuštěním hry se ověřuje LLN3 handshake na UDP 27890 a discovery na UDP 27891." : "Before launch, LibertyLink verifies the LLN3 handshake on UDP 27890 and discovery on UDP 27891.")
                     .font(.system(size: 11)).foregroundStyle(Color.llMuted)
-                Toggle(cz ? "Sdílet anonymní výsledky do soukromého GitHub repozitáře" : "Share anonymized results to the private GitHub repository", isOn: $model.shareDiagnostics)
+                Toggle(cz ? "Automaticky odesílat strukturované chyby" : "Automatically send structured error reports", isOn: $model.shareDiagnostics)
                     .tint(Color.llGold)
+                Text(cz ? "Pouze ověřený soukromý repozitář LibertyLink s existujícím přihlášením GitHub CLI. Jen verze, fáze a kategorie chyby; žádné logy, IP, cesty nebo savy. GitHub zaznamená účet a čas issue. Vypnutí vymaže místní frontu." : "Verified private LibertyLink repository only, using existing GitHub CLI authentication. Only build, phase and error category; no logs, IPs, paths or saves. GitHub records the account and issue time. Turning off clears the local queue.")
+                    .font(.system(size: 10)).foregroundStyle(Color.llMuted)
+                if model.shareDiagnostics {
+                    Text(model.structuredReportCliAvailable
+                         ? (cz ? "Fronta: \(model.structuredReportQueueCount). Odeslání čeká na ověřené přihlášení a soukromý repozitář." : "Queued: \(model.structuredReportQueueCount). Sending requires verified authentication and private destination.")
+                         : (cz ? "Fronta: \(model.structuredReportQueueCount). GitHub CLI (gh) chybí, nic se neodesílá." : "Queued: \(model.structuredReportQueueCount). GitHub CLI (gh) missing; nothing is sent."))
+                        .font(.system(size: 10, weight: .semibold)).foregroundStyle(Color.llGold)
+                }
             }
             LibertyCard(title: cz ? "PROTOKOL" : "LOG OUTPUT") {
                 ScrollView {
@@ -628,3 +636,4 @@ struct LibertyLinkDashboard: View {
         }
     }
 }
+

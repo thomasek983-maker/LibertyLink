@@ -12,9 +12,11 @@ trap 'rm -rf "$test_stage"' EXIT
 # The self-hosted Mac runner is already sandboxed; disable Swift's nested macro sandbox.
 xcrun swiftc -disable-sandbox -parse-as-library desktop/macos/MacSaveProtection.swift tests/macos_save_protection_test.swift -o "$test_stage/save-protection-test"
 "$test_stage/save-protection-test"
+xcrun swiftc -disable-sandbox -swift-version 5 -parse-as-library desktop/macos/StructuredDiagnostics.swift tests/macos_structured_diagnostics_test.swift -o "$test_stage/structured-diagnostics-test"
+"$test_stage/structured-diagnostics-test"
 rm -rf "$test_stage"
 trap - EXIT
-xcrun swiftc -disable-sandbox -swift-version 5 -parse-as-library -O -target arm64-apple-macos15.0 desktop/macos/LibertyLink.swift desktop/macos/MacSaveProtection.swift desktop/macos/LauncherDashboard.swift -o "$app/Contents/MacOS/LibertyLink"
+xcrun swiftc -disable-sandbox -swift-version 5 -parse-as-library -O -target arm64-apple-macos15.0 desktop/macos/LibertyLink.swift desktop/macos/MacSaveProtection.swift desktop/macos/LauncherDashboard.swift desktop/macos/StructuredDiagnostics.swift -o "$app/Contents/MacOS/LibertyLink"
 (cd dedicated-server && go build -trimpath -o "$app/Contents/Resources/project/bin/LibertyLink-Server" .)
 cp -R tools game-adapters "$app/Contents/Resources/project/"
 cp LICENSE VERSION "$app/Contents/Resources/project/"
@@ -25,3 +27,4 @@ codesign --verify --strict "$app"
 # Preserve the complete .app bundle (resource forks, metadata and symlinks) in a ZIP instead.
 ditto -c -k --sequesterRsrc --keepParent "$app" "$ROOT/dist-mac/LibertyLink-macOS-arm64.zip"
 (cd dist-mac && shasum -a 256 LibertyLink-macOS-arm64.zip > SHA256SUMS.txt)
+
