@@ -67,9 +67,10 @@ jobs:
           & $pythonExe --version
           & $pythonExe -c "import ast, json, pathlib, re, sys; print('Portable Python ready:', sys.version)"
       - uses: actions/setup-dotnet@v4
+        env:
+          DOTNET_INSTALL_DIR: ${{ runner.temp }}\dotnet
         with:
           dotnet-version: '8.0.x'
-          dotnet-install-dir: ${{ runner.temp }}\dotnet
       - name: Install verified portable Go 1.27.5
         shell: powershell
         run: |
