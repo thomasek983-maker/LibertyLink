@@ -136,6 +136,34 @@ jobs:
           $env:PATH = "$cmakeBin;$env:PATH"
           & $cmakeExe --version
           if ($LASTEXITCODE -ne 0) { throw 'Portable CMake verification failed.' }
+      - name: Install verified portable Inno Setup 7.1.1
+        timeout-minutes: 5
+        shell: powershell
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $ProgressPreference = 'SilentlyContinue'
+          $installer = Join-Path $env:RUNNER_TEMP 'innosetup-7.1.1-x64.exe'
+          $installDir = Join-Path $env:RUNNER_TEMP 'innosetup-7.1.1'
+          $url = 'https://github.com/jrsoftware/issrc/releases/download/is-7_1_1/innosetup-7.1.1-x64.exe'
+          $expected = '8a5a6711c3766a6e5fb74f280ba0e3551e719ce94538d901fdbd1f8f9920b3f0'
+          $curl = Get-Command curl.exe -ErrorAction SilentlyContinue
+          if (!$curl) { throw 'curl.exe is required to download Inno Setup.' }
+          Write-Host 'Downloading official Inno Setup 7.1.1 x64...'
+          & $curl.Source --fail --location --show-error --retry 3 --retry-all-errors --connect-timeout 20 --max-time 180 --progress-bar --output $installer $url
+          if ($LASTEXITCODE -ne 0) { throw "Inno Setup download failed; curl exit code: $LASTEXITCODE" }
+          if (!(Test-Path $installer) -or (Get-Item $installer).Length -lt 10000000) { throw 'Inno Setup installer is missing or unexpectedly small.' }
+          $actual = (Get-FileHash $installer -Algorithm SHA256).Hash.ToLowerInvariant()
+          if ($actual -ne $expected) { throw "Inno Setup SHA-256 mismatch: $actual" }
+          if (Test-Path $installDir) { Remove-Item $installDir -Recurse -Force }
+          Write-Host 'SHA-256 verified. Installing Inno Setup into the runner temp directory...'
+          & $installer /VERYSILENT /SUPPRESSMSGBOXES /NORESTART /SP- /CURRENTUSER "/DIR=$installDir"
+          if ($LASTEXITCODE -ne 0) { throw "Inno Setup installation failed; exit code: $LASTEXITCODE" }
+          $iscc = Join-Path $installDir 'ISCC.exe'
+          if (!(Test-Path $iscc)) { throw "ISCC.exe was not installed at $iscc" }
+          Add-Content -Path $env:GITHUB_ENV -Value "INNO_SETUP_DIR=$installDir"
+          Write-Host "Inno Setup compiler ready: $iscc"
+          & $iscc /?
+          if ($LASTEXITCODE -ne 0) { throw 'Inno Setup compiler verification failed.' }
       - name: Verify Windows build prerequisites
         shell: powershell
         run: |
@@ -153,8 +181,8 @@ jobs:
             if (!$cmakeDir) { throw 'CMake 3.24+ is required. Install CMake and add it to the system PATH.' }
             Add-Content -Path $env:GITHUB_PATH -Value $cmakeDir
           }
-          $iscc = "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe"
-          if (!(Test-Path $iscc)) { throw 'Inno Setup 6 is required at Program Files (x86)\Inno Setup 6.' }
+          $iscc = Join-Path $env:INNO_SETUP_DIR 'ISCC.exe'
+          if (!(Test-Path $iscc)) { throw "Portable Inno Setup compiler is missing: $iscc" }
           Write-Host "Visual Studio: $vs"
           $cmakeCommand = Get-Command cmake -ErrorAction Stop
           & $cmakeCommand.Source --version
@@ -202,8 +230,8 @@ jobs:
       - name: Build installer and checksums
         shell: powershell
         run: |
-          $iscc = "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe"
-          if (!(Test-Path $iscc)) { throw 'Inno Setup not available' }
+          $iscc = Join-Path $env:INNO_SETUP_DIR 'ISCC.exe'
+          if (!(Test-Path $iscc)) { throw "Portable Inno Setup compiler is missing: $iscc" }
           & $iscc desktop/windows/setup.iss
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           Compress-Archive dist-windows/portable/* dist-windows/LibertyLink-portable.zip
