@@ -15,19 +15,48 @@ func TestWorldRecordRoundTrip(t *testing.T){
  if !ok||out.ID!=in.ID||out.Owner!=in.Owner||out.Model!=in.Model||out.X!=in.X||out.VX!=in.VX||out.State!=in.State{t.Fatalf("round trip failed: %+v %v",out,ok)}
 }
 
-func TestWorldPacketValidatesPeerAndChunks(t *testing.T){
- peer:=uint64(0x123456789);e:=WorldEntity{ID:peer,Owner:peer,Kind:worldPlayer,Op:worldSpawn,Model:1}
- packet:=make([]byte,worldHeaderSize+worldRecordSize);copy(packet,worldMagic)
- binary.BigEndian.PutUint64(packet[8:16],peer);binary.BigEndian.PutUint32(packet[16:20],1)
- binary.BigEndian.PutUint16(packet[20:22],1);binary.BigEndian.PutUint16(packet[24:26],1)
- copy(packet[worldHeaderSize:],encodeWorldRecord(e))
- _,chunk,chunks,records,ok:=parseWorldPacket(packet,peer)
- if !ok||chunk!=0||chunks!=1||len(records)!=1{t.Fatal("valid world packet rejected")}
- if _,_,_,_,ok=parseWorldPacket(packet,peer+1);ok{t.Fatal("packet from another peer accepted")}
- packet[24]=0;packet[25]=0
- if _,_,_,_,ok=parseWorldPacket(packet,peer);!ok{t.Fatal("one-chunk packet invalid")}
- packet[24]=0;packet[25]=0;packet[22]=0;packet[23]=1
- if _,_,_,_,ok=parseWorldPacket(packet,peer);ok{t.Fatal("invalid chunk index accepted")}
+func sampleWorldUp(peer uint64, seq uint32, chunk, chunks uint16, record WorldEntity) []byte {
+	packet := make([]byte, worldHeaderSize+worldRecordSize)
+	copy(packet, worldMagic)
+	binary.BigEndian.PutUint64(packet[8:16], peer)
+	binary.BigEndian.PutUint32(packet[16:20], seq)
+	binary.BigEndian.PutUint16(packet[20:22], 1)
+	binary.BigEndian.PutUint16(packet[22:24], chunk)
+	binary.BigEndian.PutUint16(packet[24:26], chunks)
+	copy(packet[worldHeaderSize:], encodeWorldRecord(record))
+	return packet
+}
+
+func TestWorldPacketValidatesPeerAndChunks(t *testing.T) {
+	const peer = 0x123456789
+	entity := WorldEntity{ID: peer, Owner: peer, Kind: worldPlayer, Op: worldSpawn, Model: 1}
+	for _, tc := range []struct {
+		name          string
+		sender        uint64
+		chunk, chunks uint16
+		valid         bool
+	}{
+		{"one chunk", peer, 0, 1, true},
+		{"last chunk", peer, 1, 2, true},
+		{"zero chunk count", peer, 0, 0, false},
+		{"index equals count", peer, 1, 1, false},
+		{"foreign peer", peer + 1, 0, 1, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			packet := sampleWorldUp(peer, 1, tc.chunk, tc.chunks, entity)
+			seq, chunk, chunks, records, ok := parseWorldPacket(packet, tc.sender)
+			if ok != tc.valid {
+				t.Fatalf("accepted=%v, want %v", ok, tc.valid)
+			}
+			if ok && (seq != 1 || chunk != tc.chunk || chunks != tc.chunks || len(records) != 1 || records[0] != entity) {
+				t.Fatalf("wrong header or records: %d %d/%d %+v", seq, chunk, chunks, records)
+			}
+		})
+	}
+	valid := sampleWorldUp(peer, 1, 0, 1, entity)
+	if _, _, _, _, ok := parseWorldPacket(valid[:len(valid)-1], peer); ok {
+		t.Fatal("truncated record accepted")
+	}
 }
 
 func TestWorldEntityOwnershipLifecycle(t *testing.T){

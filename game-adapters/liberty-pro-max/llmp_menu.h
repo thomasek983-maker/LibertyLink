@@ -9,6 +9,148 @@
 #include <fstream>
 #include <utility>
 namespace llmp_native {
+// Display-only translation. Protocol strings and launcher commands remain unchanged.
+inline bool czech_ui(){
+ static const bool cs=[]{
+#ifdef _WIN32
+  if(const char* dir=std::getenv("LOCALAPPDATA")){
+   std::ifstream f(std::filesystem::path(dir)/"LibertyLink"/"ui-language.txt");
+   std::string code;if(f>>code)return code=="cs";
+  }
+#endif
+  const char* code=std::getenv("LLMP_UI_LANGUAGE");
+  return code&&std::string(code)=="cs";
+ }();
+ return cs;
+}
+inline std::string ui_text(const std::string& s){
+ if(!czech_ui())return s;
+ const auto footer=s.find("   Enter pick   Backspace back   F4 close");
+ if(footer!=std::string::npos)return s.substr(0,footer)+"   Enter vyber   Backspace zpet   F4 zavrit";
+ static const std::pair<const char*,const char*> labels[]={
+  {"OVERVIEW","PREHLED"},{"SERVER BROWSER","SERVERY"},{"PLAYERS","HRACI"},{"SETTINGS","NASTAVENI"},{"INVITES","POZVANKY"},
+  {"SESSION ONLINE","HRA ONLINE"},{"CONNECTING TO HOST","PRIPOJUJI K HOSTITELI"},{"LIVE SESSION","PROBIHA HRA"},{"Live session roster","Seznam hracu"},
+  {"TRAINER HOME","HLAVNI MENU TRAINERU"},{"LOCKED IN CO-OP","ZAMKNUTO V CO-OP"},{"SINGLE PLAYER","HRA JEDNOHO HRACE"},{"CHAOS","CHAOS"},
+  {"UP/DOWN  NAVIGATE    ENTER  SELECT    BACKSPACE  BACK","NAHORU/DOLU VYBER   ENTER POTVRDIT   BACKSPACE ZPET"},
+  {"F10  MULTIPLAYER MENU   /   F4  TRAINER","F10 HRA V SITI  /  F4 TRAINER"},
+  {"PLAYER","HRAC"},{"WANTED LEVEL","HLEDANOST"},{"SPAWN VEHICLE","VYTVORIT VOZIDLO"},
+  {"MY VEHICLE","MOJE VOZIDLO"},{"WEAPONS","ZBRANE"},{"WORLD","SVET"},
+  {"Keep the desktop launcher running","Nech spusteny launcher"},
+  {"Previous launcher request still pending","Predchozi pozadavek stale ceka"},
+  {"Cannot contact launcher","Launcher neodpovida"},
+  {"Request sent to launcher","Pozadavek odeslan"},
+  {"CONNECTED","PRIPOJENO"},
+  {"CONNECTING","PRIPOJOVANI"},
+  {"Reconnect","Pripojit znovu"},
+  {"Join configured server","Pripojit k serveru"},
+  {"Server browser","Servery"},
+  {"Find LAN sessions","Najit hry v LAN"},
+  {"Host Game","Zalozit hru"},
+  {"Open desktop launcher","Otevrit launcher"},
+  {"Players","Hraci"},
+  {"Session roster","Seznam hracu"},
+  {"Friends","Pratele"},
+  {"Share your session address","Sdilet adresu hry"},
+  {"Settings","Nastaveni"},
+  {"Crossplay options","Hra mezi platformami"},
+  {"Disconnect","Odpojit"},
+  {"Leave multiplayer","Opustit hru vice hracu"},
+  {"Stop hosting","Ukoncit hostovani"},
+  {"Stop your local relay","Zastavit mistni server"},
+  {"Close menu","Zavrit menu"},
+  {"Trainer","Trainer"},
+  {"Offline practice only","Pouze offline trenink"},
+  {"LOCAL TRAINER","MISTNI TRAINER"},
+  {"Heal and armour","Uzdravit a doplnit vestu"},
+  {"Clear wanted level","Zrusit hledanost"},
+  {"Repair current car","Opravit aktualni vozidlo"},
+  {"Set noon","Nastavit poledne"},
+  {"Set midnight","Nastavit pulnoc"},
+  {"Sunny weather","Slunecno"},
+  {"Restore normal weather","Obnovit normalni pocasi"},
+  {"Disconnect first","Nejdrive se odpoj"},
+  {"Trainer disabled during missions","Trainer je behem misi vypnuty"},
+  {"Trainer action unavailable","Funkce traineru neni dostupna"},
+  {"No current vehicle","Nejsi ve vozidle"},
+  {"Trainer action applied locally","Funkce traineru provedena mistne"},
+  {"Acts only on your local game","Pouze ve tve mistni hre"},
+  {"Return to game","Zpet do hry"},
+  {"SCANNING LOCAL NETWORK","HLEDANI V MISTNI SITI"},
+  {"LAN / VIRTUAL LAN","LAN / VIRTUALNI LAN"},
+  {"Refresh","Obnovit"},
+  {"Search local broadcast and configured IP","Prohledat LAN a nastavenou IP"},
+  {"Direct connection","Prime pripojeni"},
+  {" ms discovery"," ms odezva"},
+  {"Back","Zpet"},
+  {"Main menu","Hlavni menu"},
+  {"LIVE SESSION","PROBIHA HRA"},
+  {"NOT CONNECTED","NEPRIPOJENO"},
+  {"You","Ty"},
+  {"Local player","Mistni hrac"},
+  {"Passenger","Spolujezdec"},
+  {"Driving","Ridic"},
+  {"On foot","Pesky"},
+  {"SESSION SETTINGS","NASTAVENI HRY"},
+  {"Vehicle replication","Synchronizace vozidel"},
+  {"Enabled","Zapnuto"},
+  {"Disabled","Vypnuto"},
+  {"Voice chat","Hlasovy chat"},
+  {"Not available in this build","V teto verzi nedostupne"},
+  {"INVITE VIA LAN","POZVAT PRES LAN"},
+  {"Server address","Adresa serveru"},
+  {"Copy invite address","Kopirovat pozvanku"},
+  {"Copy current IP and port via launcher","Kopirovat IP a port pres launcher"},
+  {"Network","Sit"},
+  {"Same LAN or private virtual LAN","Stejna LAN nebo soukroma virtualni LAN"},
+  {"Player","Hrac"},
+  {"Wanted level","Hledanost"},
+  {"Spawn vehicle","Vytvorit vozidlo"},
+  {"My vehicle","Moje vozidlo"},
+  {"Weapons","Zbrane"},
+  {"World","Svet"},
+  {"God mode","Nesmrtelnost"},
+  {"Never wanted","Bez hledanosti"},
+  {"Never tired","Bez unavy"},
+  {"Heal + full armour","Uzdravit a doplnit vestu"},
+  {"Add $100,000","Pridat $100,000"},
+  {"Add $1,000,000","Pridat $1,000,000"},
+  {"Teleport to map marker","Presun na znacku mapy"},
+  {"Max it (6 stars)","Maximum (6 hvezd)"},
+  {"Clear","Zrusit"},
+  {"Fix + clean","Opravit a umyt"},
+  {"Indestructible","Neznicitelne"},
+  {"Boost!","Zrychlit!"},
+  {"Flip upright","Otocit na kola"},
+  {"Random colour","Nahodna barva"},
+  {"Explode it","Odpalit"},
+  {"Give ALL weapons","Vsechny zbrane"},
+  {"Slow motion","Zpomaleny cas"},
+  {"Empty streets","Prazdne ulice"},
+  {"Everyone runs from you","Vsichni utikaji"},
+  {"Moon gravity","Mesicni gravitace"},
+  {"Fly through windscreen","Pruletem pres sklo"},
+  {"Launch me into the sky","Vystrelit do nebe"},
+  {"Explosion in front","Vyber explozi pred hracem"},
+  {"6 stars + god mode","6 hvezd a nesmrtelnost"},
+  {"Disconnect before changing vehicle settings","Pred zmenou vozidel se odpoj"},
+  {"LIBERTYLINK  /  MULTIPLAYER","LIBERTYLINK  /  HRA V SITI"},
+  {"UP/DOWN  Select    ENTER  Confirm    F10  Close","NAHORU/DOLU  Vyber    ENTER  Potvrdit    F10  Zavrit"},
+  {"On","Zap"},
+  {"Off","Vyp"},
+  {"Weather","Pocasi"},
+  {"Time","Cas"},
+ };
+ for(auto entry:labels)if(s==entry.first)return entry.second;
+ if(s.rfind("Player ",0)==0)return "Hrac "+s.substr(7);
+ if(s.rfind("Players ",0)==0)return "Hraci "+s.substr(8);
+ if(s.size()>=13&&s.compare(s.size()-13,13," ms discovery")==0)return s.substr(0,s.size()-13)+" ms odezva";
+ return s;
+}
+// Separate key edge state, so the F10 menu cannot consume legacy F4 trainer input.
+struct MenuKeyEdges {
+ std::array<bool,256> down_{};
+ bool pressed(int key,bool down){if(key<0||key>=int(down_.size()))return false;const bool hit=down&&!down_[key];down_[key]=down;return hit;}
+};
 inline bool multiplayer_menu_open=false;
 struct Endpoint {
  std::string ip; unsigned port=27890; unsigned count=0; int ping=-1;
@@ -119,7 +261,8 @@ class Menu {
  void toggle(){shown=!shown;page=Home;cursor=0;if(!shown)browser.stop();}
  // Key is a rising-edge predicate for virtual-key codes; Rect/Text use normalized screen coordinates.
  template<class Key,class Rect,class Text>
- void frame(Client& client,Clock::time_point now,Key key,Rect rect,Text text){
+ void frame(Client& client,Clock::time_point now,Key key,Rect rect,Text render){
+  auto text=[&](float x,float y,const std::string& value,float scale,unsigned r,unsigned g,unsigned b){render(x,y,ui_text(value),scale,r,g,b);};
   const bool toggle_key=menu_toggle_key(0x79)&&key(0x79);
   const bool up=shown&&key(0x26),down=shown&&key(0x28),enter=shown&&key(0x0d),back=shown&&key(0x08);
   if(toggle_key)toggle();
@@ -147,7 +290,7 @@ class Menu {
    rows.push_back({"Back","Main menu",Back});
   }else if(page==Players){
    subtitle=connected?"LIVE SESSION":"NOT CONNECTED";
-   if(connected){rows.push_back({"You","Local player",0});for(const auto& p:client.peers)if(p.id&&now-p.seen<std::chrono::seconds(3)){char id[24]{};std::snprintf(id,sizeof id,"Player %04X",unsigned(p.id&0xffffu));rows.push_back({id,p.goal.car?(p.goal.seat?"Passenger":"Driving"):"On foot",0});}}
+   if(connected){rows.push_back({"You",client.nickname().empty()?"Local player":client.nickname(),0});for(const auto& p:client.peers)if(p.id&&now-p.seen<std::chrono::seconds(3)){char id[24]{};std::snprintf(id,sizeof id,"Player %04X",unsigned(p.id&0xffffu));auto nickname=client.peer_nickname(p.id);rows.push_back({nickname.empty()?std::string(id):nickname,p.goal.car?(p.goal.seat?"Passenger":"Driving"):"On foot",0});}}
    rows.push_back({"Back","Main menu",Back});
   }else if(page==Settings){
    subtitle="SESSION SETTINGS";
@@ -181,13 +324,13 @@ class Menu {
   const float slide=(1.f-e)*.065f;
   const float x=.052f-slide,y=.075f+(1.f-e)*.018f,w=.525f,h=.735f;
   const auto alpha=[&](float value){return unsigned(std::clamp(value*e,0.f,255.f));};
-  rect(x-.004f,y-.004f,w+.008f,h+.008f,2,6,12,alpha(125));
-  rect(x,y,w,h,11,17,27,alpha(247));
-  rect(x,y,w,.112f,19,36,52,alpha(255));
-  rect(x,y,.006f,h,38,190,225,alpha(255));
-  rect(x,y+.109f,w,.003f,38,190,225,alpha(190));
-  text(x+.026f,y+.018f,"LIBERTYLINK",.53f,247,251,255);
-  text(x+.027f,y+.067f,"ORIGINAL LIBERTY CITY  /  CO-OP",.25f,156,194,218);
+  rect(x-.004f,y-.004f,w+.008f,h+.008f,10,10,12,alpha(125));
+  rect(x,y,w,h,22,23,25,alpha(247));
+  rect(x,y,w,.112f,36,38,41,alpha(255));
+  rect(x,y,.006f,h,250,189,64,alpha(255));
+  rect(x,y+.109f,w,.003f,250,189,64,alpha(190));
+  text(x+.026f,y+.018f,"LL / LIBERTYLINK",.48f,247,251,255);
+  text(x+.027f,y+.067f,"ORIGINAL LIBERTY CITY  /  CO-OP",.25f,196,192,181);
 
   const std::string status=connected?"SESSION ONLINE":active_?"CONNECTING TO HOST":"NOT CONNECTED";
   const unsigned sr=connected?72u:active_?242u:154u,sg=connected?218u:active_?181u:169u,sb=connected?157u:active_?82u:184u;
@@ -195,13 +338,13 @@ class Menu {
   text(x+.385f,y+.022f,status,.245f,sr,sg,sb);
   const std::string ping=connected&&client.ping_ms()>=0?std::to_string(client.ping_ms())+" ms":"--";
   unsigned count=connected?1u:0u;if(connected)for(const auto& p:client.peers)if(p.id&&now-p.seen<std::chrono::seconds(3))++count;
-  text(x+.027f,y+.135f,"PLAYERS  "+std::to_string(count)+" / 4",.30f,220,232,242);
-  text(x+.335f,y+.135f,"RTT  "+ping,.28f,139,205,232);
-  rect(x+.027f,y+.173f,w-.054f,.002f,56,76,94,alpha(150));
+  text(x+.027f,y+.135f,"PLAYERS  "+std::to_string(count)+" / 4",.30f,245,245,240);
+  text(x+.335f,y+.135f,"RTT  "+ping,.28f,250,189,64);
+  rect(x+.027f,y+.173f,w-.054f,.002f,74,72,65,alpha(150));
 
   const char* page_name=page==Home?"OVERVIEW":page==Servers?"SERVER BROWSER":page==Players?"PLAYERS":page==Settings?"SETTINGS":"INVITES";
-  text(x+.027f,y+.190f,page_name,.30f,91,207,235);
-  text(x+.027f,y+.219f,subtitle,.235f,155,177,194);
+  text(x+.027f,y+.190f,page_name,.30f,250,189,64);
+  text(x+.027f,y+.219f,subtitle,.235f,191,188,179);
   constexpr size_t visible=7;
   const size_t first=cursor>=visible?cursor-visible+1:0;
   const float row_top=y+.258f,row_height=.054f;
@@ -209,18 +352,18 @@ class Menu {
   for(size_t i=first;i<rows.size()&&i<first+visible;++i){
    const float ry=row_top+float(i-first)*row_height;
    if(i==cursor){
-    rect(x+.018f,ry-.003f,w-.036f,.049f,27,70,91,alpha(215));
-    rect(x+.018f,ry-.003f,.004f,.049f,45,190,226,alpha(255));
-    rect(x+.023f,ry+.044f,(w-.046f)*(.18f+.12f*pulse),.002f,45,190,226,alpha(210));
+    rect(x+.018f,ry-.003f,w-.036f,.049f,84,62,27,alpha(215));
+    rect(x+.018f,ry-.003f,.004f,.049f,250,189,64,alpha(255));
+    rect(x+.023f,ry+.044f,(w-.046f)*(.18f+.12f*pulse),.002f,250,189,64,alpha(210));
    }else{
-    rect(x+.026f,ry+.047f,w-.052f,.001f,48,62,76,alpha(90));
+    rect(x+.026f,ry+.047f,w-.052f,.001f,64,63,59,alpha(90));
    }
    text(x+.035f,ry+.002f,rows[i].title,.315f,246,249,253);
-   text(x+.035f,ry+.025f,rows[i].detail,.225f,i==cursor?178u:130u,i==cursor?207u:151u,i==cursor?224u:171u);
+   text(x+.035f,ry+.025f,rows[i].detail,.225f,i==cursor?244u:189u,i==cursor?225u:186u,i==cursor?182u:177u);
   }
-  rect(x+.027f,y+.672f,w-.054f,.002f,56,76,94,alpha(150));
-  text(x+.027f,y+.688f,"UP/DOWN  NAVIGATE    ENTER  SELECT    BACKSPACE  BACK",.205f,170,191,207);
-  text(x+.027f,y+.713f,"F10  MULTIPLAYER MENU   /   F4  TRAINER",.205f,105,194,220);
+  rect(x+.027f,y+.672f,w-.054f,.002f,74,72,65,alpha(150));
+  text(x+.027f,y+.688f,"UP/DOWN  NAVIGATE    ENTER  SELECT    BACKSPACE  BACK",.205f,193,192,186);
+  text(x+.027f,y+.713f,"F10  MULTIPLAYER MENU   /   F4  TRAINER",.205f,250,189,64);
   if(!notice_.empty())text(x+.027f,y+.644f,notice_,.22f,244,190,106);
  }
 };

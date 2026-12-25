@@ -13,7 +13,11 @@ void LLMPNativeFrame() {
       const char* path=std::getenv("LLMP_MENU_REQUEST"),*token=std::getenv("LLMP_MENU_TOKEN");
       if(path&&token)menu.controls(bind,port,std::filesystem::path(path),token);
     }
-    auto key=[](int vk){return Pressed(uint8_t(vk));};
+    static MenuKeyEdges llmp_keys;
+    auto key=[&](int vk){
+      const bool hit=llmp_keys.pressed(vk,recomp::g_key_down[uint8_t(vk)].load(std::memory_order_relaxed)!=0);
+      return !g.menu&&hit;
+    };
     auto rect=[](float x,float y,float w,float h,unsigned r,unsigned gr,unsigned b,unsigned a){Rect(x,y,w,h,r,gr,b,a);};
     auto text=[](float x,float y,const std::string& value,float s,unsigned r,unsigned gr,unsigned b){Text(x,y,value,s,r,gr,b);};
     static bool draw_ready=false;
@@ -78,7 +82,7 @@ void LLMPNativeFrame() {
     if((!radar_native||!blip_natives||!tag_native)&&(last_hud_probe==Clock::time_point{}||now-last_hud_probe>=std::chrono::seconds(2))){
       last_hud_probe=now;
       radar_native=bool(natives::Find(*g_c,0x17920FA7u));
-      blip_natives=bool(natives::Find(*g_c,0x19A64C5Du))&&bool(natives::Find(*g_c,0x0580462Au))&&bool(natives::Find(*g_c,0x7BBF3625u));
+      blip_natives=bool(natives::Find(*g_c,0x3E7D3074u))&&bool(natives::Find(*g_c,0x3D91564Eu))&&bool(natives::Find(*g_c,0x590A6FF4u))&&bool(natives::Find(*g_c,0x7BBF3625u))&&bool(natives::Find(*g_c,0x3ACC1794u))&&bool(natives::Find(*g_c,0x6A90123Du))&&bool(natives::Find(*g_c,0x2ED90276u));
       tag_native=bool(natives::Find(*g_c,0x287A49A5u))&&bool(natives::Find(*g_c,0x25271044u));
       if(!radar_native||!blip_natives||!tag_native)WarnF("LLMP: some player HUD natives are unavailable; retrying\n");
     }
@@ -159,6 +163,13 @@ void LLMPNativeFrame() {
     bool denied=own.seat&&client.acknowledged_at>ride_since+std::chrono::milliseconds(400)&&(client.acknowledged.owner!=own.owner||client.acknowledged.seat!=own.seat);
     if(denied){Pose p=own;p.x+=2.5f;p.z+=.2f;exit_car(g.ped,p);riding=0;}
     bool connected=client.connected(now);if(connected!=last_connected){WarnF("LLMP native: %s\n",connected?"server acknowledged":"server timed out");last_connected=connected;}
+    static PeerMapMarkers peer_map;
+    if(blip_natives)peer_map.tick(client.peers,connected&&menu.active(),now,
+      [&](const Pose& p)->uint32_t{Wr32(Out(0),0);N(0x3E7D3074,{Bits(p.x),Bits(p.y),Bits(p.z),Out(0)});const uint32_t h=OutVal(0);
+        if(h){N(0x3ACC1794,{h,2});N(0x6A90123D,{h,6});N(0x2ED90276,{h,0});}return h;},
+      [&](uint32_t h,const Pose& p){N(0x3D91564E,{h,Bits(p.x),Bits(p.y),Bits(p.z)});},
+      [&](uint32_t h){N(0x7BBF3625,{h});},
+      [&](uint32_t h){return h&&B(0x590A6FF4,{h});});
     auto ours=[&](const Avatar& a){if(!a.ped||a.ped==g.ped||!B(exists,{a.ped}))return false;Wr32(Out(5),0);N(get_model,{a.ped,Out(5)});return OutVal(5)==a.model;};
     auto car_ours=[&](const Avatar& a){return cars_ready&&a.car&&B(car_exists,{a.car})&&get_car_model(a.car)==car_hash(a.car_kind);};
     auto release_car=[&](Avatar& a){if(car_ours(a)){
@@ -186,11 +197,9 @@ void LLMPNativeFrame() {
         if(!ped||ped==g.ped||!B(exists,{ped}))continue;
         Wr32(Out(5),0);N(get_model,{ped,Out(5)});if(OutVal(5)!=remote_model)continue;
         a={r.id,ped,0,0,r.goal,now,remote_model,0,{}};
-        if(blip_natives){Wr32(Out(0),0);N(0x19A64C5D,{ped,Out(0)});a.blip=OutVal(0);if(a.blip)N(0x0580462A,{a.blip,1});}
         N(block,{ped,1});N(freeze,{ped,0});N(collision,{ped,1});N(SET_CHAR_INVINCIBLE,{ped,1});
         WarnF("LLMP: remote player ped created with replicated model\n");
       }
-      if(a.ped&&blip_natives&&!a.blip){Wr32(Out(0),0);N(0x19A64C5D,{a.ped,Out(0)});a.blip=OutVal(0);if(a.blip)N(0x0580462A,{a.blip,1});}
       float dt=std::chrono::duration<float>(now-a.applied).count();a.applied=now;
       a.current=approach(a.current,r.goal,1.f-std::exp(-std::clamp(dt,0.f,.25f)*12.f));
       if(!r.goal.car){
@@ -241,10 +250,12 @@ void LLMPNativeFrame() {
         if(!B(0x287A49A5,{Bits(px),Bits(py),Bits(pz+1.35f),viewport,Out(3),Out(4)}))continue;
         const float sx=Float(OutVal(3)),sy=Float(OutVal(4));
         if(!std::isfinite(sx)||!std::isfinite(sy)||sx<.015f||sx>.985f||sy<.025f||sy>.94f)continue;
-        char label[32]{};std::snprintf(label,sizeof label,"PLAYER %04X",unsigned(a.id&0xffffu));
-        const float left=std::clamp(sx-.045f,.01f,.89f),top=std::clamp(sy-.064f,.02f,.91f);
-        Rect(left,top,.09f,.027f,8,15,24,210);
-        Rect(left,top,.003f,.027f,45,190,226,255);
+        char fallback[32]{};std::snprintf(fallback,sizeof fallback,"PLAYER %04X",unsigned(a.id&0xffffu));
+      const auto nickname=client.peer_nickname(a.id);const std::string label=nickname.empty()?std::string(fallback):nickname;
+      const float label_width=std::clamp(.015f+float(label.size())*.0065f,.09f,.19f);
+        const float left=std::clamp(sx-label_width/2,.01f,.99f-label_width),top=std::clamp(sy-.064f,.02f,.91f);
+        Rect(left,top,label_width,.027f,22,23,25,220);
+        Rect(left,top,.003f,.027f,250,189,64,255);
         Text(left+.008f,top+.004f,label,.235f,245,249,255);
       }
     }

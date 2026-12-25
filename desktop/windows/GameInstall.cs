@@ -167,9 +167,11 @@ internal static class GameInstall
         if(File.Exists(config)) File.Delete(config);
         File.Delete(Path.Combine(folder,ReceiptPath));
     }
-    internal static void Configure(string folder,string ip,int port,string bind,string token) {
+    internal static bool ValidNickname(string value) => value.Length<=24 && (value.Length==0 || (value[0]!=' ' && value[^1]!=' ')) && value.All(ch=>(ch>='A'&&ch<='Z')||(ch>='a'&&ch<='z')||(ch>='0'&&ch<='9')||ch==' '||ch=='-'||ch=='_');
+    internal static void Configure(string folder,string ip,int port,string bind,string token,string nickname="") {
+        if(!ValidNickname(nickname))throw new IOException("Invalid nickname.");
         folder=Normalize(folder);
         if(!Installed(folder)) throw new IOException("Install a verified ASI payload first.");
-        AtomicWrite(Path.Combine(folder,ConfigPath),System.Text.Encoding.ASCII.GetBytes($"{ip} {port} 1 {bind} {token}\n"),true);
+        AtomicWrite(Path.Combine(folder,ConfigPath),System.Text.Encoding.ASCII.GetBytes($"{ip} {port} 1 {bind} {token}\n{nickname}\n"),true);
     }
 }

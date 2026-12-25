@@ -35,6 +35,11 @@ struct DiagnosticIssuePayload: Encodable {
     @Published var game = UserDefaults.standard.string(forKey: "game") ?? ""
     @Published var host = UserDefaults.standard.string(forKey: "host") ?? "127.0.0.1"
     @Published var port = UserDefaults.standard.string(forKey: "port") ?? "27890"
+    @Published var nickname = UserDefaults.standard.string(forKey: "nickname") ?? ""
+    var nicknameValid: Bool {
+        guard nickname.utf8.count <= 24, nickname.first != " ", nickname.last != " " else { return false }
+        return nickname.utf8.allSatisfy { (65...90).contains($0) || (97...122).contains($0) || (48...57).contains($0) || [32,45,95].contains($0) }
+    }
     @Published var servers: [LANServer] = []
     @Published var interfaces: [LocalAddress] = []
     @Published var scanBusy = false
@@ -86,6 +91,7 @@ struct DiagnosticIssuePayload: Encodable {
         UserDefaults.standard.set(game, forKey: "game")
         UserDefaults.standard.set(host, forKey: "host")
         UserDefaults.standard.set(port, forKey: "port")
+        if nicknameValid { UserDefaults.standard.set(nickname, forKey: "nickname") }
     }
     func append(_ text: String) {
         log += text
@@ -261,17 +267,14 @@ struct DiagnosticIssuePayload: Encodable {
         append("UDP 27891: \(report.discoveryPort.ok ? "PASS" : "FAIL")\(report.discoveryPort.ok ? " — \(report.discoveryPort.latencyMs) ms" : " — \(report.discoveryPort.error ?? "unknown error")")\n")
         for item in report.recommendations ?? [] { append("Repair: \(item)\n") }
     }
-    private func sanitizedDiagnostic(_ raw: String?) -> String {
-        guard var value = raw else { return "none" }
-        for pattern in [#"(?:\d{1,3}\.){3}\d{1,3}"#, #"(?:[0-9a-fA-F]{1,4}:){2,}[0-9a-fA-F:]{1,4}"#, #"(?:/[A-Za-z0-9._-]+)+"#] {
-            if let regex = try? NSRegularExpression(pattern: pattern) {
-                value = regex.stringByReplacingMatches(in: value, range: NSRange(value.startIndex..., in: value), withTemplate: "[redacted]")
-            }
-        }
-        return String(value.prefix(180))
-    }
+    private var reporting = false
     private func uploadDiagnostics(_ report: NetworkDiagnostic) async {
-        guard shareDiagnostics else { return }
+        guard shareDiagnostics, !reporting else { return }
+        reporting = true
+        defer { reporting = false }
+        let key = "diagnosticAttempt.v1." + (report.gamePort.ok ? "1" : "0") + (report.discoveryPort.ok ? "1" : "0")
+        let defaults = UserDefaults.standard
+        guard Date().timeIntervalSince1970 - defaults.double(forKey: key) >= 86400 else { return }
         do {
             // Read the token from the user's GitHub CLI session; never save it or include it in a report.
             let token = try await Task.detached { try Self.githubToken() }.value
@@ -283,25 +286,15 @@ struct DiagnosticIssuePayload: Encodable {
             let (repoData, repoResponse) = try await URLSession.shared.data(for: check)
             guard let repoHTTP = repoResponse as? HTTPURLResponse, repoHTTP.statusCode == 200,
                   let repoInfo = try JSONSerialization.jsonObject(with: repoData) as? [String: Any],
-                  repoInfo["private"] as? Bool == true else {
+                  repoInfo["private"] as? Bool == true,
+                  repoInfo["id"] as? Int == 1510728080,
+                  repoInfo["full_name"] as? String == "thomasek983-maker/LibertyLink" else {
                 throw NSError(domain: "LibertyLink.GitHub", code: 3, userInfo: [NSLocalizedDescriptionKey: "The destination repository could not be verified as private; upload was blocked."])
             }
-            let game = report.gamePort.ok ? "PASS (\(report.gamePort.latencyMs) ms)" : "FAIL — \(sanitizedDiagnostic(report.gamePort.error))"
-            let discovery = report.discoveryPort.ok ? "PASS (\(report.discoveryPort.latencyMs) ms)" : "FAIL — \(sanitizedDiagnostic(report.discoveryPort.error))"
-            let advice = (report.recommendations ?? []).map { "- " + sanitizedDiagnostic($0) }.joined(separator: "\n")
-            let body = """
-            LibertyLink version: 0.4.0
-            Platform: macOS arm64
-            Protocol: \(report.protocolName)
-            Game executable: supported GTA IV 1.0.8.0 fingerprint verified locally
-            UDP 27890: \(game)
-            UDP 27891: \(discovery)
-
-            Repair guidance:
-            \(advice.isEmpty ? "None" : advice)
-
-            Privacy: this report contains no IP addresses, file paths, usernames, credentials, game files, or save data. GitHub credentials are used only for this request and are not stored by LibertyLink.
-            """
+            // Never serialize peer-supplied strings, errors, recommendations or logs.
+            let game = report.gamePort.ok ? "PASS" : "FAIL"
+            let discovery = report.discoveryPort.ok ? "PASS" : "FAIL"
+            let body = "macOS arm64 • UDP 27890: " + game + " • UDP 27891: " + discovery + "\n"
             let issue = DiagnosticIssuePayload(title: "LibertyLink 0.4.0 macOS diagnostics — \(report.success ? "passed" : "failed")", body: body)
             var upload = URLRequest(url: repoURL.appendingPathComponent("issues"))
             upload.httpMethod = "POST"
@@ -310,6 +303,9 @@ struct DiagnosticIssuePayload: Encodable {
             upload.setValue("2022-11-28", forHTTPHeaderField: "X-GitHub-Api-Version")
             upload.setValue("application/json", forHTTPHeaderField: "Content-Type")
             upload.httpBody = try JSONEncoder().encode(issue)
+            guard shareDiagnostics, (upload.httpBody?.count ?? 0) <= 1024 else { return }
+            upload.timeoutInterval = 12
+            defaults.set(Date().timeIntervalSince1970, forKey: key)
             let (_, response) = try await URLSession.shared.data(for: upload)
             guard let http = response as? HTTPURLResponse, http.statusCode == 201 else {
                 throw NSError(domain: "LibertyLink.GitHub", code: 4, userInfo: [NSLocalizedDescriptionKey: "GitHub did not accept the private diagnostic report."])
@@ -336,10 +332,11 @@ struct DiagnosticIssuePayload: Encodable {
     func play(offline: Bool = false) {
         guard !busy && !gameRunning, let app = nativeApp, !game.isEmpty else { return }
         if !offline && !endpoint() { return }
+        guard nicknameValid else { networkMessage = "Nickname: use up to 24 ASCII letters, digits, spaces, - or _."; return }
         busy = true
         launching = true
         networkMessage = offline ? "Launching offline diagnostic…" : "Checking game, mod and both UDP ports…"
-        playTask = Task {
+        playTask = Task { [self] in
             defer { self.busy = false; self.launching = false; self.playTask = nil }
             do {
                 if !offline {
@@ -374,6 +371,11 @@ struct DiagnosticIssuePayload: Encodable {
                 p.executableURL = app.appendingPathComponent("Contents/MacOS/gtaiv")
                 p.arguments = ["--no-launcher", "--game-dir", self.game]
                 var env = ProcessInfo.processInfo.environment
+                env["LLMP_NICKNAME"] = self.nickname
+                // --no-launcher skips Liberty Pro Max's renderer selection.
+                // Its native Metal path preserves destination alpha for the round radar.
+                env["LLMP_UI_LANGUAGE"] = UserDefaults.standard.string(forKey:"LLMP_UI_LANGUAGE") ?? (Locale.current.language.languageCode?.identifier == "cs" ? "cs" : "en")
+                if env["GTAIV_GFX"] == nil { env["GTAIV_GFX"] = "metal" }
                 if offline {
                     for key in ["LLMP_NATIVE_HOST","LLMP_NATIVE_PORT","LLMP_NATIVE_VEHICLES","LLMP_AUTO_JOIN","LLMP_LOCAL_BIND","LLMP_MENU_REQUEST","LLMP_MENU_TOKEN"] { env.removeValue(forKey: key) }
                 } else {
@@ -440,47 +442,60 @@ struct ContentView: View {
     @StateObject private var model = Installer()
     @State private var installConfirm = false
     @State private var page = "Servers"
-    private let accent = Color(red: 0.34, green: 0.74, blue: 1.0)
-    private let panel = Color(red: 0.09, green: 0.12, blue: 0.16)
+    @AppStorage("LLMP_UI_LANGUAGE") private var language = Locale.current.language.languageCode?.identifier == "cs" ? "cs" : "en"
+    private var cz: Bool { language == "cs" }
+    private let accent = Color(red: 0.98, green: 0.74, blue: 0.25)
+    private let panel = Color(red: 0.14, green: 0.15, blue: 0.16)
     var body: some View {
         HStack(spacing: 0) {
             VStack(alignment: .leading, spacing: 16) {
-                Text("LIBERTY").font(.system(size: 24, weight: .black))
-                Text("LINK").font(.system(size: 24, weight: .black)).foregroundStyle(accent).padding(.top,-20)
-                Text("CROSSPLAY").font(.caption.monospaced()).foregroundStyle(.secondary)
+                HStack(alignment: .center, spacing: 10) {
+                    Text("LL").font(.system(size: 23, weight: .black, design: .monospaced))
+                        .foregroundStyle(Color.black).frame(width: 44, height: 44)
+                        .background(accent, in: RoundedRectangle(cornerRadius: 2)).accessibilityHidden(true)
+                    VStack(alignment: .leading, spacing: 0) {
+                        Text("LIBERTY").font(.system(size: 20, weight: .black))
+                        Text("LINK").font(.system(size: 20, weight: .black)).foregroundStyle(accent)
+                    }
+                }.accessibilityLabel("LibertyLink")
+                Text("/// LIBERTY CITY / CO-OP").font(.system(size: 10, weight: .semibold, design: .monospaced)).foregroundStyle(.secondary)
                 Divider()
                 ForEach(["Servers", "Game setup", "Diagnostics"], id: \.self) { item in
                     Button { page = item } label: {
-                        HStack { Image(systemName: item == "Servers" ? "network" : item == "Game setup" ? "gamecontroller" : "terminal"); Text(item); Spacer() }
-                            .padding(12).background(page == item ? accent.opacity(0.18) : Color.clear).clipShape(RoundedRectangle(cornerRadius: 8))
+                        HStack { Image(systemName: item == "Servers" ? "network" : item == "Game setup" ? "gamecontroller" : "terminal"); Text(cz ? (["Servers":"Servery","Game setup":"Nastavení hry","Diagnostics":"Diagnostika"][item] ?? item) : item); Spacer(); if page == item { Rectangle().fill(accent).frame(width: 3,height: 16) } }
+                            .padding(12).background(page == item ? accent.opacity(0.18) : Color.clear).clipShape(RoundedRectangle(cornerRadius: 3))
                     }.buttonStyle(.plain)
                 }
                 Spacer()
-                HStack { Circle().fill(model.installed ? .green : .orange).frame(width: 8,height: 8); Text(model.installed ? "Game built locally" : "Setup required").font(.caption) }
+                HStack { Circle().fill(model.installed ? .green : .orange).frame(width: 8,height: 8); Text(model.installed ? (cz ? "Hra sestavena" : "Game built locally") : (cz ? "Nastav hru" : "Setup required")).font(.caption) }
+                Picker("Language / Jazyk",selection:$language) {
+                    Text("CZ").tag("cs")
+                    Text("EN").tag("en")
+                }.labelsHidden().pickerStyle(.segmented)
                 Text("0.4.0 • development").font(.caption2).foregroundStyle(.secondary)
-            }.padding(24).frame(width: 215).background(Color(red: 0.045, green: 0.065, blue: 0.09))
+            }.padding(24).frame(width: 215).background(Color(red: 0.055, green: 0.059, blue: 0.063))
             VStack(alignment: .leading, spacing: 18) {
                 if page == "Servers" { serverPage }
                 else if page == "Game setup" { gamePage }
                 else { diagnosticsPage }
             }.padding(28).frame(maxWidth: .infinity,maxHeight: .infinity,alignment: .topLeading)
-        }.background(Color(red: 0.06, green: 0.08, blue: 0.11))
+        }.background(Color(red: 0.086, green: 0.09, blue: 0.098)).tint(accent)
         .frame(minWidth: 970, minHeight: 610)
         .onAppear { model.refresh(); model.loadInterfaces(); model.discover() }
-        .alert("Install local native game?", isPresented: $installConfirm) {
-            Button("Install") { model.install() }
-            Button("Cancel", role: .cancel) {}
-        } message: { Text("Downloads pinned open-source code and builds from your own GTA IV locally. Does not upload game files.") }
+        .alert((cz ? "Nainstalovat nativní hru?" : "Install local native game?"), isPresented: $installConfirm) {
+            Button((cz ? "Instalovat" : "Install")) { model.install() }
+            Button((cz ? "Zrušit" : "Cancel"), role: .cancel) {}
+        } message: { Text((cz ? "Stáhne ověřenou verzi zdrojového kódu a sestaví hru na tomto Macu z vlastní kopie GTA IV. Herní soubory se neodesílají." : "Downloads pinned open-source code and builds from your own GTA IV locally. Does not upload game files.")) }
     }
     var serverPage: some View {
         VStack(alignment: .leading, spacing: 16) {
             HStack {
                 VStack(alignment: .leading,spacing:4) {
-                    Text("Server browser").font(.system(size: 30, weight: .bold))
-                    Text("Select a server to run diagnostics, launch GTA IV and auto-join the story world.").foregroundStyle(.secondary)
+                    Text(cz ? "Servery" : "Server browser").font(.system(size: 30, weight: .bold))
+                    Text(cz ? "Vyber server. Po kontrole připojení se spustí GTA IV a připojí tě do příběhu." : "Select a server to run diagnostics, launch GTA IV and auto-join the story world.").foregroundStyle(.secondary)
                 }
                 Spacer()
-                Button { model.discover() } label: { Label("Refresh", systemImage: "arrow.clockwise") }.disabled(model.scanBusy)
+                Button { model.discover() } label: { Label(cz ? "Obnovit" : "Refresh", systemImage: "arrow.clockwise") }.disabled(model.scanBusy)
                 if model.scanBusy { ProgressView().controlSize(.small) }
             }
             HStack {
@@ -490,7 +505,7 @@ struct ContentView: View {
             }
             HStack {
                 Text("SERVER").frame(maxWidth:.infinity,alignment:.leading)
-                Text("PLAYERS").frame(width:75)
+                Text(cz ? "HRÁČI" : "PLAYERS").frame(width:75)
                 Text("PING*").frame(width:65)
             }.font(.caption.weight(.medium)).foregroundStyle(.secondary).padding(.horizontal,12)
             ScrollView {
@@ -498,8 +513,8 @@ struct ContentView: View {
                     if model.servers.isEmpty {
                         VStack(spacing:12) {
                             Image(systemName:"network.slash").font(.system(size:32)).foregroundStyle(.secondary)
-                            Text("No servers found").font(.headline)
-                            Text("Host a session or enter a friend's virtual LAN IP below.").font(.caption).foregroundStyle(.secondary)
+                            Text(cz ? "Žádný server nenalezen" : "No servers found").font(.headline)
+                            Text(cz ? "Založ hru nebo níže zadej IP adresu spoluhráče." : "Host a session or enter a friend's virtual LAN IP below.").font(.caption).foregroundStyle(.secondary)
                         }.frame(maxWidth:.infinity,minHeight:175)
                     }
                     ForEach(model.servers) { server in
@@ -510,43 +525,50 @@ struct ContentView: View {
                             }.frame(maxWidth:.infinity,alignment:.leading)
                             Text("\(server.players)/\(server.cap)").frame(width:75)
                             Text("\(server.pingMs) ms").frame(width:65).foregroundStyle(.green)
-                        }.padding(12).background(model.selectedServer == server.id ? accent.opacity(0.20) : panel).clipShape(RoundedRectangle(cornerRadius:8))
+                        }.padding(12).background(model.selectedServer == server.id ? accent.opacity(0.20) : panel).clipShape(RoundedRectangle(cornerRadius: 3))
                         .contentShape(Rectangle())
                         .onTapGesture { model.choose(server,join:true) }
                     }
                 }
             }.frame(maxHeight:.infinity)
-            Text("*Discovery response time; not in-game latency. Global public directory is not connected.").font(.caption2).foregroundStyle(.secondary)
+            Text((cz ? "*Odezva při vyhledání serveru. Veřejný seznam není připojen." : "*Discovery response time; not in-game latency. Global public directory is not connected.")).font(.caption2).foregroundStyle(.secondary)
             VStack(alignment:.leading,spacing:10) {
-                Text("Direct connect").font(.headline)
+                Text(cz ? "Přímé připojení" : "Direct connect").font(.headline)
+                TextField(cz ? "Přezdívka (volitelná)" : "Nickname (optional)", text: $model.nickname).textFieldStyle(.roundedBorder)
+                    .onChange(of: model.nickname) { if model.nicknameValid { model.save() } }
+                if !model.nicknameValid { Text(cz ? "Max. 24 znaků: A–Z, číslice, mezera, - a _." : "Max 24 ASCII letters, digits, interior spaces, - and _.").font(.caption).foregroundStyle(.orange) }
                 HStack {
-                    TextField("Friend's IPv4 address",text:$model.host).textFieldStyle(.roundedBorder)
+                    TextField((cz ? "IPv4 adresa spoluhráče" : "Friend's IPv4 address"),text:$model.host).textFieldStyle(.roundedBorder)
                     TextField("Port",text:$model.port).frame(width:80).textFieldStyle(.roundedBorder)
-                    Button("JOIN") { model.play() }.buttonStyle(.borderedProminent).tint(accent).disabled(!model.installed || model.busy || model.gameRunning)
-                    if model.launching { Button("Cancel") { model.cancelPlay() } }
+                    Button { model.play() } label: {
+                        Text(cz ? "PŘIPOJIT" : "JOIN").font(.headline.weight(.bold))
+                            .padding(.horizontal, 14).padding(.vertical, 7)
+                            .foregroundStyle(Color.black).background(accent, in: RoundedRectangle(cornerRadius: 3))
+                    }.buttonStyle(.plain).disabled(!model.installed || model.busy || model.gameRunning || !model.nicknameValid)
+                    if model.launching { Button((cz ? "Zrušit" : "Cancel")) { model.cancelPlay() } }
                 }
                 Divider()
                 HStack {
-                    Text("Host on")
-                    Picker("Network",selection:$model.bind) {
+                    Text((cz ? "Hostovat na" : "Host on"))
+                    Picker((cz ? "Síť" : "Network"),selection:$model.bind) {
                         ForEach(model.interfaces) { ip in Text("\(ip.ip) — \(ip.name)").tag(ip.ip) }
                     }.labelsHidden()
-                    if model.serverRunning { Button("Stop hosting") {model.stopServer()} }
-                    else { Button("Host LAN") {model.startServer()} }
+                    if model.serverRunning { Button((cz ? "Ukončit server" : "Stop hosting")) {model.stopServer()} }
+                    else { Button(cz ? "Založit LAN" : "Host LAN") {model.startServer()} }
                 }
-            }.padding(16).background(panel).clipShape(RoundedRectangle(cornerRadius:12))
+            }.padding(16).background(panel).clipShape(RoundedRectangle(cornerRadius: 3))
         }
     }
     var gamePage: some View {
         VStack(alignment:.leading,spacing:16) {
-            Text("Game setup").font(.system(size:30,weight:.bold))
+            Text(cz ? "Nastavení hry" : "Game setup").font(.system(size:30,weight:.bold))
             Text("Native Apple Silicon • GTA IV 1.0.8.0").foregroundStyle(.secondary)
-            Text("Game folder").font(.headline)
-            HStack { TextField("Folder containing GTAIV.exe",text:$model.game).textFieldStyle(.roundedBorder); Button("Browse") {model.select()} }
-            Text("Your original Liberty Pro Max application is not replaced. Apple Command Line Tools and Homebrew are required.").font(.caption).foregroundStyle(.secondary)
+            Text((cz ? "Složka hry" : "Game folder")).font(.headline)
+            HStack { TextField((cz ? "Složka s GTAIV.exe" : "Folder containing GTAIV.exe"),text:$model.game).textFieldStyle(.roundedBorder); Button((cz ? "Vybrat" : "Browse")) {model.select()} }
+            Text((cz ? "Původní aplikace Liberty Pro Max zůstane zachována. Vyžaduje Apple Command Line Tools a Homebrew." : "Your original Liberty Pro Max application is not replaced. Apple Command Line Tools and Homebrew are required.")).font(.caption).foregroundStyle(.secondary)
             HStack {
-                Button(model.installed ? "Rebuild native game" : "Install native game") {installConfirm = true}.buttonStyle(.borderedProminent).disabled(model.busy || model.gameRunning || model.game.isEmpty)
-                Button("Launch offline (diagnostic)") {model.play(offline:true)}.disabled(!model.installed || model.busy || model.gameRunning)
+                Button(model.installed ? (cz ? "Znovu sestavit hru" : "Rebuild native game") : (cz ? "Nainstalovat hru" : "Install native game")) {installConfirm = true}.buttonStyle(.borderedProminent).disabled(model.busy || model.gameRunning || model.game.isEmpty)
+                Button((cz ? "Spustit offline (diagnostika)" : "Launch offline (diagnostic)")) {model.play(offline:true)}.disabled(!model.installed || model.busy || model.gameRunning)
                 if model.busy {ProgressView().controlSize(.small)}
             }
             Text(model.status).foregroundStyle(.secondary)
@@ -555,13 +577,13 @@ struct ContentView: View {
     }
     var diagnosticsPage: some View {
         VStack(alignment:.leading,spacing:16) {
-            HStack {Text("Diagnostics").font(.system(size:30,weight:.bold));Spacer();Button("Export log"){model.openDiagnostics()}}
-            Toggle("Share anonymized diagnostics to the private LibertyLink repository", isOn: $model.shareDiagnostics)
+            HStack {Text(cz ? "Diagnostika" : "Diagnostics").font(.system(size:30,weight:.bold));Spacer();Button((cz ? "Exportovat protokol" : "Export log")){model.openDiagnostics()}}
+            Toggle((cz ? "Odeslat výsledky kontroly portů pod vlastním účtem do soukromého projektu GitHub" : "Share port results as a private GitHub issue under your account"), isOn: $model.shareDiagnostics)
             Text("Optional and off by default. Requires GitHub CLI (gh) signed in. Upload is blocked unless GitHub confirms the destination repository is private; only protocol/port results and redacted errors are sent.").font(.caption).foregroundStyle(.secondary)
-            Text("Join is gated until both nonce-based UDP handshakes pass and the story player is stable.").font(.caption).foregroundStyle(.secondary)
+            Text((cz ? "Připojení vyžaduje úspěšnou kontrolu obou UDP portů a načtení postavy v příběhu." : "Join is gated until both nonce-based UDP handshakes pass and the story player is stable.")).font(.caption).foregroundStyle(.secondary)
             ScrollView {
                 Text(model.log).font(.system(size:11,design:.monospaced)).textSelection(.enabled).frame(maxWidth:.infinity,alignment:.leading).padding(14)
-            }.frame(maxHeight:.infinity).background(panel).clipShape(RoundedRectangle(cornerRadius:10))
+            }.frame(maxHeight:.infinity).background(panel).clipShape(RoundedRectangle(cornerRadius: 3))
         }
     }
 }

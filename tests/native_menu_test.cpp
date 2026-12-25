@@ -48,6 +48,27 @@ int main(){
  tracker.begin_world_scan();assert(tracker.end_world_scan().empty());
  tracker.begin_world_scan();auto gone=tracker.end_world_scan();assert(gone.size()==1&&gone[0].id==stable&&gone[0].op==WorldDespawn);
  tracker.disconnect();
+ uint64_t who=0;std::string nick;auto names=nickname_packet(7,"Player_2",true);
+ assert(parse_nickname(names.data(),names.size(),true,who,nick)&&who==7&&nick=="Player_2");
+ assert(!valid_nickname("~r~")&&!valid_nickname(" leading")&&!valid_nickname(std::string(25,'a')));
+ names.back()=1;assert(!parse_nickname(names.data(),names.size(),true,who,nick));
+ assert(c.set_nickname("Martin")&&!c.set_nickname("bad\nname")&&c.nickname()=="Martin");
+ MenuKeyEdges first_key,second_key;assert(first_key.pressed(13,true)&&second_key.pressed(13,true)&&!first_key.pressed(13,true));
+ // Coordinate markers survive distant avatars and are removed on stale/disconnect.
+ PeerMapMarkers markers;std::array<Remote,4> remote{};auto now=Clock::now();
+ remote[0].id=42;remote[0].goal={1000.f,2000.f,30.f,90.f};remote[0].seen=now;
+ unsigned made=0,updated=0,removed=0;bool live=false;
+ auto create=[&](const Pose& p){assert(p.x>=1000.f);++made;live=true;return 7u;};
+ auto update=[&](uint32_t h,const Pose& p){assert(h==7&&p.x==1001.f);++updated;};
+ auto remove=[&](uint32_t h){assert(h==7);++removed;live=false;};
+ auto exists=[&](uint32_t h){return live&&h==7;};
+ markers.tick(remote,true,now,create,update,remove,exists);assert(made==1);
+ remote[0].goal.x=1001.f;
+ markers.tick(remote,true,now+std::chrono::milliseconds(100),create,update,remove,exists);assert(updated==0);
+ markers.tick(remote,true,now+std::chrono::milliseconds(300),create,update,remove,exists);assert(updated==1);
+ markers.tick(remote,true,now+std::chrono::seconds(4),create,update,remove,exists);assert(removed==1);
+ remote[0].seen=now+std::chrono::seconds(4);markers.tick(remote,true,remote[0].seen,create,update,remove,exists);assert(made==2);
+ markers.tick(remote,false,remote[0].seen,create,update,remove,exists);assert(removed==2);
  c.disconnect();assert(!c.connected(Clock::now())&&c.identity()==0&&c.ping_ms()==-1);
  std::cout<<"Native menu state and discovery parser checks passed\n";
 }

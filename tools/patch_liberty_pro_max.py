@@ -15,6 +15,14 @@ def transform(s):
     s=once(s,'return on;','return on || llmp_native::enabled();')
     s=once(s,'void Frame() {','#include "llmp_native_frame.inc"\n\nvoid Frame() {')
     s=once(s,'if (!g.ped) return;','if (!g.ped) return;\n    if (llmp_native::enabled()) { LLMPNativeFrame(); if (llmp_native::multiplayer_menu_open) return; }')
+    s=once(s,'PutString(at, s, kLineSize);','PutString(at, llmp_native::ui_text(s), kLineSize);')
+    s=once(s,"Rect(kX, kY, kW, 0.055f, 200, 40, 40, 230);","Rect(kX, kY, kW, 0.055f, 36, 38, 41, 250);\n  Rect(kX, kY, 0.004f, 0.055f, 250, 189, 64, 255);")
+    s=once(s,"Text(kX + 0.012f, kY + 0.008f, PageTitle(page), 0.55f, 255, 255, 255);","Text(kX + 0.012f, kY + 0.008f, std::string(\"LL / \") + PageTitle(page), 0.46f, 250, 189, 64);")
+    s=once(s,"Rect(kX, y, kW, kRowH * float(shown) + 0.006f, 10, 10, 10, 200);","Rect(kX, y, kW, kRowH * float(shown) + 0.006f, 22, 23, 25, 246);")
+    s=once(s,"if (sel) Rect(kX, y, kW, kRowH, 240, 240, 240, 235);","if (sel) { Rect(kX, y, kW, kRowH, 84, 62, 27, 255); Rect(kX, y, 0.004f, kRowH, 250, 189, 64, 255); }")
+    s=once(s,"const uint32_t c = sel ? 20 : 235;","const uint32_t c = sel ? 250 : 235;")
+    s=once(s,"sel ? 170 : 255, sel ? 20 : 200, sel ? 20 : 80);","250, 189, 64);")
+    s=once(s,"Rect(kX, y, kW, 0.03f, 200, 40, 40, 230);","Rect(kX, y, kW, 0.03f, 36, 38, 41, 250);")
     return s
 def patch(repo,commit):
     if not re.fullmatch('[a-f0-9]{40}',commit):raise ValueError('Supply exact 40-character audited upstream commit')

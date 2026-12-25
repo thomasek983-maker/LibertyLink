@@ -3,6 +3,8 @@
 #include <initializer_list>
 #include <cstdarg>
 #include <cstdio>
+#include <atomic>
+namespace recomp {std::atomic<int> g_key_down[256];}
 struct Ctx{};
 Ctx ctx;Ctx* g_c=&ctx;
 struct {uint32_t ped=0;bool menu=false;} g;

@@ -13,6 +13,7 @@
 #include <unordered_map>
 #include <initializer_list>
 #include <utility>
+#include <string>
 #ifdef _WIN32
 #include <winsock2.h>
 #include <ws2tcpip.h>
@@ -89,13 +90,41 @@ inline bool decode_world_record(const uint8_t* b,WorldEntity& e){
  e.health=get16(b+52);e.state=get16(b+54);e.animation=r32(56);e.target=r32(60);
  return valid_world(e);
 }
-struct Remote {uint64_t id=0;uint32_t seq=0;Pose goal{};Clock::time_point seen{};};
+// Optional LLP1 nickname side channel; legacy LLN3 peers ignore unknown packet types.
+inline constexpr size_t nickname_max=24,nickname_packet_size=17+nickname_max;
+using NicknamePacket=std::array<uint8_t,nickname_packet_size>;
+inline bool nickname_char(char ch){
+ return (ch>='A'&&ch<='Z')||(ch>='a'&&ch<='z')||(ch>='0'&&ch<='9')||ch=='_'||ch=='-'||ch==' ';
+}
+inline bool valid_nickname(const std::string& value){
+ if(value.size()>nickname_max)return false;
+ if(value.empty())return true; // empty requests roster, with normal ID fallback
+ if(value.front()==' '||value.back()==' ')return false;
+ return std::all_of(value.begin(),value.end(),nickname_char);
+}
+inline NicknamePacket nickname_packet(uint64_t who,const std::string& name,bool down=false){
+ NicknamePacket b{};std::memcpy(b.data(),down?"LLP1NAMD":"LLP1NAMU",8);put64(b.data()+8,who);
+ if(valid_nickname(name)){b[16]=uint8_t(name.size());std::copy(name.begin(),name.end(),b.begin()+17);}
+ return b;
+}
+inline bool parse_nickname(const uint8_t* b,size_t n,bool down,uint64_t& who,std::string& name){
+ if(n!=nickname_packet_size||std::memcmp(b,down?"LLP1NAMD":"LLP1NAMU",8)||!get64(b+8)||b[16]>nickname_max)return false;
+ const size_t count=b[16];for(size_t i=17+count;i<n;++i)if(b[i])return false;
+ std::string value(reinterpret_cast<const char*>(b+17),count);if(!valid_nickname(value))return false;
+ who=get64(b+8);name=std::move(value);return true;
+}
+inline std::string configured_nickname(){
+ const char* raw=std::getenv("LLMP_NICKNAME");if(!raw)return {};
+ std::string value(raw);return valid_nickname(value)?value:std::string{};
+}
+struct Remote {uint64_t id=0;uint32_t seq=0;Pose goal{};Clock::time_point seen{};std::string nickname;Clock::time_point named_at{};};
 class Client {
  Socket fd=invalid;uint64_t own=0;
 #ifdef _WIN32
  bool winsock=false;
 #endif
- uint32_t seq=0,ack_seq=0,world_seq=0;Clock::time_point sent{},attempt{},ack{},world_sent{};
+ uint32_t seq=0,ack_seq=0,world_seq=0;Clock::time_point sent{},attempt{},ack{},world_sent{},nickname_sent{};
+ std::string nickname_=configured_nickname();
  std::unordered_map<uint64_t,WorldEntity> world_map;
  struct LocalTrack {uint64_t id=0;uint8_t kind=0,missed=0;uint32_t handle=0;bool seen=false;WorldEntity last{};};
  std::unordered_map<uint64_t,LocalTrack> local_tracks;
@@ -109,9 +138,12 @@ class Client {
  Pose acknowledged{};Clock::time_point acknowledged_at{};
  uint64_t identity()const{return own;}
  int ping_ms()const{return rtt;}
+ bool set_nickname(const std::string& value){if(!valid_nickname(value))return false;nickname_=value;nickname_sent={};return true;}
+ const std::string& nickname()const{return nickname_;}
+ std::string peer_nickname(uint64_t id)const{for(const auto& p:peers)if(p.id==id&&Clock::now()-p.named_at<std::chrono::seconds(4))return p.nickname;return {};}
  void disconnect(){
   if(fd!=invalid){close_socket(fd);fd=invalid;}
-  own=0;seq=ack_seq=world_seq=0;sent=attempt=ack=world_sent={};peers={};world_map.clear();world_entities.clear();local_tracks.clear();local_entity_sequence=1;acknowledged={};acknowledged_at={};history={};rtt=-1;
+  own=0;seq=ack_seq=world_seq=0;sent=attempt=ack=world_sent=nickname_sent={};peers={};world_map.clear();world_entities.clear();local_tracks.clear();local_entity_sequence=1;acknowledged={};acknowledged_at={};history={};rtt=-1;
  }
  Client()=default;Client(const Client&)=delete;Client& operator=(const Client&)=delete;
  ~Client(){if(fd!=invalid)close_socket(fd);
@@ -193,7 +225,13 @@ class Client {
   world_entities.clear();world_entities.reserve(world_map.size());for(const auto& kv:world_map)world_entities.push_back(kv.second);
   if(fd==invalid){if(attempt!=Clock::time_point{}&&now-attempt<seconds(2))return;attempt=now;unsigned port=explicit_port?explicit_port:27890;const char* s=std::getenv("LLMP_NATIVE_PORT");if(!explicit_port&&s&&*s){char* end=nullptr;auto v=std::strtoul(s,&end,10);if(*end||v<1024||v>65535)return;port=unsigned(v);}if(!open(host?host:std::getenv("LLMP_NATIVE_HOST"),port))return;}
   if(valid(p)&&(sent==Clock::time_point{}||now-sent>=milliseconds(50))){auto b=packet(own,++seq,p);history[seq%history.size()]={seq,now};(void)send(fd,reinterpret_cast<const char*>(b.data()),static_cast<int>(b.size()),0);sent=now;}
+  if(connected(now)&&(nickname_sent==Clock::time_point{}||now-nickname_sent>=seconds(1))){auto b=nickname_packet(own,nickname_);(void)send(fd,reinterpret_cast<const char*>(b.data()),static_cast<int>(b.size()),0);nickname_sent=now;}
   for(int i=0;i<32;++i){std::array<uint8_t,1200> data{};auto n=recv(fd,reinterpret_cast<char*>(data.data()),static_cast<int>(data.size()),0);if(n<0)break;
+   if(n==static_cast<decltype(n)>(nickname_packet_size)&&std::memcmp(data.data(),"LLP1NAMD",8)==0){
+    uint64_t who=0;std::string name;if(!parse_nickname(data.data(),size_t(n),true,who,name)||who==own)continue;
+    for(auto& peer:peers)if(peer.id==who){peer.nickname=std::move(name);peer.named_at=now;break;}
+    continue;
+   }
    if(n>=static_cast<decltype(n)>(world_header_size)&&std::memcmp(data.data(),"LLW1SNAP",8)==0){
     if(get64(data.data()+8)!=own)continue;
     const uint16_t count=get16(data.data()+20),chunk=get16(data.data()+22),chunks=get16(data.data()+24);
@@ -207,7 +245,33 @@ class Client {
    if(n!=static_cast<decltype(n)>(Packet{}.size()))continue;Packet b{};std::copy_n(data.begin(),b.size(),b.begin());if(std::memcmp(b.data(),"LLN3DN00",8)!=0||!id(b)||!wire_valid(pose(b),id(b)))continue;
    if(id(b)==own){auto q=get32(b,16);if(int32_t(q-seq)<=0&&(ack==Clock::time_point{}||int32_t(q-ack_seq)>0)){ack=now;ack_seq=q;acknowledged=pose(b);acknowledged_at=now;const auto& stamp=history[q%history.size()];if(stamp.seq==q&&stamp.at!=Clock::time_point{})rtt=static_cast<int>(duration_cast<milliseconds>(now-stamp.at).count());}continue;}
    Remote* q=nullptr;for(auto& x:peers)if(x.id==id(b)){q=&x;break;}if(!q)for(auto& x:peers)if(!x.id){q=&x;break;}if(!q)continue;
-   auto nseq=get32(b,16);if(q->id&&int32_t(nseq-q->seq)<=0)continue;*q={id(b),nseq,pose(b),now};
+   auto nseq=get32(b,16);if(q->id&&int32_t(nseq-q->seq)<=0)continue;if(!q->id)*q={};q->id=id(b);q->seq=nseq;q->goal=pose(b);q->seen=now;
+  }
+ }
+};
+// Radar marker lifetime follows fresh network peer IDs, not streamed avatars.
+// Keep this independent from engine natives so it can be regression-tested.
+class PeerMapMarkers {
+ struct Entry {uint32_t handle=0;Clock::time_point updated{};};
+ std::unordered_map<uint64_t,Entry> entries;
+ public:
+ template<class Peers,class Create,class Update,class Remove,class Exists>
+ void tick(const Peers& peers,bool connected,Clock::time_point now,Create create,Update update,Remove remove,Exists exists){
+  auto fresh=[&](const Remote& p){return connected&&p.id&&valid(p.goal)&&p.seen!=Clock::time_point{}&&now>=p.seen&&now-p.seen<std::chrono::seconds(3);};
+  for(auto it=entries.begin();it!=entries.end();){
+   if(std::none_of(peers.begin(),peers.end(),[&](const Remote& p){return p.id==it->first&&fresh(p);})||!exists(it->second.handle)){
+    if(it->second.handle&&exists(it->second.handle))remove(it->second.handle);
+    it=entries.erase(it);
+   }else ++it;
+  }
+  for(const auto& p:peers)if(fresh(p)){
+   auto it=entries.find(p.id);
+   if(it==entries.end()){
+    const uint32_t handle=create(p.goal);
+    if(handle)entries.emplace(p.id,Entry{handle,now});
+   }else if(now-it->second.updated>=std::chrono::milliseconds(250)){
+    update(it->second.handle,p.goal);it->second.updated=now;
+   }
   }
  }
 };
