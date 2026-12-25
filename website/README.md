@@ -8,15 +8,15 @@ Public website:
 
     https://thomasek983-maker.github.io/LibertyLink/
 
-The workflow at .github/workflows/deploy-website.yml publishes the contents of this folder automatically when website/** changes on integration/1.0 or main. It uses the repository's verified self-hosted Windows X64 runner, so it does not consume GitHub-hosted runner minutes.
+The GitHub Pages job in .github/workflows/ci.yml publishes this folder when website/** changes on integration/1.0 or main. Website-only pushes run a lightweight change-detection job and the Pages deployment; native Windows/macOS build jobs are skipped. The deployment uses the repository's self-hosted Windows X64 runner, so it does not consume GitHub-hosted runner minutes.
 
 ### One-time repository setup
 
 1. Open the repository's **Settings → Pages**.
 2. Under **Build and deployment → Source**, select **GitHub Actions**.
 3. Save the setting if GitHub presents a Save button.
-4. Push website changes to integration/1.0 or main; deployment starts automatically.
-5. Open **Actions → Deploy LibertyLink website**. The successful run and github-pages environment summary show the live URL.
+4. Push website changes to integration/1.0 or main; the Pages job starts automatically inside **LibertyLink CI**.
+5. Open **Actions → LibertyLink CI**. The successful Pages job and github-pages environment summary show the live URL.
 
 The repository is currently public. This means both the website and the source code in the repository are publicly readable. GitHub Pages itself is also public. No private source code is published separately from the repository.
 
