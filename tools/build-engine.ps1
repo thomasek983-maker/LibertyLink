@@ -10,7 +10,7 @@ Run { git -C $vendor remote add origin $lock.windows.repository }
 Run { git -C $vendor fetch --depth 1 origin $lock.windows.commit }
 Run { git -C $vendor checkout --detach FETCH_HEAD }
 Run { python (Join-Path $root 'tools/patch_engine.py') $vendor }
-Run { cmake -S $vendor -B (Join-Path $vendor 'build') -G 'Visual Studio 17 2022' -A Win32 -DIVCOOP_DEPLOY=OFF }
+Run { cmake -S $vendor -B (Join-Path $vendor 'build') -G 'Visual Studio 18 2026' -A Win32 -DIVCOOP_DEPLOY=OFF }
 Run { cmake --build (Join-Path $vendor 'build') --config RelWithDebInfo --target iv-coop }
 $out=Join-Path $root 'dist/game-client'
 New-Item -ItemType Directory -Force $out | Out-Null

@@ -108,20 +108,20 @@ jobs:
         working-directory: dedicated-server
         shell: powershell
         run: go test -count=1 ./...
-      - name: Install verified portable CMake 3.31.12
+      - name: Install verified portable CMake 4.2.1 (Visual Studio 18 support)
         timeout-minutes: 6
         shell: powershell
         run: |
           $ErrorActionPreference = 'Stop'
           $ProgressPreference = 'SilentlyContinue'
-          $zip = Join-Path $env:RUNNER_TEMP 'cmake-3.31.12-windows-x86_64.zip'
-          $installDir = Join-Path $env:RUNNER_TEMP 'cmake-3.31.12'
-          $cmakeBin = Join-Path $installDir 'cmake-3.31.12-windows-x86_64\bin'
-          $url = 'https://github.com/Kitware/CMake/releases/download/v3.31.12/cmake-3.31.12-windows-x86_64.zip'
-          $expected = '0c4baa40f28b3f8225eb3fdf6946c987b4fe901403b4eaf2fbbd9378100aaa0c'
+          $zip = Join-Path $env:RUNNER_TEMP 'cmake-4.2.1-windows-x86_64.zip'
+          $installDir = Join-Path $env:RUNNER_TEMP 'cmake-4.2.1'
+          $cmakeBin = Join-Path $installDir 'cmake-4.2.1-windows-x86_64\bin'
+          $url = 'https://github.com/Kitware/CMake/releases/download/v4.2.1/cmake-4.2.1-windows-x86_64.zip'
+          $expected = 'dfc2b2afac257555e3b9ce375b12b2883964283a366c17fec96cf4d17e4f1677'
           $curl = Get-Command curl.exe -ErrorAction SilentlyContinue
           if (!$curl) { throw 'curl.exe is required to download portable CMake.' }
-          Write-Host 'Downloading official CMake 3.31.12 Windows x64 archive...'
+          Write-Host 'Downloading official CMake 4.2.1 Windows x64 archive (Visual Studio 18 generator support)...'
           & $curl.Source --fail --location --show-error --retry 3 --retry-all-errors --connect-timeout 20 --max-time 180 --progress-bar --output $zip $url
           if ($LASTEXITCODE -ne 0) { throw "CMake download failed; curl exit code: $LASTEXITCODE" }
           if (!(Test-Path $zip) -or (Get-Item $zip).Length -lt 20000000) { throw 'CMake archive is missing or unexpectedly small.' }
@@ -188,9 +188,9 @@ jobs:
         shell: powershell
         run: |
           $vswhere = "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.exe"
-          if (!(Test-Path $vswhere)) { throw 'Visual Studio 2022 Build Tools with the C++ workload are required.' }
+          if (!(Test-Path $vswhere)) { throw 'Visual Studio Installer (vswhere.exe) is missing.' }
           $vs = & $vswhere -latest -products * -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath
-          if (!$vs) { throw 'MSVC x86/x64 C++ build tools were not found.' }
+          if (!$vs) { throw 'Visual Studio 18 with MSVC x86/x64 C++ build tools is required.' }
           $cmake = Get-Command cmake -ErrorAction SilentlyContinue
           if (!$cmake) {
             $candidates = @(
