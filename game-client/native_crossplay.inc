@@ -257,7 +257,7 @@ struct WindowsTrainer {
   const bool connected=client.connected(now)||multiplayer.active();
   if(connected&&!was_connected)reset_for_multiplayer(ped,player);
   was_connected=connected;
-  if(!shown&&!multiplayer.open()){
+  if(!shown&&!multiplayer.open()&&!f4){
    if(!connected){
     if(key(0x74))set_god(ped,!god);
     if(key(0x75))set_wanted(player,std::min(wanted_level(player)+1,6u));
@@ -279,7 +279,7 @@ struct WindowsTrainer {
   last_frame=now;animation+=( (shown?1.f:0.f)-animation )*(1.f-std::exp(-dt*14.f));
   if(!shown&&animation<.004f){animation=0;return;}
   if(shown){
-   const bool up=key(0x26),down=key(0x28),left=key(0x25),right=key(0x27),enter=key(0x0d),back=key(0x08);
+   const bool up=!f4&&key(0x26),down=!f4&&key(0x28),left=!f4&&key(0x25),right=!f4&&key(0x27),enter=!f4&&key(0x0d),back=!f4&&key(0x08);
    auto items=rows(ped,player);if(items.empty())return;cursor=std::min(cursor,items.size()-1);
    if(up)cursor=(cursor+items.size()-1)%items.size();
    if(down)cursor=(cursor+1)%items.size();
@@ -375,7 +375,7 @@ void llmp_native_tick() {
   else {static bool logged=false;if(!logged){logged=true;log::warn("LLMP: menu draw natives not ready yet; retrying");}}
   static bool ever_joined=false;
   if(menu.active())ever_joined=true;
-  struct Avatar {uint64_t id=0;n::Ped ped=0;n::Vehicle car=0;uint32_t car_kind=0;Pose current{};Clock::time_point applied{};uint32_t model=0,weapon=0;Clock::time_point last_task{};uint32_t blip=0;};
+  struct Avatar {uint64_t id=0;n::Ped ped=0;n::Vehicle car=0;uint32_t car_kind=0;Pose current{};Clock::time_point applied{};uint32_t model=0,weapon=0;Clock::time_point last_task{};uint32_t blip=0; RemotePassengerHold seat_hold;};
   struct AmbientPed {n::Ped ped=0;uint32_t model=0;bool adopted=false;Clock::time_point seen{},last_task{};};
   static std::array<Avatar,3> avatars{};
   static std::unordered_map<uint64_t,AmbientPed> ambient_peds;
@@ -404,7 +404,9 @@ void llmp_native_tick() {
   }
   auto now=Clock::now();
   static bool trainer_keys[256]{};
-  auto trainer_key=[&](int vk){return input::pressed(vk,trainer_keys[vk]);};
+  TrainerKeyFrame trainer_input;
+  trainer_input.sample([&](int vk){return input::pressed(vk,trainer_keys[vk]);});
+  auto trainer_key=[&](int vk){return trainer_input.pressed(vk);};
   auto trainer_text=[&](float x,float y,const std::string& value,float scale,unsigned r,unsigned g,unsigned b){draw_text(x,y,ui_text(value),scale,r,g,b);};
   if(draw_ready)trainer.frame(client,menu,me,player,now,trainer_key,draw_rect,trainer_text);
   if(!ever_joined)return;
@@ -435,7 +437,37 @@ void llmp_native_tick() {
     if(riding!=own.owner){riding=own.owner;ride_since=now;}
   }else riding=0;
   if(menu.active())client.tick(own,now,menu.target().ip.c_str(),menu.target().port);
-  if(menu.active()&&n::handler(0x2BC64736u))client.send_story_sample(n::invoke<bool>(0x2BC64736u),now);
+  if (mission_diagnostics_enabled()) {
+    static MissionCueTrace trace;
+    const auto event=trace.sample(client.identity(),client.story(now).id,menu.active()&&client.connected(now),[] {
+      if (!n::handler(mission_complete_playing_native)) return MissionCue::Unavailable;
+      return n::invoke<bool>(mission_complete_playing_native)?MissionCue::Playing:MissionCue::Idle;
+    });
+    if (const char* message=mission_cue_message(event)) log::info("LLMP story diagnostic: {}",message);
+  }
+  if(menu.active()&&n::handler(0x2BC64736u)){const bool active=n::invoke<bool>(0x2BC64736u);client.send_story_sample(active,now);client.send_mission_candidate(mission_observation().candidate(active,now),now);}
+  static EnvironmentFollower environment_follower;
+  static const bool env_enabled=environment_sync_enabled();
+  const bool env_natives=env_enabled&&n::handler(0x2BC64736u)&&n::handler(0x384B3876u)&&n::handler(0x52100540u)&&n::handler(0x27E421EAu)&&n::handler(0x63737D31u)&&n::handler(0x3A115D9Du);
+  if(env_natives){
+    const auto story=client.story(now);const bool local_mission=n::invoke<bool>(0x2BC64736u);
+    const bool allowed=menu.active()&&client.connected(now)&&story.id&&!story.active&&!local_mission;
+    unsigned hour=0,minute=0,weather=0;
+    const bool due=client.environment_due(now);
+    if(allowed&&due){hour=minute=weather=0xffffffffu;n::invoke(0x384B3876u,&hour,&minute);n::invoke(0x27E421EAu,&weather);
+      if(client.environment_due(now))client.send_environment(valid_environment(hour,minute,weather),hour,minute,weather,now);
+    }
+    if(!allowed||due)environment_follower.tick(allowed&&story.id!=client.identity(),client.environment(now),hour,minute,weather,now,
+      [&](unsigned h,unsigned m){n::invoke(0x52100540u,h,m);},[&](unsigned w){n::invoke(0x63737D31u,w);},[&](){n::invoke(0x3A115D9Du);});
+  }
+  if(menu.active()&&client.waypoint_due(now)){
+    Pose wp{};bool present=false;
+    if(client.story(now).id==client.identity()&&n::handler(0x3BD729E9u)&&n::handler(0x590A6FF4u)&&n::handler(0x4C1E75DBu)){
+      const uint32_t handle=n::invoke<uint32_t>(0x3BD729E9,8);
+      if(handle&&n::invoke<bool>(0x590A6FF4,handle)){n::Vector3 v{};n::invoke(0x4C1E75DB,handle,&v);wp={v.x,v.y,v.z,0};present=valid(wp);}
+    }
+    client.send_waypoint(present,wp,now);
+  }
   if(menu.active()&&client.identity()){
     const auto velocity=n::GetCharVelocity(me);
     const float speed=std::sqrt(velocity.x*velocity.x+velocity.y*velocity.y+velocity.z*velocity.z);
@@ -449,7 +481,9 @@ void llmp_native_tick() {
     self.model=n::GetCharModel(me);self.x=own.x;self.y=own.y;self.z=own.z;self.heading=own.h;
     self.vx=velocity.x;self.vy=velocity.y;self.vz=velocity.z;self.health=uint16_t(std::min(n::GetCharHealth(me),65535u));
     self.state=state;self.animation=n::GetCurrentCharWeapon(me);
-    if(full_replica&&n::handler(0x0F4B0239u)&&now-last_ambient_scan>=std::chrono::milliseconds(300)){
+    const bool ambient_authorized=client.can_publish_ambient();
+    if(!ambient_authorized){ambient_out.clear();client.forget_local_entities(WorldPed);last_ambient_scan={};}
+    if(full_replica&&n::handler(0x0F4B0239u)&&ambient_scan_due(ambient_authorized,last_ambient_scan,now)){
       last_ambient_scan=now;client.begin_world_scan();std::vector<WorldEntity> found;std::vector<n::Ped> scanned;
       for(int gx=-1;gx<=1;++gx)for(int gy=-1;gy<=1;++gy){
         const n::Vector3 center{own.x+float(gx)*28.f,own.y+float(gy)*28.f,own.z};
@@ -493,16 +527,25 @@ void llmp_native_tick() {
     [&](uint32_t h,const Pose& p){n::invoke(0x3D91564E,h,p.x,p.y,p.z);},
     [&](uint32_t h){n::invoke(0x7BBF3625,h);},
     [&](uint32_t h){return h&&n::invoke<bool>(0x590A6FF4,h);});
+  static PeerMapMarkers waypoint_marks;
+  std::array<Remote,1> waypoint_peers{};const auto shared_waypoint=client.waypoint(now);
+  if(shared_waypoint.present&&shared_waypoint.id!=client.identity()){waypoint_peers[0].id=shared_waypoint.id;waypoint_peers[0].goal=shared_waypoint.pose;waypoint_peers[0].seen=shared_waypoint.seen;}
+  if(blip_natives)waypoint_marks.tick(waypoint_peers,connected&&menu.active(),now,
+    [&](const Pose& p)->uint32_t{int handle=0;n::invoke(0x3E7D3074,p.x,p.y,p.z,&handle);if(handle<=0)return 0;
+      n::invoke(0x3ACC1794,handle,2);n::invoke(0x6A90123D,handle,8);n::invoke(0x2ED90276,handle,false);return uint32_t(handle);},
+    [&](uint32_t h,const Pose& p){n::invoke(0x3D91564E,h,p.x,p.y,p.z);},
+    [&](uint32_t h){n::invoke(0x7BBF3625,h);},
+    [&](uint32_t h){return h&&n::invoke<bool>(0x590A6FF4,h);});
   auto ours=[&](const Avatar& a){return a.ped&&a.ped!=me&&n::DoesCharExist(a.ped)&&n::GetCharModel(a.ped)==a.model;};
-  auto car_ours=[&](const Avatar& a){return a.car&&n::DoesVehicleExist(a.car)&&n::GetCarModel(a.car)==car_hash(a.car_kind);};
+  auto car_ours=[&](const Avatar& a){return car_natives&&a.car&&n::DoesVehicleExist(a.car)&&n::GetCarModel(a.car)==car_hash(a.car_kind);};
   auto release_car=[&](Avatar& a){if(car_ours(a)){
-    if(a.car==local_car){auto v=n::GetCarCoordinates(a.car);n::WarpCharFromCarToCoord(me,{v.x+2.5f,v.y,v.z+0.2f});}
+    if(n::IsCharInAnyCar(me)&&n::StoreCarCharIsInNoSave(me)==a.car){auto v=n::GetCarCoordinates(a.car);n::WarpCharFromCarToCoord(me,{v.x+2.5f,v.y,v.z+0.2f});}
     for(auto& q:avatars)if(ours(q)&&n::IsCharInAnyCar(q.ped)&&n::StoreCarCharIsInNoSave(q.ped)==a.car){auto v=n::GetCarCoordinates(a.car);n::WarpCharFromCarToCoord(q.ped,{v.x,v.y,v.z});}
     if(!n::IsCharInAnyCar(me)||n::StoreCarCharIsInNoSave(me)!=a.car)n::DeleteCar(a.car);
     else {n::FreezeCarPosition(a.car,false);n::SetCarCollision(a.car,true);n::SetCarCanBeDamaged(a.car,true);}
   }a.car=0;a.car_kind=0;};
   auto remove_blip=[&](Avatar& a){if(a.blip){if(blip_natives)n::invoke(0x7BBF3625,a.blip);a.blip=0;}};
-  auto remove=[&](Avatar& a){remove_blip(a);if(ours(a))n::DeleteChar(a.ped);release_car(a);a={};};
+  auto remove=[&](Avatar& a){remove_blip(a);release_car(a);if(ours(a))n::DeleteChar(a.ped);a={};};
   bool needs_model=false;std::array<bool,12> car_needed{};
   for(size_t i=0;i<avatars.size();++i){auto& a=avatars[i];const auto& r=client.peers[i];
     const auto* meta=client.world_entity(r.id);
@@ -514,7 +557,7 @@ void llmp_native_tick() {
     if(a.id!=r.id)remove(a);
     if(a.ped&&a.model!=remote_model)remove(a);
     if(a.ped&&!ours(a)){remove_blip(a);release_car(a);a={};}
-    if(a.car&&(!driving(r.goal)||a.car_kind!=r.goal.car||!car_ours(a))){remove(a);}
+    if(a.car&&retire_vehicle_replica(cars_ready,r.goal,a.car_kind,car_ours(a)))release_car(a);
     if(!a.ped){needs_model=true;if(!n::IsModelInCdimage(remote_model)||!n::IsThisModelAPed(remote_model))continue;
       n::RequestModel(remote_model);model_requested=true;if(!n::HasModelLoaded(remote_model))continue;
       n::Ped ped=0;n::invoke(0x4A673763,4,remote_model,r.goal.x,r.goal.y,r.goal.z,&ped,true);
@@ -523,6 +566,8 @@ void llmp_native_tick() {
       n::SetBlockingOfNonTemporaryEvents(ped,true);n::FreezeCharPosition(ped,safe_replica);n::SetCharCollision(ped,!safe_replica);n::SetCharInvincible(ped,true);
       log::info("LLMP native: remote player ped created with replicated model");
     }
+    if(!r.goal.seat||!cars_ready)
+      a.seat_hold.set(false,[&](bool hold){n::FreezeCharPosition(a.ped,hold);});
     float dt=std::chrono::duration<float>(now-a.applied).count();a.applied=now;
     a.current=approach(a.current,r.goal,1.f-std::exp(-std::clamp(dt,0.f,.25f)*12.f));
     if(safe_replica){
@@ -641,16 +686,17 @@ void llmp_native_tick() {
       n::Vehicle target=0;
       if(r.goal.owner==client.identity()&&local_car&&driving(own)&&own.car==r.goal.car)target=local_car;
       for(const auto& d:avatars)if(d.id==r.goal.owner&&car_ours(d)&&d.car_kind==r.goal.car)target=d.car;
+      const auto hold=[&](bool waiting){a.seat_hold.set(waiting,[&](bool value){n::FreezeCharPosition(a.ped,value);});};
       const uint32_t seat=r.goal.seat-1;
       if(target&&n::DoesVehicleExist(target)&&seat<n::GetMaximumNumberOfPassengers(target)){
-        if(seat_of(target,a.ped)==r.goal.seat)continue;
+        if(seat_of(target,a.ped)==r.goal.seat){hold(false);continue;}
         if(n::IsCarPassengerSeatFree(target,seat)){
           if(n::IsCharInAnyCar(a.ped))n::WarpCharFromCarToCoord(a.ped,{a.current.x,a.current.y,a.current.z});
-          n::FreezeCharPosition(a.ped,false);n::WarpCharIntoCarAsPassenger(a.ped,target,seat);continue;
+          hold(false);n::WarpCharIntoCarAsPassenger(a.ped,target,seat);continue;
         }
       }
       if(n::IsCharInAnyCar(a.ped))n::WarpCharFromCarToCoord(a.ped,{a.current.x,a.current.y,a.current.z});
-      n::FreezeCharPosition(a.ped,true);n::SetCharCoordinatesNoOffset(a.ped,{a.current.x,a.current.y,a.current.z});
+      hold(true);n::SetCharCoordinatesNoOffset(a.ped,{a.current.x,a.current.y,a.current.z});
     }
     if(input::pressed(VK_F12,ride_key)&&connected&&!menu.open()){
       if(own.seat)n::WarpCharFromCarToCoord(me,{own.x+2.5f,own.y,own.z+0.2f});
