@@ -57,8 +57,8 @@ jobs:
   # Detect which platform actually needs rebuilding. Workflow-only changes
   # must not waste the already-working Windows runner/build.
   changes:
-    name: Detect changed platform files (GitHub-hosted)
-    runs-on: ubuntu-latest
+    name: Detect changed platform files (self-hosted Windows)
+    runs-on: [self-hosted, Windows, X64]
     outputs:
       windows: ${{ steps.filter.outputs.windows }}
       macos: ${{ steps.filter.outputs.macos }}
