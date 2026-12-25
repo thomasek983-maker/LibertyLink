@@ -136,6 +136,14 @@ inline std::array<uint8_t,story_packet_size> story_sample(uint64_t id,bool activ
 inline std::array<uint8_t,story_packet_size> story_sample_sequenced(uint64_t id,bool active,uint32_t seq){
  auto b=story_sample(id,active);std::memcpy(b.data(),"LLS1UP01",8);for(size_t i=0;i<4;++i)b[17+i]=uint8_t(seq>>(24-8*i));return b;
 }
+// Once the relay has spoken, only its identified host may publish ambient peds.
+// A missing/expired UI heartbeat is not permission to fall back to hybrid scans.
+inline bool ambient_publish_authorized(uint64_t own,const HostStoryState& known){
+ return own!=0&&(known.seen==Clock::time_point{}||known.id==own);
+}
+inline bool ambient_scan_due(bool authorized,Clock::time_point last,Clock::time_point now){
+ return authorized&&(last==Clock::time_point{}||(now>=last&&now-last>=std::chrono::milliseconds(300)));
+}
 inline bool parse_host_story(const uint8_t* b,size_t n,HostStoryState& s){
  if(n!=story_packet_size||std::memcmp(b,"LLS1DN00",8)||b[20]>1||b[21]||b[22]||b[23])return false;
  s.id=get64(b+8);s.epoch=0;for(size_t i=16;i<20;++i)s.epoch=(s.epoch<<8)|b[i];
@@ -191,6 +199,7 @@ class Client {
  Pose acknowledged{};Clock::time_point acknowledged_at{};
  uint64_t identity()const{return own;}
  int ping_ms()const{return rtt;}
+ bool can_publish_ambient()const{return ambient_publish_authorized(own,host_story);}
  HostStoryState story(Clock::time_point now)const{return host_story.seen!=Clock::time_point{}&&now>=host_story.seen&&now-host_story.seen<std::chrono::seconds(3)?host_story:HostStoryState{};}
  void send_story_sample(bool active,Clock::time_point now){if(fd==invalid||!own||!connected(now)||(story_sent!=Clock::time_point{}&&now-story_sent<std::chrono::milliseconds(500)))return;auto b=story_sample_sequenced(own,active,++story_seq);(void)send(fd,reinterpret_cast<const char*>(b.data()),static_cast<int>(b.size()),0);auto legacy=story_sample(own,active);(void)send(fd,reinterpret_cast<const char*>(legacy.data()),static_cast<int>(legacy.size()),0);story_sent=now;}
  HostWaypoint waypoint(Clock::time_point now)const {
@@ -232,6 +241,8 @@ class Client {
   for(const auto& e:world_entities)if(e.id==entity)return &e;
   return nullptr;
  }
+ // Do not recycle local IDs when authority is ceded; the relay may retain tombstones.
+ void forget_local_entities(uint8_t kind){for(auto it=local_tracks.begin();it!=local_tracks.end();){if(it->second.kind==kind)it=local_tracks.erase(it);else ++it;}}
  void begin_world_scan(){for(auto& kv:local_tracks)kv.second.seen=false;}
  uint64_t track_local_entity(uint8_t kind,uint32_t handle){
   if(!own||!handle||kind<WorldPed||kind>WorldObject)return 0;

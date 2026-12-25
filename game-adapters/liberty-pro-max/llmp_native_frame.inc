@@ -131,8 +131,9 @@ void LLMPNativeFrame() {
       WorldEntity self{};self.id=self.owner=client.identity();self.kind=WorldPlayer;self.op=WorldSpawn;self.model=player_model;
       self.x=own.x;self.y=own.y;self.z=own.z;self.heading=own.h;self.vx=vx;self.vy=vy;self.vz=vz;
       self.health=health;self.state=state;self.animation=OutVal(5);
-      if(client.story(now).id&&client.story(now).id!=client.identity())ambient_out.clear();
-      if((!client.story(now).id||client.story(now).id==client.identity())&&last_ambient_scan==Clock::time_point{}||now-last_ambient_scan>=std::chrono::milliseconds(300)){
+      const bool ambient_authorized=client.can_publish_ambient();
+      if(!ambient_authorized){ambient_out.clear();client.forget_local_entities(WorldPed);last_ambient_scan={};}
+      if(ambient_scan_due(ambient_authorized,last_ambient_scan,now)){
         last_ambient_scan=now;client.begin_world_scan();std::vector<WorldEntity> found;std::vector<uint32_t> scanned;
         for(int gx=-1;gx<=1;++gx)for(int gy=-1;gy<=1;++gy){
           const float cx=own.x+float(gx)*28.f,cy=own.y+float(gy)*28.f,cz=own.z;

@@ -70,6 +70,27 @@ int main(){
  latest={124,0xffffffffu,true,storyNow};
  assert(accept_host_story(latest,{0,1,false},storyNow+std::chrono::seconds(1)));
  assert(!accept_host_story(latest,{124,0xffffffffu,true},storyNow+std::chrono::seconds(2)));
+ // The old relay has no story reply, but an explicit unknown or remote host
+ // must never let a guest resume publishing ambient entities, even after TTL.
+ assert(!ambient_publish_authorized(0,{}));
+ assert(ambient_publish_authorized(123,{}));
+ assert(ambient_publish_authorized(123,{123,4,false,storyNow}));
+ assert(!ambient_publish_authorized(123,{124,4,false,storyNow}));
+ assert(!ambient_publish_authorized(123,{0,5,false,storyNow}));
+ assert(!ambient_scan_due(false,{},storyNow));
+ assert(!ambient_scan_due(false,storyNow-std::chrono::seconds(10),storyNow));
+ assert(ambient_scan_due(true,{},storyNow));
+ assert(!ambient_scan_due(true,storyNow-std::chrono::milliseconds(299),storyNow));
+ assert(ambient_scan_due(true,storyNow-std::chrono::milliseconds(300),storyNow));
+ Client ambientTracker;assert(ambientTracker.open("127.0.0.1",37998));
+ const auto oldPed=ambientTracker.track_local_entity(WorldPed,10);
+ const auto oldVehicle=ambientTracker.track_local_entity(WorldVehicle,10);
+ assert(oldPed&&oldVehicle&&oldPed!=oldVehicle);
+ ambientTracker.forget_local_entities(WorldPed);
+ const auto newPed=ambientTracker.track_local_entity(WorldPed,10);
+ assert(newPed&&newPed!=oldPed&&newPed!=oldVehicle);
+ assert(ambientTracker.track_local_entity(WorldVehicle,10)==oldVehicle);
+ ambientTracker.disconnect();
  auto sample=story_sample(123,true);assert(get64(sample.data()+8)==123&&sample[16]==1);
  auto sequenced=story_sample_sequenced(123,true,0x12345678u);assert(std::memcmp(sequenced.data(),"LLS1UP01",8)==0&&get64(sequenced.data()+8)==123&&sequenced[16]==1&&sequenced[17]==0x12&&sequenced[18]==0x34&&sequenced[19]==0x56&&sequenced[20]==0x78&&!sequenced[21]&&!sequenced[22]&&!sequenced[23]);
  auto wp=waypoint_sample(123,1,true,Pose{10.f,20.f,30.f,0.f});std::memcpy(wp.data(),"LLS2DN00",8);HostWaypoint mark{};

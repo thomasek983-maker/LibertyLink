@@ -457,8 +457,9 @@ void llmp_native_tick() {
     self.model=n::GetCharModel(me);self.x=own.x;self.y=own.y;self.z=own.z;self.heading=own.h;
     self.vx=velocity.x;self.vy=velocity.y;self.vz=velocity.z;self.health=uint16_t(std::min(n::GetCharHealth(me),65535u));
     self.state=state;self.animation=n::GetCurrentCharWeapon(me);
-    if(client.story(now).id&&client.story(now).id!=client.identity())ambient_out.clear();
-    if((!client.story(now).id||client.story(now).id==client.identity())&&full_replica&&n::handler(0x0F4B0239u)&&now-last_ambient_scan>=std::chrono::milliseconds(300)){
+    const bool ambient_authorized=client.can_publish_ambient();
+    if(!ambient_authorized){ambient_out.clear();client.forget_local_entities(WorldPed);last_ambient_scan={};}
+    if(full_replica&&n::handler(0x0F4B0239u)&&ambient_scan_due(ambient_authorized,last_ambient_scan,now)){
       last_ambient_scan=now;client.begin_world_scan();std::vector<WorldEntity> found;std::vector<n::Ped> scanned;
       for(int gx=-1;gx<=1;++gx)for(int gy=-1;gy<=1;++gy){
         const n::Vector3 center{own.x+float(gx)*28.f,own.y+float(gy)*28.f,own.z};
