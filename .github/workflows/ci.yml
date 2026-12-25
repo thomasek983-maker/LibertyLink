@@ -45,7 +45,7 @@ concurrency:
 
 jobs:
   windows:
-    # RC5.1 keeps the reviewed Windows dashboard and builds current native/relay artifacts.
+    # Build internal Windows native/relay artifacts.
     name: Windows client, installer and server
     runs-on: [self-hosted, Windows, X64]
     timeout-minutes: 90
@@ -293,7 +293,7 @@ jobs:
     needs: windows
     permissions:
       actions: read
-      contents: write
+      contents: read
     name: macOS ARM64 SwiftUI launcher, server and native adapter checks
     runs-on: [self-hosted, macOS, ARM64, libertylink-mac-build]
     timeout-minutes: 75
@@ -473,121 +473,13 @@ jobs:
             echo "World model: no second map/world is created; LibertyLink remains an overlay on each player's original Liberty City. Full mission, traffic, vehicle physics, police/wanted-level and ambient-world synchronization are not claimed as complete."
             echo "Gameplay: compilation and source tests do not prove live Windows-to-macOS gameplay."
           } >> "$GITHUB_STEP_SUMMARY"
-      - name: Download current-run Windows installer
-        if: github.event_name == 'push' && github.ref == 'refs/heads/main' && needs.windows.result == 'success'
-        uses: actions/download-artifact@v4
-        with:
-          name: LibertyLink-Windows-installer-development
-          path: release-assets/LibertyLink-Windows-installer-development
-      - name: Download current-run Windows server
-        if: github.event_name == 'push' && github.ref == 'refs/heads/main' && needs.windows.result == 'success'
-        uses: actions/download-artifact@v4
-        with:
-          name: LibertyLink-server-windows-x64-development
-          path: release-assets/LibertyLink-server-windows-x64-development
-      - name: Download current-run Windows game client
-        if: github.event_name == 'push' && github.ref == 'refs/heads/main' && needs.windows.result == 'success'
-        uses: actions/download-artifact@v4
-        with:
-          name: LibertyLink-game-client-development
-          path: release-assets/LibertyLink-game-client-development
-      - name: Download current Mac launcher artifact
-        if: github.event_name == 'push' && github.ref == 'refs/heads/main'
-        uses: actions/download-artifact@v4
-        with:
-          name: LibertyLink-macOS-launcher-development
-          path: release-assets/LibertyLink-macOS-launcher-development
-      - name: Download current Mac server artifact
-        if: github.event_name == 'push' && github.ref == 'refs/heads/main'
-        uses: actions/download-artifact@v4
-        with:
-          name: LibertyLink-server-macos-arm64-development
-          path: release-assets/LibertyLink-server-macos-arm64-development
-      - name: Assemble and verify RC5.1 release assets
-        if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+      - name: Internal build only
         shell: bash
         run: |
-          set -euo pipefail
-          assets_dir="$PWD/release-assets"
-          dest="$PWD/release-files"
-          mkdir -p "$dest"
-          copy_required() {
-            local relative="$1"
-            local name="$2"
-            local input="$assets_dir/$relative"
-            if [[ ! -f "$input" ]]; then
-              echo "Required release artifact is missing: $relative" >&2
-              exit 1
-            fi
-            cp "$input" "$dest/$name"
-          }
-          copy_required 'LibertyLink-Windows-installer-development/LibertyLink-Setup.exe' 'LibertyLink-Windows-Setup.exe'
-          copy_required 'LibertyLink-Windows-installer-development/LibertyLink-portable.zip' 'LibertyLink-Windows-portable.zip'
-          copy_required 'LibertyLink-Windows-installer-development/SHA256SUMS.txt' 'SHA256SUMS-Windows-build.txt'
-          copy_required 'LibertyLink-macOS-launcher-development/LibertyLink-macOS-arm64.zip' 'LibertyLink-macOS-arm64.zip'
-          copy_required 'LibertyLink-macOS-launcher-development/SHA256SUMS.txt' 'SHA256SUMS-macOS-build.txt'
-          copy_required 'LibertyLink-server-windows-x64-development/LibertyLink-Server.exe' 'LibertyLink-Server-Windows-x64.exe'
-          copy_required 'LibertyLink-server-windows-x64-development/SHA256SUMS.txt' 'SHA256SUMS-Server-Windows.txt'
-          copy_required 'LibertyLink-server-macos-arm64-development/LibertyLink-Server' 'LibertyLink-Server-macOS-arm64'
-          copy_required 'LibertyLink-server-macos-arm64-development/README.txt' 'README-Server-macOS.txt'
-          copy_required 'LibertyLink-server-macos-arm64-development/SHA256SUMS.txt' 'SHA256SUMS-Server-macOS.txt'
-          game_client="$assets_dir/LibertyLink-game-client-development"
-          test -d "$game_client"
-          test -n "$(find "$game_client" -type f -print -quit)"
-          (cd "$game_client" && zip -qr "$dest/LibertyLink-Game-Client-Windows.zip" .)
-          (
-            cd "$dest"
-            for file in *; do
-              [[ "$file" == "SHA256SUMS.txt" ]] && continue
-              shasum -a 256 "$file"
-            done > SHA256SUMS.txt
-          )
-          find "$dest" -maxdepth 1 -type f -print
-      - name: Publish the cross-platform release candidate
-        if: github.event_name == 'push' && github.ref == 'refs/heads/main'
-        uses: softprops/action-gh-release@v2
-        with:
-          tag_name: v0.4.0-rc.5.1
-          target_commitish: ${{ github.sha }}
-          name: LibertyLink v0.4.0 RC5.1
-          prerelease: true
-          draft: false
-          fail_on_unmatched_files: true
-          files: release-files/*
-          body: |
-            LibertyLink 0.4.0 release candidate 5.1 — Windows x64 and macOS Apple Silicon.
-
-            Included:
-            - Windows native launcher installer and portable package.
-            - macOS Apple Silicon ZIP containing the SwiftUI .app bundle and local save protection.
-            - Windows and macOS standalone LAN relay binaries.
-            - Windows game-client payload and SHA-256 checksums.
-            - Modernized functional Windows dashboard inspired by Tomáš's Modrinth preview: compact icon navigation, green actions, actual LAN Jump In list, GTA IV library status, profile and language; verified preflight/save/installation paths are retained.
-            - Bounded 20 Hz world snapshot batches and stale passenger-seat cleanup.
-            - Optional read-only host mission presentation telemetry (LLMP_MISSION_DIAGNOSTICS=1).
-            - Experimental host-authoritative parked car visual snapshots (LLMP_SYNC_AMBIENT_VEHICLES=1, off by default; vehicle replication and Windows full replica mode required).
-
-            - Refined bounded remote-player locomotion and Windows player-tasks diagnostic mode, with the safe replica mode still the default.
-            - Optional host-authoritative pedestrian visuals (LLMP_SYNC_AMBIENT_PEDS=1; off by default, full replica mode on Windows). These do not replace or control local NPCs.
-            - Experimental Mac-host mission route observation (LLMP_SYNC_MISSION_ROUTE=1 on both clients); Windows receives cosmetic map markers from the audited early Roman scripts only. Mac engine must be rebuilt locally with the new manifest hook.
-            - Matching graphite/orange GTA IV-inspired F4/F10 HUD panels on Mac and Windows, with native transitions and F4 peer-avatar selection. The avatar changes the model shown to other peers, not the local story character.
-            - Windows native startup enables the pinned upstream bounded null draw-copy guard for the observed 0x00DF969A renderer crash; local-only registration and HUD reset are retained. The candidate guard must still pass real Windows gameplay testing.
-            - Five additional offline free-roam tools: vehicle stop, equip unarmed, noon/midnight and restore normal time scale.
-            - Optional local-only outdoor zombie survival in F4 Chaos: up to eight existing civilian melee NPCs, defeat tracking, cleanup on entering story/interior/LAN; no shared zombie combat or custom assets.
-            - Opt-in Mac host explicit Roman mission result observation (LLMP_SYNC_MISSION_RESULTS=1), passed/failed/cancelled HUD for guests on both platforms. Local native engine rebuild is required.
-            - Native C++ to Go to C++ integration tests for pedestrian lifetime, mission presentation, route hints and explicit mission results.
-
-            Safety and scope:
-            - macOS multiplayer launches use a verified local host-save backup or an isolated guest data directory.
-            - Windows creates a verified local snapshot before host or guest play; either player may host or join a trusted LAN. The game uses each player’s own local save profile, which ordinary GTA IV and cloud synchronization may change. Guest save isolation and story synchronization are not verified; no save files are transferred or automatically restored.
-            - The original GTA IV Liberty City remains the only game world. Story saves are not synchronized or merged.
-            - The relay is for trusted LAN/private virtual LAN use only. Do not expose it directly to the public internet.
-            - This is not a complete campaign co-op release. The optional LLS7 mission result observes explicit script callbacks but does not award progress, execute guest missions or prove save persistence. Parked visual cars are not dynamic traffic or vehicle physics. Mission progression, traffic, police, damage and full vehicle/world synchronization are not claimed as complete. Actual cross-platform game sessions and the new experimental native features are not cross-platform gameplay-verified. A prior isolated Mac smoke test exercised remote player and pedestrian creation and movement tasks; it did not verify visible animations or real Windows gameplay. Route hints are not synchronized mission objectives, progression or completion.
-            - The Mac app is ad-hoc signed and not notarized; the Windows installer is not Authenticode-signed. Operating-system security warnings may appear.
-            - The experimental Tauri launcher is intentionally not bundled in this RC because its game-launch path does not yet use the same verified save-protection flow.
+          echo "Development validation only; GitHub releases are intentionally disabled until the final 1.0 gameplay acceptance gate is met." >> "$GITHUB_STEP_SUMMARY"
 
   linux-server:
-    # Linux is manual opt-in only; the RC5.1 release requires self-hosted Windows and Mac builds.
+    # Linux is manual opt-in only; cross-platform validation uses self-hosted Windows and Mac builds.
     if: github.event_name == 'workflow_dispatch' && inputs.build_linux
     name: Linux dedicated server (GitHub-hosted)
     runs-on: ubuntu-latest
