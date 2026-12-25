@@ -40,7 +40,7 @@ struct WindowsTrainer {
  enum Action {OpenPage=1,Back,God,NeverWanted,NeverTired,Heal,Cash100k,Cash1m,Teleport,
               WantedChange,WantedMax,WantedClear,Spawn,FixCar,CarGod,Boost,Flip,Colour,
               ExplodeCar,GiveAll,GiveWeapon,TimeChange,WeatherChange,SlowMo,EmptyStreets,
-              PedsFlee,MoonGravity,Windscreen,Launch,ExplosionFront,StarsGod,ChooseAvatar,StopVehicle,Unarmed,Noon,Midnight,NormalTime,ZombieSurvival};
+              PedsFlee,MoonGravity,Windscreen,Launch,ExplosionFront,StarsGod,ChooseAvatar,StopVehicle,Unarmed,Noon,Midnight,NormalTime};
  struct Row {std::string title,detail;int action=0,arg=0,extra=0;std::string model;};
  struct Weapon {const char* name;uint32_t id,ammo;};
  bool shown=false,god=false,never_wanted=false,never_tired=false,car_god=false;
@@ -206,7 +206,7 @@ struct WindowsTrainer {
     break;
    }
    case Chaos:
-    r={{"Zombie survival",llmp_native::zombie_mode_on()?"ON / "+std::to_string(llmp_native::zombie_kill_count()):"Local outdoor free roam only",ZombieSurvival},{"Everyone runs from you",peds_flee?"ON":"OFF",PedsFlee},
+    r={{"Everyone runs from you",peds_flee?"ON":"OFF",PedsFlee},
        {"Moon gravity",low_gravity?"ON":"OFF",MoonGravity},
        {"Fly through windscreen",windscreen?"ON":"OFF",Windscreen},
        {"Launch me into the sky","On foot only",Launch},
@@ -259,7 +259,6 @@ struct WindowsTrainer {
    case Noon:n::invoke(0x52100540,12u,0u);break;
    case Midnight:n::invoke(0x52100540,0u,0u);break;
    case NormalTime:slow_mo=false;n::invoke(0x24D467CC,1.f);break;
-   case ZombieSurvival:if(!dir){llmp_native::set_zombie_mode(!llmp_native::zombie_mode_on());notice=llmp_native::zombie_mode_on()?"Zombie survival enabled":"Zombie survival disabled";}break;
   }
  }
  template<class Key,class Rect,class Text>
@@ -324,15 +323,44 @@ struct WindowsTrainer {
  }
 };
 
-// Local-only survival mode, independent of the LLN3 replica pipeline.
-static void LLMPZombieFrame(bool network_active,n::Ped me,llmp_native::Clock::time_point now){
+static llmp_native::MiniAccess LLMPMiniAccess(bool network_active,n::Ped me){
  using namespace llmp_native;
- static ZombieMode mode;
- if(!zombie_mode_on()&&!mode.has_work()){zombie_mode_reset_pending=false;return;}
- for(uint32_t h:{0x46531797u,0x0A3D60CEu,0x6A6B4F18u,0x2B5C06E6u,0x771C2838u,0x0E2438E5u,0x502B5185u,0x4E61480Au,0x00FA0E33u,0x5D877285u,0x4A673763u,0x0E3B49BFu,0x76247429u,0x6BA520F0u,0x575E2880u,0x1F157FD3u,0x2BC64736u,0x028227F7u,0x59EE3A11u,0x5DE43980u,0x4ECE1AD2u}){
-  if(!n::handler(h)){suspend_zombie_mode();return;}
+ if(network_active)return MiniAccess::Network;
+ for(uint32_t h:{0x46531797u,0x6A6B4F18u,0x2BC64736u,0x028227F7u,0x59EE3A11u,0x5DE43980u,0x4ECE1AD2u,0x71184DA3u})
+  if(!n::handler(h))return MiniAccess::Unavailable;
+ if(!me||!n::DoesCharExist(me)||n::IsCharDead(me)||n::invoke<bool>(0x59EE3A11u)||(n::invoke<bool>(0x5DE43980u)&&!n::invoke<bool>(0x4ECE1AD2u)))return MiniAccess::Unavailable;
+ if(n::invoke<bool>(0x2BC64736u))return MiniAccess::Story;
+ uint32_t interior=0xffffffffu;n::invoke(0x028227F7u,me,&interior);
+ return interior==0?MiniAccess::Ready:MiniAccess::Indoor;
+}
+
+// Local-only survival mode, independent of the LLN3 replica pipeline.
+static void LLMPRaceMarkerFrame(const llmp_native::ModuleState& state,bool allowed,llmp_native::Clock::time_point now){
+ using namespace llmp_native;
+ auto& marker=online_race_marker();
+ if(!marker.engaged()&&(!allowed||!state.race_active||state.point_kind!=1)){race_marker_reset_requested=false;return;}
+ for(uint32_t h:{0x3E7D3074u,0x3D91564Eu,0x590A6FF4u,0x7BBF3625u,0x3ACC1794u,0x2ED90276u,0x59EE3A11u,0x5DE43980u,0x4ECE1AD2u})
+  if(!n::handler(h)){race_marker_reset_requested=true;return;}
+ if(n::invoke<bool>(0x59EE3A11u)||(n::invoke<bool>(0x5DE43980u)&&!n::invoke<bool>(0x4ECE1AD2u))){race_marker_reset_requested=true;return;}
+ auto exists=[](uint32_t h){return h&&n::invoke<bool>(0x590A6FF4u,h);};
+ auto remove=[](uint32_t h){n::invoke(0x7BBF3625u,h);};
+ if(race_marker_reset_requested){marker.clear(remove,exists);race_marker_reset_requested=false;}
+ marker.tick(allowed,state,now,
+  [](ModulePoint p)->uint32_t{int h=0;n::invoke(0x3E7D3074u,p.x,p.y,p.z,&h);if(h<=0)return 0;
+   n::invoke(0x3ACC1794u,h,2);n::invoke(0x2ED90276u,h,false);if(n::handler(0x1D8800E3u))n::invoke(0x1D8800E3u,h,5);return uint32_t(h);},
+  [](uint32_t h,ModulePoint p){n::invoke(0x3D91564Eu,h,p.x,p.y,p.z);},remove,exists);
+}
+
+static void LLMPZombieFrame(bool network_active,n::Ped me,llmp_native::Clock::time_point now,llmp_native::Client* net=nullptr){
+ using namespace llmp_native;
+ static ZombieMode mode;auto& wave=online_zombie_wave();const auto state=net?net->modules(now):ModuleState{};const auto self=net?net->identity():0;const bool preview=state.zombie_active&&state.host==self&&self;
+ auto send=[&](ModuleCommand cmd,uint8_t count){return net&&net->send_module(cmd,Clock::now(),0,count);};
+ if(!mode.has_work())zombie_mode_reset_pending=false;
+ if(!zombie_mode_on()&&!mode.has_work()&&!checkpoint_rush().running()&&!preview&&!wave.has_work())return;
+ for(uint32_t h:{0x46531797u,0x0A3D60CEu,0x6A6B4F18u,0x2B5C06E6u,0x771C2838u,0x0E2438E5u,0x502B5185u,0x4E61480Au,0x00FA0E33u,0x5D877285u,0x4A673763u,0x0E3B49BFu,0x76247429u,0x6BA520F0u,0x575E2880u,0x1F157FD3u,0x2BC64736u,0x028227F7u,0x59EE3A11u,0x5DE43980u,0x4ECE1AD2u,0x71184DA3u}){
+  if(!n::handler(h)){suspend_minigames();if(preview)send(ModuleCommand::StopRace,0);return;}
  }
- if(n::invoke<bool>(0x59EE3A11u)||(n::invoke<bool>(0x5DE43980u)&&!n::invoke<bool>(0x4ECE1AD2u))){suspend_zombie_mode();return;}
+ if(n::invoke<bool>(0x59EE3A11u)||(n::invoke<bool>(0x5DE43980u)&&!n::invoke<bool>(0x4ECE1AD2u))){suspend_minigames();if(preview)send(ModuleCommand::StopRace,0);return;}
  auto position=[](uint32_t ped){const auto p=n::GetCharCoordinates(ped);return Pose{p.x,p.y,p.z,0};};
  ZombieOps ops{
   [](uint32_t ped){return ped&&n::DoesCharExist(ped);},
@@ -353,13 +381,16 @@ static void LLMPZombieFrame(bool network_active,n::Ped me,llmp_native::Clock::ti
   [](uint32_t ped){auto handle=static_cast<n::Ped>(ped);n::DeleteChar(handle);}
  };
  const bool playable=me&&n::DoesCharExist(me)&&!n::IsCharDead(me);
- uint32_t interior=0xffffffffu;
- if(playable&&!network_active&&!n::invoke<bool>(0x2BC64736u))n::invoke(0x028227F7u,me,&interior);
- mode.tick(interior==0,me,playable?position(me):Pose{},now,ops);
+ const bool allowed=LLMPMiniAccess(network_active,me)==MiniAccess::Ready;
+ const Pose pose=playable?position(me):Pose{};
+ if(zombie_mode_on()||mode.has_work())mode.tick(allowed&&!preview,me,pose,now,ops);
+ wave.tick(state,self,LLMPMiniAccess(false,me)==MiniAccess::Ready&&playable&&!n::IsCharInAnyCar(me),me,pose,now,ops,send);
+ checkpoint_rush().tick(allowed,playable&&!n::IsCharInAnyCar(me),me,pose,now,ops.safe_position);
 }
 
 void llmp_native_tick() {
   using namespace llmp_native;
+  trainer_local_vehicle=0;
   if(llmp_native_host().empty()){static bool logged=false;if(!logged){logged=true;log::error("LLMP: native mode selected but configuration is invalid");}return;}
   static bool entered=false;if(!entered){entered=true;log::info("LLMP: native crossplay frame active (LLN3), server {}",llmp_native_host());}
   const auto replica_mode=llmp_replica_mode();
@@ -380,7 +411,7 @@ void llmp_native_tick() {
   const auto& config=llmp_native_config();menu.controls(config.bind,menu.target().port,config.request,config.token);
   static bool told=false;
   if(!told){told=true;log::info("LLMP: automatic join armed; waiting for the playable story world");}
-  if(!n::available()){suspend_zombie_mode();return;}
+  if(!n::available()){suspend_minigames();return;}
   if(!armed){
     const auto player=n::GetPlayerId();
     if(!n::IsPlayerPlaying(player)){playable_frames=0;return;}
@@ -395,10 +426,18 @@ void llmp_native_tick() {
   // Stable text buffers: native draw commands may consume text later in the frame.
   static std::array<std::array<std::array<char,128>,40>,2> lines{};
   static size_t bank=0,line=0;bank^=1;line=0;
-  static bool keys[256]{};
-  static bool first_menu_frame=true;if(first_menu_frame){first_menu_frame=false;keys[VK_F10]=true;keys[VK_F4]=true;direct_key=true;}
-  if(input::pressed(VK_F11,direct_key)&&!menu.active()){menu.join_configured(client);log::info("LLMP: F11 direct join requested");}
-  auto key=[&](int vk){return input::pressed(vk,keys[vk]);};
+  static bool keys[256]{},trainer_keys[256]{},mini_keys[256]{};
+  static bool first_menu_frame=true;if(first_menu_frame){first_menu_frame=false;keys[VK_F10]=true;trainer_keys[VK_F4]=true;mini_keys[VK_F3]=true;direct_key=true;}
+  TrainerKeyFrame trainer_input;
+  trainer_input.sample([&](int vk){return input::pressed(vk,trainer_keys[vk]);});
+  MiniGameKeyFrame mini_input;
+  mini_input.sample([&](int vk){return input::pressed(vk,mini_keys[vk]);});
+  auto& mini=minigames_menu();
+  const bool f10=input::pressed(VK_F10,keys[VK_F10]);
+  const bool f4=trainer_input.pressed(VK_F4),f3=mini_input.pressed(VK_F3)&&!f4&&!f10;
+  if(f4||f10)mini.close_immediate();
+  if(input::pressed(VK_F11,direct_key)&&!menu.active()){mini.close_immediate();menu.join_configured(client);log::info("LLMP: F11 direct join requested");}
+  auto key=[&](int vk){const bool hit=vk==VK_F10?f10:input::pressed(vk,keys[vk]);return !mini.open()&&!f3&&!(vk==VK_F10&&f4)&&hit;};
   auto draw_rect=[](float x,float y,float w,float h,unsigned r,unsigned g,unsigned b,unsigned a){
     n::invoke(0x3B2526E3,x+w/2,y+h/2,w,h,r,g,b,a);
   };
@@ -427,7 +466,7 @@ void llmp_native_tick() {
     for(uint32_t hash:{0x3B2526E3u,0x75363BB5u,0x15585A65u,0x02C069E5u,0x19C967B5u,0x58F5023Fu,0x661B239Au,0x768F5140u,0x52CE650Bu,0x204A6AA4u,0x049D23F9u,0x748B78B6u,0x2D7A725Du})
       if(!n::handler(hash)){draw_ready=false;log::warn("LLMP: missing menu text/draw native {}",hash);break;}
   }
-  if(draw_ready){reset_text_state();menu.frame(client,frame_now,key,draw_rect,draw_text);}
+  if(draw_ready){if(f3){if(menu.open())menu.toggle();trainer.shown=false;trainer.animation=0;mini.toggle();}reset_text_state();menu.frame(client,frame_now,key,draw_rect,draw_text);}
   else {static bool logged=false;if(!logged){logged=true;log::warn("LLMP: menu draw natives not ready yet; retrying");}}
   static bool ever_joined=false;
   if(menu.active())ever_joined=true;
@@ -448,24 +487,49 @@ void llmp_native_tick() {
   static const bool car_natives=[] {for(uint32_t h:{0x71184DA3u,0x21CC647Fu,0x67A42263u,0x22457083u,0x5FF84497u,0x2D432EABu,0x46803CFAu,0x295C4C52u,0x6A9033B3u,0x394E733Eu,0x7F71342Du,0x2F1D6843u,0x73D3504Au,0x12D64378u,0x75E40528u,0x172376FEu,0x6A77506Au,0x1BDA0DA5u,0x554014F1u,0x5E756B51u})if(!n::handler(h)){log::error("LLMP: missing vehicle native {}",h);return false;}return true;}();
   const bool cars_ready=full_replica&&car_natives&&menu.vehicles();
   const auto player=n::GetPlayerId();
-  if(!n::IsPlayerPlaying(player)){suspend_zombie_mode();return;}
+  if(!n::IsPlayerPlaying(player)){suspend_minigames();return;}
   const n::Ped me=n::GetPlayerChar(player);
-  if(!me||!n::DoesCharExist(me)){suspend_zombie_mode();return;}
+  if(!me||!n::DoesCharExist(me)){suspend_minigames();return;}
   auto p=n::GetCharCoordinates(me);Pose own{p.x,p.y,p.z,n::GetCharHeading(me)};
-  if(!valid(own)){suspend_zombie_mode();return;}
+  if(!valid(own)){suspend_minigames();LLMPRaceMarkerFrame({},false,Clock::now());return;}
+  // Keep the existing full-replica gate for passenger/remote-car operations.
+  // Read-only local driver reporting may use safe mode without allowing any
+  // extra remote ped/vehicle creation, movement, collision or seat warping.
   const auto local_car=cars_ready&&n::IsCharInAnyCar(me)?n::StoreCarCharIsInNoSave(me):0;
-  if(local_car&&n::DoesVehicleExist(local_car)&&n::GetDriverOfCar(local_car)==me){
-    bool replica=false;for(const auto& a:avatars)if(a.car==local_car)replica=true;
-    if(!replica){const auto kind=car_id(n::GetCarModel(local_car));if(kind){auto v=n::GetCarCoordinates(local_car);own={v.x,v.y,v.z,n::GetCarHeading(local_car),kind};}}
+  static bool local_driver_natives=false;
+  static Clock::time_point last_local_driver_probe{};
+  const auto driver_probe_now=Clock::now();
+  if(cars_ready)local_driver_natives=true;
+  if(!local_driver_natives&&(last_local_driver_probe==Clock::time_point{}||driver_probe_now-last_local_driver_probe>=std::chrono::seconds(2))){
+   last_local_driver_probe=driver_probe_now;local_driver_natives=true;
+   for(uint32_t h:{0x71184DA3u,0x21CC647Fu,0x67A42263u,0x22457083u,0x5FF84497u,0x2D432EABu,0x46803CFAu})
+    if(!n::handler(h)){local_driver_natives=false;break;}
   }
+  LocalDriverOps driver_ops{
+   [](uint32_t ped){return n::IsCharInAnyCar(static_cast<n::Ped>(ped));},
+   [](uint32_t ped){return static_cast<uint32_t>(n::StoreCarCharIsInNoSave(static_cast<n::Ped>(ped)));},
+   [](uint32_t car){return n::DoesVehicleExist(static_cast<n::Vehicle>(car));},
+   [&](uint32_t car){if(parked_visuals.uses(car))return true;for(const auto& a:avatars)if(static_cast<uint32_t>(a.car)==car)return true;return false;},
+   [](uint32_t car){return static_cast<uint32_t>(n::GetDriverOfCar(static_cast<n::Vehicle>(car)));},
+   [](uint32_t car){return n::GetCarModel(static_cast<n::Vehicle>(car));},
+   [](uint32_t car){const auto v=n::GetCarCoordinates(static_cast<n::Vehicle>(car));return Pose{v.x,v.y,v.z,n::GetCarHeading(static_cast<n::Vehicle>(car))};}
+  };
+  const auto driver_capture=read_local_driver(local_driver_natives,static_cast<uint32_t>(me),driver_ops);
+  trainer_local_vehicle=driver_capture.handle;
+  const bool local_driver_wire_capable=local_driver_natives&&menu.vehicles();
+  if(local_driver_wire_capable&&driver_capture.reportable)own=driver_capture.pose;
   auto now=Clock::now();
-  static bool trainer_keys[256]{};
-  TrainerKeyFrame trainer_input;
-  trainer_input.sample([&](int vk){return input::pressed(vk,trainer_keys[vk]);});
-  auto trainer_key=[&](int vk){return trainer_input.pressed(vk);};
+  auto trainer_key=[&](int vk){return !mini.open()&&!f3&&trainer_input.pressed(vk);};
   auto trainer_text=[&](float x,float y,const std::string& value,float scale,unsigned r,unsigned g,unsigned b){draw_text(x,y,ui_text(value),scale,r,g,b);};
-  if(draw_ready){reset_text_state();trainer.frame(client,menu,me,player,now,trainer_key,draw_rect,trainer_text);}
-  LLMPZombieFrame(menu.active()||client.connected(now),me,now);
+  if(draw_ready){reset_text_state();trainer.frame(client,menu,me,player,now,trainer_key,draw_rect,trainer_text);
+   if(!menu.active()&&!client.connected(now)){
+    const auto access=mini.open()?LLMPMiniAccess(false,me):MiniAccess::Unavailable;
+    mini.frame(now,access,access==MiniAccess::Ready&&!n::IsCharInAnyCar(me),mini_input,f3,draw_rect,draw_text);
+   }
+  }
+  LLMPZombieFrame(menu.active()||client.connected(now),me,now,&client);
+  if(!menu.active()||!client.connected(now))LLMPRaceMarkerFrame({},false,now);
+  if(draw_ready&&!menu.active()&&!client.connected(now)&&!menu.open()&&!trainer.shown&&!f4&&!mini.open())draw_minigame_hud(now,draw_rect,draw_text);
   if(!ever_joined)return;
   static bool radar_native=false,blip_natives=false,tag_native=false;
   static Clock::time_point last_hud_probe{};
@@ -494,6 +558,25 @@ void llmp_native_tick() {
     if(riding!=own.owner){riding=own.owner;ride_since=now;}
   }else riding=0;
   if(menu.active())client.tick(own,now,menu.target().ip.c_str(),menu.target().port);
+  // No unsafe full-replica activation here: only the existing supported
+  // driver pose path can choose or advance race checkpoints.
+  const bool online_connected=menu.active()&&client.connected(now);
+  const auto modules=online_connected?client.modules(now):ModuleState{};
+  const auto local_online_access=(mini.open()||online_race_marker().engaged()||modules.supported)?LLMPMiniAccess(false,me):MiniAccess::Unavailable;
+  const bool online_allowed=online_connected&&local_online_access==MiniAccess::Ready;
+  const bool driver_pose=local_driver_wire_capable&&driver_capture.reportable&&driving(own)&&valid(own);
+  if(draw_ready&&(menu.active()||client.connected(now))){
+   reset_text_state();
+   mini.frame_online(now,local_online_access,modules,client.identity(),local_driver_wire_capable,driver_pose,{own.x,own.y,own.z},mini_input,f3,
+    [&](ModuleCommand cmd,uint16_t mask,uint8_t laps,const std::vector<ModulePoint>& points){return client.send_module(cmd,now,mask,laps,points);},draw_rect,draw_text);
+  }
+  LLMPRaceMarkerFrame(modules,online_allowed,now);
+  if(draw_ready&&online_allowed&&!menu.open()&&!trainer.shown&&!f4&&!mini.open()){
+   reset_text_state();
+   draw_online_minigame_hud(modules,client.identity(),local_driver_wire_capable,driver_pose,now,[&](uint64_t id){return client.peer_nickname(id);},draw_rect,draw_text);
+  }
+  static ModuleGpsGate module_gps_gate;
+  const bool module_gps_allowed=module_gps_gate.allow(online_connected,client.identity(),modules,local_online_access==MiniAccess::Ready,now);
   static MissionCueTrace trace;
   if (mission_diagnostics_enabled()) {
     const auto event=trace.sample(client.identity(),client.story(now).id,menu.active()&&client.connected(now),[] {
@@ -507,7 +590,7 @@ void llmp_native_tick() {
   if(mission_results_enabled()&&menu.active()){
     client.send_mission_result({},now);
     const auto result=client.mission_result(now);
-    if(draw_ready&&result.status&&result.id!=client.identity()&&!menu.open()&&!trainer.shown){
+    if(draw_ready&&result.status&&result.id!=client.identity()&&!menu.open()&&!trainer.shown&&!mini.open()){
       draw_rect(.29f,.08f,.42f,.035f,22,23,25,220);
       draw_text(.30f,.088f,mission_result_label(result,czech_ui()),.26f,result.status==1?130:240,result.status==1?220:180,90);
     }
@@ -572,7 +655,7 @@ void llmp_native_tick() {
         if(!n::invoke<bool>(0x0F4B0239,center.x,center.y,center.z,22.f,true,false,&candidate)||!candidate||candidate==me||!n::DoesCharExist(candidate)||n::IsCharDead(candidate)||n::IsCharInAnyCar(candidate))continue;
         if(std::find(scanned.begin(),scanned.end(),candidate)!=scanned.end())continue;
         bool replica=false;for(const auto& a:avatars)if(a.ped==candidate)replica=true;
-        if(ambient_peds.uses(candidate))replica=true;
+        if(ambient_peds.uses(candidate)||online_zombie_wave().owns(candidate))replica=true;
         if(replica)continue;
         const auto pos=n::GetCharCoordinates(candidate);const float dx=pos.x-own.x,dy=pos.y-own.y,dz=pos.z-own.z;
         if(dx*dx+dy*dy+dz*dz>95.f*95.f)continue;
@@ -624,7 +707,7 @@ void llmp_native_tick() {
   static PeerMapMarkers waypoint_marks;
   std::array<Remote,1> waypoint_peers{};const auto shared_waypoint=client.waypoint(now);
   if(shared_waypoint.present&&shared_waypoint.id!=client.identity()){waypoint_peers[0].id=shared_waypoint.id;waypoint_peers[0].goal=shared_waypoint.pose;waypoint_peers[0].seen=shared_waypoint.seen;}
-  if(blip_natives)waypoint_marks.tick(waypoint_peers,connected&&menu.active(),now,
+  if(blip_natives)waypoint_marks.tick(waypoint_peers,connected&&menu.active()&&module_gps_allowed,now,
     [&](const Pose& p)->uint32_t{int handle=0;n::invoke(0x3E7D3074,p.x,p.y,p.z,&handle);if(handle<=0)return 0;
       n::invoke(0x3ACC1794,handle,2);n::invoke(0x6A90123D,handle,8);n::invoke(0x2ED90276,handle,false);return uint32_t(handle);},
     [&](uint32_t h,const Pose& p){n::invoke(0x3D91564E,h,p.x,p.y,p.z);},

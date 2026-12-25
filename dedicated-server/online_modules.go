@@ -7,18 +7,19 @@ import (
 	"time"
 )
 
-// LLM1 v4 is a closed, typed module API; it never loads arbitrary guest code.
+// LLM1 v5 is a closed, typed module API; it never loads arbitrary guest code.
 // Legacy clients keep LLN3/LLS2 unchanged. Module clients explicitly poll.
 const (
 	modPacket                  = 128
-	modVersion                 = 4
+	modVersion                 = 5
 	modGPS              uint16 = 1
 	modParty            uint16 = 2
 	modRace             uint16 = 4
 	modTrial            uint16 = 8
 	modCops             uint16 = 16
 	modVIP              uint16 = 32
-	modSupported               = modGPS | modParty | modRace | modTrial | modCops | modVIP
+	modZombie           uint16 = 64
+	modSupported               = modGPS | modParty | modRace | modTrial | modCops | modVIP | modZombie
 	modPoll             byte   = 0
 	modConfigure        byte   = 1
 	modStart            byte   = 2
@@ -32,6 +33,11 @@ const (
 	modRoleVIP          byte   = 10
 	modRoleEscort       byte   = 11
 	modStartVIP         byte   = 12
+	modStartZombie      byte   = 13
+	modObserveZombie    byte   = 14
+	modZombieReport     byte   = 15
+	modZombieTotal             = 18
+	modZombieDuration          = 180 * time.Second
 	modVIPDuration             = 180 * time.Second
 	modVIPRadius               = 24.0
 	modCopsDuration            = 90 * time.Second
@@ -67,30 +73,36 @@ type modClient struct {
 	holdSince, holdLast time.Time
 }
 type onlineModules struct {
-	host          uint64
-	epoch         uint32
-	revision      uint32
-	mask          uint16
-	clients       map[string]modClient
-	points        []modPoint
-	laps          byte
-	start         time.Time
-	trialKey      string // exact host endpoint; empty for multiplayer races
-	trialFinished time.Time
-	cops          bool
-	copsFinished  time.Time
-	copsElapsed   time.Duration
-	copsPlayers   map[string]bool
-	vipPlayers    map[string]bool
-	vipKey        string
-	vipFinished   time.Time
-	vipElapsed    time.Duration
-	vipWon        bool
+	host            uint64
+	epoch           uint32
+	revision        uint32
+	mask            uint16
+	clients         map[string]modClient
+	points          []modPoint
+	laps            byte
+	start           time.Time
+	trialKey        string // exact host endpoint; empty for multiplayer races
+	trialFinished   time.Time
+	cops            bool
+	copsFinished    time.Time
+	copsElapsed     time.Duration
+	copsPlayers     map[string]bool
+	vipPlayers      map[string]bool
+	vipKey          string
+	vipFinished     time.Time
+	vipElapsed      time.Duration
+	vipWon          bool
+	zombieKey       string
+	zombieToken     uint32
+	zombieCount     byte
+	zombieFinished  time.Time
+	zombieElapsed   time.Duration
+	zombieObservers map[string]bool
 }
 
 func parseModRequest(b []byte) (modRequest, bool) {
 	var r modRequest
-	if len(b) != modPacket || string(b[:8]) != "LLM1UP00" || b[8] != modVersion || b[9] > modStartVIP {
+	if len(b) != modPacket || string(b[:8]) != "LLM1UP00" || b[8] != modVersion || b[9] > modZombieReport {
 		return r, false
 	}
 	r.action = b[9]
@@ -105,6 +117,10 @@ func parseModRequest(b []byte) (modRequest, bool) {
 	}
 	if r.action == modStart || r.action == modStartTrial || r.action == modStartVIP {
 		if r.mask != 0 || r.laps < 1 || r.laps > modMaxLaps || n < 2 || r.action == modStartVIP && r.laps != 1 {
+			return r, false
+		}
+	} else if r.action == modZombieReport {
+		if n != 0 || r.mask != 0 || r.laps == 0 || r.laps > modZombieTotal {
 			return r, false
 		}
 	} else if n != 0 || r.laps != 0 || r.action != modConfigure && r.mask != 0 {
@@ -151,6 +167,12 @@ func (m *onlineModules) stop() {
 	m.copsFinished = time.Time{}
 	m.copsElapsed = 0
 	m.copsPlayers = nil
+	m.zombieKey = ""
+	m.zombieToken = 0
+	m.zombieCount = 0
+	m.zombieFinished = time.Time{}
+	m.zombieElapsed = 0
+	m.zombieObservers = nil
 	m.vipPlayers = nil
 	m.vipKey = ""
 	m.vipFinished = time.Time{}
@@ -206,6 +228,25 @@ func (m *onlineModules) sync(h storyHost, peers map[string]nativePeer, now time.
 	if h.id == 0 || h.active || now.Sub(h.seen) > nativeTTL || !m.start.IsZero() && now.Sub(m.start) > modTimeout {
 		m.stop()
 	}
+	if m.zombieKey != "" {
+		c, ok := m.clients[m.zombieKey]
+		if !ok || c.id != h.id || m.zombieKey != h.endpoint || now.Sub(c.seen) > nativeTTL {
+			m.stop()
+		} else if !m.zombieFinished.IsZero() && now.Sub(m.zombieFinished) >= modTrialResultHold {
+			m.stop()
+		} else if m.zombieFinished.IsZero() && now.Sub(m.start) >= modZombieDuration {
+			m.zombieFinished = now
+			m.zombieElapsed = modZombieDuration
+			m.bump()
+		}
+		for k := range m.zombieObservers {
+			q, ok := m.clients[k]
+			if !ok || now.Sub(q.seen) > nativeTTL {
+				delete(m.zombieObservers, k)
+				m.bump()
+			}
+		}
+	}
 	if m.vipKey != "" {
 		for k := range m.vipPlayers {
 			c, ok := m.clients[k]
@@ -250,6 +291,9 @@ func (m *onlineModules) sync(h storyHost, peers map[string]nativePeer, now time.
 // A trial is solo even when LAN Party had enrolled other players beforehand.
 // Preserve party membership across a trial; only its exact host endpoint is a racer.
 func (m *onlineModules) participating(key string, c modClient) bool {
+	if m.zombieKey != "" {
+		return key == m.zombieKey || m.zombieObservers[key]
+	}
 	if m.vipKey != "" {
 		return m.vipPlayers[key]
 	}
@@ -309,6 +353,17 @@ func (m *onlineModules) apply(h storyHost, peers map[string]nativePeer, key stri
 				m.clients[key] = c
 				m.bump()
 			}
+		}
+		return true
+	}
+	if r.action == modObserveZombie {
+		if m.zombieKey != "" && key != m.zombieKey {
+			if m.zombieObservers[key] {
+				delete(m.zombieObservers, key)
+			} else {
+				m.zombieObservers[key] = true
+			}
+			m.bump()
 		}
 		return true
 	}
@@ -425,6 +480,29 @@ func (m *onlineModules) apply(h storyHost, peers map[string]nativePeer, key stri
 		m.laps = 1
 		m.start = now
 		m.bump()
+	case modStartZombie:
+		if !m.start.IsZero() || m.mask&modZombie == 0 {
+			return true
+		}
+		car, _, _ := vehicle(p.data[:])
+		if car != 0 {
+			return true
+		}
+		m.zombieKey = key
+		m.zombieObservers = map[string]bool{}
+		m.start = now
+		m.bump()
+		m.zombieToken = m.revision
+	case modZombieReport:
+		if key != m.zombieKey || !m.zombieFinished.IsZero() || r.laps != m.zombieCount+1 {
+			return true
+		}
+		m.zombieCount = r.laps
+		m.bump()
+		if m.zombieCount == modZombieTotal {
+			m.zombieFinished = now
+			m.zombieElapsed = now.Sub(m.start)
+		}
 	case modStop:
 		m.stop()
 	}
@@ -593,6 +671,19 @@ func (m *onlineModules) packet(key string, now time.Time, waypoint hostWaypoint)
 		if m.trialKey != "" {
 			b[9] = 2
 		}
+		if m.zombieKey != "" {
+			b[9] = 5
+			b[46] = 1
+			if !m.zombieFinished.IsZero() {
+				if m.zombieCount == modZombieTotal {
+					b[46] = 2
+				} else {
+					b[46] = 3
+				}
+			}
+			binary.BigEndian.PutUint32(b[60:64], m.zombieToken)
+			b[33] = m.zombieCount
+		}
 		if m.vipKey != "" {
 			b[9] = 4
 			b[46] = 1
@@ -628,8 +719,14 @@ func (m *onlineModules) packet(key string, now time.Time, waypoint hostWaypoint)
 		binary.BigEndian.PutUint32(b[36:40], uint32(c.finish/time.Millisecond))
 	}
 	b[35] = m.laps
+	if m.zombieKey != "" {
+		b[33] = m.zombieCount
+	}
 	if !m.start.IsZero() {
 		elapsed := now.Sub(m.start)
+		if m.zombieKey != "" && !m.zombieFinished.IsZero() {
+			elapsed = m.zombieElapsed
+		}
 		if m.vipKey != "" && !m.vipFinished.IsZero() {
 			elapsed = m.vipElapsed
 		}
@@ -662,7 +759,15 @@ func (m *onlineModules) packet(key string, now time.Time, waypoint hostWaypoint)
 	rows := make([]row, 0, nativeCap)
 	for k, q := range m.clients {
 		if m.participating(k, q) || m.start.IsZero() && q.role != 0 {
-			rows = append(rows, row{q.id, q.lap, q.checkpoint, q.finish, q.role, q.captured})
+			role := q.role
+			if m.zombieKey != "" {
+				if k == m.zombieKey {
+					role = 5
+				} else {
+					role = 6
+				}
+			}
+			rows = append(rows, row{q.id, q.lap, q.checkpoint, q.finish, role, q.captured})
 		}
 	}
 	for i := 1; i < len(rows); i++ {

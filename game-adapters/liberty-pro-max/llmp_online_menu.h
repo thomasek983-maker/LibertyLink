@@ -3,7 +3,7 @@
 // Separate F3 online-mode controller. No native calls or save mutations.
 #include "llmp_native_net.h"
 namespace llmp_native {
-enum class OnlineMiniAction:uint8_t {GToggle,PartyToggle,TrialToggle,CopsToggle,Police,Runner,LeaveRole,StartCops,VIPToggle,VIPDriver,Escort,StartVIP,Join,AddPoint,ClearCourse,Laps,Start,StartTrial,Stop,Close};
+enum class OnlineMiniAction:uint8_t {GToggle,PartyToggle,TrialToggle,CopsToggle,Police,Runner,LeaveRole,StartCops,VIPToggle,VIPDriver,Escort,StartVIP,ZombieToggle,StartZombie,ObserveZombie,Join,AddPoint,ClearCourse,Laps,Start,StartTrial,Stop,Close};
 enum class OnlineMiniResult:uint8_t {RequestSent,CourseChanged,Closed,Unavailable,HostOnly,NeedTwoPoints,NeedParty,NeedTrial,NeedTeams,NeedConvoy,NeedSafePosition,TooClose,Full,Busy,Retry};
 struct OnlineMiniController{
  uint64_t host=0;uint32_t epoch=0;std::vector<ModulePoint> course;uint8_t laps=1;
@@ -32,6 +32,7 @@ struct OnlineMiniController{
  auto cmd=action==OnlineMiniAction::VIPDriver?ModuleCommand::RoleVIP:action==OnlineMiniAction::Escort?ModuleCommand::RoleEscort:action==OnlineMiniAction::Police?ModuleCommand::RolePolice:action==OnlineMiniAction::Runner?ModuleCommand::RoleRunner:ModuleCommand::RoleLeave;
  return send(cmd,0,0,{})?OnlineMiniResult::RequestSent:OnlineMiniResult::Retry;
  }
+ if(action==OnlineMiniAction::ObserveZombie){if(!s.zombie_active||s.host==self)return OnlineMiniResult::Unavailable;return send(ModuleCommand::ObserveZombie,0,0,{})?OnlineMiniResult::RequestSent:OnlineMiniResult::Retry;}
  if(s.host!=self)return OnlineMiniResult::HostOnly;
   if(action==OnlineMiniAction::Stop)
    return send(ModuleCommand::StopRace,0,0,{})?OnlineMiniResult::RequestSent:OnlineMiniResult::Retry;
@@ -66,6 +67,12 @@ struct OnlineMiniController{
    if(!position_valid||!valid_module_point(pos))return OnlineMiniResult::NeedSafePosition;
    return send(ModuleCommand::StartVIP,0,1,course)?OnlineMiniResult::RequestSent:OnlineMiniResult::Retry;
   }
+  case OnlineMiniAction::ZombieToggle:
+   if(!(s.supported&module_zombie))return OnlineMiniResult::Unavailable;
+   return send(ModuleCommand::Configure,s.enabled^module_zombie,0,{})?OnlineMiniResult::RequestSent:OnlineMiniResult::Retry;
+  case OnlineMiniAction::StartZombie:
+   if(!(s.enabled&module_zombie))return OnlineMiniResult::Unavailable;
+   return send(ModuleCommand::StartZombie,0,0,{})?OnlineMiniResult::RequestSent:OnlineMiniResult::Retry;
   case OnlineMiniAction::AddPoint:
    if(!position_valid||!valid_module_point(pos))return OnlineMiniResult::NeedSafePosition;
    if(course.size()>=8)return OnlineMiniResult::Full;

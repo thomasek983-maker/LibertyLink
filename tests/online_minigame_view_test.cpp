@@ -19,7 +19,7 @@ int main(){
  s.enabled=module_gps;
  choose(1,11,MiniAccess::Ready,true,true);assert(sent==2&&last==ModuleCommand::Configure&&mask==(module_gps|module_party|module_race));
  s.enabled=module_gps|module_party|module_race;
- choose(2,11,MiniAccess::Ready,true,true);assert(sent==3&&last==ModuleCommand::Configure&&mask==(module_supported&~(module_cops|module_vip)));
+ choose(2,11,MiniAccess::Ready,true,true);assert(sent==3&&last==ModuleCommand::Configure&&mask==(module_supported&~(module_cops|module_vip|module_zombie)));
  s.enabled=module_supported;
  choose(8,11,MiniAccess::Ready,true,true);assert(sent==4&&last==ModuleCommand::JoinParty);
  s.joined=true;s.count=2;
@@ -101,6 +101,13 @@ int main(){
  mini.close_immediate();s.vip_active=true;s.race_active=true;s.joined=true;s.laps=1;s.point_kind=1;s.point={100,200,30};s.seen=now;
  tick(true);assert(marker.engaged());s.vip_finished=true;s.vip_won=true;s.point_kind=0;tick(true);assert(!marker.engaged());
  displayed.clear();draw_online_minigame_hud(s,11,true,true,now,[](uint64_t id){return std::to_string(id);},rect,text);assert(std::find(displayed.begin(),displayed.end(),"Convoy completed")!=displayed.end()||czech_ui());
+ s.vip_active=false;s.vip_finished=false;s.vip_won=false;s.race_active=false;s.enabled=module_zombie;s.joined=false;s.role=0;
+ choose(20,22,MiniAccess::Ready,false,false);assert(sent==13);
+ choose(20,11,MiniAccess::Ready,false,false);assert(sent==14&&last==ModuleCommand::StartZombie);
+ s.zombie_active=true;s.race_active=true;s.zombie_token=42;s.zombie_count=4;
+ choose(21,22,MiniAccess::Ready,false,false);assert(sent==15&&last==ModuleCommand::ObserveZombie);
+ mini.close_immediate();s.joined=true;displayed.clear();draw_online_minigame_hud(s,22,false,false,now,[](uint64_t id){return std::to_string(id);},rect,text);
+ assert(std::find(displayed.begin(),displayed.end(),"Observer: score only")!=displayed.end()||czech_ui());
  assert(!minigame_active()); // online never starts local zombie/checkpoint
  suspend_minigames();assert(race_marker_reset_requested&&!minigame_menu_open);
 }
