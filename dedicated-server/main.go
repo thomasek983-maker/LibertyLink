@@ -112,7 +112,9 @@ func nativeServeCount(c *net.UDPConn,count *atomic.Int32)error{
    if duplicate{continue}
    fmt.Printf("Native peer joined: %s (%d/%d)\n",a,len(peers)+1,nativeCap)
   }
-  p:=nativePeer{address:a,id:id,seq:seq,seen:now}
+  // Pose updates and world updates have separate sequence counters.
+  p:=old
+  p.address,p.id,p.seq,p.seen=a,id,seq,now
   copy(p.data[:],buf[:n]);copy(p.data[:8],nativeDown);acceptPassenger(&p,peers);peers[key]=p
   if count!=nil{count.Store(int32(len(peers)))}
   for _,q:=range peers{_,_=c.WriteToUDP(q.data[:],a)}
