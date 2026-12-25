@@ -84,6 +84,7 @@ void LLMPMiniGamesOfflineFrame(bool trainer_toggle) {
 
 void LLMPNativeFrame(bool trainer_toggle) {
     using namespace llmp_native;
+    trainer_local_vehicle=0;trainer_session_rights=0;
     static Client client;
     static Menu menu;
     const char* host=std::getenv("LLMP_NATIVE_HOST");
@@ -126,6 +127,8 @@ void LLMPNativeFrame(bool trainer_toggle) {
       const auto access=mini.open()?LLMPMiniAccess(menu.active()||client.connected(Clock::now())):MiniAccess::Unavailable;
       mini.frame(Clock::now(),access,access==MiniAccess::Ready&&!B(0x71184DA3u,{g.ped}),mini_input,f3,rect,text);
     }
+    // Menu rendering may cache ACL for display; actions are enabled only by a fresh native frame.
+    trainer_session_rights=0;
     multiplayer_menu_open=menu.open();
     static bool auto_joined=false;
     static unsigned playable_frames=0;
@@ -138,7 +141,7 @@ void LLMPNativeFrame(bool trainer_toggle) {
         }
       }else playable_frames=0;
     }
-    trainer_network_active=menu.active();
+    trainer_network_active=menu.active()||client.connected(Clock::now())||(!auto_joined&&auto_join&&std::strcmp(auto_join,"1")==0);
     LLMPZombieFrame(menu.active()||client.connected(Clock::now()));
     if(draw_ready&&!menu.open()&&!g.menu&&!trainer_toggle&&!mini.open())draw_minigame_hud(Clock::now(),rect,text);
     static bool ever_joined=false;if(menu.active())ever_joined=true;if(!ever_joined)return;
@@ -168,6 +171,13 @@ void LLMPNativeFrame(bool trainer_toggle) {
     N(coords,{g.ped,Out(0),Out(1),Out(2)});
     N(GET_CHAR_HEADING,{g.ped,Out(3)});
     Pose own{Float(OutVal(0)),Float(OutVal(1)),Float(OutVal(2)),Float(OutVal(3))};
+    // Take a pre-update ownership observation too: if a parked replica was
+    // consumed/released this frame, it cannot become a trainer target until a
+    // subsequent stable frame proves ordinary local ownership.
+    const uint32_t trainer_candidate_car=trainer_network_active&&
+        natives::Find(*g_c,uint32_t(IS_CHAR_IN_ANY_CAR))&&natives::Find(*g_c,uint32_t(GET_CAR_CHAR_IS_USING))?CurrentCar():0;
+    bool trainer_candidate_replica=parked_visuals.uses(trainer_candidate_car);
+    for(const auto& a:avatars)if(trainer_candidate_car&&a.car==trainer_candidate_car)trainer_candidate_replica=true;
     uint32_t local_car=cars_ready?CurrentCar():0;
     auto get_car_model=[&](uint32_t v){Wr32(Out(5),0);N(car_model,{v,Out(5)});return OutVal(5);};
     if(local_car&&B(car_exists,{local_car})){
@@ -535,4 +545,17 @@ void LLMPNativeFrame(bool trainer_toggle) {
     for(size_t i=0;i<car_requested.size();++i)if(car_requested[i]&&!car_needed[i]){N(MARK_MODEL_AS_NO_LONGER_NEEDED,{car_hash(uint32_t(i+1))});car_requested[i]=false;}
     if(!needs_model&&model_requested){for(const auto& a:avatars)if(a.model)N(MARK_MODEL_AS_NO_LONGER_NEEDED,{a.model});model_requested=false;}
     if(!menu.active())ever_joined=false;
+    // Grant scope is evaluated from current relay state at the end of the
+    // gameplay frame, after replica creation/removal and any seat transfer.
+    const auto trainer_now=Clock::now();
+    trainer_session_rights=trainer_network_active?client.trainer_rights(trainer_now):0;
+    if((trainer_session_rights&aclVehicle)&&natives::Find(*g_c,uint32_t(IS_CHAR_IN_ANY_CAR))&&
+       natives::Find(*g_c,uint32_t(GET_CAR_CHAR_IS_USING))&&natives::Find(*g_c,car_exists)&&natives::Find(*g_c,driver)){
+      const uint32_t current=CurrentCar();
+      if(current&&current==trainer_candidate_car&&!trainer_candidate_replica&&B(car_exists,{current})&&!parked_visuals.uses(current)){
+        bool replica=false;for(const auto& a:avatars)if(a.car==current)replica=true;
+        Wr32(Out(5),0);N(driver,{current,Out(5)});
+        if(!replica&&OutVal(5)==g.ped)trainer_local_vehicle=current;
+      }
+    }
 }

@@ -18,7 +18,7 @@ def region(text,start,end,replacement):
     return text[:a]+replacement+'\n'+text[b:]
 def transform(r,m,p,h):
     r=once(r,'#include "sync/remote_players.h"','#include "sync/remote_players.h"\n#include "llmp_discovery_wire.h"')
-    r=once(r,'#include <ws2tcpip.h>','#include <ws2tcpip.h>\n#include <fstream>\n#include "llmp_native_net.h"\n#include "llmp_menu.h"\n#include "llmp_zombie.h"\n#include "llmp_minigames.h"')
+    r=once(r,'#include <ws2tcpip.h>','#include <ws2tcpip.h>\n#include <fstream>\n#include "llmp_native_net.h"\n#include "llmp_menu.h"\n#include "llmp_zombie.h"\n#include "llmp_minigames.h"\n#include "llmp_trainer_policy.h"')
     r=once(r,'namespace n = natives;','namespace n = natives;\n'+(ROOT/'game-client/native_crossplay.inc').read_text())
     r=once(r,'void tick() {','bool native_mode_requested() { return llmp_native_config().requested; }\nvoid native_tick() { llmp_native_tick(); }\n\nvoid tick() {\n    if(native_mode_requested()) { native_tick(); return; }')
     h=once(h,'void tick();','void tick();\nbool native_mode_requested();\nvoid native_tick();')
@@ -165,7 +165,7 @@ def patch(repo):
     r,m,p,h=transform(*(path.read_text(encoding='utf-8') for path in (remote,main,proto,header)))
     model=repo/'src/game/model_swap.cpp'; model_header=repo/'src/game/model_swap.h'
     mc,mh=transform_draw_copy_guard(model.read_text(encoding='utf-8'),model_header.read_text(encoding='utf-8'))
-    for path,content in [(model,mc),(model_header,mh),(remote,r),(main,m),(proto,p),(header,h),(repo/'src/llmp_discovery_wire.h',(ROOT/'game-client/discovery_wire.h').read_text()),(repo/'src/llmp_native_net.h',(ROOT/'game-adapters/liberty-pro-max/llmp_native_net.h').read_text()),(repo/'src/llmp_menu.h',(ROOT/'game-adapters/liberty-pro-max/llmp_menu.h').read_text()),(repo/'src/llmp_zombie.h',(ROOT/'game-adapters/liberty-pro-max/llmp_zombie.h').read_text()),(repo/'src/llmp_minigames.h',(ROOT/'game-adapters/liberty-pro-max/llmp_minigames.h').read_text())]:
+    for path,content in [(model,mc),(model_header,mh),(remote,r),(main,m),(proto,p),(header,h),(repo/'src/llmp_discovery_wire.h',(ROOT/'game-client/discovery_wire.h').read_text()),(repo/'src/llmp_native_net.h',(ROOT/'game-adapters/liberty-pro-max/llmp_native_net.h').read_text()),(repo/'src/llmp_menu.h',(ROOT/'game-adapters/liberty-pro-max/llmp_menu.h').read_text()),(repo/'src/llmp_zombie.h',(ROOT/'game-adapters/liberty-pro-max/llmp_zombie.h').read_text()),(repo/'src/llmp_minigames.h',(ROOT/'game-adapters/liberty-pro-max/llmp_minigames.h').read_text()),(repo/'src/llmp_trainer_policy.h',(ROOT/'game-adapters/liberty-pro-max/llmp_trainer_policy.h').read_text())]:
         path.write_text(content,encoding='utf-8')
     print('LibertyLink patch applied to',head)
 if __name__=='__main__':

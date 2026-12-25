@@ -7,6 +7,7 @@ TOOLS_DIR=Path(__file__).resolve().parent
 if str(TOOLS_DIR) not in sys.path:
     sys.path.insert(0,str(TOOLS_DIR))
 from verify_upstream import verify
+from patch_trainer_permissions import transform as transform_trainer_permissions
 ROOT=TOOLS_DIR.parent
 ADAPTER=ROOT/'game-adapters/liberty-pro-max'
 def once(s,a,b):
@@ -142,7 +143,7 @@ constexpr float kX = 0.625f, kY = 0.12f, kW = 0.335f, kRowH = 0.034f;''')
   trainer_open_amount+=((allow&&g.menu?1.f:0.f)-trainer_open_amount)*(1.f-std::exp(-dt*14.f));
   if(!allow)return;
   if(!g.menu){if(trainer_open_amount>.004f)DrawMenu(0,{},0);else trainer_open_amount=0.f;return;}''')
-    return s
+    return transform_trainer_permissions(s)
 def patch(repo,commit):
     if not re.fullmatch('[a-f0-9]{40}',commit):raise ValueError('Supply exact 40-character audited upstream commit')
     entry=verify(repo, 'macos')
@@ -150,9 +151,9 @@ def patch(repo,commit):
     if 'GNU GENERAL PUBLIC LICENSE' not in (repo/'LICENSE').read_text():raise ValueError('Expected upstream GPL license')
     path=repo/'src/trainer.cpp'; source=transform(path.read_text());cm=(repo/'CMakeLists.txt').read_text()
     if 'src/trainer.cpp' not in cm:raise ValueError('Trainer not linked by this upstream build')
-    for name in ['llmp_native_net.h','llmp_menu.h','llmp_zombie.h','llmp_minigames.h','llmp_native_frame.inc']:
+    for name in ['llmp_native_net.h','llmp_menu.h','llmp_zombie.h','llmp_minigames.h','llmp_trainer_policy.h','llmp_native_frame.inc']:
         if (repo/'src'/name).exists():raise ValueError('Adapter already exists')
-    for name in ['llmp_native_net.h','llmp_menu.h','llmp_zombie.h','llmp_minigames.h','llmp_native_frame.inc']:
+    for name in ['llmp_native_net.h','llmp_menu.h','llmp_zombie.h','llmp_minigames.h','llmp_trainer_policy.h','llmp_native_frame.inc']:
         (repo/'src'/name).write_text((ADAPTER/name).read_text())
     manifest=repo/'manifest/gtaiv.manifest'
     data=manifest.read_text()
