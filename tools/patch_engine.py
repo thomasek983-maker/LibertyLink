@@ -23,7 +23,7 @@ def transform(r,m,p,h):
     old_version = '  const GameVersion ver = query_game_version();\n  log::info("Host exe version {}", ver.str());\n  const bool version_ok = ver == kSupportedVersion;\n  if (!version_ok) log::warn("Untested game version (expected {}); expect breakage", kSupportedVersion.str());'
     m=once(m,old_version,'')
     m=once(m,'  instance::install_named_object_hooks(cfg.isolate_named_objects);', '  const GameVersion ver = query_game_version();\n  log::info("Host exe version {}", ver.str());\n  const bool version_ok = ver == kSupportedVersion;\n  if (!version_ok) { log::error("LibertyLink: unsupported executable; expected {}", kSupportedVersion.str()); return; }\n  instance::install_named_object_hooks(cfg.isolate_named_objects);')
-    m=once(m,'  script::set_host_scripts(cfg.host_scripts);','  if (coop::native_mode_requested()) {\n    log::info("LibertyLink: native crossplay only; story and phone hooks disabled");\n    script::on_tick([] { coop::native_tick(); });\n    return;\n  }\n  script::set_host_scripts(cfg.host_scripts);')
+    m=once(m,'  script::set_host_scripts(cfg.host_scripts);','  if (coop::native_mode_requested()) {\n    log::info("LibertyLink: native crossplay only; story and phone hooks disabled");\n    script::on_tick([] { if (script::current_script_name() == "main") coop::native_tick(); });\n    return;\n  }\n  script::set_host_scripts(cfg.host_scripts);')
     m=once(m,'  d3d9_hook::install();','  if (!coop::native_mode_requested()) d3d9_hook::install();')
     m=once(m,'  instance::install_named_object_hooks(cfg.isolate_named_objects);','  if (!coop::native_mode_requested()) instance::install_named_object_hooks(cfg.isolate_named_objects);')
     p=once(p,'kProtocolVersion = 6;','kProtocolVersion = 0x4c01;')

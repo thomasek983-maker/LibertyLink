@@ -22,6 +22,16 @@ void llmp_native_tick() {
   using namespace llmp_native;
   if(llmp_native_host().empty()){static bool logged=false;if(!logged){logged=true;log::error("LLMP: native mode selected but configuration is invalid");}return;}
   static bool entered=false;if(!entered){entered=true;log::info("LLMP: native crossplay frame active (LLN3), server {}",llmp_native_host());}
+  // Do not touch the game natives or join the relay during story initialization.
+  // The user explicitly arms crossplay after the playable world has loaded.
+  static bool armed=false, activate_key=true;
+  static bool told=false;
+  if(!told){told=true;log::info("LLMP: waiting for F10 after loading into the playable world; no multiplayer natives called yet");}
+  if(!armed){
+    if(!input::pressed(VK_F10,activate_key))return;
+    armed=true;
+    log::info("LLMP: F10 pressed, enabling native multiplayer");
+  }
   if(!n::available())return;
   static Client client;
   struct Avatar {uint64_t id=0;n::Ped ped=0;n::Vehicle car=0;uint32_t car_kind=0;Pose current{};Clock::time_point applied{};};

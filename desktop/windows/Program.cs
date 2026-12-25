@@ -130,7 +130,7 @@ internal sealed class Launcher:Form {
         var launcher=Path.Combine(folder,"PlayGTAIV.exe");
         if(!File.Exists(launcher)) launcher=Path.Combine(folder,"GTAIV.exe");
         Process.Start(new ProcessStartInfo(launcher){UseShellExecute=true,WorkingDirectory=folder});
-        Append("Game requested through original launcher. Check the game and plugins/iv-coop.log for connection.");
+        Append("Game requested through original launcher. Load into Story Mode, then press F10 in the playable world to enable multiplayer. Check plugins/iv-coop.log for connection.");
     }
     async Task<string> Query(params string[] args) {
         var psi=new ProcessStartInfo(Path.Combine(AppContext.BaseDirectory,"LibertyLink-Server.exe")){UseShellExecute=false,CreateNoWindow=true,RedirectStandardOutput=true,RedirectStandardError=true};
