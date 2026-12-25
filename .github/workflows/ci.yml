@@ -100,6 +100,7 @@ jobs:
             linux:
               - 'dedicated-server/**'
 
+  # RC2 distribution uses the native launchers; Tauri stays excluded until save-safety parity.
   windows:
     needs: changes
     # CI workflow changes also rebuild Windows so the real runner path is verified.
