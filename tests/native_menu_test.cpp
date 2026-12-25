@@ -117,6 +117,26 @@ void test_ambient_parked_vehicle_visuals(){
  visuals.tick(true,42,{parked},parked.seen,create,usable,move,release);assert(created==2);
  visuals.tick(false,42,{parked},parked.seen,create,usable,move,release);assert(released==2);
 }
+void test_host_pedestrian_visuals(){
+ const auto now=Clock::now();AmbientPedVisuals peds;int created=0,moved=0,released=0;
+ auto create=[&](const WorldEntity&){return uint32_t(100+(++created));};
+ auto usable=[](uint32_t h,uint32_t model){return h>=101&&model==123;};
+ auto move=[&](uint32_t,const WorldEntity&){++moved;};
+ auto release=[&](uint32_t,uint32_t){++released;};
+ WorldEntity ped{};ped.id=80;ped.owner=42;ped.kind=WorldPed;ped.op=WorldSpawn;ped.flags=world_host_visual_ped;ped.model=123;ped.seen=now;
+ auto old=ped;old.id=81;old.flags=0;auto guest=ped;guest.id=82;guest.owner=43;
+ peds.tick(true,42,{ped,old,guest},now,create,usable,move,release);
+ assert(created==1&&moved==1&&peds.uses(101));
+ peds.tick(true,42,{ped},now+std::chrono::seconds(4),create,usable,move,release);
+ assert(released==1&&!peds.uses(101));
+ ped.id=90;ped.seen=now+std::chrono::seconds(4);
+ peds.tick(true,42,{ped},ped.seen,create,usable,move,release);assert(created==2);
+ peds.tick(false,42,{ped},ped.seen,create,usable,move,release);assert(released==2);
+ std::vector<WorldEntity> many;for(uint64_t j=1;j<=20;++j){auto e=ped;e.id=j;many.push_back(e);}
+ peds.tick(true,42,many,ped.seen,create,usable,move,release);assert(created==11);
+ peds.tick(true,99,{},ped.seen,create,usable,move,release);assert(released==11);
+ peds.tick(false,99,{},ped.seen,create,usable,move,release);assert(released==11);
+}
 void test_trainer_frame_keys(){
  MenuKeyEdges edges;TrainerKeyFrame frame;std::array<bool,256> physical{};
  auto sample=[&](){frame.sample([&](int vk){return edges.pressed(vk,physical[vk]);});};
@@ -133,6 +153,7 @@ int main(){
  test_mission_cue_trace();
  test_mission_cue_wire();
  test_ambient_parked_vehicle_visuals();
+ test_host_pedestrian_visuals();
  test_remote_passenger_hold();
  test_vehicle_replica_retirement();
  test_environment_sync();

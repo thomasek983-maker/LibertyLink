@@ -410,7 +410,7 @@ func nativeServeCount(c *net.UDPConn,count *atomic.Int32)error{
    peers[key]=p
    for _,entity:=range records{
     if !hostAmbientAllowed(entity,hostStory.id){continue}
-    if entity.Kind==worldVehicle&&entity.Op!=worldDespawn&&hostStory.active{continue}
+    if isHostVisual(entity)&&entity.Op!=worldDespawn&&hostStory.active{continue}
     _ = applyWorldEntity(world,entity,p.id,now)
    }
    snapshotClock.request()

@@ -49,10 +49,9 @@ void LLMPNativeFrame(bool trainer_toggle) {
     }
     static bool ever_joined=false;if(menu.active())ever_joined=true;if(!ever_joined)return;
     struct Avatar {uint64_t id=0;uint32_t ped=0,car=0,car_kind=0;Pose current{};Clock::time_point applied{};uint32_t model=0,weapon=0;Clock::time_point last_task{};uint32_t blip=0; RemotePassengerHold seat_hold;};
-    struct AmbientPed {uint32_t ped=0,model=0;bool adopted=false;Clock::time_point seen{},last_task{};};
     static std::array<Avatar,3> avatars{};
     static AmbientVehicleVisuals parked_visuals;
-    static std::unordered_map<uint64_t,AmbientPed> ambient_peds;
+    static AmbientPedVisuals ambient_peds;
     static std::vector<WorldEntity> ambient_out;
     static auto last_ambient_scan=Clock::time_point{};
     static uint64_t riding=0;static Clock::time_point ride_since{};
@@ -142,6 +141,9 @@ void LLMPNativeFrame(bool trainer_toggle) {
     const auto parked_story=client.story(now);
     const bool parked_allowed=parked_natives&&menu.active()&&!B(0x2BC64736u,{});
     const bool scan_parked=ambient_vehicle_host_allowed(parked_allowed,client.identity(),parked_story);
+    const bool peds_allowed=ambient_ped_sync_enabled()&&natives::Find(*g_c,0x0F4B0239u)&&natives::Find(*g_c,0x6A6B4F18u)&&natives::Find(*g_c,uint32_t(IS_CHAR_IN_ANY_CAR))&&natives::Find(*g_c,0x2BC64736u)&&menu.active()&&!B(0x2BC64736u,{});
+    const bool scan_peds=ambient_vehicle_host_allowed(peds_allowed,client.identity(),parked_story);
+    if(!scan_peds){client.forget_local_entities(WorldPed);ambient_out.erase(std::remove_if(ambient_out.begin(),ambient_out.end(),[](const WorldEntity& e){return e.kind==WorldPed;}),ambient_out.end());}
     auto occupied_car=[&](uint32_t car){
       if(!B(car_exists,{car}))return true;
       Wr32(Out(6),0);N(driver,{car,Out(6)});if(OutVal(6))return true;
@@ -175,17 +177,17 @@ void LLMPNativeFrame(bool trainer_toggle) {
       WorldEntity self{};self.id=self.owner=client.identity();self.kind=WorldPlayer;self.op=WorldSpawn;self.model=player_model;
       self.x=own.x;self.y=own.y;self.z=own.z;self.heading=own.h;self.vx=vx;self.vy=vy;self.vz=vz;
       self.health=health;self.state=state;self.animation=OutVal(5);
-      const bool ambient_authorized=client.can_publish_ambient();
+      const bool ambient_authorized=scan_peds||scan_parked;
       if(!ambient_authorized){ambient_out.clear();client.forget_local_entities(WorldPed);last_ambient_scan={};}
       if(ambient_scan_due(ambient_authorized,last_ambient_scan,now)){
         last_ambient_scan=now;client.begin_world_scan();std::vector<WorldEntity> found;std::vector<uint32_t> scanned;
-        for(int gx=-1;gx<=1;++gx)for(int gy=-1;gy<=1;++gy){
+        if(scan_peds)for(int gx=-1;gx<=1;++gx)for(int gy=-1;gy<=1;++gy){
           const float cx=own.x+float(gx)*28.f,cy=own.y+float(gy)*28.f,cz=own.z;
           Wr32(Out(6),0);uint32_t candidate=0;
           if(B(0x0F4B0239,{Bits(cx),Bits(cy),Bits(cz),Bits(22.f),1,0,Out(6)}))candidate=OutVal(6);
-          if(!candidate||candidate==g.ped||!B(exists,{candidate})||std::find(scanned.begin(),scanned.end(),candidate)!=scanned.end())continue;
+          if(!candidate||candidate==g.ped||!B(exists,{candidate})||B(0x6A6B4F18u,{candidate})||B(IS_CHAR_IN_ANY_CAR,{candidate})||std::find(scanned.begin(),scanned.end(),candidate)!=scanned.end())continue;
           bool replica=false;for(const auto& a:avatars)if(a.ped==candidate)replica=true;
-          for(const auto& kv:ambient_peds)if(kv.second.ped==candidate)replica=true;
+          if(ambient_peds.uses(candidate))replica=true;
           if(replica)continue;
           for(int j=0;j<3;j++)Wr32(Out(j),0);N(coords,{candidate,Out(0),Out(1),Out(2)});
           const float px=Float(OutVal(0)),py=Float(OutVal(1)),pz=Float(OutVal(2));
@@ -197,16 +199,11 @@ void LLMPNativeFrame(bool trainer_toggle) {
           }
           if(already_networked)continue;
           scanned.push_back(candidate);
-          WorldEntity e{};e.id=client.track_local_entity(WorldPed,candidate);e.owner=client.identity();e.kind=WorldPed;e.op=WorldSpawn;e.model=model;
+          WorldEntity e{};e.id=client.track_local_entity(WorldPed,candidate);e.owner=client.identity();e.kind=WorldPed;e.op=WorldSpawn;e.flags=world_host_visual_ped;e.model=model;
           e.x=px;e.y=py;e.z=pz;Wr32(Out(3),0);N(GET_CHAR_HEADING,{candidate,Out(3)});e.heading=Float(OutVal(3));
           for(int j=0;j<3;j++)Wr32(Out(j),0);N(0x3B977FD4,{candidate,Out(0),Out(1),Out(2)});
           e.vx=Float(OutVal(0));e.vy=Float(OutVal(1));e.vz=Float(OutVal(2));
-          Wr32(Out(5),0);N(0x4B6C2256,{candidate,Out(5)});e.health=uint16_t(std::min(OutVal(5),65535u));
-          const float sp=std::sqrt(e.vx*e.vx+e.vy*e.vy+e.vz*e.vz);if(sp>.25f)e.state|=1;if(sp>2.2f)e.state|=2;if(sp>4.f)e.state|=4;
-          if(B(0x324D1594,{candidate}))e.state|=8;if(B(0x3E251ADE,{candidate}))e.state|=16;
-          Wr32(Out(5),0);N(0x5AB8289F,{candidate,Out(5)});e.animation=OutVal(5);
-          client.remember_local_entity(WorldPed,candidate,e);
-          if(e.id)found.push_back(e);
+          client.remember_local_entity(WorldPed,candidate,e);if(e.id)found.push_back(e);
         }
         if(scan_parked){
           std::vector<uint32_t> scanned_cars;
@@ -342,57 +339,19 @@ void LLMPNativeFrame(bool trainer_toggle) {
         Text(left+.008f,top+.004f,label,.235f,245,249,255);
       }
     }
-    auto ambient_used=[&](uint32_t ped,uint64_t except){for(const auto& kv:ambient_peds)if(kv.first!=except&&kv.second.ped==ped)return true;for(const auto& a:avatars)if(a.ped==ped)return true;return ped==g.ped;};
-    auto release_ambient=[&](AmbientPed& a){if(a.ped&&!a.adopted&&B(exists,{a.ped})){Wr32(Out(4),a.ped);N(erase,{Out(4)});}a={};};
-    if(!connected||!menu.active()){
-      for(auto& kv:ambient_peds)release_ambient(kv.second);
-      ambient_peds.clear();
-    }else{
-      for(const auto& e:client.world_entities){
-        if(e.kind!=WorldPed||e.owner==client.identity())continue;
-        auto it=ambient_peds.find(e.id);
-        if(e.op==WorldDespawn){if(it!=ambient_peds.end()){release_ambient(it->second);ambient_peds.erase(it);}continue;}
-        auto& a=ambient_peds[e.id];a.seen=now;
-        if(a.ped&&(!B(exists,{a.ped})||a.model!=e.model))release_ambient(a);
-        if(!a.ped){
-          Wr32(Out(6),0);uint32_t candidate=0;
-          if(B(0x0F4B0239,{Bits(e.x),Bits(e.y),Bits(e.z),Bits(4.f),1,0,Out(6)}))candidate=OutVal(6);
-          if(candidate&&!ambient_used(candidate,e.id)&&B(exists,{candidate})){
-            Wr32(Out(5),0);N(get_model,{candidate,Out(5)});
-            if(OutVal(5)==e.model){
-              for(int j=0;j<3;j++)Wr32(Out(j),0);N(coords,{candidate,Out(0),Out(1),Out(2)});
-              const float dx=Float(OutVal(0))-e.x,dy=Float(OutVal(1))-e.y,dz=Float(OutVal(2))-e.z;
-              if(dx*dx+dy*dy+dz*dz<25.f){a.ped=candidate;a.model=e.model;a.adopted=true;}
-            }
-          }
-          if(!a.ped&&B(IS_MODEL_IN_CDIMAGE,{e.model})&&B(is_ped,{e.model})){
-            N(REQUEST_MODEL,{e.model});
-            if(B(HAS_MODEL_LOADED,{e.model})){
-              Wr32(Out(4),0);N(create,{4,e.model,Bits(e.x),Bits(e.y),Bits(e.z),Out(4),1});a.ped=OutVal(4);
-              if(a.ped&&B(exists,{a.ped})){a.model=e.model;a.adopted=false;N(block,{a.ped,1});N(freeze,{a.ped,0});N(collision,{a.ped,1});N(SET_CHAR_INVINCIBLE,{a.ped,0});N(MARK_MODEL_AS_NO_LONGER_NEEDED,{e.model});}
-              else a.ped=0;
-            }
-          }
-        }
-        if(!a.ped)continue;
-        for(int j=0;j<3;j++)Wr32(Out(j),0);N(coords,{a.ped,Out(0),Out(1),Out(2)});
-        const float dx=e.x-Float(OutVal(0)),dy=e.y-Float(OutVal(1)),dz=e.z-Float(OutVal(2));
-        const float speed=std::sqrt(e.vx*e.vx+e.vy*e.vy+e.vz*e.vz);
-        if(dx*dx+dy*dy+dz*dz>25.f)N(move,{a.ped,Bits(e.x),Bits(e.y),Bits(e.z)});
-        else if(speed>.25f&&now-a.last_task>=std::chrono::milliseconds(400)){
-          const uint32_t movement=speed>4.f?4u:speed>2.f?3u:2u;
-          N(0x19591255,{a.ped,Bits(e.x),Bits(e.y),Bits(e.z),movement,900});a.last_task=now;
-        }else if(speed<=.25f&&now-a.last_task>=std::chrono::milliseconds(500)){N(0x4AB470F3,{a.ped});N(heading,{a.ped,Bits(e.heading)});a.last_task=now;}
-        Wr32(Out(5),0);N(0x4B6C2256,{a.ped,Out(5)});
-        if(e.health&&std::abs(int(OutVal(5))-int(e.health))>8)N(0x575E2880,{a.ped,e.health});
-        Wr32(Out(5),0);N(0x5AB8289F,{a.ped,Out(5)});
-        if(e.animation&&OutVal(5)!=e.animation){N(0x6BA520F0,{a.ped});N(0x03E90416,{a.ped,e.animation,9999,0});N(0x6CF44DD6,{a.ped,e.animation,1});}
-        if(e.state&8){const float rad=e.heading*3.14159265f/180.f;N(0x25BB7D67,{a.ped,Bits(e.x+std::sin(rad)*10.f),Bits(e.y+std::cos(rad)*10.f),Bits(e.z)});}
-      }
-      for(auto it=ambient_peds.begin();it!=ambient_peds.end();){
-        if(now-it->second.seen>std::chrono::seconds(3)){release_ambient(it->second);it=ambient_peds.erase(it);}else ++it;
-      }
-    }
+    const auto current_ped_model=[&](uint32_t h,uint32_t model){if(!h||h==g.ped||!B(exists,{h}))return false;Wr32(Out(5),0);N(get_model,{h,Out(5)});return OutVal(5)==model;};
+    ambient_peds.tick(ambient_vehicle_guest_allowed(peds_allowed&&connected,client.identity(),parked_story),parked_story.id,client.world_entities,now,
+      [&](const WorldEntity& e)->uint32_t{
+        if(!B(IS_MODEL_IN_CDIMAGE,{e.model})||!B(is_ped,{e.model}))return 0;
+        const float dx=e.x-own.x,dy=e.y-own.y,dz=e.z-own.z;if(dx*dx+dy*dy+dz*dz>120.f*120.f)return 0;
+        N(REQUEST_MODEL,{e.model});if(!B(HAS_MODEL_LOADED,{e.model}))return 0;
+        Wr32(Out(4),0);N(create,{4,e.model,Bits(e.x),Bits(e.y),Bits(e.z),Out(4),1});const auto h=OutVal(4);N(MARK_MODEL_AS_NO_LONGER_NEEDED,{e.model});
+        if(!current_ped_model(h,e.model))return 0;
+        N(block,{h,1});N(freeze,{h,1});N(collision,{h,0});N(SET_CHAR_INVINCIBLE,{h,1});return h;
+      },
+      [&](uint32_t h,uint32_t model){return current_ped_model(h,model)&&!B(IS_CHAR_IN_ANY_CAR,{h});},
+      [&](uint32_t h,const WorldEntity& e){N(move,{h,Bits(e.x),Bits(e.y),Bits(e.z)});N(heading,{h,Bits(e.heading)});},
+      [&](uint32_t h,uint32_t model){if(current_ped_model(h,model)){if(B(IS_CHAR_IN_ANY_CAR,{h})){N(freeze,{h,0});N(collision,{h,1});N(SET_CHAR_INVINCIBLE,{h,0});return;}Wr32(Out(4),h);N(erase,{Out(4)});}});
     if(car_natives)parked_visuals.tick(ambient_vehicle_guest_allowed(parked_allowed&&connected,client.identity(),parked_story),parked_story.id,client.world_entities,now,
       [&](const WorldEntity& e)->uint32_t{
         if(!B(IS_MODEL_IN_CDIMAGE,{e.model}))return 0;
