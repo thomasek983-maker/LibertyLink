@@ -70,6 +70,7 @@ jobs:
         with:
           filters: |
             windows:
+              - '.github/workflows/ci.yml'
               - 'desktop/windows/**'
               - 'desktop/launcher/**'
               - 'game-adapters/**'
@@ -101,8 +102,8 @@ jobs:
 
   windows:
     needs: changes
-    # Run the existing Windows runner only when Windows-relevant source changes.
-    # Workflow-only, docs-only and macOS-only changes do not rebuild Windows.
+    # CI workflow changes also rebuild Windows so the real runner path is verified.
+    # Docs-only and macOS-only changes do not rebuild Windows.
     if: (needs.changes.outputs.windows == 'true' && (github.event_name == 'push' || github.event_name == 'pull_request')) || (github.event_name == 'workflow_dispatch' && inputs.build_windows)
     name: Windows client, installer and server
     runs-on: [self-hosted, Windows, X64]
@@ -168,6 +169,16 @@ jobs:
         working-directory: dedicated-server
         shell: powershell
         run: go test -count=1 ./...
+      - name: Run Windows installer and save-protection regression fixtures
+        shell: powershell
+        run: |
+          dotnet run --project tests/installer-config/ConfigTests.csproj -c Release
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          dotnet run --project tests/windows_install_fixture/Fixture.csproj -c Release
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          dotnet run --project tests/windows_guest_session_fixture/Fixture.csproj -c Release
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          ./tests/windows_generator_test.ps1
       - name: Install verified portable CMake 4.2.1 (Visual Studio 18 support)
         timeout-minutes: 6
         shell: powershell
@@ -317,28 +328,6 @@ jobs:
           Compress-Archive dist-windows/portable/* dist-windows/LibertyLink-portable.zip
           $lines=Get-ChildItem dist-windows/LibertyLink-Setup.exe,dist-windows/LibertyLink-portable.zip | ForEach-Object { "$((Get-FileHash $_.FullName -Algorithm SHA256).Hash.ToLowerInvariant())  $($_.Name)" }
           Set-Content -Encoding ascii dist-windows/SHA256SUMS.txt $lines
-      - uses: actions/setup-node@v4
-        with:
-          node-version: '22'
-      - uses: dtolnay/rust-toolchain@stable
-      - name: Build the new Tauri desktop launcher
-        shell: powershell
-        run: |
-          $resources = 'desktop/launcher/src-tauri/resources'
-          New-Item -ItemType Directory -Force $resources | Out-Null
-          Copy-Item 'dist-windows/portable/LibertyLink-Server.exe' (Join-Path $resources 'LibertyLink-Server.exe') -Force
-          Push-Location desktop/launcher
-          npm install --no-audit --no-fund
-          if ($LASTEXITCODE -ne 0) { throw 'npm install failed for the Tauri launcher.' }
-          npm run tauri:build
-          if ($LASTEXITCODE -ne 0) { throw 'Tauri Windows launcher build failed.' }
-          Pop-Location
-      - uses: actions/upload-artifact@v4
-        with:
-          name: LibertyLink-Tauri-Windows-development
-          path: desktop/launcher/src-tauri/target/release/bundle/
-          if-no-files-found: error
-          retention-days: 30
       - uses: actions/upload-artifact@v4
         with:
           name: LibertyLink-Windows-installer-development
@@ -365,8 +354,13 @@ jobs:
     name: macOS ARM64 legacy + Tauri launcher, server and native adapter checks
     runs-on: [self-hosted, macOS, ARM64, libertylink-mac-build]
     timeout-minutes: 75
+    env:
+      RUNNER_TOOL_CACHE: ${{ runner.temp }}/toolcache
     steps:
       - uses: actions/checkout@v4
+      - name: Prepare writable tool cache for the isolated runner
+        shell: bash
+        run: mkdir -p "$RUNNER_TOOL_CACHE"
       - uses: actions/setup-python@v5
         with:
           python-version: '3.12'
@@ -398,29 +392,6 @@ jobs:
         run: go test -count=1 ./...
       - name: Build native launcher, ARM64 server and DMG
         run: bash desktop/macos/package.sh
-      - uses: actions/setup-node@v4
-        with:
-          node-version: '22'
-      - uses: dtolnay/rust-toolchain@stable
-        with:
-          targets: aarch64-apple-darwin
-      - name: Build the new native ARM64 Tauri desktop launcher
-        shell: bash
-        run: |
-          set -euo pipefail
-          mkdir -p desktop/launcher/src-tauri/resources
-          install -m 755 dist-mac/LibertyLink.app/Contents/Resources/project/bin/LibertyLink-Server desktop/launcher/src-tauri/resources/LibertyLink-Server
-          cd desktop/launcher
-          npm install --no-audit --no-fund
-          npm run tauri:build -- --target aarch64-apple-darwin
-          test -d src-tauri/target/aarch64-apple-darwin/release/bundle/macos/LibertyLink.app
-          test -s src-tauri/target/aarch64-apple-darwin/release/bundle/dmg/*.dmg
-      - uses: actions/upload-artifact@v4
-        with:
-          name: LibertyLink-Tauri-macOS-arm64-development
-          path: desktop/launcher/src-tauri/target/aarch64-apple-darwin/release/bundle/
-          if-no-files-found: error
-          retention-days: 30
       - name: Verify DMG, app bundle, signatures and ARM64 executables
         shell: bash
         run: |
@@ -525,7 +496,7 @@ jobs:
   linux-server:
     needs: changes
     # Avoid consuming hosted minutes on PRs; build on main or by explicit opt-in.
-    if: (github.event_name == 'push' && needs.changes.outputs.linux == 'true') || (github.event_name == 'workflow_dispatch' && inputs.build_linux) || (github.event_name == 'pull_request' && contains(github.event.pull_request.labels.*.name, 'build-linux'))
+    if: github.event_name == 'workflow_dispatch' && inputs.build_linux
     name: Linux dedicated server (GitHub-hosted)
     runs-on: ubuntu-latest
     steps:
@@ -549,3 +520,83 @@ jobs:
           name: LibertyLink-server-linux-x64-development
           path: dist-linux/
           if-no-files-found: error
+
+  publish-release:
+    name: Publish LibertyLink v0.4.0 RC2 (Windows + macOS)
+    needs: [windows, macos]
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main' && needs.windows.result == 'success' && needs.macos.result == 'success'
+    runs-on: [self-hosted, Windows, X64]
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: LibertyLink-*
+          path: release-assets
+          merge-multiple: false
+      - name: Assemble and verify release assets
+        shell: powershell
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $source = Join-Path $PWD 'release-assets'
+          $dest = Join-Path $PWD 'release-files'
+          New-Item -ItemType Directory -Force $dest | Out-Null
+          function Copy-Required {
+            param([string]$RelativePath, [string]$Name)
+            $inputPath = Join-Path $source $RelativePath
+            if (!(Test-Path -LiteralPath $inputPath -PathType Leaf)) {
+              throw "Required release artifact is missing: $RelativePath"
+            }
+            Copy-Item -LiteralPath $inputPath -Destination (Join-Path $dest $Name) -Force
+          }
+          Copy-Required 'LibertyLink-Windows-installer-development/LibertyLink-Setup.exe' 'LibertyLink-Windows-Setup.exe'
+          Copy-Required 'LibertyLink-Windows-installer-development/LibertyLink-portable.zip' 'LibertyLink-Windows-portable.zip'
+          Copy-Required 'LibertyLink-Windows-installer-development/SHA256SUMS.txt' 'SHA256SUMS-Windows-build.txt'
+          Copy-Required 'LibertyLink-macOS-launcher-development/LibertyLink-arm64.dmg' 'LibertyLink-macOS-arm64.dmg'
+          Copy-Required 'LibertyLink-macOS-launcher-development/SHA256SUMS.txt' 'SHA256SUMS-macOS-build.txt'
+          Copy-Required 'LibertyLink-server-windows-x64-development/LibertyLink-Server.exe' 'LibertyLink-Server-Windows-x64.exe'
+          Copy-Required 'LibertyLink-server-windows-x64-development/SHA256SUMS.txt' 'SHA256SUMS-Server-Windows.txt'
+          Copy-Required 'LibertyLink-server-macos-arm64-development/LibertyLink-Server' 'LibertyLink-Server-macOS-arm64'
+          Copy-Required 'LibertyLink-server-macos-arm64-development/README.txt' 'README-Server-macOS.txt'
+          Copy-Required 'LibertyLink-server-macos-arm64-development/SHA256SUMS.txt' 'SHA256SUMS-Server-macOS.txt'
+          $gameClient = Join-Path $source 'LibertyLink-game-client-development'
+          if (!(Test-Path -LiteralPath $gameClient -PathType Container)) {
+            throw 'Windows game-client artifact is missing.'
+          }
+          if (@(Get-ChildItem -LiteralPath $gameClient -Force).Count -eq 0) {
+            throw 'Windows game-client artifact is empty.'
+          }
+          Compress-Archive -Path (Join-Path $gameClient '*') -DestinationPath (Join-Path $dest 'LibertyLink-Game-Client-Windows.zip') -Force
+          $checksumLines = Get-ChildItem -LiteralPath $dest -File | Sort-Object Name | ForEach-Object {
+            $hash = (Get-FileHash -LiteralPath $_.FullName -Algorithm SHA256).Hash.ToLowerInvariant()
+            "$hash  $($_.Name)"
+          }
+          $checksumLines | Set-Content -LiteralPath (Join-Path $dest 'SHA256SUMS.txt') -Encoding ascii
+          Get-ChildItem -LiteralPath $dest -File | Sort-Object Name | Format-Table Name,Length
+      - name: Publish the cross-platform release candidate
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: v0.4.0-rc.2
+          target_commitish: ${{ github.sha }}
+          name: LibertyLink v0.4.0 RC2
+          prerelease: true
+          draft: false
+          fail_on_unmatched_files: true
+          files: release-files/*
+          body: |
+            LibertyLink 0.4.0 release candidate 2 — Windows x64 and macOS Apple Silicon.
+
+            Included:
+            - Windows native launcher installer and portable package.
+            - macOS ARM64 DMG with the SwiftUI dashboard and local save protection.
+            - Windows and macOS standalone LAN relay binaries.
+            - Windows game-client payload and SHA-256 checksums.
+
+            Safety and scope:
+            - macOS multiplayer launches use a verified local host-save backup or an isolated guest data directory.
+            - Windows creates a verified local snapshot before host play; remote guest launch remains blocked because full guest/cloud-save isolation is not yet verified.
+            - The original GTA IV Liberty City remains the only game world. Story saves are not synchronized or merged.
+            - The relay is for trusted LAN/private virtual LAN use only. Do not expose it directly to the public internet.
+            - This is not a complete campaign co-op release. Mission progression, traffic, police, damage and full vehicle/world synchronization are not claimed as complete.
+            - The Mac DMG is ad-hoc signed and not notarized; the Windows installer is not Authenticode-signed. Operating-system security warnings may appear.
+            - The experimental Tauri launcher is intentionally not bundled in this RC because its game-launch path does not yet use the same verified save-protection flow.
