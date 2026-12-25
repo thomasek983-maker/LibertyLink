@@ -1,0 +1,103 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="theme-color" content="#101113">
+  <meta name="description" content="LibertyLink brings GTA IV players together. Explore the project, get started, and host a private LAN relay.">
+  <title>LibertyLink — Liberty City, together</title>
+  <link rel="icon" href="assets/liberty-city.svg" type="image/svg+xml">
+  <link rel="stylesheet" href="styles.css">
+  <script src="app.js" defer></script>
+</head>
+<body>
+  <header class="site-header">
+    <a class="brand" href="index.html" aria-label="LibertyLink home"><span class="brand-mark">LL</span><span>LIBERTY<span class="brand-light">LINK</span></span></a>
+    <button class="menu-toggle" type="button" aria-label="Open navigation" aria-expanded="false" aria-controls="site-nav">☰</button>
+    <nav class="site-nav" id="site-nav" aria-label="Main navigation">
+      <a class="active" href="index.html" data-en="Overview" data-cs="Přehled">Overview</a>
+      <a href="getting-started.html" data-en="Getting started" data-cs="Začínáme">Getting started</a>
+      <a href="server-guide.html" data-en="Host a server" data-cs="Hostování serveru">Host a server</a>
+      <a href="index.html#features" data-en="Features" data-cs="Funkce">Features</a>
+      <a href="index.html#faq" data-en="FAQ" data-cs="FAQ">FAQ</a>
+    </nav>
+    <div class="header-actions">
+      <button class="language-toggle" type="button" data-lang-toggle aria-label="Switch language">CZ</button>
+      <a class="button button-small button-primary" href="https://github.com/thomasek983-maker/LibertyLink/releases/tag/v0.4.0-rc.5.1" target="_blank" rel="noopener" data-en="Get the client" data-cs="Stáhnout klienta">Get the client</a>
+    </div>
+  </header>
+  <main>
+    <section class="hero" id="overview">
+      <div class="hero-backdrop" aria-hidden="true"></div>
+      <div class="container hero-grid">
+        <div class="hero-copy">
+          <div class="eyebrow"><span class="status-dot"></span><span data-en="IN DEVELOPMENT · PRIVATE LAN" data-cs="VE VÝVOJI · SOUKROMÁ LAN">IN DEVELOPMENT · PRIVATE LAN</span></div>
+          <p class="hero-kicker" data-en="THE CITY NEVER HAD TO BE A SOLO RIDE." data-cs="LIBERTY CITY NEMUSELA BÝT JEN PRO JEDNOHO.">THE CITY NEVER HAD TO BE A SOLO RIDE.</p>
+          <h1>Liberty City.<br><em data-en="Better together." data-cs="Lepší společně.">Better together.</em></h1>
+          <p class="hero-lead" data-en="LibertyLink is an experimental multiplayer project for Grand Theft Auto IV. Meet up with friends over a trusted local network, share the streets, and try multiplayer modes built for Liberty City." data-cs="LibertyLink je experimentální multiplayerový projekt pro Grand Theft Auto IV. Připoj se s přáteli přes důvěryhodnou lokální síť, vyrazte do ulic a vyzkoušejte režimy vytvořené pro Liberty City.">LibertyLink is an experimental multiplayer project for Grand Theft Auto IV. Meet up with friends over a trusted local network, share the streets, and try multiplayer modes built for Liberty City.</p>
+          <div class="hero-actions">
+            <a class="button button-primary" href="getting-started.html"><span data-en="Get started" data-cs="Začít">Get started</span><span aria-hidden="true">↗</span></a>
+            <a class="button button-ghost" href="server-guide.html"><span data-en="Host your own server" data-cs="Hostovat vlastní server">Host your own server</span><span aria-hidden="true">→</span></a>
+          </div>
+          <p class="hero-footnote" data-en="Requires your own supported copy of GTA IV. Game files are not included." data-cs="Vyžaduje vlastní podporovanou kopii GTA IV. Herní soubory nejsou součástí.">Requires your own supported copy of GTA IV. Game files are not included.</p>
+        </div>
+        <aside class="session-card" aria-label="Current project status">
+          <div class="session-card-top"><span class="live-pulse"></span><span data-en="CURRENT BUILD STATUS" data-cs="STAV AKTUÁLNÍ VERZE">CURRENT BUILD STATUS</span><span class="session-version">RC5.1</span></div>
+          <div class="session-card-title" data-en="A private city session" data-cs="Soukromá herní relace">A private city session</div>
+          <p data-en="The current relay is designed for trusted local networks — not public internet hosting." data-cs="Současný relay je určen pro důvěryhodné lokální sítě, nikoli pro veřejný internet.">The current relay is designed for trusted local networks — not public internet hosting.</p>
+          <div class="session-metrics">
+            <div><strong>04</strong><span data-en="PEERS MAX" data-cs="MAX. HRÁČŮ">PEERS MAX</span></div>
+            <div><strong>27890</strong><span data-en="GAME UDP" data-cs="HERNÍ UDP">GAME UDP</span></div>
+            <div><strong>27891</strong><span data-en="DISCOVERY UDP" data-cs="VYHLEDÁVÁNÍ UDP">DISCOVERY UDP</span></div>
+          </div>
+          <div class="session-warning"><span>!</span><span data-en="No public matchmaking or internet server authentication yet." data-cs="Veřejný matchmaking ani internetová autentizace serveru zatím nejsou k dispozici.">No public matchmaking or internet server authentication yet.</span></div>
+        </aside>
+      </div>
+      <div class="hero-bottom container"><span data-en="A COMMUNITY PROJECT FOR THE CITY WE KNOW BY HEART" data-cs="KOMUNITNÍ PROJEKT PRO MĚSTO, KTERÉ DOBŘE ZNÁME">A COMMUNITY PROJECT FOR THE CITY WE KNOW BY HEART</span><span class="hero-bottom-line"></span><span>GTA IV · LLN3 · LAN</span></div>
+    </section>
+    <section class="release-bar"><div class="container release-inner">
+      <div><span class="release-label" data-en="LATEST GAMEPLAY PACKAGE" data-cs="POSLEDNÍ HERNÍ BALÍČEK">LATEST GAMEPLAY PACKAGE</span><strong>LibertyLink v0.4.0 RC5.1</strong><span class="release-note" data-en="Pre-release · Windows x64 + Apple Silicon" data-cs="Předběžná verze · Windows x64 + Apple Silicon">Pre-release · Windows x64 + Apple Silicon</span></div>
+      <a href="https://github.com/thomasek983-maker/LibertyLink/releases/tag/v0.4.0-rc.5.1" target="_blank" rel="noopener"><span data-en="View release" data-cs="Zobrazit vydání">View release</span><span aria-hidden="true">↗</span></a>
+    </div></section>
+    <section class="section section-light" id="features"><div class="container">
+      <div class="section-heading"><div><span class="eyebrow eyebrow-dark" data-en="MADE FOR LIBERTY CITY" data-cs="VYTVOŘENO PRO LIBERTY CITY">MADE FOR LIBERTY CITY</span><h2 data-en="More than a connection." data-cs="Víc než jen připojení.">More than a connection.</h2></div><p data-en="A small, native multiplayer foundation with room for shared sessions, community modes, and the next chapter of LibertyLink." data-cs="Nativní multiplayerový základ pro společné relace, komunitní režimy a další vývoj LibertyLink.">A small, native multiplayer foundation with room for shared sessions, community modes, and the next chapter of LibertyLink.</p></div>
+      <div class="feature-grid">
+        <article class="feature-card"><span class="feature-index">01 / WORLD</span><div class="feature-icon">⌖</div><h3 data-en="See your people" data-cs="Měj přehled o ostatních">See your people</h3><p data-en="Player presence, nicknames, map blips, and a bounded view of nearby activity. The original Liberty City remains the game world." data-cs="Přítomnost hráčů, přezdívky, značky na mapě a omezený přehled o okolním dění. Původní Liberty City zůstává herním světem.">Player presence, nicknames, map blips, and a bounded view of nearby activity. The original Liberty City remains the game world.</p></article>
+        <article class="feature-card"><span class="feature-index">02 / MODES</span><div class="feature-icon">◈</div><h3 data-en="Play your way" data-cs="Hraj po svém">Play your way</h3><p data-en="The F3 menu is being built around races, time trials, Cops & Robbers, VIP Convoy, and experimental jobs." data-cs="Menu F3 se rozšiřuje o závody, časovky, Cops & Robbers, VIP Convoy a experimentální zakázky.">The F3 menu is being built around races, time trials, Cops & Robbers, VIP Convoy, and experimental jobs.</p></article>
+        <article class="feature-card"><span class="feature-index">03 / CONTROL</span><div class="feature-icon">⌘</div><h3 data-en="Own the session" data-cs="Měj relaci pod kontrolou">Own the session</h3><p data-en="F10 brings together LAN discovery, player management, host permissions, invitations, and in-session text chat." data-cs="F10 spojuje vyhledávání LAN serverů, správu hráčů, oprávnění hostitele, pozvánky a textový chat.">F10 brings together LAN discovery, player management, host permissions, invitations, and in-session text chat.</p></article>
+        <article class="feature-card"><span class="feature-index">04 / CUSTOMIZE</span><div class="feature-icon">✳</div><h3 data-en="Make it yours" data-cs="Přizpůsob si hru">Make it yours</h3><p data-en="F4 keeps local trainer tools separate from online play. Only a small, host-granted set of actions is available in LAN sessions." data-cs="F4 odděluje lokální trainer od online hry. V LAN relacích je dostupná jen omezená sada akcí povolených hostitelem.">F4 keeps local trainer tools separate from online play. Only a small, host-granted set of actions is available in LAN sessions.</p></article>
+      </div>
+      <p class="section-disclaimer" data-en="Feature availability depends on the exact client build. Several online modes and cross-platform gameplay paths are still experimental and have not completed live acceptance testing." data-cs="Dostupnost funkcí závisí na konkrétní verzi klienta. Některé online režimy a cesty cross-platform hraní jsou stále experimentální a neprošly kompletním testováním v živé hře.">Feature availability depends on the exact client build. Several online modes and cross-platform gameplay paths are still experimental and have not completed live acceptance testing.</p>
+    </div></section>
+    <section class="section section-dark"><div class="container">
+      <div class="section-heading section-heading-dark"><div><span class="eyebrow" data-en="YOUR FIRST SESSION" data-cs="PRVNÍ HERNÍ RELACE">YOUR FIRST SESSION</span><h2 data-en="Three steps to the streets." data-cs="Tři kroky do ulic.">Three steps to the streets.</h2></div><p data-en="You bring the game. LibertyLink brings the connection. One player runs the relay; everyone launches their own local copy." data-cs="Hru dodáš ty. LibertyLink zajistí propojení. Jeden hráč spustí relay a každý hraje na své vlastní instalaci.">You bring the game. LibertyLink brings the connection. One player runs the relay; everyone launches their own local copy.</p></div>
+      <div class="steps-grid">
+        <article class="step-card"><span>01</span><h3 data-en="Prepare your game" data-cs="Připrav si hru">Prepare your game</h3><p data-en="Use a supported GTA IV installation and the matching LibertyLink client package." data-cs="Použij podporovanou instalaci GTA IV a odpovídající balíček klienta LibertyLink.">Use a supported GTA IV installation and the matching LibertyLink client package.</p><a href="getting-started.html" data-en="Installation guide →" data-cs="Návod k instalaci →">Installation guide →</a></article>
+        <article class="step-card"><span>02</span><h3 data-en="Start a LAN relay" data-cs="Spusť LAN relay">Start a LAN relay</h3><p data-en="Run the small server app on a PC with a private IPv4 address and allow the two UDP ports on your private network." data-cs="Spusť malou serverovou aplikaci na počítači s privátní IPv4 adresou a povol dva UDP porty v soukromé síti.">Run the small server app on a PC with a private IPv4 address and allow the two UDP ports on your private network.</p><a href="server-guide.html" data-en="Server tutorial →" data-cs="Návod na server →">Server tutorial →</a></article>
+        <article class="step-card"><span>03</span><h3 data-en="Meet in Liberty City" data-cs="Sejděte se v Liberty City">Meet in Liberty City</h3><p data-en="Connect over the same LAN using the in-game multiplayer menu or the available server discovery flow." data-cs="Připojte se přes stejnou LAN pomocí multiplayer menu ve hře nebo dostupného vyhledávání serverů.">Connect over the same LAN using the in-game multiplayer menu or the available server discovery flow.</p><a href="getting-started.html#join" data-en="How to join →" data-cs="Jak se připojit →">How to join →</a></article>
+      </div>
+    </div></section>
+    <section class="server-promo"><div class="container server-promo-inner">
+      <div class="server-promo-copy"><span class="eyebrow" data-en="YOUR SERVER. YOUR RULES." data-cs="TVŮJ SERVER. TVÁ PRAVIDLA.">YOUR SERVER. YOUR RULES.</span><h2 data-en="Bring your own corner of the city." data-cs="Vytvoř si vlastní kout města.">Bring your own corner of the city.</h2><p data-en="The current relay is lightweight and easy to run on a Windows PC. Follow the step-by-step guide for the server download, private IP, firewall rule, and first connection." data-cs="Současný relay je nenáročný a snadno ho spustíš na Windows PC. Podrobný návod tě provede stažením serveru, privátní IP adresou, firewallem i prvním připojením.">The current relay is lightweight and easy to run on a Windows PC. Follow the step-by-step guide for the server download, private IP, firewall rule, and first connection.</p><a class="button button-primary" href="server-guide.html"><span data-en="Open the hosting tutorial" data-cs="Otevřít návod na hosting">Open the hosting tutorial</span><span aria-hidden="true">↗</span></a></div>
+      <div class="terminal-card"><div class="terminal-top"><span></span><span></span><span></span><label>LibertyLink Server</label></div><pre><code>LLMP LLN3 native server
+trusted LAN only
+
+Game UDP       :27890
+Discovery UDP  :27891
+Peers          0 / 4
+
+Waiting for players...</code></pre><div class="terminal-foot"><span class="status-dot"></span><span data-en="PRIVATE SESSION · LOCAL NETWORK" data-cs="SOUKROMÁ RELACE · LOKÁLNÍ SÍŤ">PRIVATE SESSION · LOCAL NETWORK</span></div></div>
+    </div></section>
+    <section class="section section-light" id="faq"><div class="container faq-layout">
+      <div class="faq-intro"><span class="eyebrow eyebrow-dark" data-en="GOOD TO KNOW" data-cs="DŮLEŽITÉ INFORMACE">GOOD TO KNOW</span><h2 data-en="Before you join." data-cs="Než se připojíš.">Before you join.</h2><p data-en="LibertyLink is an active development project. These are the current boundaries, not promises about future builds." data-cs="LibertyLink je aktivně vyvíjený projekt. Toto jsou současná omezení, nikoli sliby budoucích verzí.">LibertyLink is an active development project. These are the current boundaries, not promises about future builds.</p></div>
+      <div class="faq-list">
+        <details><summary data-en="Can I host a public internet server?" data-cs="Mohu hostovat veřejný internetový server?">Can I host a public internet server?</summary><p data-en="No. The current relay is unauthenticated and restricted to trusted private networks. Do not forward ports 27890 or 27891 or expose it to the public internet." data-cs="Ne. Současný relay nemá autentizaci a je omezen na důvěryhodné privátní sítě. Nepřesměrovávej porty 27890 ani 27891 a nevystavuj ho veřejnému internetu.">No. The current relay is unauthenticated and restricted to trusted private networks. Do not forward ports 27890 or 27891 or expose it to the public internet.</p></details>
+        <details><summary data-en="How many players can join?" data-cs="Kolik hráčů se může připojit?">How many players can join?</summary><p data-en="The current native relay is capped at four connected peers. It is a small LAN session coordinator, not a large public server platform." data-cs="Současný nativní relay má limit čtyř připojených hráčů. Jde o malý koordinátor LAN relace, nikoli platformu pro velké veřejné servery.">The current native relay is capped at four connected peers. It is a small LAN session coordinator, not a large public server platform.</p></details>
+        <details><summary data-en="Does LibertyLink include GTA IV?" data-cs="Obsahuje LibertyLink GTA IV?">Does LibertyLink include GTA IV?</summary><p data-en="No. You must own and install a supported copy of GTA IV. LibertyLink does not distribute the game or its assets." data-cs="Ne. Musíš vlastnit a mít nainstalovanou podporovanou kopii GTA IV. LibertyLink hru ani její soubory nedistribuuje.">No. You must own and install a supported copy of GTA IV. LibertyLink does not distribute the game or its assets.</p></details>
+        <details><summary data-en="Are story missions and saves synchronized?" data-cs="Synchronizují se příběhové mise a uložené pozice?">Are story missions and saves synchronized?</summary><p data-en="No complete story co-op or shared campaign-save system is available. Saves are not transferred or merged between players. Keep your own backups." data-cs="Kompletní příběhový co-op ani sdílený systém ukládání kampaně nejsou k dispozici. Uložené pozice se mezi hráči nepřenášejí ani neslučují. Vždy měj vlastní zálohy.">No complete story co-op or shared campaign-save system is available. Saves are not transferred or merged between players. Keep your own backups.</p></details>
+        <details><summary data-en="Is the 0.5.0 Windows launcher preview the gameplay build?" data-cs="Je Windows launcher preview 0.5.0 určený pro hraní?">Is the 0.5.0 Windows launcher preview the gameplay build?</summary><p data-en="No. The 0.5.0 preview is a UI preview; its Play and Join paths are disabled. Use the RC5.1 release page for the current gameplay packages." data-cs="Ne. Preview 0.5.0 je pouze ukázka rozhraní; funkce Play a Join jsou vypnuté. Aktuální herní balíčky najdeš ve vydání RC5.1.">No. The 0.5.0 preview is a UI preview; its Play and Join paths are disabled. Use the RC5.1 release page for the current gameplay packages.</p></details>
+      </div>
+    </div></section>
+  </main>
+  <footer class="site-footer"><div class="container footer-main"><a class="brand" href="index.html"><span class="brand-mark">LL</span><span>LIBERTY<span class="brand-light">LINK</span></span></a><p data-en="An independent community project. Not affiliated with Rockstar Games or Take-Two Interactive." data-cs="Nezávislý komunitní projekt. Není spojen se společnostmi Rockstar Games ani Take-Two Interactive.">An independent community project. Not affiliated with Rockstar Games or Take-Two Interactive.</p><div class="footer-links"><a href="getting-started.html" data-en="Getting started" data-cs="Začínáme">Getting started</a><a href="server-guide.html" data-en="Server guide" data-cs="Návod na server">Server guide</a><a href="https://github.com/thomasek983-maker/LibertyLink" target="_blank" rel="noopener">GitHub ↗</a><a href="https://github.com/thomasek983-maker/LibertyLink/releases" target="_blank" rel="noopener" data-en="Releases" data-cs="Vydání">Releases</a></div></div><div class="container footer-bottom"><span>© 2026 LIBERTYLINK</span><span data-en="Built for the streets of Liberty City." data-cs="Vytvořeno pro ulice Liberty City.">Built for the streets of Liberty City.</span><span>LLN3 · DEVELOPMENT BUILD</span></div></footer>
+</body></html>
