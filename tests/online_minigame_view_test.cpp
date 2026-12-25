@@ -128,6 +128,11 @@ int main(){
  cargo_driver=true;choose(26,22,MiniAccess::Ready,true,false);assert(sent==22&&last==ModuleCommand::AcceptJob);
  s.joined=true;s.job_state=4;choose(27,22,MiniAccess::Ready,true,false);assert(sent==23&&last==ModuleCommand::CompleteJob);
  mini.close_immediate();displayed.clear();draw_online_minigame_hud(s,22,true,false,now,[](uint64_t id){return std::to_string(id);},rect,text);assert(std::find(displayed.begin(),displayed.end(),"CARGO CHECKPOINT JOB")!=displayed.end()||czech_ui());
+ s.job_active=false;s.race_active=false;displayed.clear();
+ choose(31,11,MiniAccess::Ready,true,true);assert(sent==23); // disabled Deathmatch must never send a command
+ assert(std::find(displayed.begin(),displayed.end(),"Deathmatch (unavailable)")!=displayed.end()||czech_ui());
+ assert(std::find(displayed.begin(),displayed.end(),"Unavailable: verified PvP hits missing")!=displayed.end()||czech_ui());
+ choose(31,22,MiniAccess::Ready,true,true);assert(sent==23);
  assert(!minigame_active()); // online never starts local zombie/checkpoint
  suspend_minigames();assert(race_marker_reset_requested&&!minigame_menu_open);
 }

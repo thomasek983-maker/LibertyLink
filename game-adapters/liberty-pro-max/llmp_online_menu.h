@@ -3,8 +3,8 @@
 // Separate F3 online-mode controller. No native calls or save mutations.
 #include "llmp_native_net.h"
 namespace llmp_native {
-enum class OnlineMiniAction:uint8_t {GToggle,PartyToggle,TrialToggle,CopsToggle,Police,Runner,LeaveRole,StartCops,VIPToggle,VIPDriver,Escort,StartVIP,ZombieToggle,StartZombie,ObserveZombie,JobToggle,JobPoint,JobClear,StartJob,AcceptJob,CompleteJob,AbortJob,CargoToggle,StartCargo,Join,AddPoint,ClearCourse,Laps,Start,StartTrial,Stop,Close};
-enum class OnlineMiniResult:uint8_t {RequestSent,CourseChanged,Closed,Unavailable,HostOnly,NeedTwoPoints,NeedParty,NeedTrial,NeedTeams,NeedConvoy,NeedJobRoute,NeedTaxi,NeedCargo,NeedSafePosition,TooClose,Full,Busy,Retry};
+enum class OnlineMiniAction:uint8_t {GToggle,PartyToggle,TrialToggle,CopsToggle,Police,Runner,LeaveRole,StartCops,VIPToggle,VIPDriver,Escort,StartVIP,ZombieToggle,StartZombie,ObserveZombie,JobToggle,JobPoint,JobClear,StartJob,AcceptJob,CompleteJob,AbortJob,CargoToggle,StartCargo,DeathmatchUnavailable,Join,AddPoint,ClearCourse,Laps,Start,StartTrial,Stop,Close};
+enum class OnlineMiniResult:uint8_t {RequestSent,CourseChanged,Closed,Unavailable,HostOnly,NeedTwoPoints,NeedParty,NeedTrial,NeedTeams,NeedConvoy,NeedJobRoute,NeedTaxi,NeedCargo,NeedsPvPProof,NeedSafePosition,TooClose,Full,Busy,Retry};
 struct OnlineMiniController{
  uint64_t host=0;uint32_t epoch=0;std::vector<ModulePoint> course;uint8_t laps=1;
  void sync(const ModuleState& s,bool local_free_roam){
@@ -16,6 +16,9 @@ struct OnlineMiniController{
  template<class Send> OnlineMiniResult act(OnlineMiniAction action,const ModuleState& s,uint64_t self,bool local_free_roam,bool position_valid,ModulePoint pos,Send send){
   sync(s,local_free_roam);
   if(action==OnlineMiniAction::Close)return OnlineMiniResult::Closed;
+ // No negotiated player-victim damage or attacker/generation proof exists.
+ // Do not send a control or activate a mode from health/fire snapshots.
+ if(action==OnlineMiniAction::DeathmatchUnavailable)return OnlineMiniResult::NeedsPvPProof;
   if(!local_free_roam||!s.supported||!s.host||!self)return OnlineMiniResult::Unavailable;
   if(action==OnlineMiniAction::Join){
    if(s.race_active)return OnlineMiniResult::Busy;
@@ -140,6 +143,7 @@ inline std::string online_mini_status(OnlineMiniResult result,bool cs){
  case OnlineMiniResult::NeedJobRoute:return cs?"Hostitel musi zaznamenat 2 body":"Host must capture 2 route points";
  case OnlineMiniResult::NeedTaxi:return cs?"Je nutne ridit skutecne taxi":"Drive an actual taxi";
  case OnlineMiniResult::NeedCargo:return cs?"Je nutne ridit overeny nakladni vuz":"Drive a supported cargo vehicle";
+ case OnlineMiniResult::NeedsPvPProof:return cs?"Nedostupne: chybi overeny PvP zasah":"Unavailable: verified PvP hits missing";
  case OnlineMiniResult::NeedSafePosition:return cs?"Vyber bezpecne venkovni misto":"Choose a safe outdoor position";
  case OnlineMiniResult::TooClose:return cs?"Checkpointy min. 36 m od sebe":"Separate checkpoints by 36 m";
  case OnlineMiniResult::Full:return cs?"Maximalne 8 checkpointu":"Maximum 8 checkpoints";
