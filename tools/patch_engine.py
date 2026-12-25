@@ -44,6 +44,12 @@ def transform(r,m,p,h):
   if(MH_Initialize()!=MH_OK||!game::resolve_addresses()){
     log::error("LLMP: deferred initialization failed");return 0;
   }
+  // Crash signature in the original upstream draw path: do not spawn any
+  // remote ped (or install gameplay hooks) unless the verified guard is live.
+  if(!model_swap::install_native_draw_copy_guard()){
+    log::error("LLMP: native draw-copy guard unavailable; multiplayer activation stopped");
+    return 0;
+  }
   coop::native_activate(direct);
   static unsigned long long frame=0, ran=0;
   static bool installed=false, reported=false;
@@ -53,6 +59,7 @@ def transform(r,m,p,h):
     ran=frame;
     if(!reported){reported=true;log::info("LLMP: active inside main script WAIT");}
     if(natives::handler(0x6C4568A7)&&natives::invoke<bool>(0x6C4568A7))return;
+    model_swap::report_native_draw_copy_guard();
     coop::native_tick();
   });
   script::on_frame_start([]{
@@ -84,13 +91,81 @@ def transform(r,m,p,h):
     p=once(p,'kProtocolVersion = 6;','kProtocolVersion = 0x4c01;')
     return r,m,p,h
 
+def transform_draw_copy_guard(source,header):
+    # Reuse the pinned upstream's original bounded null-copy detour verbatim.
+    # Only its single draw-list-copy target is needed in native interoperability
+    # mode. Do not install the broader model-change/render callback detours.
+    for anchor in ['constexpr std::uintptr_t kFnDrawListCopy = 0x8DC9E0;',
+                   'void* __cdecl draw_list_copy_detour(',
+                   'if (!src && size && size <= sizeof(g_zeros))',
+                   'alignas(16) const std::uint8_t g_zeros[0x1000] = {};']:
+        if source.count(anchor)!=1: raise ValueError('Missing or ambiguous verified draw-copy guard anchor: '+anchor)
+    source=once(source,'#include "core/log.h"','#include "core/log.h"\n#include "core/game_version.h"')
+    header=once(header,'void install();','void install();\n// Native overlay: only the verified draw-list null-copy guard. False prevents activation.\nbool install_native_draw_copy_guard();\nvoid report_native_draw_copy_guard();')
+    source=once(source,'namespace {\n// What the player carries, kept across a model change:', '''bool install_native_draw_copy_guard() {
+  // Fixed VA is audited only for the pinned Steam CE 1.2.0.59 build.
+  if (query_game_version() != kSupportedVersion) {
+    log::error("LLMP: draw-copy guard executable version mismatch");
+    return false;
+  }
+  const auto module=GetModuleHandleW(nullptr);
+  if (!module) return false;
+  void* target=at_static<void*>(kFnDrawListCopy);
+  MEMORY_BASIC_INFORMATION page{};
+  if (!VirtualQuery(target,&page,sizeof(page)) || page.State!=MEM_COMMIT ||
+      page.Type!=MEM_IMAGE || page.AllocationBase!=module || (page.Protect & PAGE_GUARD)) {
+    log::error("LLMP: draw-copy guard target is not a trusted image page");
+    return false;
+  }
+  const DWORD protect=page.Protect & 0xFF;
+  if (protect!=PAGE_EXECUTE && protect!=PAGE_EXECUTE_READ &&
+      protect!=PAGE_EXECUTE_READWRITE && protect!=PAGE_EXECUTE_WRITECOPY) {
+    log::error("LLMP: draw-copy guard target is not executable");
+    return false;
+  }
+  const auto created=MH_CreateHook(target,reinterpret_cast<void*>(&draw_list_copy_detour),
+                                   reinterpret_cast<void**>(&g_copy_orig));
+  if (created!=MH_OK) {
+    log::error("LLMP: draw-copy guard creation failed: {}",MH_StatusToString(created));
+    return false;
+  }
+  if (!g_copy_orig) {
+    (void)MH_RemoveHook(target);
+    log::error("LLMP: draw-copy guard has no original trampoline");
+    return false;
+  }
+  const auto enabled=MH_EnableHook(target);
+  if (enabled!=MH_OK) {
+    if (MH_RemoveHook(target)==MH_OK) g_copy_orig=nullptr;
+    log::error("LLMP: draw-copy guard enable failed: {}",MH_StatusToString(enabled));
+    return false;
+  }
+  log::info("LLMP: verified 1.2.0.59 draw-list null-copy guard enabled");
+  return true;
+}
+
+void report_native_draw_copy_guard() {
+  static ULONGLONG last=0;
+  const auto now=GetTickCount64();
+  if (now-last<5000) return;
+  last=now;
+  const LONG count=InterlockedExchange(&g_null_copies,0);
+  if (count) log::warn("LLMP: draw-copy guard substituted zero render data {} time(s)",count);
+}
+
+namespace {
+// What the player carries, kept across a model change:''')
+    return source,header
+
 def patch(repo):
     head=verify(repo, 'windows')['commit']
     if not (repo/'LICENSE').read_text(encoding='utf-8').startswith('MIT License'):
         raise ValueError('Expected upstream MIT license')
     remote=repo/'src/sync/remote_players.cpp'; main=repo/'src/dllmain.cpp'; proto=repo/'src/net/protocol.h'; header=repo/'src/sync/remote_players.h'
     r,m,p,h=transform(*(path.read_text(encoding='utf-8') for path in (remote,main,proto,header)))
-    for path,content in [(remote,r),(main,m),(proto,p),(header,h),(repo/'src/llmp_discovery_wire.h',(ROOT/'game-client/discovery_wire.h').read_text()),(repo/'src/llmp_native_net.h',(ROOT/'game-adapters/liberty-pro-max/llmp_native_net.h').read_text()),(repo/'src/llmp_menu.h',(ROOT/'game-adapters/liberty-pro-max/llmp_menu.h').read_text())]:
+    model=repo/'src/game/model_swap.cpp'; model_header=repo/'src/game/model_swap.h'
+    mc,mh=transform_draw_copy_guard(model.read_text(encoding='utf-8'),model_header.read_text(encoding='utf-8'))
+    for path,content in [(model,mc),(model_header,mh),(remote,r),(main,m),(proto,p),(header,h),(repo/'src/llmp_discovery_wire.h',(ROOT/'game-client/discovery_wire.h').read_text()),(repo/'src/llmp_native_net.h',(ROOT/'game-adapters/liberty-pro-max/llmp_native_net.h').read_text()),(repo/'src/llmp_menu.h',(ROOT/'game-adapters/liberty-pro-max/llmp_menu.h').read_text())]:
         path.write_text(content,encoding='utf-8')
     print('LibertyLink patch applied to',head)
 if __name__=='__main__':
