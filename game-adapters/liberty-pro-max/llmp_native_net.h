@@ -118,6 +118,17 @@ inline std::string configured_nickname(){
  const char* raw=std::getenv("LLMP_NICKNAME");if(!raw)return {};
  std::string value(raw);return valid_nickname(value)?value:std::string{};
 }
+// A pending passenger may be held in place until its driver's car streams in.
+// Track only freezes applied by the seating code, and release them on foot or in a seat.
+struct RemotePassengerHold {
+ bool waiting=false;
+ template<class Freeze>
+ void set(bool next, Freeze freeze) {
+  if (next==waiting) return;
+  freeze(next);
+  waiting=next;
+ }
+};
 struct Remote {uint64_t id=0;uint32_t seq=0;Pose goal{};Clock::time_point seen{};std::string nickname;Clock::time_point named_at{};};
 // Accept each snapshot chunk once; reject stale batches (including across uint32 wrap).
 struct WorldChunkWindow {

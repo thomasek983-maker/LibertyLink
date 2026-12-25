@@ -4,7 +4,21 @@
 #include <iostream>
 #include <limits>
 using namespace llmp_native;
+void test_remote_passenger_hold() {
+ RemotePassengerHold hold;
+ std::vector<bool> calls;
+ const auto freeze=[&](bool value){calls.push_back(value);};
+ hold.set(false,freeze); // A pedestrian we did not freeze.
+ hold.set(true,freeze);  // Driver's car is unavailable.
+ hold.set(true,freeze);  // Another update while the car is unavailable.
+ hold.set(false,freeze); // Passenger pose changes to on foot.
+ hold.set(false,freeze);
+ hold.set(true,freeze);  // Another seat request.
+ hold.set(false,freeze); // Seat becomes available.
+ assert((calls==std::vector<bool>{true,false,true,false}));
+}
 int main(){
+ test_remote_passenger_hold();
  assert(menu_toggle_key(0x79));
  assert(!menu_toggle_key(0x73)); // F4 belongs to the trainer, not the multiplayer menu
  Menu m;Client c;m.init("192.168.0.10",27890,true);

@@ -43,7 +43,7 @@ void LLMPNativeFrame() {
       }else playable_frames=0;
     }
     static bool ever_joined=false;if(menu.active())ever_joined=true;if(!ever_joined)return;
-    struct Avatar {uint64_t id=0;uint32_t ped=0,car=0,car_kind=0;Pose current{};Clock::time_point applied{};uint32_t model=0,weapon=0;Clock::time_point last_task{};uint32_t blip=0;};
+    struct Avatar {uint64_t id=0;uint32_t ped=0,car=0,car_kind=0;Pose current{};Clock::time_point applied{};uint32_t model=0,weapon=0;Clock::time_point last_task{};uint32_t blip=0; RemotePassengerHold seat_hold;};
     struct AmbientPed {uint32_t ped=0,model=0;bool adopted=false;Clock::time_point seen{},last_task{};};
     static std::array<Avatar,3> avatars{};
     static std::unordered_map<uint64_t,AmbientPed> ambient_peds;
@@ -211,7 +211,7 @@ void LLMPNativeFrame() {
       if(a.id!=r.id)remove(a);
       if(a.ped&&a.model!=remote_model)remove(a);
       if(a.ped&&!ours(a)){remove_blip(a);release_car(a);a={};}
-      if(a.car&&(!driving(r.goal)||a.car_kind!=r.goal.car||!car_ours(a)))remove(a);
+      if(a.car&&(!driving(r.goal)||a.car_kind!=r.goal.car||!car_ours(a)))release_car(a);
       if(!a.ped){needs_model=true;if(!B(IS_MODEL_IN_CDIMAGE,{remote_model})||!B(is_ped,{remote_model}))continue;N(REQUEST_MODEL,{remote_model});model_requested=true;if(!B(HAS_MODEL_LOADED,{remote_model}))continue;
         Wr32(Out(4),0);N(create,{4,remote_model,Bits(r.goal.x),Bits(r.goal.y),Bits(r.goal.z),Out(4),1});uint32_t ped=OutVal(4);
         if(!ped||ped==g.ped||!B(exists,{ped}))continue;
@@ -220,6 +220,8 @@ void LLMPNativeFrame() {
         N(block,{ped,1});N(freeze,{ped,0});N(collision,{ped,1});N(SET_CHAR_INVINCIBLE,{ped,1});
         WarnF("LLMP: remote player ped created with replicated model\n");
       }
+      if(!r.goal.seat||!cars_ready)
+        a.seat_hold.set(false,[&](bool hold){N(freeze,{a.ped,uint32_t(hold)});});
       float dt=std::chrono::duration<float>(now-a.applied).count();a.applied=now;
       a.current=approach(a.current,r.goal,1.f-std::exp(-std::clamp(dt,0.f,.25f)*12.f));
       if(!r.goal.car){
@@ -337,13 +339,14 @@ void LLMPNativeFrame() {
         uint32_t target=0;
         if(r.goal.owner==client.identity()&&local_car&&driving(own)&&own.car==r.goal.car)target=local_car;
         for(const auto& d:avatars)if(d.id==r.goal.owner&&car_ours(d)&&d.car_kind==r.goal.car)target=d.car;
+        const auto hold=[&](bool waiting){a.seat_hold.set(waiting,[&](bool value){N(freeze,{a.ped,uint32_t(value)});});};
         uint32_t seat=r.goal.seat-1;
         if(target&&B(car_exists,{target})&&seat<max_seats(target)){
-          if(seat_of(target,a.ped)==r.goal.seat)continue;
-          if(seat_free(target,seat)){if(ped_car(a.ped))exit_car(a.ped,a.current);N(freeze,{a.ped,0});N(0x172376FE,{a.ped,target,seat});continue;}
+          if(seat_of(target,a.ped)==r.goal.seat){hold(false);continue;}
+          if(seat_free(target,seat)){if(ped_car(a.ped))exit_car(a.ped,a.current);hold(false);N(0x172376FE,{a.ped,target,seat});continue;}
         }
         if(ped_car(a.ped))exit_car(a.ped,a.current);
-        N(freeze,{a.ped,1});N(move,{a.ped,Bits(a.current.x),Bits(a.current.y),Bits(a.current.z)});
+        hold(true);N(move,{a.ped,Bits(a.current.x),Bits(a.current.y),Bits(a.current.z)});
       }
       if(Pressed(0x7B)&&connected&&!menu.open()){
         if(own.seat){Pose p=own;p.x+=2.5f;p.z+=.2f;exit_car(g.ped,p);}
