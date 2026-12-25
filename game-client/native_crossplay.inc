@@ -40,7 +40,7 @@ struct WindowsTrainer {
  enum Action {OpenPage=1,Back,God,NeverWanted,NeverTired,Heal,Cash100k,Cash1m,Teleport,
               WantedChange,WantedMax,WantedClear,Spawn,FixCar,CarGod,Boost,Flip,Colour,
               ExplodeCar,GiveAll,GiveWeapon,TimeChange,WeatherChange,SlowMo,EmptyStreets,
-              PedsFlee,MoonGravity,Windscreen,Launch,ExplosionFront,StarsGod,ChooseAvatar,StopVehicle,Unarmed,Noon,Midnight,NormalTime};
+              PedsFlee,MoonGravity,Windscreen,Launch,ExplosionFront,StarsGod,ChooseAvatar,StopVehicle,Unarmed,Noon,Midnight,NormalTime,ZombieSurvival};
  struct Row {std::string title,detail;int action=0,arg=0,extra=0;std::string model;};
  struct Weapon {const char* name;uint32_t id,ammo;};
  bool shown=false,god=false,never_wanted=false,never_tired=false,car_god=false;
@@ -206,7 +206,7 @@ struct WindowsTrainer {
     break;
    }
    case Chaos:
-    r={{"Everyone runs from you",peds_flee?"ON":"OFF",PedsFlee},
+    r={{"Zombie survival",llmp_native::zombie_mode_on()?"ON / "+std::to_string(llmp_native::zombie_kill_count()):"Local outdoor free roam only",ZombieSurvival},{"Everyone runs from you",peds_flee?"ON":"OFF",PedsFlee},
        {"Moon gravity",low_gravity?"ON":"OFF",MoonGravity},
        {"Fly through windscreen",windscreen?"ON":"OFF",Windscreen},
        {"Launch me into the sky","On foot only",Launch},
@@ -259,6 +259,7 @@ struct WindowsTrainer {
    case Noon:n::invoke(0x52100540,12u,0u);break;
    case Midnight:n::invoke(0x52100540,0u,0u);break;
    case NormalTime:slow_mo=false;n::invoke(0x24D467CC,1.f);break;
+   case ZombieSurvival:if(!dir){llmp_native::set_zombie_mode(!llmp_native::zombie_mode_on());notice=llmp_native::zombie_mode_on()?"Zombie survival enabled":"Zombie survival disabled";}break;
   }
  }
  template<class Key,class Rect,class Text>
@@ -323,6 +324,40 @@ struct WindowsTrainer {
  }
 };
 
+// Local-only survival mode, independent of the LLN3 replica pipeline.
+static void LLMPZombieFrame(bool network_active,n::Ped me,llmp_native::Clock::time_point now){
+ using namespace llmp_native;
+ static ZombieMode mode;
+ if(!zombie_mode_on()&&!mode.has_work()){zombie_mode_reset_pending=false;return;}
+ for(uint32_t h:{0x46531797u,0x0A3D60CEu,0x6A6B4F18u,0x2B5C06E6u,0x771C2838u,0x0E2438E5u,0x502B5185u,0x4E61480Au,0x00FA0E33u,0x5D877285u,0x4A673763u,0x0E3B49BFu,0x76247429u,0x6BA520F0u,0x575E2880u,0x1F157FD3u,0x2BC64736u,0x028227F7u,0x59EE3A11u,0x5DE43980u,0x4ECE1AD2u}){
+  if(!n::handler(h)){suspend_zombie_mode();return;}
+ }
+ if(n::invoke<bool>(0x59EE3A11u)||(n::invoke<bool>(0x5DE43980u)&&!n::invoke<bool>(0x4ECE1AD2u))){suspend_zombie_mode();return;}
+ auto position=[](uint32_t ped){const auto p=n::GetCharCoordinates(ped);return Pose{p.x,p.y,p.z,0};};
+ ZombieOps ops{
+  [](uint32_t ped){return ped&&n::DoesCharExist(ped);},
+  [](uint32_t ped){return n::GetCharModel(ped);},
+  [](uint32_t ped){return n::IsCharDead(ped);},
+  position,
+  [](uint32_t model){return n::IsModelInCdimage(model)&&n::IsThisModelAPed(model);},
+  [](uint32_t model){n::RequestModel(model);},
+  [](uint32_t model){return n::HasModelLoaded(model);},
+  [](uint32_t model){n::MarkModelAsNoLongerNeeded(model);},
+  [](Pose p,Pose& out){float x=0,y=0,z=0;
+   if(!n::invoke<bool>(0x5D877285u,p.x,p.y,p.z,true,&x,&y,&z))return false;
+   out={x,y,z,0};return true;
+  },
+  [](uint32_t model,Pose p){n::Ped ped=0;n::invoke(0x4A673763u,n::kPedTypeCivMale,model,p.x,p.y,p.z,&ped,false);return static_cast<uint32_t>(ped);},
+  [](uint32_t ped){n::SetBlockingOfNonTemporaryEvents(ped,true);n::RemoveAllCharWeapons(ped);n::SetCharHealth(ped,140);},
+  [](uint32_t ped,uint32_t target){n::invoke(0x1F157FD3u,ped,target);},
+  [](uint32_t ped){auto handle=static_cast<n::Ped>(ped);n::DeleteChar(handle);}
+ };
+ const bool playable=me&&n::DoesCharExist(me)&&!n::IsCharDead(me);
+ uint32_t interior=0xffffffffu;
+ if(playable&&!network_active&&!n::invoke<bool>(0x2BC64736u))n::invoke(0x028227F7u,me,&interior);
+ mode.tick(interior==0,me,playable?position(me):Pose{},now,ops);
+}
+
 void llmp_native_tick() {
   using namespace llmp_native;
   if(llmp_native_host().empty()){static bool logged=false;if(!logged){logged=true;log::error("LLMP: native mode selected but configuration is invalid");}return;}
@@ -345,7 +380,7 @@ void llmp_native_tick() {
   const auto& config=llmp_native_config();menu.controls(config.bind,menu.target().port,config.request,config.token);
   static bool told=false;
   if(!told){told=true;log::info("LLMP: automatic join armed; waiting for the playable story world");}
-  if(!n::available())return;
+  if(!n::available()){suspend_zombie_mode();return;}
   if(!armed){
     const auto player=n::GetPlayerId();
     if(!n::IsPlayerPlaying(player)){playable_frames=0;return;}
@@ -413,11 +448,11 @@ void llmp_native_tick() {
   static const bool car_natives=[] {for(uint32_t h:{0x71184DA3u,0x21CC647Fu,0x67A42263u,0x22457083u,0x5FF84497u,0x2D432EABu,0x46803CFAu,0x295C4C52u,0x6A9033B3u,0x394E733Eu,0x7F71342Du,0x2F1D6843u,0x73D3504Au,0x12D64378u,0x75E40528u,0x172376FEu,0x6A77506Au,0x1BDA0DA5u,0x554014F1u,0x5E756B51u})if(!n::handler(h)){log::error("LLMP: missing vehicle native {}",h);return false;}return true;}();
   const bool cars_ready=full_replica&&car_natives&&menu.vehicles();
   const auto player=n::GetPlayerId();
-  if(!n::IsPlayerPlaying(player))return;
+  if(!n::IsPlayerPlaying(player)){suspend_zombie_mode();return;}
   const n::Ped me=n::GetPlayerChar(player);
-  if(!me||!n::DoesCharExist(me))return;
+  if(!me||!n::DoesCharExist(me)){suspend_zombie_mode();return;}
   auto p=n::GetCharCoordinates(me);Pose own{p.x,p.y,p.z,n::GetCharHeading(me)};
-  if(!valid(own))return;
+  if(!valid(own)){suspend_zombie_mode();return;}
   const auto local_car=cars_ready&&n::IsCharInAnyCar(me)?n::StoreCarCharIsInNoSave(me):0;
   if(local_car&&n::DoesVehicleExist(local_car)&&n::GetDriverOfCar(local_car)==me){
     bool replica=false;for(const auto& a:avatars)if(a.car==local_car)replica=true;
@@ -430,6 +465,7 @@ void llmp_native_tick() {
   auto trainer_key=[&](int vk){return trainer_input.pressed(vk);};
   auto trainer_text=[&](float x,float y,const std::string& value,float scale,unsigned r,unsigned g,unsigned b){draw_text(x,y,ui_text(value),scale,r,g,b);};
   if(draw_ready){reset_text_state();trainer.frame(client,menu,me,player,now,trainer_key,draw_rect,trainer_text);}
+  LLMPZombieFrame(menu.active()||client.connected(now),me,now);
   if(!ever_joined)return;
   static bool radar_native=false,blip_natives=false,tag_native=false;
   static Clock::time_point last_hud_probe{};
@@ -468,6 +504,14 @@ void llmp_native_tick() {
   }
   if(menu.active())client.send_mission_cue(mission_diagnostics_enabled()?trace.current():MissionCue::NoChange,now);
   if(menu.active()&&n::handler(0x2BC64736u)){const bool active=n::invoke<bool>(0x2BC64736u);client.send_story_sample(active,now);client.send_mission_candidate(mission_observation().candidate(active,now),now);}
+  if(mission_results_enabled()&&menu.active()){
+    client.send_mission_result({},now);
+    const auto result=client.mission_result(now);
+    if(draw_ready&&result.status&&result.id!=client.identity()&&!menu.open()&&!trainer.shown){
+      draw_rect(.29f,.08f,.42f,.035f,22,23,25,220);
+      draw_text(.30f,.088f,mission_result_label(result,czech_ui()),.26f,result.status==1?130:240,result.status==1?220:180,90);
+    }
+  }
   // Windows can receive a Mac host's observed route; does not yet capture one.
   if(route_hints_enabled()&&menu.active())client.send_mission_route(false,{},now);
   static EnvironmentFollower environment_follower;

@@ -15,7 +15,7 @@ def once(s,a,b):
 def transform(s):
     for anchor in ['namespace recomp::gen {','uint32_t N(uint32_t hash, std::initializer_list<uint32_t> args)', 'uint32_t Out(int i)', 'void RunTrainer(Ctx& c)', 'void GtaivTrainerFrame(Ctx&)', 'if (!B(IS_PAUSE_MENU_ACTIVE, {})) Frame();']:
         if anchor not in s: raise ValueError('Missing hook/ABI: '+anchor)
-    s=once(s,'#include "script_natives.h"','#include "script_natives.h"\n#include "llmp_native_net.h"\n#include "llmp_menu.h"')
+    s=once(s,'#include "script_natives.h"','#include "script_natives.h"\n#include "llmp_native_net.h"\n#include "llmp_menu.h"\n#include "llmp_zombie.h"')
     s=once(s,'return on;','return on || llmp_native::enabled();')
     # Pinned 1.0.8.0 high_fps_fixes.cpp documents scrThread name at +0x70 (24 bytes).
     # Observe the current WAIT thread, never mutate its state or inspect scripts.
@@ -29,6 +29,25 @@ def transform(s):
   }
 ''')
     s=once(s,'void f_00625750_lifted(Ctx& c);','void f_00B57FC0_lifted(Ctx& c);\nvoid f_00625750_lifted(Ctx& c);')
+    # Mission result handlers are verified in the pinned 1.0.8.0 registration.
+    # Preserve the original native exactly; read only the calling script name.
+    for address,status in [('00B1ACE0',1),('00B1ADC0',2),('00B1ADE0',3)]:
+        decl='void f_00625750_lifted(Ctx& c);'
+        s=once(s,decl,f'void f_{address}_lifted(Ctx& c);\n'+decl)
+        hook=f'''void f_{address}(Ctx& c) {{
+  std::string script;
+  if(llmp_native::enabled()&&llmp_native::mission_results_enabled()&&!g_c){{
+    const uint32_t thread=Rd32(kCurrentThread);
+    if(thread) {{
+      const char* name=reinterpret_cast<const char*>(GPtr(thread+0x70));
+      script.assign(name,strnlen(name,24));
+    }}
+  }}
+  f_{address}_lifted(c);
+  if(!script.empty())llmp_native::mission_result_observation().observe(script,{status},llmp_native::Clock::now());
+}}
+'''
+        s=once(s,'void f_00625750(Ctx& c) {',hook+'void f_00625750(Ctx& c) {')
     s=once(s,'void f_00625750(Ctx& c) {','''void f_00B57FC0(Ctx& c) {
   // 1.0.8.0 SET_ROUTE handler: context+8 points to [blip, enabled].
   uint32_t handle=0;bool enabled=false;std::string script;
@@ -56,7 +75,9 @@ void f_00625750(Ctx& c) {''')
     s=once(s,'void QuickKeys() {\n  if (Pressed(VK_F5)) {','void QuickKeys(bool allow) {\n  const bool f5=Pressed(VK_F5),f6=Pressed(VK_F6),f7=Pressed(VK_F7),f8=Pressed(VK_F8),f9=Pressed(VK_F9);\n  if (!allow) return;\n  if (f5) {')
     for key in ['F6','F7','F8','F9']:
         s=once(s,'if (Pressed(VK_'+key+'))','if ('+key.lower()+')')
-    s=once(s,'if (!g.ped) return;\n  MenuFrame();\n  if (!g.menu) QuickKeys();','if (!g.ped) return;\n  const bool trainer_toggle=Pressed(VK_F4);\n  bool multiplayer_open=false;\n  if (llmp_native::enabled()) { LLMPNativeFrame(trainer_toggle); multiplayer_open=llmp_native::multiplayer_menu_open; }\n  MenuFrame(trainer_toggle,!multiplayer_open);\n  QuickKeys(!g.menu&&!multiplayer_open&&!trainer_toggle);\n  if (multiplayer_open) return;')
+    s=once(s,'if (!g.ped) return;\n  MenuFrame();\n  if (!g.menu) QuickKeys();','if (!g.ped) { llmp_native::suspend_zombie_mode(); return; }\n  const bool trainer_toggle=Pressed(VK_F4);\n  bool multiplayer_open=false;\n  if (llmp_native::enabled()) { LLMPNativeFrame(trainer_toggle); multiplayer_open=llmp_native::multiplayer_menu_open; }\n  MenuFrame(trainer_toggle,!multiplayer_open);\n  QuickKeys(!g.menu&&!multiplayer_open&&!trainer_toggle);\n  if (multiplayer_open) return;')
+    s=once(s,'if (!CallGuest(c, kFindPlayerPed, {})) return;','if (!CallGuest(c, kFindPlayerPed, {})) { llmp_native::suspend_zombie_mode(); return; }')
+    s=once(s,'if (CallGuest(c, natives::kCutsceneRunning, {}) & 0xFF) return;','if (CallGuest(c, natives::kCutsceneRunning, {}) & 0xFF) { llmp_native::suspend_zombie_mode(); return; }')
     s=once(s,'PutString(at, s, kLineSize);','PutString(at, llmp_native::ui_text(s), kLineSize);')
     # Avatar choice is cosmetic on other peers; never replace the actual story ped.
     s=once(s,'kVehicleGroup0 = 100','kAvatar, kVehicleGroup0 = 100')
@@ -81,6 +102,7 @@ void f_00625750(Ctx& c) {''')
         if(natives::Find(*g_c,0x6CF44DD6u))N(0x6CF44DD6u,{g.ped,0,1});
       }));
       v.push_back''')
+    s=once(s,'    case kFun:\n      v.push_back','    case kFun:\n      v.push_back(Toggle("Zombie survival",llmp_native::zombie_mode_on(),[](bool requested){\n        if(requested&&(llmp_native::trainer_network_active||!natives::Find(*g_c,0x2BC64736u)||B(0x2BC64736u,{}))){Say("Offline free roam only");return;}\n        llmp_native::set_zombie_mode(requested);Say(requested?"Zombie survival enabled":"Zombie survival disabled");\n      }));\n      v.push_back')
     s=once(s,'    case kWorld: {\n      Wr32','''    case kWorld: {
       auto safe=[](){if(llmp_native::trainer_network_active||!natives::Find(*g_c,0x2BC64736u)||B(0x2BC64736u,{})){Say("Offline free roam only");return false;}return true;};
       v.push_back(Action("Set noon", [safe]{if(safe())N(SET_TIME_OF_DAY,{12,0});}));
@@ -129,14 +151,17 @@ def patch(repo,commit):
     if 'GNU GENERAL PUBLIC LICENSE' not in (repo/'LICENSE').read_text():raise ValueError('Expected upstream GPL license')
     path=repo/'src/trainer.cpp'; source=transform(path.read_text());cm=(repo/'CMakeLists.txt').read_text()
     if 'src/trainer.cpp' not in cm:raise ValueError('Trainer not linked by this upstream build')
-    for name in ['llmp_native_net.h','llmp_menu.h','llmp_native_frame.inc']:
+    for name in ['llmp_native_net.h','llmp_menu.h','llmp_zombie.h','llmp_native_frame.inc']:
         if (repo/'src'/name).exists():raise ValueError('Adapter already exists')
-    for name in ['llmp_native_net.h','llmp_menu.h','llmp_native_frame.inc']:
+    for name in ['llmp_native_net.h','llmp_menu.h','llmp_zombie.h','llmp_native_frame.inc']:
         (repo/'src'/name).write_text((ADAPTER/name).read_text())
     manifest=repo/'manifest/gtaiv.manifest'
     data=manifest.read_text()
     if re.search(r'^replace\s+0*B57FC0\b',data,re.M|re.I):raise ValueError('SET_ROUTE already replaced')
     data=once(data,'replace 00625750 Native_Wait','replace 00B57FC0 Native_SetRouteObservation\nreplace 00625750 Native_Wait')
+    for address, label in [('B1ACE0','Pass'),('B1ADC0','Fail'),('B1ADE0','Cancel')]:
+        if re.search(r'^replace\s+0*'+address+r'\b',data,re.M|re.I):raise ValueError('Mission result native already replaced')
+        data=once(data,'replace 00625750 Native_Wait',f'replace 00{address} Native_MissionResult{label}\nreplace 00625750 Native_Wait')
     manifest.write_text(data)
     path.write_text(source)
     print('Applied native adapter to',commit,'; not gameplay verified')

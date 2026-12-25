@@ -480,6 +480,64 @@ inline bool accept_mission_route(HostMissionRoute& v,HostMissionRoute n,const Ho
  }
  n.seen=now;v=n;return true;
 }
+
+ // LLS7: post-native host result observation, retained across the immediately
+ // following inactive story epoch. No guest script execution or award.
+ inline constexpr size_t mission_result_size=32;
+ inline bool mission_results_enabled(){const char* v=std::getenv("LLMP_SYNC_MISSION_RESULTS");return v&&std::string_view(v)=="1";}
+ inline uint32_t next_story_epoch(uint32_t e){++e;return e?e:1;}
+ inline bool result_epoch_matches(const HostStoryState& h,uint32_t e){return h.id&&e&&(h.active?h.epoch==e:h.epoch==next_story_epoch(e));}
+ struct MissionResult {uint64_t id=0;uint32_t epoch=0,seq=0;uint8_t candidate=0,status=0;Clock::time_point seen{};};
+ class MissionResultObservation {
+  uint64_t owner_=0;uint32_t epoch_=0,seq_=0;Clock::time_point armed_{};
+  MissionResult result_{};
+ public:
+  void frame(uint64_t own,const HostStoryState& h,bool connected,bool local_active,Clock::time_point now){
+   if(!connected||!own||h.id!=own){*this={};return;}
+   if(owner_!=own){*this={};owner_=own;}
+   if(h.active&&local_active){
+    if(epoch_!=h.epoch){epoch_=h.epoch;result_={};}
+    armed_=now;
+   }else if(!result_epoch_matches(h,epoch_)){epoch_=0;result_={};armed_={};}
+  }
+  void observe(std::string_view script,uint8_t status,Clock::time_point now){
+   if(!owner_||!epoch_||armed_==Clock::time_point{}||now<armed_||now-armed_>std::chrono::seconds(2)||result_.status||status<1||status>3||script.size()>23)return;
+   std::string folded(script);for(char& c:folded)if(c>='A'&&c<='Z')c=char(c-'A'+'a');
+   for(size_t i=0;i<mission_script_names.size();++i)if(folded==mission_script_names[i]){
+    if(++seq_==0)++seq_;
+    result_={owner_,epoch_,seq_,uint8_t(i+1),status,now};break;
+   }
+  }
+  MissionResult current(const HostStoryState& h,Clock::time_point now)const {
+   return h.id==owner_&&result_epoch_matches(h,result_.epoch)&&result_.seen!=Clock::time_point{}&&now>=result_.seen&&now-result_.seen<std::chrono::seconds(8)?result_:MissionResult{};
+  }
+ };
+ inline MissionResultObservation& mission_result_observation(){static MissionResultObservation v;return v;}
+ inline std::array<uint8_t,mission_result_size> mission_result_packet(uint64_t id,MissionResult result={}){
+  std::array<uint8_t,mission_result_size> b{};std::memcpy(b.data(),"LLS7UP00",8);put64(b.data()+8,id);
+  for(size_t i=0;i<4;++i){b[16+i]=uint8_t(result.epoch>>(24-8*i));b[20+i]=uint8_t(result.seq>>(24-8*i));}
+  b[24]=result.candidate;b[25]=result.status;return b;
+ }
+ inline bool parse_mission_result(const uint8_t* b,size_t n,MissionResult& v){
+  if(n!=mission_result_size||std::memcmp(b,"LLS7DN00",8)||b[24]>mission_script_names.size()||b[25]>3)return false;
+  for(size_t i=26;i<n;++i)if(b[i])return false;
+  v={};v.id=get64(b+8);
+  for(size_t i=0;i<4;++i){v.epoch=(v.epoch<<8)|b[16+i];v.seq=(v.seq<<8)|b[20+i];}
+  v.candidate=b[24];v.status=b[25];
+  return v.status?(v.id&&v.epoch&&v.seq&&v.candidate):(!v.id&&!v.epoch&&!v.seq&&!v.candidate);
+ }
+ inline bool accept_mission_result(MissionResult& current,MissionResult next,const HostStoryState& h,Clock::time_point now){
+  if(!next.status)return false; // no event: retain sequence watermark, local age expires it
+  if(next.id!=h.id||!result_epoch_matches(h,next.epoch))return false;
+  if(current.id==next.id&&current.epoch==next.epoch&&current.seq)return false;
+  next.seen=now;current=next;return true;
+ }
+ inline std::string mission_result_label(const MissionResult& r,bool cz){
+  if(!r.status)return {};
+  std::string text= r.status==1?(cz?"Host dokoncil misi: ":"Host registered mission passed: "):r.status==2?(cz?"Host ohlasil neuspech: ":"Host reported mission failed: "):(cz?"Host zrusil misi: ":"Host reported mission cancelled: ");
+  return text+std::string(mission_script_label(r.candidate));
+ }
+
 class Client {
  Socket fd=invalid;uint64_t own=0;
 #ifdef _WIN32
@@ -493,6 +551,7 @@ class Client {
  HostMissionCandidate host_mission_candidate{};uint32_t mission_seq=0;
  HostMissionCue host_mission_cue{};uint32_t cue_seq=0;Clock::time_point cue_sent{};
  HostWaypoint host_waypoint{};uint32_t waypoint_seq=0;
+ MissionResult host_result{};Clock::time_point result_sent{};
  HostMissionRoute host_route{};uint32_t route_seq=0;Clock::time_point route_sent{};
  EnvironmentState host_environment{};uint32_t environment_seq=0;
  struct LocalTrack {uint64_t id=0;uint8_t kind=0,missed=0;uint32_t handle=0;bool seen=false;WorldEntity last{};};
@@ -535,6 +594,13 @@ class Client {
   if(fd==invalid||!own||!connected(now)||!current.id||current.active||!environment_due(now))return;
   auto b=environment_sample(own,current.epoch,++environment_seq,present&&current.id==own,h,m,w);(void)send(fd,reinterpret_cast<const char*>(b.data()),static_cast<int>(b.size()),0);environment_sent=now;
  }
+ MissionResult mission_result(Clock::time_point now)const{
+  const auto h=story(now);const auto& r=host_result;return h.id==r.id&&result_epoch_matches(h,r.epoch)&&r.seen!=Clock::time_point{}&&now>=r.seen&&now-r.seen<std::chrono::seconds(8)?r:MissionResult{};
+ }
+ void send_mission_result(MissionResult r,Clock::time_point now){
+  const auto h=story(now);if(fd==invalid||!own||!connected(now)||!h.id||(result_sent!=Clock::time_point{}&&now-result_sent<std::chrono::milliseconds(500)))return;
+  auto b=mission_result_packet(own,h.id==own?r:MissionResult{});(void)send(fd,reinterpret_cast<const char*>(b.data()),static_cast<int>(b.size()),0);result_sent=now;
+ }
  HostMissionRoute mission_route(Clock::time_point now)const{
   const auto h=story(now);const auto& r=host_route;
   return h.active&&h.id&&r.id==h.id&&r.epoch==h.epoch&&r.seen!=Clock::time_point{}&&now>=r.seen&&now-r.seen<std::chrono::seconds(3)?r:HostMissionRoute{};
@@ -559,7 +625,7 @@ class Client {
  std::string peer_nickname(uint64_t id)const{for(const auto& p:peers)if(p.id==id&&Clock::now()-p.named_at<std::chrono::seconds(4))return p.nickname;return {};}
  void disconnect(){
   if(fd!=invalid){close_socket(fd);fd=invalid;}
-  own=0;seq=ack_seq=world_seq=story_seq=0;sent=attempt=ack=world_sent=nickname_sent=story_sent=mission_sent=waypoint_sent=environment_sent={};host_environment={};environment_seq=0;host_story={};host_mission_candidate={};mission_seq=0;host_mission_cue={};cue_seq=0;cue_sent={};host_waypoint={};waypoint_seq=0;host_route={};route_seq=0;route_sent={};peers={};world_map.clear();snapshot_window={};world_entities.clear();local_tracks.clear();local_entity_sequence=1;acknowledged={};acknowledged_at={};history={};rtt=-1;
+  own=0;seq=ack_seq=world_seq=story_seq=0;sent=attempt=ack=world_sent=nickname_sent=story_sent=mission_sent=waypoint_sent=environment_sent={};host_environment={};environment_seq=0;host_story={};host_mission_candidate={};mission_seq=0;host_mission_cue={};cue_seq=0;cue_sent={};host_waypoint={};waypoint_seq=0;host_route={};route_seq=0;route_sent={};host_result={};result_sent={};peers={};world_map.clear();snapshot_window={};world_entities.clear();local_tracks.clear();local_entity_sequence=1;acknowledged={};acknowledged_at={};history={};rtt=-1;
  }
  Client()=default;Client(const Client&)=delete;Client& operator=(const Client&)=delete;
  ~Client(){if(fd!=invalid)close_socket(fd);
@@ -661,6 +727,9 @@ class Client {
     EnvironmentState value{};if(parse_host_environment(data.data(),size_t(n),value))accept_host_environment(host_environment,value,story(now),now);
     continue;
    }
+   if(n==static_cast<decltype(n)>(mission_result_size)&&!std::memcmp(data.data(),"LLS7DN00",8)){
+    MissionResult v{};if(parse_mission_result(data.data(),size_t(n),v))accept_mission_result(host_result,v,story(now),now);continue;
+   }
    if(n==static_cast<decltype(n)>(mission_route_size)&&!std::memcmp(data.data(),"LLS6DN00",8)){
     HostMissionRoute v{};if(parse_mission_route(data.data(),size_t(n),v))accept_mission_route(host_route,v,story(now),now);continue;
    }
@@ -672,7 +741,7 @@ class Client {
    if(n==static_cast<decltype(n)>(story_packet_size)&&std::memcmp(data.data(),"LLS1DN00",8)==0){
     HostStoryState state{};if(!parse_host_story(data.data(),size_t(n),state))continue;
     const auto previous_host = host_story.id;const auto previous_epoch=host_story.epoch;
-    if (accept_host_story(host_story,state,now)){if(previous_host!=host_story.id)host_waypoint={};if(previous_host!=host_story.id||previous_epoch!=host_story.epoch){host_mission_candidate={};host_mission_cue={};host_environment={};host_route={};}}
+    if (accept_host_story(host_story,state,now)){if(previous_host!=host_story.id){host_waypoint={};host_result={};}else if(!result_epoch_matches(host_story,host_result.epoch))host_result={};if(previous_host!=host_story.id||previous_epoch!=host_story.epoch){host_mission_candidate={};host_mission_cue={};host_environment={};host_route={};}}
     continue;
    }
    if(n==static_cast<decltype(n)>(nickname_packet_size)&&std::memcmp(data.data(),"LLP1NAMD",8)==0){
