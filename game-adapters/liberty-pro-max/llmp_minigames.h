@@ -116,7 +116,7 @@ class OnlineRaceMarker {
  }
  template<class Create,class Move,class Remove,class Exists>
  void tick(bool allowed,const ModuleState& s,Clock::time_point now,Create create,Move move,Remove remove,Exists exists){
-  const bool active=allowed&&fresh_online_modules(s,now)&&s.race_active&&!s.cops_active&&s.joined&&!s.finish_ms&&s.point_kind==1&&valid_module_point(s.point)&&(s.enabled&(s.trial_active?module_trial:module_race));
+  const bool active=allowed&&fresh_online_modules(s,now)&&s.race_active&&!s.cops_active&&!s.vip_finished&&s.joined&&!s.finish_ms&&s.point_kind==1&&valid_module_point(s.point)&&(s.enabled&(s.vip_active?module_vip:s.trial_active?module_trial:module_race));
   if(!active){clear(remove,exists);return;}
   if(handle&&(host!=s.host||epoch!=s.epoch||!exists(handle)))clear(remove,exists);
   if(!handle){handle=create(s.point);if(handle){host=s.host;epoch=s.epoch;target=s.point;}return;}
@@ -199,14 +199,14 @@ class MiniGamesMenu {
   const float dt=last_frame==Clock::time_point{}?.016f:std::clamp(std::chrono::duration<float>(now-last_frame).count(),0.f,.10f);
   last_frame=now;animation+=((shown?1.f:0.f)-animation)*(1.f-std::exp(-dt*14.f));
   if(!shown&&animation<.004f){animation=0;return;}
-  enum {Gps,Party,TrialToggle,CopsToggle,Police,Runner,LeaveRole,StartCops,JoinParty,AddCheckpoint,ClearCheckpoints,LapCount,StartRace,StartTrial,StopRace,Close,Rows};
+  enum {Gps,Party,TrialToggle,CopsToggle,Police,Runner,LeaveRole,StartCops,JoinParty,AddCheckpoint,ClearCheckpoints,LapCount,StartRace,StartTrial,StopRace,VIPToggle,VIPDriver,Escort,StartVIP,Close,Rows};
   if(shown&&!toggled){
    if(input.pressed(0x26))cursor=(cursor+Rows-1)%Rows;
    if(input.pressed(0x28))cursor=(cursor+1)%Rows;
    if(input.pressed(0x08)|| (input.pressed(0x0d)&&cursor==Close)){shown=false;minigame_menu_open=false;}
    else if(input.pressed(0x0d)){
-    static constexpr OnlineMiniAction actions[]={OnlineMiniAction::GToggle,OnlineMiniAction::PartyToggle,OnlineMiniAction::TrialToggle,OnlineMiniAction::CopsToggle,OnlineMiniAction::Police,OnlineMiniAction::Runner,OnlineMiniAction::LeaveRole,OnlineMiniAction::StartCops,OnlineMiniAction::Join,OnlineMiniAction::AddPoint,OnlineMiniAction::ClearCourse,OnlineMiniAction::Laps,OnlineMiniAction::Start,OnlineMiniAction::StartTrial,OnlineMiniAction::Stop};
-    const bool requires_driver=cursor==AddCheckpoint||cursor==StartRace||cursor==StartTrial;
+    static constexpr OnlineMiniAction actions[]={OnlineMiniAction::GToggle,OnlineMiniAction::PartyToggle,OnlineMiniAction::TrialToggle,OnlineMiniAction::CopsToggle,OnlineMiniAction::Police,OnlineMiniAction::Runner,OnlineMiniAction::LeaveRole,OnlineMiniAction::StartCops,OnlineMiniAction::Join,OnlineMiniAction::AddPoint,OnlineMiniAction::ClearCourse,OnlineMiniAction::Laps,OnlineMiniAction::Start,OnlineMiniAction::StartTrial,OnlineMiniAction::Stop,OnlineMiniAction::VIPToggle,OnlineMiniAction::VIPDriver,OnlineMiniAction::Escort,OnlineMiniAction::StartVIP};
+    const bool requires_driver=cursor==AddCheckpoint||cursor==StartRace||cursor==StartTrial||cursor==StartVIP;
     if(local_free&&compatible&&state.host==self&&requires_driver&&(!vehicle_supported||!driver_pose))
      notice=mini_label("Use a supported driver vehicle","Pouzij podporovane vozidlo jako ridic");
     else if(cursor<Rows-1){
@@ -226,14 +226,14 @@ class MiniGamesMenu {
   const auto onoff=[&](uint16_t option){return (state.enabled&option)==option?mini_label("ON","ZAP"):mini_label("OFF","VYP");};
   const auto host_detail=[&](std::string value){return compatible&&state.host==self?value:mini_label("Host only","Pouze hostitel");};
   const auto vehicle_detail=vehicle_supported?driver_pose?mini_label("Driver pose ready","Ridic pripraven"):mini_label("Enter supported car as driver","Nastup do podporovaneho vozu jako ridic"):mini_label("Vehicle replication unavailable","Synchronizace vozidel nedostupna");
-  const std::string titles[]={mini_label("Shared GPS","Sdilena GPS"),mini_label("Party and racing","Party a zavody"),mini_label("Solo Time Trial","Solo casovka"),mini_label("Cops & Robbers","Policajti a lupici"),mini_label("Join police team","Hrat za policisty"),mini_label("Join runner team","Hrat za lupice"),mini_label("Leave team","Opustit tym"),mini_label("Start Cops & Robbers","Spustit policajty a lupice"),mini_label("Join party","Pripojit do party"),mini_label("Add checkpoint here","Pridat checkpoint zde"),mini_label("Clear course","Smazat trasu"),mini_label("Number of laps","Pocet kol"),mini_label("Start race","Spustit zavod"),mini_label("Start Time Trial","Spustit casovku"),mini_label("Stop current event","Ukoncit zavod / casovku"),mini_label("Close menu","Zavrit menu")};
-  const auto event_status=state.cops_active?mini_label("Cops & Robbers in progress","Policajti a lupici probihaji"):state.trial_active?mini_label("Time Trial in progress","Casovka probiha"):mini_label("Race in progress","Zavod probiha");
+  const std::string titles[]={mini_label("Shared GPS","Sdilena GPS"),mini_label("Party and racing","Party a zavody"),mini_label("Solo Time Trial","Solo casovka"),mini_label("Cops & Robbers","Policajti a lupici"),mini_label("Join police team","Hrat za policisty"),mini_label("Join runner team","Hrat za lupice"),mini_label("Leave team","Opustit tym"),mini_label("Start Cops & Robbers","Spustit policajty a lupice"),mini_label("Join party","Pripojit do party"),mini_label("Add checkpoint here","Pridat checkpoint zde"),mini_label("Clear course","Smazat trasu"),mini_label("Number of laps","Pocet kol"),mini_label("Start race","Spustit zavod"),mini_label("Start Time Trial","Spustit casovku"),mini_label("Stop current event","Ukoncit minihru"),mini_label("VIP Convoy","VIP konvoj"),mini_label("Select VIP driver","Hrat jako VIP ridic"),mini_label("Join escort","Hrat jako doprovod"),mini_label("Start VIP Convoy","Spustit VIP konvoj"),mini_label("Close menu","Zavrit menu")};
+  const auto event_status=state.vip_active?mini_label("VIP Convoy in progress","VIP konvoj probiha"):state.cops_active?mini_label("Cops & Robbers in progress","Policajti a lupici probihaji"):state.trial_active?mini_label("Time Trial in progress","Casovka probiha"):mini_label("Race in progress","Zavod probiha");
   const std::string details[]={host_detail(onoff(module_gps)),host_detail(onoff(module_party|module_race)),host_detail(onoff(module_trial)),host_detail(onoff(module_cops)),state.role==1?mini_label("Selected","Vybrano"):mini_label("Select role","Vybrat roli"),state.role==2?mini_label("Selected","Vybrano"):mini_label("Select role","Vybrat roli"),mini_label("Spectate","Divak"),host_detail(state.race_active?event_status:mini_label("Both teams; 90 second round","Oba tymy; kolo 90 sekund")),
    (state.trial_active?mini_label("Solo event; party locked","Solo minihra; party uzamcena"):((state.joined?mini_label("Joined / players: ","Pripojeno / hraci: "):mini_label("Players: ","Hraci: "))+std::to_string(state.count)+"/4")),
    host_detail(vehicle_detail),host_detail(std::to_string(online.course.size())+"/8  "+mini_label("checkpoints","checkpointu")),host_detail(std::to_string(online.laps)+"/3"),
    host_detail(state.race_active?event_status:mini_label("2+ joined players / 2+ points","2+ hraci / 2+ checkpointy")),
    host_detail(state.race_active?event_status:mini_label("Host only / 2+ points","Pouze hostitel / 2+ checkpointy")),
-   host_detail(state.race_active?event_status:mini_label("No event active","Minihra neprobiha")),mini_label("Return to game","Zpet do hry")};
+   host_detail(state.race_active?event_status:mini_label("No event active","Minihra neprobiha")),host_detail(onoff(module_vip)),host_detail(state.role==3?mini_label("Selected","Vybrano"):mini_label("Select role","Vybrat roli")),state.role==4?mini_label("Selected","Vybrano"):mini_label("Select role","Vybrat roli"),host_detail(state.race_active?event_status:mini_label("VIP + escort / 2+ points","VIP + doprovod / 2+ checkpointy")),mini_label("Return to game","Zpet do hry")};
   constexpr size_t visible=7;
   const size_t first=cursor>=visible?cursor-visible+1:0;
   for(size_t i=first;i<Rows&&i<first+visible;++i){
@@ -270,7 +270,16 @@ template<class Rect,class Text> void draw_minigame_hud(Clock::time_point now,Rec
 }
 template<class Nickname,class Rect,class Text>
 void draw_online_minigame_hud(const ModuleState& state,uint64_t self,bool vehicle_supported,bool driver_pose,Clock::time_point now,Nickname nickname,Rect rect,Text text){
- if(minigame_menu_open||!fresh_online_modules(state,now)||!state.race_active||(!state.joined&&!state.trial_active&&!state.cops_active))return;
+ if(minigame_menu_open||!fresh_online_modules(state,now)||!state.race_active||(!state.joined&&!state.trial_active&&!state.cops_active&&!state.vip_active))return;
+ if(state.vip_active){
+ rect(.67f,.14f,.295f,.15f+.028f*state.count,21,21,21,230);rect(.67f,.14f,.295f,.003f,232,141,58,255);
+ text(.683f,.153f,mini_label("VIP CONVOY","VIP KONVOJ"),.26f,245,245,241);
+ auto leader=state.standings[0];for(size_t i=0;i<state.count;++i)if(state.standings[i].role==3)leader=state.standings[i];
+ text(.683f,.181f,state.vip_finished?(state.vip_won?mini_label("Convoy completed","Konvoj dokoncen"):mini_label("Time expired","Cas vyprsel")):mini_label("Shared CP ","Spolecny CP ")+std::to_string(unsigned(leader.checkpoint)+1)+" | "+std::to_string((180000-std::min(180000u,state.elapsed_ms)+999)/1000)+"s",.23f,232,141,58);
+ text(.683f,.21f,(!state.vip_finished&&state.joined&&(!driver_pose||!vehicle_supported))?mini_label("Supported driver required","Podporovany ridic nutny"):mini_label("Drive together to the gate","Jedte spolecne k checkpointu"),.20f,245,245,241);
+ for(size_t i=0;i<state.count&&i<state.standings.size();++i){auto r=state.standings[i];auto name=r.id==self?mini_label("You","Ty"):nickname(r.id);if(name.empty())name=mini_label("Player","Hrac")+std::to_string(i+1);if(name.size()>16)name.resize(16);text(.683f,.24f+float(i)*.027f,name+" | "+(r.role==3?mini_label("VIP driver","VIP ridic"):mini_label("Escort","Doprovod")),.22f,245,245,241);}
+ return;
+ }
  if(state.cops_active){
  unsigned caught=0,runners=0;for(size_t i=0;i<state.count&&i<state.standings.size();++i){auto r=state.standings[i];if(r.role==2){++runners;caught+=r.captured;}}
  rect(.67f,.14f,.295f,.15f+.028f*state.count,21,21,21,230);rect(.67f,.14f,.295f,.003f,232,141,58,255);

@@ -475,6 +475,7 @@ func nativeServeCount(c *net.UDPConn,count *atomic.Int32)error{
   clearOrphanPassengerClaims(peers)
   modules.pose(key,peers[key],now)
   modules.copsPose(peers,now)
+  modules.vipPose(peers,now)
   if count!=nil{count.Store(int32(len(peers)))}
   for _,q:=range peers{_,_=c.WriteToUDP(q.data[:],a)}
   snapshotClock.request()

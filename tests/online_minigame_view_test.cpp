@@ -19,7 +19,7 @@ int main(){
  s.enabled=module_gps;
  choose(1,11,MiniAccess::Ready,true,true);assert(sent==2&&last==ModuleCommand::Configure&&mask==(module_gps|module_party|module_race));
  s.enabled=module_gps|module_party|module_race;
- choose(2,11,MiniAccess::Ready,true,true);assert(sent==3&&last==ModuleCommand::Configure&&mask==(module_supported&~module_cops));
+ choose(2,11,MiniAccess::Ready,true,true);assert(sent==3&&last==ModuleCommand::Configure&&mask==(module_supported&~(module_cops|module_vip)));
  s.enabled=module_supported;
  choose(8,11,MiniAccess::Ready,true,true);assert(sent==4&&last==ModuleCommand::JoinParty);
  s.joined=true;s.count=2;
@@ -88,6 +88,19 @@ int main(){
  choose(5,22,MiniAccess::Ready,false,false);assert(sent==9&&last==ModuleCommand::RoleRunner);
  choose(7,22,MiniAccess::Ready,false,false);assert(sent==9);
  choose(7,11,MiniAccess::Ready,false,false);assert(sent==10&&last==ModuleCommand::StartCops);
+ s.enabled=module_vip;s.role=4;s.count=2;s.standings={ModuleStanding{11,0,1,0,3,false},ModuleStanding{22,0,1,0,4,false}};
+ choose(16,22,MiniAccess::Ready,false,false);assert(sent==10); // guest cannot select VIP driver
+ choose(17,22,MiniAccess::Ready,false,false);assert(sent==11&&last==ModuleCommand::RoleEscort);
+ choose(18,22,MiniAccess::Ready,true,true);assert(sent==11); // guest cannot start
+ s.role=3;
+ choose(16,11,MiniAccess::Ready,false,false);assert(sent==12&&last==ModuleCommand::RoleVIP);
+ choose(18,11,MiniAccess::Ready,false,false);assert(sent==12);
+ // The earlier stale-state interaction clears draft course. Rebuild explicitly.
+ choose(9,11,MiniAccess::Ready,true,true,{500,500,20});choose(9,11,MiniAccess::Ready,true,true,{560,500,20});
+ choose(18,11,MiniAccess::Ready,true,true);assert(sent==13&&last==ModuleCommand::StartVIP&&laps==1&&course.size()==2);
+ mini.close_immediate();s.vip_active=true;s.race_active=true;s.joined=true;s.laps=1;s.point_kind=1;s.point={100,200,30};s.seen=now;
+ tick(true);assert(marker.engaged());s.vip_finished=true;s.vip_won=true;s.point_kind=0;tick(true);assert(!marker.engaged());
+ displayed.clear();draw_online_minigame_hud(s,11,true,true,now,[](uint64_t id){return std::to_string(id);},rect,text);assert(std::find(displayed.begin(),displayed.end(),"Convoy completed")!=displayed.end()||czech_ui());
  assert(!minigame_active()); // online never starts local zombie/checkpoint
  suspend_minigames();assert(race_marker_reset_requested&&!minigame_menu_open);
 }

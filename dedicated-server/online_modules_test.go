@@ -489,3 +489,110 @@ func TestCopsRobbersHoldTimeoutDisconnect(t *testing.T) {
 		t.Fatal("disconnect fabricated win")
 	}
 }
+
+func TestVIPConvoyFreshSharedGatesTimeoutAndAbort(t *testing.T) {
+	now := time.Now()
+	a, b := "127.0.0.1:1001", "127.0.0.1:1002"
+	pa := nativePeer{id: 1, address: &net.UDPAddr{IP: net.IPv4(127, 0, 0, 1), Port: 1001}, seen: now}
+	pb := nativePeer{id: 2, address: &net.UDPAddr{IP: net.IPv4(127, 0, 0, 1), Port: 1002}, seen: now}
+	peers := map[string]nativePeer{a: pa, b: pb}
+	h := storyHost{id: 1, endpoint: a, epoch: 1, seen: now}
+	var m onlineModules
+	run := func(key string, action byte, mask uint16, points ...modPoint) {
+		now = now.Add(100 * time.Millisecond)
+		h.seen = now
+		for k, p := range peers {
+			p.seen = now
+			peers[k] = p
+		}
+		c := m.clients[key]
+		r := modRequest{id: peers[key].id, seq: c.seq + 1, epoch: h.epoch, action: action, mask: mask, points: points}
+		if len(points) > 0 {
+			r.laps = 1
+		}
+		if !m.apply(h, peers, key, r, now) {
+			t.Fatal("valid request rejected")
+		}
+	}
+	points := []modPoint{{0, 0, 0}, {100, 0, 0}}
+	makeDriver := func(k string, x float32, driver bool) {
+		p := peers[k]
+		binary.BigEndian.PutUint32(p.data[20:24], math.Float32bits(x))
+		if driver {
+			binary.BigEndian.PutUint32(p.data[36:40], 1)
+			binary.BigEndian.PutUint64(p.data[40:48], p.id)
+			binary.BigEndian.PutUint32(p.data[48:52], 0)
+		} else {
+			binary.BigEndian.PutUint32(p.data[36:40], 0)
+		}
+		p.seen = now
+		peers[k] = p
+	}
+	run(a, modConfigure, modVIP)
+	run(b, modRoleVIP, 0)
+	if m.clients[b].role != 0 {
+		t.Fatal("guest selected VIP role")
+	}
+	run(a, modRoleVIP, 0)
+	run(b, modRoleEscort, 0)
+	run(a, modStartVIP, 0, points...)
+	if m.vipKey != "" {
+		t.Fatal("start accepted invalid driver")
+	}
+	// Driver fixture uses exact accepted LLN3 packet offsets.
+	makeDriver(a, 0, true)
+	makeDriver(b, 100, true)
+	run(a, modStartVIP, 0, points...)
+	if m.vipKey == "" {
+		t.Fatal("valid convoy not started")
+	}
+	m.vipPose(peers, now)
+	if m.clients[a].checkpoint != 0 {
+		t.Fatal("solo VIP advanced")
+	}
+	makeDriver(b, 0, true)
+	m.vipPose(peers, now)
+	if m.clients[a].checkpoint != 1 || m.clients[b].checkpoint != 1 {
+		t.Fatal("shared advance")
+	}
+	makeDriver(a, 100, true)
+	makeDriver(b, 100, true)
+	q := peers[b]
+	q.seen = now.Add(-time.Second)
+	peers[b] = q
+	m.vipPose(peers, now)
+	if m.vipWon {
+		t.Fatal("stale escort won")
+	}
+	makeDriver(b, 100, true)
+	m.vipPose(peers, now)
+	if !m.vipWon || m.vipFinished.IsZero() {
+		t.Fatal("fresh convoy win")
+	}
+	if p := m.packet(a, now, hostWaypoint{}); p[9] != 4 || p[46] != 2 || p[44] == 1 {
+		t.Fatal("bad result")
+	}
+	run(a, modStop, 0)
+	run(a, modStartVIP, 0, points...)
+	now = now.Add(modVIPDuration)
+	h.seen = now
+	for k, p := range peers {
+		p.seen = now
+		peers[k] = p
+	}
+	for k, c := range m.clients {
+		c.seen = now
+		m.clients[k] = c
+	}
+	m.sync(h, peers, now)
+	if m.vipWon || m.vipFinished.IsZero() || m.vipElapsed != modVIPDuration {
+		t.Fatal("bad timeout result")
+	}
+	run(a, modStop, 0)
+	run(a, modStartVIP, 0, points...)
+	delete(peers, b)
+	m.sync(h, peers, now)
+	if m.vipKey != "" || !m.start.IsZero() {
+		t.Fatal("disconnect retained mode")
+	}
+}
