@@ -20,6 +20,9 @@ internal sealed partial class Launcher
     private ListBox? jumpInServers;
     private Label? jumpInEmpty;
     private DashboardButton? jumpInJoin;
+    private DashboardButton? joinSelectedButton,homePlayButton,homeRefreshButton,homeFindButton,guestCopyButton,exitButton;
+    private Label? directReady,homeReady;
+    private Action<string>? navigateDashboard;
 
     private void BuildDashboard(bool cz)
     {
@@ -31,11 +34,12 @@ internal sealed partial class Launcher
             var button = new DashboardButton
             {
                 Text = text,
+                AccessibleName = text,
                 Kind = kind,
                 Width = width,
-                Height = 42,
-                MinimumSize = new Size(width, 42),
-                Margin = new Padding(4),
+                Height = 36,
+                MinimumSize = new Size(width, 36),
+                Margin = new Padding(2),
                 Cursor = Cursors.Hand
             };
             button.Click += (_, _) => { try { action(); } catch (Exception e) { Append(e.Message); } };
@@ -52,10 +56,12 @@ internal sealed partial class Launcher
             field.Margin = new Padding(4, 6, 4, 6);
             field.Height = 40;
             field.PlaceholderText = placeholder;
-            if (width > 0) field.Width = width;
+            if (width > 0) { field.Width = width; field.MinimumSize = new Size(width,0); }
         }
 
         Text = "LibertyLink";
+        AutoScaleDimensions = new SizeF(96,96);
+        AutoScaleMode = AutoScaleMode.Dpi;
         Width = 1360;
         Height = 900;
         MinimumSize = new Size(1120, 720);
@@ -90,36 +96,10 @@ internal sealed partial class Launcher
         bind.Font = new Font("Segoe UI", 10);
         bind.Margin = new Padding(4, 6, 4, 6);
 
-        browse = MakeButton(cz ? "Vybrat složku" : "Browse folder", () =>
-        {
-            using var dialog = new FolderBrowserDialog();
-            if (dialog.ShowDialog(this) == DialogResult.OK)
-            {
-                game.Text = GameInstall.Normalize(dialog.SelectedPath);
-                RefreshState();
-            }
-        }, DashboardButtonKind.Secondary, 142);
-
-        detect = MakeButton(cz ? "Najít hru" : "Detect game", () =>
-        {
-            game.Text = GameInstall.Detect() ?? "";
-            RefreshState();
-        }, DashboardButtonKind.Secondary, 126);
-
-        install = MakeButton(cz ? "Instalovat / opravit" : "Install / Repair",
-            () => { var folder = game.Text; Run(() => GameInstall.Install(folder, payload)); },
-            DashboardButtonKind.Primary, 174);
-
-        remove = MakeButton(cz ? "Odebrat mod" : "Uninstall mod", () =>
-        {
-            if (MessageBox.Show(this,
-                cz ? "Odebrat pouze soubory nainstalované LibertyLinkem?" : "Remove only files recorded as installed by LibertyLink?",
-                "Uninstall", MessageBoxButtons.YesNo, MessageBoxIcon.Warning) == DialogResult.Yes)
-            {
-                var folder = game.Text;
-                Run(() => GameInstall.Remove(folder));
-            }
-        }, DashboardButtonKind.Secondary, 138);
+        browse = MakeButton(cz ? "Vybrat složku" : "Browse folder", BrowseGame, DashboardButtonKind.Secondary, 142);
+        detect = MakeButton(cz ? "Najít hru" : "Detect game", DetectGame, DashboardButtonKind.Secondary, 126);
+        install = MakeButton(cz ? "Instalovat / opravit" : "Install / Repair", InstallMod, DashboardButtonKind.Primary, 174);
+        remove = MakeButton(cz ? "Odebrat mod" : "Uninstall mod", RemoveMod, DashboardButtonKind.Secondary, 138);
 
         state.Dock = DockStyle.Fill;
         state.TextAlign = ContentAlignment.MiddleLeft;
@@ -134,12 +114,12 @@ internal sealed partial class Launcher
         cancel.Enabled = false;
 
         scan = MakeButton(cz ? "Obnovit servery" : "Refresh servers", () => _ = Discover(), DashboardButtonKind.Secondary, 168);
-        // Explicit click/Enter is a user selection, not a discovery-list refresh.
-        // Ignore the second mouse-up of a double click; Play also guards reentry.
+        // A single click only selects. Join button, double-click or Enter starts an explicit join.
+        // Discovery refresh and selection changes never launch.
         long lastUserJoin = -1000;
         void JoinServer(Server? selected)
         {
-            if (working) return;
+            if (!Availability.CanLaunch || !Availability.SelectServer) return;
             if (selected is null)
             {
                 Append(cz ? "Nejdřív vyber LAN server." : "Select a LAN server first.");
@@ -150,10 +130,11 @@ internal sealed partial class Launcher
             lastUserJoin = now;
             host.Text = selected.Ip;
             port.Text = selected.Port.ToString();
+            navigateDashboard?.Invoke("Multiplayer");
             Play();
         }
         void JoinSelected() => JoinServer(servers.SelectedItem as Server);
-        var joinSelected = MakeButton(cz ? "Připojit vybraný" : "Join selected", JoinSelected, DashboardButtonKind.Primary, 156);
+        joinSelectedButton = MakeButton(cz ? "Připojit vybraný" : "Join selected", JoinSelected, DashboardButtonKind.Primary, 156);
 
         servers.Dock = DockStyle.Fill;
         servers.BackColor = DashboardTheme.Surface;
@@ -164,13 +145,9 @@ internal sealed partial class Launcher
         StyleServerList(servers);
         servers.SelectedIndexChanged += (_, _) =>
         {
-            if (servers.SelectedItem is Server selected)
-            {
-                host.Text = selected.Ip;
-                port.Text = selected.Port.ToString();
-            }
+            RefreshControls();
         };
-        servers.MouseUp += (_, e) =>
+        servers.MouseDoubleClick += (_, e) =>
         {
             if (e.Button == MouseButtons.Left && servers.IndexFromPoint(e.Location) != ListBox.NoMatches)
                 JoinSelected();
@@ -195,33 +172,7 @@ internal sealed partial class Launcher
         log.Font = new Font("Cascadia Mono", 9);
         log.Margin = new Padding(4);
 
-        diag = MakeButton(cz ? "Exportovat diagnostiku" : "Export diagnostics", () =>
-        {
-            using var dialog = new SaveFileDialog { FileName = "LibertyLink-diagnostics.txt" };
-            if (dialog.ShowDialog(this) != DialogResult.OK) return;
-            var report = new System.Text.StringBuilder(log.Text);
-            try
-            {
-                string folder = GameInstall.Normalize(game.Text);
-                report.AppendLine("Current module verified: " + GameInstall.Current(folder, payload));
-                foreach (string name in new[] { "iv-coop.asi", "iv-coop.log", "iv-coop.previous.log" })
-                {
-                    string file = Path.Combine(folder, "plugins", name);
-                    if (!File.Exists(file)) { report.AppendLine(name + ": missing"); continue; }
-                    if (name.EndsWith(".asi")) report.AppendLine(name + " SHA-256: " + GameInstall.Hash(file));
-                    else
-                    {
-                        using var stream = new FileStream(file, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete);
-                        if (stream.Length > 100000) stream.Seek(-100000, SeekOrigin.End);
-                        using var reader = new StreamReader(stream);
-                        report.AppendLine("\n--- " + name + " ---").AppendLine(reader.ReadToEnd());
-                    }
-                }
-            }
-            catch (Exception e) { report.AppendLine("Game diagnostics: " + e.Message); }
-            File.WriteAllText(dialog.FileName, report.ToString());
-            Append(cz ? "Diagnostika exportována." : "Diagnostics exported.");
-        }, DashboardButtonKind.Secondary, 190);
+        diag = MakeButton(cz ? "Exportovat diagnostiku" : "Export diagnostics", ExportDiagnostics, DashboardButtonKind.Secondary, 190);
 
         ComboBox? languageSidebar = null;
         ComboBox? languageSettingsPicker = null;
@@ -241,7 +192,6 @@ internal sealed partial class Launcher
         };
             picker.Items.AddRange(new object[] { "Čeština", "English" });
             picker.SelectedIndex = cz ? 0 : 1;
-            var langFile = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "LibertyLink", "ui-language.txt");
             picker.SelectedIndexChanged += (_, _) =>
             {
                 if (syncingLanguage) return;
@@ -254,18 +204,7 @@ internal sealed partial class Launcher
                         languageSettingsPicker.SelectedIndex = picker.SelectedIndex;
                 }
                 finally { syncingLanguage = false; }
-                try
-                {
-                    Directory.CreateDirectory(Path.GetDirectoryName(langFile)!);
-                    File.WriteAllText(langFile, picker.SelectedIndex == 0 ? "cs" : "en");
-                    MessageBox.Show(this,
-                        picker.SelectedIndex == 0
-                            ? "Jazyk se změní po novém spuštění launcheru a hry."
-                            : "Restart the launcher and game to apply the language.",
-                        picker.SelectedIndex == 0 ? "Jazyk uložen" : "Language saved",
-                        MessageBoxButtons.OK, MessageBoxIcon.Information);
-                }
-                catch (Exception e) { Append(e.Message); }
+                SaveLanguagePreference(picker.SelectedIndex==0);
             };
             return picker;
         }
@@ -324,7 +263,7 @@ internal sealed partial class Launcher
         sideLayout.Controls.Add(nav, 0, 1);
         var railVersion = new Label
         {
-            Text = "0.4.0", Dock = DockStyle.Fill,
+            Text = LauncherRelease.Version, Dock = DockStyle.Fill,
             ForeColor = DashboardTheme.Muted, Font = new Font("Cascadia Mono", 7.5f),
             TextAlign = ContentAlignment.MiddleCenter
         };
@@ -404,7 +343,7 @@ internal sealed partial class Launcher
         };
         var footerBrand = new Label
         {
-            Text = "LIBERTYLINK  /  0.4.0",
+            Text = "LIBERTYLINK  /  "+LauncherRelease.Version,
             ForeColor = DashboardTheme.Muted,
             Font = new Font("Cascadia Mono", 8, FontStyle.Bold),
             Dock = DockStyle.Left,
@@ -451,6 +390,7 @@ internal sealed partial class Launcher
                 Height = 49,
                 IconOnly = true,
                 AccessibleName = cz ? item.Cz : item.En,
+                Name = "Nav-" + item.Key,
                 Margin = new Padding(1, 2, 1, 2),
                 Cursor = Cursors.Hand
             };
@@ -470,7 +410,7 @@ internal sealed partial class Launcher
 
         FlowLayoutPanel CreatePage(string key)
         {
-            var panel = new Panel { Dock = DockStyle.Fill, BackColor = DashboardTheme.Background, Visible = false };
+            var panel = new Panel {Name="Page-"+key, Dock = DockStyle.Fill, BackColor = DashboardTheme.Background, Visible = false };
             var flow = new FlowLayoutPanel
             {
                 Dock = DockStyle.Fill,
@@ -487,12 +427,12 @@ internal sealed partial class Launcher
             flow.SizeChanged += (_, _) =>
             {
                 foreach (Control child in flow.Controls)
-                    child.Width = Math.Max(560, flow.ClientSize.Width - flow.Padding.Horizontal - 18);
+                    child.Width = Math.Max(640, flow.ClientSize.Width - flow.Padding.Horizontal - 18);
             };
             flow.ControlAdded += (_, args) =>
             {
                 if (args.Control is Control child)
-                    child.Width = Math.Max(560, flow.ClientSize.Width - flow.Padding.Horizontal - 18);
+                    child.Width = Math.Max(640, flow.ClientSize.Width - flow.Padding.Horizontal - 18);
             };
             return flow;
         }
@@ -573,23 +513,22 @@ internal sealed partial class Launcher
             if (pages.TryGetValue(key, out var selectedPage)) selectedPage.BringToFront();
         }
 
+        navigateDashboard=ShowPage;
         var home = CreatePage("Home");
         var jumpIn = Card(home, cz ? "Připojit se" : "Jump in",
             cz ? "Živé relace v důvěryhodné lokální síti." : "Live sessions on your trusted local network.", 270);
-        var homeRefresh = MakeButton(cz ? "Obnovit" : "Refresh", () => _ = Discover(), DashboardButtonKind.Secondary, 126);
-        scan.EnabledChanged += (_, _) => homeRefresh.Enabled = scan.Enabled;
+        homeRefreshButton = MakeButton(cz ? "Obnovit" : "Refresh", () => _ = Discover(), DashboardButtonKind.Secondary, 126);
         jumpInJoin = MakeButton(cz ? "Připojit se" : "Join session",
             () => JoinServer(jumpInServers?.SelectedItem as Server), DashboardButtonKind.Primary, 145);
         jumpInJoin.Enabled = false;
-        Add(jumpIn, Row(homeRefresh, jumpInJoin,
+        Add(jumpIn, Row(homeRefreshButton, jumpInJoin,
             MakeButton(cz ? "Všechny servery" : "All servers", () => ShowPage("Servers"), DashboardButtonKind.Secondary, 152)), 44);
         var joinListHost = new Panel { Dock = DockStyle.Fill, BackColor = DashboardTheme.Panel };
         jumpInServers = new ListBox { Dock = DockStyle.Fill, BackColor = DashboardTheme.Panel, ForeColor = DashboardTheme.Text,
             BorderStyle = BorderStyle.None, IntegralHeight = false, Visible = false, AccessibleName = cz ? "Dostupné LAN relace" : "Available LAN sessions" };
         StyleServerList(jumpInServers);
-        jumpInServers.SelectedIndexChanged += (_, _) => { if (jumpInJoin != null) jumpInJoin.Enabled = jumpInServers.SelectedItem is Server && play.Enabled; };
-        play.EnabledChanged += (_, _) => { if(jumpInJoin != null) jumpInJoin.Enabled = jumpInServers?.SelectedItem is Server && play.Enabled; };
-        jumpInServers.MouseUp += (_, e) =>
+        jumpInServers.SelectedIndexChanged += (_, _) => RefreshControls();
+        jumpInServers.MouseDoubleClick += (_, e) =>
         {
             if (e.Button == MouseButtons.Left && jumpInServers.IndexFromPoint(e.Location) != ListBox.NoMatches)
                 JoinServer(jumpInServers.SelectedItem as Server);
@@ -606,7 +545,7 @@ internal sealed partial class Launcher
         var hero = new DashboardHeroPanel
         {
             Width = 860,
-            Height = 240,
+            Height = 270,
             Margin = new Padding(0, 0, 0, 16),
             Padding = new Padding(28)
         };
@@ -651,10 +590,9 @@ internal sealed partial class Launcher
             BackColor = Color.Transparent,
             Margin = new Padding(-4, 0, 0, 0)
         };
-        var homePlay = MakeButton(cz ? "▶  HRÁT / PŘIPOJIT" : "▶  PLAY / JOIN", Play, DashboardButtonKind.Primary, 180);
-        play.EnabledChanged += (_, _) => homePlay.Enabled = play.Enabled;
+        homePlayButton = MakeButton(cz ? "▶  HRÁT / PŘIPOJIT" : "▶  PLAY / JOIN", () => { ShowPage("Multiplayer"); Play(); }, DashboardButtonKind.Primary, 180);
         var homeJoin = MakeButton(cz ? "Spravovat hru" : "Manage game", () => ShowPage("Game setup"), DashboardButtonKind.Secondary, 166);
-        heroActions.Controls.Add(homePlay);
+        heroActions.Controls.Add(homePlayButton);
         heroActions.Controls.Add(homeJoin);
         heroContent.Controls.Add(heroKicker);
         heroContent.Controls.Add(heroTitle);
@@ -662,6 +600,9 @@ internal sealed partial class Launcher
         libraryStatus = new Label { Text = cz ? "Kontrola instalace…" : "Checking installation…", ForeColor = DashboardTheme.Muted,
             Font = new Font("Cascadia Mono", 8.5f, FontStyle.Bold), AutoSize = true, Margin = new Padding(0, 0, 0, 4) };
         heroContent.Controls.Add(libraryStatus);
+        homeReady=new Label{AutoSize=true,ForeColor=DashboardTheme.Muted,Font=new Font("Segoe UI",8.5f),
+            Margin=new Padding(0,0,0,4)};
+        heroContent.Controls.Add(homeReady);
         heroContent.Controls.Add(heroActions);
         hero.Controls.Add(heroContent);
         home.Controls.Add(hero);
@@ -701,16 +642,19 @@ internal sealed partial class Launcher
 
         var quick = Card(home, cz ? "RYCHLÉ AKCE" : "QUICK ACTIONS",
             cz ? "Přímý přístup k hlavním funkcím launcheru." : "Jump straight into the launcher essentials.", 140);
+        homeFindButton=MakeButton(cz ? "Najít servery" : "Find servers", () => { ShowPage("Servers"); _ = Discover(); }, DashboardButtonKind.Secondary, 150);
         Add(quick, Row(
             MakeButton(cz ? "Nastavení hry" : "Game setup", () => ShowPage("Game setup"), DashboardButtonKind.Secondary, 150),
-            MakeButton(cz ? "Najít servery" : "Find servers", () => { ShowPage("Servers"); _ = Discover(); }, DashboardButtonKind.Secondary, 150),
+            homeFindButton,
             MakeButton(cz ? "Diagnostika" : "Diagnostics", () => ShowPage("Diagnostics"), DashboardButtonKind.Secondary, 150)), 48);
 
         var multiplayer = CreatePage("Multiplayer");
         var direct = Card(multiplayer, cz ? "PŘÍMÉ PŘIPOJENÍ" : "DIRECT CONNECT",
-            cz ? "Zadej adresu důvěryhodné LAN nebo privátní virtuální LAN session." : "Connect to a trusted LAN or private virtual-LAN session.", 188);
+            cz ? "Zadej adresu důvěryhodné LAN nebo privátní virtuální LAN session." : "Connect to a trusted LAN or private virtual-LAN session.", 220);
         Add(direct, Row(nickname), 42);
         Add(direct, Row(host, port, play, cancel), 48);
+        directReady=new Label{ForeColor=DashboardTheme.Muted,Font=new Font("Segoe UI",9),TextAlign=ContentAlignment.MiddleLeft,AutoEllipsis=true};
+        Add(direct,directReady,30);
 
         var hostCard = Card(multiplayer, cz ? "HOSTOVAT LAN" : "HOST A LAN SESSION",
             cz ? "Vyber síťové rozhraní, na kterém poběží lokální relay." : "Choose the local network interface for your relay.", 140);
@@ -728,7 +672,7 @@ internal sealed partial class Launcher
         var serversPage = CreatePage("Servers");
         var browserCard = Card(serversPage, cz ? "PROHLÍŽEČ LAN SERVERŮ" : "LAN SERVER BROWSER",
             cz ? "Vyhledávání v místní síti a privátní virtuální LAN." : "Discover sessions on your local network or private virtual LAN.", 350);
-        Add(browserCard, Row(scan, joinSelected), 44);
+        Add(browserCard, Row(scan, joinSelectedButton), 44);
         Add(browserCard, servers, 218);
 
         var playersPage = CreatePage("Players");
@@ -750,8 +694,9 @@ internal sealed partial class Launcher
 
         var guestCard = Card(gamePage, cz ? "KOPIE ULOŽENÝCH POZIC" : "GUEST SAVE COPY",
             cz ? "Připraví ověřenou místní kopii. Nespustí hru ani nezmění původní savy." : "Prepare a verified local copy. Does not launch GTA IV or change original saves.", 140);
-        Add(guestCard, Row(MakeButton(cz ? "Připravit kopii savů" : "Prepare guest save copy",
-            () => PrepareGuestSaves(cz), DashboardButtonKind.Secondary, 190)), 48);
+        guestCopyButton=MakeButton(cz ? "Připravit kopii savů" : "Prepare guest save copy",
+            () => PrepareGuestSaves(cz), DashboardButtonKind.Secondary,190);
+        Add(guestCard,Row(guestCopyButton),48);
 
         var compatibility = Card(gamePage, cz ? "KOMPATIBILITA" : "COMPATIBILITY",
             cz ? "Windows adaptér cílí na ověřenou verzi GTA IV Complete Edition 1.2.0.59." :
@@ -775,6 +720,32 @@ internal sealed partial class Launcher
         }, 38);
 
         var diagnosticsPage = CreatePage("Diagnostics");
+        var autoReportsCard = Card(diagnosticsPage, cz ? "Automatické anonymizované reporty" : "Automatic sanitized reports",
+            cz ? "Pouze ověřený soukromý repozitář LibertyLink. Vyžaduje existující přihlášení GitHub CLI." :
+                 "Verified private LibertyLink repository only. Requires existing GitHub CLI authentication.", 208);
+        var reportToggle = new CheckBox {
+            Text = cz ? "Automaticky odesílat strukturované chyby" : "Automatically send structured error reports",
+            ForeColor = DashboardTheme.Text, Font = new Font("Segoe UI", 10), AutoSize = true,
+            Checked = structuredDiagnostics?.Enabled == true, Enabled = structuredDiagnostics is not null
+        };
+        bool revertingReportToggle = false;
+        reportToggle.CheckedChanged += (_, _) => {
+            if (revertingReportToggle || structuredDiagnostics is null) return;
+            if (!structuredDiagnostics.SetEnabled(reportToggle.Checked)) {
+                revertingReportToggle = true;
+                reportToggle.Checked = structuredDiagnostics.Enabled;
+                revertingReportToggle = false;
+                Append(cz ? "Nastavení reportů se nepodařilo bezpečně uložit. Zkontroluj oprávnění místní složky." :
+                    "Could not safely persist report settings. Check local folder permissions.");
+            }
+        };
+        Add(autoReportsCard, reportToggle, 38);
+        Add(autoReportsCard, new Label {
+            Text = cz ? "Posílá pouze verzi, kategorii chyby, fázi a relativní adresu v modulu. Žádné logy, IP, uživatelská jména ani savy. GitHub zaznamená účet a čas vytvoření issue. Vypnutí vymaže místní frontu." :
+                "Only build, error category, phase and module-relative offset are sent. No logs, IPs, usernames or saves. GitHub records the account and issue creation time. Turning off clears the local queue.",
+            ForeColor = DashboardTheme.Muted, Font = new Font("Segoe UI", 9),
+            Padding = new Padding(3)
+        }, 62);
         var diagnosticsCard = Card(diagnosticsPage, cz ? "SYSTÉMOVÝ PROTOKOL" : "SYSTEM LOG",
             cz ? "Výstup relay serveru, preflightu a instalace." : "Relay, preflight and installation output.", 575);
         Add(diagnosticsCard, log, 430);
@@ -833,7 +804,51 @@ internal sealed partial class Launcher
             Padding = new Padding(4, 2, 4, 2)
         }, 42);
 
+        var exitCard=Card(settingsPage,cz?"UKONČIT":"EXIT",cz?"Ukončí launcher a jeho lokální relay.":"Closes the launcher and its local relay.",140);
+        exitButton=MakeButton(cz?"Ukončit launcher":"Exit launcher",Close,DashboardButtonKind.Secondary,160);
+        Add(exitCard,Row(exitButton),48);
         ShowPage("Home");
+    }
+
+    void RefreshControls(){
+        if(closing||IsDisposed||start is null)return;
+        var a=Availability;
+        browse.Enabled=detect.Enabled=a.ChooseGame;
+        install.Enabled=remove.Enabled=a.MaintainGame;
+        game.Enabled=host.Enabled=port.Enabled=nickname.Enabled=a.Edit;
+        bind.Enabled=a.Edit&&!loadingInterfaces;
+        play.Enabled=a.Play;
+        cancel.Enabled=a.Cancel;
+        scan.Enabled=a.Scan;
+        start.Enabled=a.Host;
+        stop.Enabled=a.Stop;
+        servers.Enabled=a.SelectServer;
+        if(jumpInServers!=null)jumpInServers.Enabled=a.SelectServer;
+        if(joinSelectedButton!=null)joinSelectedButton.Enabled=a.Join;
+        if(jumpInJoin!=null)jumpInJoin.Enabled=a.HomeJoin;
+        if(homePlayButton!=null)homePlayButton.Enabled=a.Play;
+        if(homeRefreshButton!=null)homeRefreshButton.Enabled=a.Scan;
+        if(homeFindButton!=null)homeFindButton.Enabled=a.Scan;
+        if(guestCopyButton!=null)guestCopyButton.Enabled=a.SaveCopy;
+        if(exitButton!=null)exitButton.Enabled=a.Idle;
+        string reason=working?(launching?(dashboardCzech?"Příprava spuštění…":"Preparing launch…"):(dashboardCzech?"Probíhá operace…":"Operation in progress…")):
+            GameActive?(dashboardCzech?"GTA IV běží nebo se spouští.":"GTA IV is running or starting."):
+            loadingInterfaces?(dashboardCzech?"Zjišťuji síťová rozhraní…":"Loading network interfaces…"):
+            !HasInterface?(dashboardCzech?"Vyber nebo obnov síťové rozhraní v sekci Servery.":"Refresh network interfaces on the Servers page."):
+            string.IsNullOrWhiteSpace(game.Text)?(dashboardCzech?"Vyber složku GTA IV v Nastavení hry.":"Choose a GTA IV folder in Game setup."):
+            !GameInstall.ValidNickname(nickname.Text)?(dashboardCzech?"Přezdívka má neplatné znaky.":"Nickname contains unsupported characters."):
+            !ValidEndpoint?(dashboardCzech?"Zadej platnou LAN adresu a port.":"Enter a valid LAN address and port."):
+            (dashboardCzech?"Připraveno k předběžné kontrole.":"Ready for launch preflight.");
+        if(directReady!=null)directReady.Text=reason;
+        if(homeReady!=null)homeReady.Text=reason;
+    }
+    private void FitInitialWindow()
+    {
+        Rectangle area=Screen.FromControl(this).WorkingArea;
+        MinimumSize=new Size(Math.Min(MinimumSize.Width,area.Width),Math.Min(MinimumSize.Height,area.Height));
+        Size=new Size(Math.Min(Width,area.Width),Math.Min(Height,area.Height));
+        Location=new Point(Math.Clamp(Left,area.Left,Math.Max(area.Left,area.Right-Width)),
+            Math.Clamp(Top,area.Top,Math.Max(area.Top,area.Bottom-Height)));
     }
 
     private static void StyleServerList(ListBox list)
@@ -906,7 +921,7 @@ internal sealed partial class Launcher
                 jumpInServers.ClearSelected();
                 jumpInServers.Visible = jumpInServers.Items.Count > 0;
                 jumpInEmpty.Visible = jumpInServers.Items.Count == 0;
-                if (jumpInJoin != null) jumpInJoin.Enabled = false;
+                RefreshControls();
             }
             finally { jumpInServers.EndUpdate(); }
         }
@@ -928,6 +943,22 @@ internal sealed partial class Launcher
                 : (dashboardCzech ? "MÍSTNÍ / VIRTUÁLNÍ LAN" : "LOCAL / VIRTUAL LAN");
             dashboardTopStatus.Online = online;
         }
+    }
+}
+
+internal static class LauncherLayout
+{
+    internal static TableLayoutPanel Row(params Control[] controls) {
+        bool expandable=controls.Length>0 && controls[0] is not Button;
+        var panel=new TableLayoutPanel{Dock=DockStyle.Fill,ColumnCount=controls.Length+(expandable?0:1),
+            RowCount=1,Margin=new Padding(0),Padding=new Padding(0),BackColor=DashboardTheme.Panel};
+        for(int i=0;i<controls.Length;i++) {
+            panel.ColumnStyles.Add(i==0&&expandable?new ColumnStyle(SizeType.Percent,100):new ColumnStyle(SizeType.AutoSize));
+            controls[i].Dock=DockStyle.Fill;
+            panel.Controls.Add(controls[i],i,0);
+        }
+        if(!expandable)panel.ColumnStyles.Add(new ColumnStyle(SizeType.Percent,100));
+        return panel;
     }
 }
 
@@ -1052,115 +1083,54 @@ internal sealed class DashboardHeroPanel : Panel
 
 internal sealed class DashboardButton : Button
 {
-    private bool hover;
-    private bool pressed;
-    public DashboardButtonKind Kind { get; set; } = DashboardButtonKind.Secondary;
-
+    private DashboardButtonKind kind=DashboardButtonKind.Secondary;
+    public DashboardButtonKind Kind {get=>kind;set{kind=value;ApplyTheme();}}
     public DashboardButton()
     {
-        SetStyle(ControlStyles.UserPaint | ControlStyles.AllPaintingInWmPaint | ControlStyles.OptimizedDoubleBuffer | ControlStyles.ResizeRedraw | ControlStyles.SupportsTransparentBackColor, true);
-        FlatStyle = FlatStyle.Flat;
-        FlatAppearance.BorderSize = 0;
-        UseVisualStyleBackColor = false;
-        Font = new Font("Segoe UI", 9, FontStyle.Bold);
-        ForeColor = DashboardTheme.Text;
-        BackColor = Color.Transparent;
-        TextAlign = ContentAlignment.MiddleCenter;
-        TabStop = true;
+        FlatStyle=FlatStyle.Flat;
+        UseVisualStyleBackColor=false;
+        Font=new Font("Segoe UI",9,FontStyle.Bold);
+        TextAlign=ContentAlignment.MiddleCenter;
+        TabStop=true;
+        ApplyTheme();
     }
-
-    protected override void OnMouseEnter(EventArgs e) { hover = true; Invalidate(); base.OnMouseEnter(e); }
-    protected override void OnMouseLeave(EventArgs e) { hover = false; pressed = false; Invalidate(); base.OnMouseLeave(e); }
-    protected override void OnMouseDown(MouseEventArgs e) { pressed = true; Invalidate(); base.OnMouseDown(e); }
-    protected override void OnMouseUp(MouseEventArgs e) { pressed = false; Invalidate(); base.OnMouseUp(e); }
-
-    protected override void OnPaint(PaintEventArgs e)
+    protected override void OnEnabledChanged(EventArgs e){base.OnEnabledChanged(e);ApplyTheme();}
+    private void ApplyTheme()
     {
-        e.Graphics.SmoothingMode = SmoothingMode.AntiAlias;
-        var bounds = new Rectangle(0, 0, Width - 1, Height - 1);
-        Color fill = Kind == DashboardButtonKind.Primary ? DashboardTheme.Green :
-            Kind == DashboardButtonKind.Ghost ? Color.Transparent : DashboardTheme.Surface;
-        if (!Enabled) fill = Color.FromArgb(45, fill);
-        else if (pressed) fill = ControlPaint.Dark(fill, 0.12f);
-        else if (hover && Kind == DashboardButtonKind.Primary) fill = Color.FromArgb(85, 225, 151);
-        else if (hover && Kind == DashboardButtonKind.Secondary) fill = Color.FromArgb(51, 56, 62);
-
-        using var path = DashboardTheme.RoundedRectangle(bounds, 10);
-        using var brush = new SolidBrush(fill);
-        e.Graphics.FillPath(brush, path);
-        if (Kind != DashboardButtonKind.Primary)
-        {
-            using var pen = new Pen(Color.FromArgb(38, 255, 255, 255), 1);
-            e.Graphics.DrawPath(pen, path);
-        }
-        Color text = !Enabled ? DashboardTheme.Muted :
-            Kind == DashboardButtonKind.Primary ? DashboardTheme.Background : DashboardTheme.Text;
-        TextRenderer.DrawText(e.Graphics, Text, Font, bounds, text,
-            TextFormatFlags.HorizontalCenter | TextFormatFlags.VerticalCenter | TextFormatFlags.EndEllipsis | TextFormatFlags.SingleLine);
-        if (Focused && ShowFocusCues)
-        {
-            using var focusPen = new Pen(DashboardTheme.Accent, 1) { DashStyle = DashStyle.Dot };
-            using var focusPath = DashboardTheme.RoundedRectangle(new Rectangle(3, 3, Width - 7, Height - 7), 8);
-            e.Graphics.DrawPath(focusPen, focusPath);
-        }
+        BackColor=Kind==DashboardButtonKind.Primary?DashboardTheme.Green:
+            Kind==DashboardButtonKind.Ghost?DashboardTheme.Panel:DashboardTheme.Surface;
+        ForeColor=Kind==DashboardButtonKind.Primary?DashboardTheme.Background:DashboardTheme.Text;
+        FlatAppearance.BorderSize=Kind==DashboardButtonKind.Primary?0:1;
+        FlatAppearance.BorderColor=DashboardTheme.Line;
+        FlatAppearance.MouseOverBackColor=Kind==DashboardButtonKind.Primary?Color.FromArgb(85,225,151):Color.FromArgb(51,56,62);
+        FlatAppearance.MouseDownBackColor=ControlPaint.Dark(BackColor,.12f);
     }
 }
 
 internal sealed class DashboardNavButton : Button
 {
-    private static readonly Font IconFont = new("Segoe UI Symbol", 13, FontStyle.Regular);
-    private bool hover;
-    private bool selected;
-    public string IconText { get; set; } = "•";
-    public bool IconOnly { get; set; }
-    public bool Selected { get => selected; set { selected = value; Invalidate(); } }
-
+    private bool selected,iconOnly;
+    private string iconText="•";
+    public string IconText {get=>iconText;set{iconText=value;if(iconOnly)Text=value;}}
+    public bool IconOnly {get=>iconOnly;set{iconOnly=value;if(value){Text=IconText;Font=new Font("Segoe UI Symbol",13);TextAlign=ContentAlignment.MiddleCenter;}}}
+    public bool Selected {get=>selected;set{selected=value;ApplyTheme();}}
     public DashboardNavButton()
     {
-        SetStyle(ControlStyles.UserPaint | ControlStyles.AllPaintingInWmPaint | ControlStyles.OptimizedDoubleBuffer | ControlStyles.ResizeRedraw, true);
-        FlatStyle = FlatStyle.Flat;
-        FlatAppearance.BorderSize = 0;
-        UseVisualStyleBackColor = false;
-        BackColor = DashboardTheme.Sidebar;
-        ForeColor = DashboardTheme.Muted;
-        Font = new Font("Segoe UI", 9.5f, FontStyle.Regular);
-        TextAlign = ContentAlignment.MiddleLeft;
-        TabStop = true;
+        FlatStyle=FlatStyle.Flat;
+        UseVisualStyleBackColor=false;
+        Font=new Font("Segoe UI",9.5f);
+        TextAlign=ContentAlignment.MiddleCenter;
+        TabStop=true;
+        ApplyTheme();
     }
-
-    protected override void OnMouseEnter(EventArgs e) { hover = true; Invalidate(); base.OnMouseEnter(e); }
-    protected override void OnMouseLeave(EventArgs e) { hover = false; Invalidate(); base.OnMouseLeave(e); }
-
-    protected override void OnPaint(PaintEventArgs e)
+    private void ApplyTheme()
     {
-        e.Graphics.SmoothingMode = SmoothingMode.AntiAlias;
-        var bounds = new Rectangle(0, 0, Width - 1, Height - 1);
-        if (Selected || hover)
-        {
-            using var path = DashboardTheme.RoundedRectangle(bounds, 10);
-            using var brush = new SolidBrush(Selected ? DashboardTheme.Selected : Color.FromArgb(22, 255, 255, 255));
-            e.Graphics.FillPath(brush, path);
-        }
-        if (Selected)
-        {
-            using var path = DashboardTheme.RoundedRectangle(new Rectangle(0, 10, 3, Height - 20), 2);
-            using var brush = new SolidBrush(DashboardTheme.Green);
-            e.Graphics.FillPath(brush, path);
-        }
-        var iconRect = IconOnly ? new Rectangle(0, 0, Width, Height) : new Rectangle(13, 0, 25, Height);
-        TextRenderer.DrawText(e.Graphics, IconText, IconFont, iconRect,
-            Selected ? DashboardTheme.Green : DashboardTheme.Muted,
-            TextFormatFlags.HorizontalCenter | TextFormatFlags.VerticalCenter | TextFormatFlags.SingleLine);
-        if (Focused && ShowFocusCues)
-        {
-            using var focusPen = new Pen(DashboardTheme.Green, 1) { DashStyle = DashStyle.Dot };
-            e.Graphics.DrawRectangle(focusPen, 4, 4, Math.Max(1, Width - 9), Math.Max(1, Height - 9));
-        }
-        if(IconOnly) return;
-        var textRect = new Rectangle(47, 0, Math.Max(0, Width - 58), Height);
-        TextRenderer.DrawText(e.Graphics, Text, Font, textRect,
-            Selected ? DashboardTheme.Text : DashboardTheme.Muted,
-            TextFormatFlags.Left | TextFormatFlags.VerticalCenter | TextFormatFlags.EndEllipsis | TextFormatFlags.SingleLine);
+        BackColor=Selected?DashboardTheme.Selected:DashboardTheme.Sidebar;
+        ForeColor=Selected?DashboardTheme.Green:DashboardTheme.Muted;
+        FlatAppearance.BorderSize=Selected?1:0;
+        FlatAppearance.BorderColor=DashboardTheme.Green;
+        FlatAppearance.MouseOverBackColor=DashboardTheme.Surface;
+        FlatAppearance.MouseDownBackColor=DashboardTheme.Selected;
     }
 }
 
@@ -1247,4 +1217,5 @@ internal sealed class DashboardStatusPill : Control
             ForeColor, TextFormatFlags.Left | TextFormatFlags.VerticalCenter | TextFormatFlags.EndEllipsis | TextFormatFlags.SingleLine);
     }
 }
+
 

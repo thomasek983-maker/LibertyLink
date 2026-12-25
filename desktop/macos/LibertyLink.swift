@@ -26,10 +26,6 @@ struct NetworkDiagnostic: Decodable {
         case protocolName = "protocol", gamePort, discoveryPort, success, recommendations
     }
 }
-struct DiagnosticIssuePayload: Encodable {
-    let title: String
-    let body: String
-}
 
 @MainActor final class Installer: ObservableObject {
     @Published var game = UserDefaults.standard.string(forKey: "game") ?? ""
@@ -51,9 +47,23 @@ struct DiagnosticIssuePayload: Encodable {
     @Published var networkMessage = "Search your local network"
     @Published var busy = false
     @Published var launching = false
-    @Published var shareDiagnostics = UserDefaults.standard.bool(forKey: "shareDiagnostics") {
-        didSet { UserDefaults.standard.set(shareDiagnostics, forKey: "shareDiagnostics") }
+    @Published var shareDiagnostics = false {
+        didSet {
+            guard !changingReportSetting else { return }
+            if !shareDiagnostics { nativeFaultObserver?.disable(); nativeFaultObserver = nil }
+            if !structuredReports.setEnabled(shareDiagnostics) {
+                changingReportSetting = true; shareDiagnostics = structuredReports.enabled; changingReportSetting = false
+                append("Structured report consent could not be safely persisted. Check local folder permissions.\n")
+            }
+            refreshStructuredReportStatus()
+        }
     }
+    @Published private(set) var structuredReportQueueCount = 0
+    @Published private(set) var structuredReportCliAvailable = false
+    private var changingReportSetting = false
+    private var nativeFaultObserver: MacNativeFaultObserver?
+    private let structuredReports: MacStructuredReportQueue
+    private var structuredReportTimer: Timer?
     @Published var log = "Select your own GTA IV 1.0.8.0 game folder.\n"
     @Published var status = "Not installed"
     private var server: Process?
@@ -67,6 +77,33 @@ struct DiagnosticIssuePayload: Encodable {
     private var requestPort = ""
     private let expectedGameSHA = "3d90e7c516fa450ca002e5031e62c0f66b404590f33e6cc9793b0da4fffbfd0f"
     private let base = FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent("Library/Application Support/LibertyLink")
+    init() {
+        let queue = MacStructuredReportQueue(directory: FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent("Library/Application Support/LibertyLink"),
+            sink: MacPrivateGitHubSink(transport: MacInstalledGhTransport()))
+        self.structuredReports = queue; self.shareDiagnostics = queue.enabled
+        refreshStructuredReportStatus()
+        // Previous port-only consent does not silently opt any installation into expanded crash telemetry.
+        self.structuredReportTimer = Timer.scheduledTimer(withTimeInterval: 15, repeats: true) { [weak self] _ in
+            Task { @MainActor in
+                guard let self else { return }
+                await self.structuredReports.tick()
+                if self.shareDiagnostics && !self.structuredReports.enabled {
+                    self.changingReportSetting = true; self.shareDiagnostics = false; self.changingReportSetting = false
+                    self.nativeFaultObserver?.disable(); self.nativeFaultObserver = nil
+                    self.append("Structured report queue disabled because local persistence failed.\n")
+                }
+                self.refreshStructuredReportStatus()
+            }
+        }
+    }
+    deinit { structuredReportTimer?.invalidate() }
+    private func refreshStructuredReportStatus() {
+        structuredReportQueueCount = structuredReports.count
+        structuredReportCliAvailable = shareDiagnostics && MacInstalledGhTransport.available
+    }
+    private func reportError(_ phase: MacReportPhase) {
+        structuredReports.reportFailure(phase); refreshStructuredReportStatus()
+    }
     private var root: URL { Bundle.main.resourceURL!.appendingPathComponent("project") }
     private var nativeApp: URL? {
         guard let raw = try? String(contentsOf: base.appendingPathComponent("native-app"), encoding: .utf8) else { return nil }
@@ -127,9 +164,11 @@ struct DiagnosticIssuePayload: Encodable {
                 self.busy = false
                 self.refresh()
                 self.append("\nInstaller exit code: \(code)\n")
+                if code != 0 { self.reportError(.moduleMaintenance) }
             }
         }
         do { try p.run() } catch {
+            reportError(.moduleMaintenance)
             busy = false; refresh(); append("\(error)\n")
         }
     }
@@ -143,16 +182,6 @@ struct DiagnosticIssuePayload: Encodable {
             (ip[0] == 100 && (64...127).contains(ip[1])) { return true }
         append("Only trusted LAN/private IPv4 networks are supported.\n")
         return false
-    }
-    nonisolated static func githubToken() throws -> String {
-        let candidates = ["/opt/homebrew/bin/gh", "/usr/local/bin/gh"]
-        guard let path = candidates.first(where: { FileManager.default.isExecutableFile(atPath: $0) }) else {
-            throw NSError(domain: "LibertyLink.GitHub", code: 1, userInfo: [NSLocalizedDescriptionKey: "GitHub CLI (gh) is not installed."])
-        }
-        let data = try query(URL(fileURLWithPath: path), ["auth", "token"])
-        let token = String(data: data, encoding: .utf8)?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
-        guard !token.isEmpty else { throw NSError(domain: "LibertyLink.GitHub", code: 2, userInfo: [NSLocalizedDescriptionKey: "GitHub CLI is not signed in."]) }
-        return token
     }
     nonisolated static func query(_ executable: URL, _ args: [String]) throws -> Data {
         let p = Process(), pipe = Pipe()
@@ -172,7 +201,7 @@ struct DiagnosticIssuePayload: Encodable {
                 self.interfaces = try JSONDecoder().decode([LocalAddress].self, from: data)
                 if !self.interfaces.contains(where: {$0.ip == self.bind}) { self.bind = self.interfaces.first?.ip ?? "" }
                 if self.interfaces.isEmpty { self.append("No eligible non-loopback LAN IPv4 interface was found.\n") }
-            } catch { self.append("Interface detection failed: \(error)\n") }
+            } catch { self.reportError(.networkDiscovery); self.append("Interface detection failed: \(error)\n") }
         }
     }
     func discover() {
@@ -186,7 +215,7 @@ struct DiagnosticIssuePayload: Encodable {
                 let data = try await Task.detached { try Self.query(exe, ["discover", "--target", target]) }.value
                 self.servers = try JSONDecoder().decode([LANServer].self, from: data)
                 self.networkMessage = self.servers.isEmpty ? "No reachable server found. Check firewall or virtual LAN." : "\(self.servers.count) reachable LAN server(s)"
-            } catch { self.networkMessage = "Scan failed — check host address"; self.append("\(error)\n") }
+            } catch { self.reportError(.networkDiscovery); self.networkMessage = "Scan failed — check host address"; self.append("\(error)\n") }
         }
     }
     func choose(_ server: LANServer, join: Bool = false) {
@@ -230,7 +259,7 @@ struct DiagnosticIssuePayload: Encodable {
             try p.run(); server = p; serverEndpoint = address; objectWillChange.send(); discover()
             networkMessage = "Host started; verifying both UDP ports…"
             Task { await self.verifyServer(ip, port) }
-        } catch { append("Server failed: \(error)\n") }
+        } catch { reportError(.relayVerification); append("Server failed: \(error)\n") }
     }
     func stopServer() { server?.terminate() }
     private func clearGameRequest() {
@@ -274,54 +303,6 @@ struct DiagnosticIssuePayload: Encodable {
         append("UDP 27891: \(report.discoveryPort.ok ? "PASS" : "FAIL")\(report.discoveryPort.ok ? " — \(report.discoveryPort.latencyMs) ms" : " — \(report.discoveryPort.error ?? "unknown error")")\n")
         for item in report.recommendations ?? [] { append("Repair: \(item)\n") }
     }
-    private var reporting = false
-    private func uploadDiagnostics(_ report: NetworkDiagnostic) async {
-        guard shareDiagnostics, !reporting else { return }
-        reporting = true
-        defer { reporting = false }
-        let key = "diagnosticAttempt.v1." + (report.gamePort.ok ? "1" : "0") + (report.discoveryPort.ok ? "1" : "0")
-        let defaults = UserDefaults.standard
-        guard Date().timeIntervalSince1970 - defaults.double(forKey: key) >= 86400 else { return }
-        do {
-            // Read the token from the user's GitHub CLI session; never save it or include it in a report.
-            let token = try await Task.detached { try Self.githubToken() }.value
-            let repoURL = URL(string: "https://api.github.com/repos/thomasek983-maker/LibertyLink")!
-            var check = URLRequest(url: repoURL)
-            check.setValue("Bearer \(token)", forHTTPHeaderField: "Authorization")
-            check.setValue("application/vnd.github+json", forHTTPHeaderField: "Accept")
-            check.setValue("2022-11-28", forHTTPHeaderField: "X-GitHub-Api-Version")
-            let (repoData, repoResponse) = try await URLSession.shared.data(for: check)
-            guard let repoHTTP = repoResponse as? HTTPURLResponse, repoHTTP.statusCode == 200,
-                  let repoInfo = try JSONSerialization.jsonObject(with: repoData) as? [String: Any],
-                  repoInfo["private"] as? Bool == true,
-                  repoInfo["id"] as? Int == 1510728080,
-                  repoInfo["full_name"] as? String == "thomasek983-maker/LibertyLink" else {
-                throw NSError(domain: "LibertyLink.GitHub", code: 3, userInfo: [NSLocalizedDescriptionKey: "The destination repository could not be verified as private; upload was blocked."])
-            }
-            // Never serialize peer-supplied strings, errors, recommendations or logs.
-            let game = report.gamePort.ok ? "PASS" : "FAIL"
-            let discovery = report.discoveryPort.ok ? "PASS" : "FAIL"
-            let body = "macOS arm64 • UDP 27890: " + game + " • UDP 27891: " + discovery + "\n"
-            let issue = DiagnosticIssuePayload(title: "LibertyLink 0.4.0 macOS diagnostics — \(report.success ? "passed" : "failed")", body: body)
-            var upload = URLRequest(url: repoURL.appendingPathComponent("issues"))
-            upload.httpMethod = "POST"
-            upload.setValue("Bearer \(token)", forHTTPHeaderField: "Authorization")
-            upload.setValue("application/vnd.github+json", forHTTPHeaderField: "Accept")
-            upload.setValue("2022-11-28", forHTTPHeaderField: "X-GitHub-Api-Version")
-            upload.setValue("application/json", forHTTPHeaderField: "Content-Type")
-            upload.httpBody = try JSONEncoder().encode(issue)
-            guard shareDiagnostics, (upload.httpBody?.count ?? 0) <= 1024 else { return }
-            upload.timeoutInterval = 12
-            defaults.set(Date().timeIntervalSince1970, forKey: key)
-            let (_, response) = try await URLSession.shared.data(for: upload)
-            guard let http = response as? HTTPURLResponse, http.statusCode == 201 else {
-                throw NSError(domain: "LibertyLink.GitHub", code: 4, userInfo: [NSLocalizedDescriptionKey: "GitHub did not accept the private diagnostic report."])
-            }
-            append("Anonymized diagnostics uploaded to the verified private LibertyLink repository.\n")
-        } catch {
-            append("Anonymized diagnostics upload skipped: \(error.localizedDescription)\n")
-        }
-    }
     private func verifyServer(_ ip: String, _ port: String) async {
         for attempt in 1...3 {
             do {
@@ -334,6 +315,7 @@ struct DiagnosticIssuePayload: Encodable {
             } catch { append("Host verification attempt \(attempt): \(error)\n") }
             if attempt < 3 { try? await Task.sleep(nanoseconds: 300_000_000) }
         }
+        reportError(.relayVerification)
         networkMessage = "Host started, but UDP verification failed. Check Diagnostics."
     }
     func play(offline: Bool = false) {
@@ -345,6 +327,7 @@ struct DiagnosticIssuePayload: Encodable {
         networkMessage = offline ? "Launching offline diagnostic…" : "Checking game, mod and both UDP ports…"
         playTask = Task { [self] in
             defer { self.busy = false; self.launching = false; self.playTask = nil }
+            var reportPhase: MacReportPhase = offline ? .gameLaunch : .preflight
             do {
                 if !offline {
                     let executable = URL(fileURLWithPath: self.game).appendingPathComponent("GTAIV.exe")
@@ -365,8 +348,8 @@ struct DiagnosticIssuePayload: Encodable {
                     let report = try await self.runDiagnostics(self.host, self.port)
                     try Task.checkCancellation()
                     self.showDiagnostics(report)
-                    if self.shareDiagnostics { Task { await self.uploadDiagnostics(report) } }
                     guard report.success && report.protocolName == "LLN3" else {
+                        self.reportError(.preflight)
                         self.networkMessage = "Preflight failed — game was not started"
                         self.append("PLAY cancelled. Fix the reported UDP/protocol problem and retry.\n")
                         return
@@ -374,6 +357,7 @@ struct DiagnosticIssuePayload: Encodable {
                     self.networkMessage = "Preflight passed — launching and waiting for the playable story world…"
                 }
                 if !self.currentNativeRevision { self.append("Older native build: RC5.1 trainer, avatars, zombie mode and mission-result hooks require Game setup → Rebuild native game. Existing LLN3 compatibility remains available.\n") }
+                reportPhase = .gameLaunch
                 self.save()
                 let p = Process(), pipe = Pipe()
                 p.executableURL = app.appendingPathComponent("Contents/MacOS/gtaiv")
@@ -388,9 +372,11 @@ struct DiagnosticIssuePayload: Encodable {
                 if offline {
                     for key in ["LLMP_NATIVE_HOST","LLMP_NATIVE_PORT","LLMP_NATIVE_VEHICLES","LLMP_AUTO_JOIN","LLMP_LOCAL_BIND","LLMP_MENU_REQUEST","LLMP_MENU_TOKEN"] { env.removeValue(forKey: key) }
                 } else {
+                    reportPhase = .preflight
                     guard let localBind = self.interfaces.first(where: {$0.ip == self.bind})?.ip else {
                         throw NSError(domain: "LibertyLink.Network", code: 4, userInfo: [NSLocalizedDescriptionKey: "No eligible local IPv4 interface is selected. Refresh interfaces and try again."])
                     }
+                    reportPhase = .saveSnapshot
                     // Only the relay launched by this app can opt into the primary profile.
                     // A guest receives an isolated copy of local saves, never the host save.
                     let role: MacSaveProtection.Role = self.serverRunning && self.serverEndpoint == "\(self.host):\(self.port)" ? .host : .guest
@@ -406,6 +392,7 @@ struct DiagnosticIssuePayload: Encodable {
                     } else if protected.backup != nil {
                         self.append("Host session: \(protected.slots) save slots backed up and verified locally.\n")
                     } else { self.append("Host session: no existing save slots to back up.\n") }
+                    reportPhase = .gameLaunch
                     env["LLMP_NATIVE_HOST"] = self.host
                     env["LLMP_NATIVE_PORT"] = self.port
                     env["LLMP_NATIVE_VEHICLES"] = "1"
@@ -428,14 +415,23 @@ struct DiagnosticIssuePayload: Encodable {
                 env["GTAIV_STEAM_ACHIEVEMENTS"] = "0"
                 p.environment = env
                 p.standardOutput = pipe; p.standardError = pipe
+                let faultObserver = self.shareDiagnostics ? MacNativeFaultObserver() : nil
+                self.nativeFaultObserver = faultObserver
                 pipe.fileHandleForReading.readabilityHandler = { handle in
                     let data = handle.availableData
+                    faultObserver?.consume(data)
                     if let text = String(data: data, encoding: .utf8), !text.isEmpty { Task { @MainActor in self.append(text) } }
                 }
                 p.terminationHandler = { process in
                     pipe.fileHandleForReading.readabilityHandler = nil
                     let code = process.terminationStatus
-                    Task { @MainActor in self.gameProcess = nil; self.clearGameRequest(); self.append("Game exited (\(code)).\n"); self.objectWillChange.send() }
+                    let observed = MacReportEvent.nativeTermination(reason: process.terminationReason, status: code,
+                        guestMemorySigbus: faultObserver?.observedGuestMemorySigbus == true)
+                    Task { @MainActor in
+                        self.gameProcess = nil; self.clearGameRequest(); self.nativeFaultObserver = nil
+                        if let observed { self.structuredReports.enqueue(observed); self.refreshStructuredReportStatus() }
+                        self.append("Game exited (\(code)).\n"); self.objectWillChange.send()
+                    }
                 }
                 try Task.checkCancellation()
                 try p.run()
@@ -446,6 +442,8 @@ struct DiagnosticIssuePayload: Encodable {
                 self.networkMessage = "Join attempt cancelled"
                 self.append("Join attempt cancelled before the game started.\n")
             } catch {
+                self.nativeFaultObserver?.disable(); self.nativeFaultObserver = nil
+                self.reportError(reportPhase)
                 self.networkMessage = "Launch/preflight failed"
                 self.append("Launch cancelled: \(error.localizedDescription)\n")
             }
@@ -644,8 +642,14 @@ struct ContentView: View {
     var diagnosticsPage: some View {
         VStack(alignment:.leading,spacing:16) {
             HStack {Text(cz ? "Diagnostika" : "Diagnostics").font(.system(size:30,weight:.bold));Spacer();Button((cz ? "Exportovat protokol" : "Export log")){model.openDiagnostics()}}
-            Toggle((cz ? "Odeslat výsledky kontroly portů pod vlastním účtem do soukromého projektu GitHub" : "Share port results as a private GitHub issue under your account"), isOn: $model.shareDiagnostics)
-            Text("Optional and off by default. Requires GitHub CLI (gh) signed in. Upload is blocked unless GitHub confirms the destination repository is private; only protocol/port results and redacted errors are sent.").font(.caption).foregroundStyle(.secondary)
+            Toggle((cz ? "Automaticky odesílat strukturované chyby" : "Automatically send structured error reports"), isOn: $model.shareDiagnostics)
+            Text(cz ? "Pouze ověřený soukromý repozitář LibertyLink s existujícím přihlášením GitHub CLI. Jen verze, fáze a kategorie chyby; žádné logy, IP, cesty nebo savy. GitHub zaznamená účet a čas issue. Vypnutí vymaže místní frontu." : "Verified private LibertyLink repository only, using existing GitHub CLI authentication. Only build, phase and error category; no logs, IPs, paths or saves. GitHub records the account and issue time. Turning off clears the local queue.").font(.caption).foregroundStyle(.secondary)
+            if model.shareDiagnostics {
+                Text(model.structuredReportCliAvailable
+                     ? (cz ? "Fronta: \(model.structuredReportQueueCount). Odeslání čeká na ověřené přihlášení a soukromý repozitář." : "Queued: \(model.structuredReportQueueCount). Sending requires verified authentication and private destination.")
+                     : (cz ? "Fronta: \(model.structuredReportQueueCount). GitHub CLI (gh) chybí, nic se neodesílá." : "Queued: \(model.structuredReportQueueCount). GitHub CLI (gh) missing; nothing is sent."))
+                    .font(.caption).foregroundStyle(.secondary)
+            }
             Text((cz ? "Připojení vyžaduje úspěšnou kontrolu obou UDP portů a načtení postavy v příběhu." : "Join is gated until both nonce-based UDP handshakes pass and the story player is stable.")).font(.caption).foregroundStyle(.secondary)
             ScrollView {
                 Text(model.log).font(.system(size:11,design:.monospaced)).textSelection(.enabled).frame(maxWidth:.infinity,alignment:.leading).padding(14)
@@ -659,3 +663,4 @@ struct ContentView: View {
             .windowResizability(.contentMinSize)
     }
 }
+

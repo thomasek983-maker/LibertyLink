@@ -1,0 +1,13 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <OutputType>Exe</OutputType><TargetFramework>net8.0-windows</TargetFramework>
+    <UseWindowsForms>true</UseWindowsForms><EnableWindowsTargeting>true</EnableWindowsTargeting>
+    <ImplicitUsings>enable</ImplicitUsings><Nullable>enable</Nullable>
+    <RuntimeIdentifier>win-x64</RuntimeIdentifier><SelfContained>true</SelfContained>
+  </PropertyGroup>
+  <ItemGroup>
+    <Compile Include="../../desktop/windows/WindowsDashboard.cs" Link="WindowsDashboard.cs" />
+    <Compile Include="../../desktop/windows/LauncherControls.cs" Link="LauncherControls.cs" />
+    <Compile Include="../../desktop/windows/GameInstall.cs" Link="GameInstall.cs" />
+  </ItemGroup>
+</Project>

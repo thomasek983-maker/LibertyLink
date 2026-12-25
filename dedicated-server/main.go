@@ -37,6 +37,9 @@ type nativePeer struct {
  storySeq uint32
  storySeqSeen bool
  storySeqReceived time.Time
+ seatOwner uint64
+ seatGeneration uint32
+ seatResetRequired bool
 }
 func localIP(s string) bool {
  ip:=net.ParseIP(s)
@@ -324,6 +327,7 @@ func nativeServeCount(c *net.UDPConn,count *atomic.Int32)error{
  var hostStory storyHost
  var missionCandidate hostMissionCandidate
  var missionCue hostMissionCue
+ var actors hostMissionActors
  var result hostMissionResult
  var route hostMissionRoute
  var environment environmentState
@@ -348,6 +352,7 @@ func nativeServeCount(c *net.UDPConn,count *atomic.Int32)error{
   syncMissionCue(&missionCue,hostStory,now)
   syncMissionRoute(&route,hostStory,now)
   syncMissionResult(&result,hostStory)
+  syncMissionActors(&actors,hostStory,now)
   syncEnvironment(&environment,hostStory,now)
   if waypoint.id!=hostStory.id||!waypoint.seen.IsZero()&&now.Sub(waypoint.seen)>nativeTTL{waypoint=hostWaypoint{}}
   if count!=nil{count.Store(int32(len(peers)))}
@@ -399,6 +404,13 @@ func nativeServeCount(c *net.UDPConn,count *atomic.Int32)error{
    _,_=c.WriteToUDP(missionCandidatePacket(missionCandidate),a)
    continue
   }
+  if n>=missionActorHeader&&string(buf[:8])=="LLS8UP00"{
+   sample,valid:=parseMissionActors(buf[:n]);p,registered:=peers[a.String()]
+   if !valid||!registered||p.id!=sample.id||now.Sub(p.seen)>nativeTTL{continue}
+   _=applyMissionActors(&actors,hostStory,p,sample,now)
+   _,_=c.WriteToUDP(missionActorsPacket(actors),a)
+   continue
+  }
   if n==missionResultSize&&string(buf[:8])=="LLS7UP00"{
    sample,valid:=parseMissionResult(buf[:n]);p,registered:=peers[a.String()]
    if !valid||!registered||p.id!=sample.id||now.Sub(p.seen)>nativeTTL{continue}
@@ -445,6 +457,7 @@ func nativeServeCount(c *net.UDPConn,count *atomic.Int32)error{
     if isHostVisual(entity)&&entity.Op!=worldDespawn&&hostStory.active{continue}
     _ = applyWorldEntity(world,entity,p.id,now)
    }
+   clearReservedPassengerClaims(peers,world,now)
    snapshotClock.request()
    flushWorld(now)
    continue
@@ -471,8 +484,9 @@ func nativeServeCount(c *net.UDPConn,count *atomic.Int32)error{
   // Pose updates and world updates have separate sequence counters.
   p:=old
   p.address,p.id,p.seq,p.seen=a,id,seq,now
-  copy(p.data[:],buf[:n]);copy(p.data[:8],nativeDown);acceptPassenger(&p,peers);peers[key]=p
+  copy(p.data[:],buf[:n]);copy(p.data[:8],nativeDown);rejectReservedPassenger(&p,peers,world,now);acceptPassenger(&p,peers);peers[key]=p
   clearOrphanPassengerClaims(peers)
+  clearReservedPassengerClaims(peers,world,now)
   modules.pose(key,peers[key],now)
   if count!=nil{count.Store(int32(len(peers)))}
   for _,q:=range peers{_,_=c.WriteToUDP(q.data[:],a)}
