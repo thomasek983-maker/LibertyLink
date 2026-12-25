@@ -354,13 +354,13 @@ jobs:
     name: macOS ARM64 legacy + Tauri launcher, server and native adapter checks
     runs-on: [self-hosted, macOS, ARM64, libertylink-mac-build]
     timeout-minutes: 75
-    env:
-      RUNNER_TOOL_CACHE: ${{ runner.temp }}/toolcache
     steps:
       - uses: actions/checkout@v4
       - name: Prepare writable tool cache for the isolated runner
         shell: bash
-        run: mkdir -p "$RUNNER_TOOL_CACHE"
+        run: |
+          mkdir -p "$RUNNER_TEMP/toolcache"
+          echo "RUNNER_TOOL_CACHE=$RUNNER_TEMP/toolcache" >> "$GITHUB_ENV"
       - uses: actions/setup-python@v5
         with:
           python-version: '3.12'
