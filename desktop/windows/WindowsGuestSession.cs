@@ -16,13 +16,16 @@ internal static class WindowsGuestSession
     private static readonly Regex ProfileName = new(@"^[0-9A-Fa-f]{8,16}\z", RegexOptions.CultureInvariant);
     private static readonly Regex SlotName = new(@"^SGTA4[0-9]{2}\z", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant);
 
-    // A verified draft is only a local copy. GTA IV and its launchers have
-    // no verified binding to the draft or independently verified cloud state.
-    internal static void RequireSupportedLaunch(bool ownLocalRelay)
-    {
-        if (!ownLocalRelay)
-            throw new IOException("Windows guest play is blocked until save isolation and cloud settings can be verified. You can prepare a separate guest save copy.");
-    }
+    // LAN guest play deliberately uses the player's existing local save profile.
+    // The verified snapshot is a backup, not live isolation or synchronization.
+    // This notice is informational: remote endpoints no longer block PLAY.
+    internal static string DescribeSaveMode(bool ownLocalRelay, bool cz) =>
+        ownLocalRelay
+            ? (cz ? "Hostitel: hra používá vaše místní savy. Před spuštěním se vytvoří záloha."
+                  : "Host: the game uses your local saves. A snapshot is created before launch.")
+            : (cz ? "LAN host: hra používá vaše vlastní místní savy; hra i cloud je mohou změnit. Izolace ani synchronizace nejsou ověřeny. Doporučujeme vypnout cloudové savy ručně."
+                  : "LAN guest: the game uses your own local saves; the game and cloud may change them. Isolation and synchronization are not verified. Disable cloud saves manually if desired.");
+
 
     internal static Draft PrepareForCurrentUser(bool confirmedCloudOff) =>
         Prepare(Environment.GetFolderPath(Environment.SpecialFolder.MyDocuments),

@@ -41,8 +41,9 @@ static (string Documents, string Local, string Slot) Profile(string root, string
 string workspace = Directory.CreateTempSubdirectory("libertylink-guest-test-").FullName;
 var links = new List<string>();
 try {
-    WindowsGuestSession.RequireSupportedLaunch(true);
-    Block(()=>WindowsGuestSession.RequireSupportedLaunch(false),"guest play is blocked");
+    Check(WindowsGuestSession.DescribeSaveMode(true,false).Contains("snapshot"),"Host backup notice missing.");
+    Check(WindowsGuestSession.DescribeSaveMode(false,false).Contains("own local saves") && WindowsGuestSession.DescribeSaveMode(false,false).Contains("not verified"),"Remote join must use local save mode with an honest warning, not throw.");
+    Check(WindowsGuestSession.DescribeSaveMode(false,true).Contains("místní savy"),"Czech guest notice missing.");
     var (docs,local,slot) = Profile(workspace,"ready");
     int closureChecks = 0;
     void EnsureClosed() { closureChecks++; }
@@ -57,7 +58,7 @@ try {
     Check(File.Exists(Path.Combine(draft.Directory,"manifest.json")),"Ready copy missing manifest.");
     File.WriteAllText(draftSlot,"guest progress");
     Check(File.ReadAllText(slot)=="original slot","Guest writes changed the source.");
-    Block(()=>WindowsGuestSession.RequireSupportedLaunch(false),"guest play is blocked");
+    Check(WindowsGuestSession.DescribeSaveMode(false,false).Contains("cloud"),"Guest notice must disclose cloud risk.");
 
     var (cdocs,clocal,cslot)=Profile(workspace,"interrupted");
     int stages=0;
@@ -108,7 +109,7 @@ try {
         Check(File.ReadAllText(lslot)=="original slot","Linked source validation modified a source.");
         Console.WriteLine("Native Windows junctions rejected in both source ancestors and destination.");
     }
-    Console.WriteLine("Guest draft verification, process and cloud gating, interrupted draft handling, copy isolation and PLAY gate passed.");
+    Console.WriteLine("Guest draft verification, process and cloud gating, interrupted draft handling, copy isolation and nonblocking PLAY notice passed.");
 } finally {
     foreach (string link in links) Directory.Delete(link);
     Directory.Delete(workspace,true);
