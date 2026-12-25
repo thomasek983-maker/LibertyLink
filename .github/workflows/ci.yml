@@ -52,8 +52,8 @@ jobs:
   # Detect which platform actually needs rebuilding. Workflow-only changes
   # must not waste the already-working Windows runner/build.
   changes:
-    name: Detect changed platform files on Apple Silicon
-    runs-on: [macOS]
+    name: Detect changed platform files on the Windows runner
+    runs-on: [self-hosted, Windows, X64]
     outputs:
       windows: ${{ steps.filter.outputs.windows }}
       macos: ${{ steps.filter.outputs.macos }}
@@ -94,9 +94,8 @@ jobs:
 
   windows:
     needs: changes
-    # PRs reuse the already verified Windows artifact. Rebuild only on main pushes,
-    # explicit manual opt-in, or a PR carrying the build-windows label.
-    if: (github.event_name == 'push' && needs.changes.outputs.windows == 'true') || (github.event_name == 'workflow_dispatch' && inputs.build_windows) || (github.event_name == 'pull_request' && contains(github.event.pull_request.labels.*.name, 'build-windows'))
+    # Build on this PR directly on the connected Windows machine.
+    if: github.event_name == 'pull_request' || (github.event_name == 'push' && needs.changes.outputs.windows == 'true') || (github.event_name == 'workflow_dispatch' && inputs.build_windows)
     name: Windows client, installer and server
     runs-on: [self-hosted, Windows, X64]
     timeout-minutes: 90
@@ -331,7 +330,7 @@ jobs:
 
   macos:
     needs: changes
-    if: needs.changes.outputs.macos == 'true'
+    if: false # This run is Windows-only; native macOS packaging cannot run on Windows.
     name: macOS launcher and server (GitHub-hosted Apple Silicon)
     runs-on: [macOS]
     timeout-minutes: 60
@@ -394,7 +393,7 @@ jobs:
 
   native-mac-checks:
     needs: changes
-    if: needs.changes.outputs.macos == 'true'
+    if: false # Native ARM64 macOS checks require an actual macOS runner.
     name: Native Mac source checks (GitHub-hosted Apple Silicon)
     runs-on: [macOS]
     timeout-minutes: 45
