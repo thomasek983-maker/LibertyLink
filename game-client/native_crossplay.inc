@@ -19,12 +19,28 @@ const LLMPNativeConfig& llmp_native_config(){
   }();return cfg;
 }
 const std::string& llmp_native_host(){return llmp_native_config().host;}
+// Crash isolation for RC.1: staged opt-in for engine-side entity mutations.
+// This is an A/B diagnostic, not proof of the engine crash's root cause.
+enum class LLMPReplicaMode { Safe, PlayerTasks, Full };
+static LLMPReplicaMode llmp_replica_mode(){
+  static const auto mode=[] {
+    const char* value=std::getenv("LLMP_WINDOWS_REPLICA_MODE");
+    const std::string s=value?value:"safe";
+    if(s=="full")return LLMPReplicaMode::Full;
+    if(s=="player-tasks")return LLMPReplicaMode::PlayerTasks;
+    return LLMPReplicaMode::Safe;
+  }();return mode;
+}
 // Set once by the activation worker before any hooks are enabled.
 static int llmp_activation=0;
 void llmp_native_tick() {
   using namespace llmp_native;
   if(llmp_native_host().empty()){static bool logged=false;if(!logged){logged=true;log::error("LLMP: native mode selected but configuration is invalid");}return;}
   static bool entered=false;if(!entered){entered=true;log::info("LLMP: native crossplay frame active (LLN3), server {}",llmp_native_host());}
+  const auto replica_mode=llmp_replica_mode();
+  const bool safe_replica=replica_mode==LLMPReplicaMode::Safe;
+  const bool full_replica=replica_mode==LLMPReplicaMode::Full;
+  static bool mode_logged=false;if(!mode_logged){mode_logged=true;log::info("LLMP: Windows replica diagnostic mode {}",safe_replica?"safe":full_replica?"full":"player-tasks");}
   // The launcher has already passed the LLN3 port preflight. Install the hook
   // early, but do not call gameplay natives or join until a live player ped has
   // existed for two seconds on the main script WAIT thread.
@@ -82,10 +98,12 @@ void llmp_native_tick() {
   static bool ready=false;
   static Clock::time_point last_probe{};
   if(!ready){const auto probe_now=Clock::now();if(last_probe!=Clock::time_point{}&&probe_now-last_probe<std::chrono::seconds(2))return;last_probe=probe_now;}
-  if(!ready)ready=[] {for(uint32_t h:{0x62E319C6u,0x08274BA4u,0x511454A9u,0x46531797u,0x2B5C06E6u,0x057A3AC7u,0x68FF7165u,0x0A3D60CEu,0x0E2438E5u,0x771C2838u,0x502B5185u,0x4E61480Au,0x00FA0E33u,0x4A673763u,0x0E3B49BFu,0x76247429u,0x20266A86u,0x2A7413EBu,0x2A58578Bu,0x57C758F0u,0x46B5523Bu,0x0F4B0239u})if(!n::handler(h)){log::warn("LLMP: missing player native {} (retrying)",h);return false;}return true;}();
+  if(!ready)ready=[] {for(uint32_t h:{0x62E319C6u,0x08274BA4u,0x511454A9u,0x46531797u,0x2B5C06E6u,0x057A3AC7u,0x68FF7165u,0x0A3D60CEu,0x0E2438E5u,0x771C2838u,0x502B5185u,0x4E61480Au,0x00FA0E33u,0x4A673763u,0x0E3B49BFu,0x76247429u,0x20266A86u,0x2A7413EBu,0x2A58578Bu,0x57C758F0u,0x46B5523Bu})if(!n::handler(h)){log::warn("LLMP: missing player native {} (retrying)",h);return false;}return true;}();
   if(!ready)return;
   static const bool car_natives=[] {for(uint32_t h:{0x71184DA3u,0x21CC647Fu,0x67A42263u,0x22457083u,0x5FF84497u,0x2D432EABu,0x46803CFAu,0x295C4C52u,0x6A9033B3u,0x394E733Eu,0x7F71342Du,0x2F1D6843u,0x73D3504Au,0x12D64378u,0x75E40528u,0x172376FEu,0x6A77506Au,0x1BDA0DA5u,0x554014F1u,0x5E756B51u})if(!n::handler(h)){log::error("LLMP: missing vehicle native {}",h);return false;}return true;}();
-  const bool cars_ready=car_natives&&menu.vehicles();
+  const bool cars_ready=full_replica&&car_natives&&menu.vehicles();
+  static const bool ambient_native=bool(n::handler(0x0F4B0239u));
+  const bool ambient_enabled=full_replica&&ambient_native;
   const auto player=n::GetPlayerId();
   if(!n::IsPlayerPlaying(player))return;
   const n::Ped me=n::GetPlayerChar(player);
@@ -128,7 +146,7 @@ void llmp_native_tick() {
     self.model=n::GetCharModel(me);self.x=own.x;self.y=own.y;self.z=own.z;self.heading=own.h;
     self.vx=velocity.x;self.vy=velocity.y;self.vz=velocity.z;self.health=uint16_t(std::min(n::GetCharHealth(me),65535u));
     self.state=state;self.animation=n::GetCurrentCharWeapon(me);
-    if(now-last_ambient_scan>=std::chrono::milliseconds(300)){
+    if(ambient_enabled&&now-last_ambient_scan>=std::chrono::milliseconds(300)){
       last_ambient_scan=now;client.begin_world_scan();std::vector<WorldEntity> found;std::vector<n::Ped> scanned;
       for(int gx=-1;gx<=1;++gx)for(int gy=-1;gy<=1;++gy){
         const n::Vector3 center{own.x+float(gx)*28.f,own.y+float(gy)*28.f,own.z};
@@ -157,7 +175,7 @@ void llmp_native_tick() {
       }
       auto gone=client.end_world_scan();found.insert(found.end(),gone.begin(),gone.end());ambient_out=std::move(found);
     }
-    std::vector<WorldEntity> outgoing=ambient_out;if(self.model)outgoing.push_back(self);
+    std::vector<WorldEntity> outgoing;if(ambient_enabled)outgoing=ambient_out;if(self.model)outgoing.push_back(self);
     client.send_world(outgoing,now);
   }
   static auto last_wait=Clock::time_point{};if(menu.active()&&!client.connected(now)&&(last_wait==Clock::time_point{}||now-last_wait>=std::chrono::seconds(5))){last_wait=now;log::info("LLMP: awaiting LAN server {}",menu.target().label());}
@@ -191,12 +209,22 @@ void llmp_native_tick() {
       n::Ped ped=0;n::invoke(0x4A673763,4,remote_model,r.goal.x,r.goal.y,r.goal.z,&ped,true);
       if(!ped||ped==me||!n::DoesCharExist(ped)||n::GetCharModel(ped)!=remote_model)continue;
       a={r.id,ped,0,0,r.goal,now,remote_model,0,{}};
-      n::SetBlockingOfNonTemporaryEvents(ped,true);n::FreezeCharPosition(ped,false);n::SetCharCollision(ped,true);n::SetCharInvincible(ped,true);
+      n::SetBlockingOfNonTemporaryEvents(ped,true);n::FreezeCharPosition(ped,safe_replica);n::SetCharCollision(ped,!safe_replica);n::SetCharInvincible(ped,true);
       log::info("LLMP native: remote player ped created with replicated model");
     }
     float dt=std::chrono::duration<float>(now-a.applied).count();a.applied=now;
     a.current=approach(a.current,r.goal,1.f-std::exp(-std::clamp(dt,0.f,.25f)*12.f));
+    // Safe baseline: no AI tasks, weapon/health mutation, car or ambient replication.
+    // Keep player pose replication so the network and ped lifecycle can be tested.
+    if(safe_replica){
+      if(ours(a)&&now-a.last_task>=std::chrono::milliseconds(100)){
+        n::SetCharCoordinatesNoOffset(a.ped,{a.current.x,a.current.y,a.current.z});
+        n::SetCharHeading(a.ped,a.current.h);a.last_task=now;
+      }
+      continue;
+    }
     if(!r.goal.car){
+      if(!ours(a))continue;
       if(meta->animation&&meta->animation!=a.weapon){
         n::RemoveAllCharWeapons(a.ped);n::GiveWeaponToChar(a.ped,meta->animation,9999);
         n::SetCurrentCharWeapon(a.ped,meta->animation);a.weapon=meta->animation;
@@ -242,7 +270,7 @@ void llmp_native_tick() {
   }
   auto ambient_used=[&](n::Ped ped,uint64_t except){for(const auto& kv:ambient_peds)if(kv.first!=except&&kv.second.ped==ped)return true;for(const auto& a:avatars)if(a.ped==ped)return true;return ped==me;};
   auto release_ambient=[&](AmbientPed& a){if(a.ped&&!a.adopted&&n::DoesCharExist(a.ped))n::DeleteChar(a.ped);a={};};
-  if(!connected||!menu.active()){
+  if(!ambient_enabled||!connected||!menu.active()){
     for(auto& kv:ambient_peds)release_ambient(kv.second);
     ambient_peds.clear();
   }else{
