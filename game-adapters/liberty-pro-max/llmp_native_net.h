@@ -142,10 +142,16 @@ struct RemoteTaskCadence {
  }
  void reset(){initialized=false;sent={};}
 };
+inline constexpr uint16_t world_host_moving_vehicle=2;
+inline bool civilian_traffic_model(uint32_t model){const auto id=car_id(model);return id&&id!=8&&id!=9;}
+inline bool moving_traffic_record(const WorldEntity& e){return e.kind==WorldVehicle&&e.flags==world_host_moving_vehicle;}
+inline bool valid_moving_traffic(const WorldEntity& e){return civilian_traffic_model(e.model)&&std::hypot(e.vx,e.vy)<=65.f&&std::abs(e.vz)<=10.f&&!e.health&&!e.state&&!e.animation&&!e.target;}
 inline constexpr size_t world_header_size=28,world_record_size=64,world_max_records=14,world_max_chunks=40;
 inline bool valid_world(const WorldEntity& e){
  if(!e.id||!e.owner||e.kind<WorldPed||e.kind>WorldPlayer||e.op<WorldSpawn||e.op>WorldDespawn)return false;
  if(e.op!=WorldDespawn&&!e.model)return false;
+ if(e.kind==WorldVehicle&&(e.flags!=0&&!moving_traffic_record(e)))return false;
+ if(moving_traffic_record(e)&&e.op!=WorldDespawn&&!valid_moving_traffic(e))return false;
  for(float v:{e.x,e.y,e.z,e.heading,e.vx,e.vy,e.vz})if(!std::isfinite(v))return false;
  return std::abs(e.x)<=10000&&std::abs(e.y)<=10000&&std::abs(e.z)<=10000&&std::abs(e.heading)<=360&&std::abs(e.vx)<=150&&std::abs(e.vy)<=150&&std::abs(e.vz)<=150&&(e.kind!=WorldPlayer||e.id==e.owner);
 }
@@ -392,6 +398,35 @@ inline bool accept_host_environment(EnvironmentState& old,EnvironmentState next,
 }
 // Parked ambient cars are an opt-in free-roam visual milestone. Player
 // vehicles retain their independent LLN3 seat/driver authority.
+inline bool moving_traffic_visual_test_enabled(){const char* v=std::getenv("LLMP_SYNC_MOVING_TRAFFIC_VISUAL_TEST");return v&&std::strcmp(v,"1")==0;}
+inline bool moving_traffic_sync_enabled(){const char* v=std::getenv("LLMP_SYNC_MOVING_TRAFFIC");return v&&std::strcmp(v,"1")==0;}
+// Infer velocity from consecutive validated poses. This reads no extra game
+// native and never sets velocity/controls the host's driver or vehicle.
+class TrafficObservations {
+ struct Sample{uint32_t model=0,driver=0;Pose pose;Clock::time_point at{};};
+ std::unordered_map<uint32_t,Sample> samples;
+public:
+ void clear(){samples.clear();}
+ bool observe(uint32_t car,uint32_t driver,uint32_t model,Pose pose,Clock::time_point now,WorldEntity& e){
+  if(!car||!driver||!civilian_traffic_model(model)||!valid(pose))return false;
+  for(auto it=samples.begin();it!=samples.end();){if(now<it->second.at||now-it->second.at>std::chrono::milliseconds(900))it=samples.erase(it);else ++it;}
+  auto it=samples.find(car);if(it==samples.end()){if(samples.size()<24)samples[car]={model,driver,pose,now};return false;}
+  const auto prev=it->second;it->second={model,driver,pose,now};
+  const float dt=std::chrono::duration<float>(now-prev.at).count();
+  if(prev.model!=model||prev.driver!=driver||dt<.20f||dt>.90f)return false;
+  e.vx=(pose.x-prev.pose.x)/dt;e.vy=(pose.y-prev.pose.y)/dt;e.vz=(pose.z-prev.pose.z)/dt;
+  e.x=pose.x;e.y=pose.y;e.z=pose.z;e.heading=pose.h;e.model=model;e.flags=world_host_moving_vehicle;e.kind=WorldVehicle;
+  return valid_moving_traffic(e);
+ }
+};
+inline WorldEntity traffic_visual_pose(WorldEntity e,Clock::time_point now){
+ if(!moving_traffic_record(e)||!valid_moving_traffic(e)||now<e.seen)return e;
+ // A short bounded horizontal lead on the visual only. Never extrapolate
+ // height or heading; max 2 m even at maximum validated speed.
+ const float speed=std::hypot(e.vx,e.vy);if(speed<.01f)return e;
+ const float lead=std::min({.15f,2.f/speed,std::chrono::duration<float>(now-e.seen).count()});
+ e.x+=e.vx*lead;e.y+=e.vy*lead;return e;
+}
 inline bool ambient_vehicle_sync_enabled(){const char* v=std::getenv("LLMP_SYNC_AMBIENT_VEHICLES");return v&&std::strcmp(v,"1")==0;}
 inline bool ambient_vehicle_host_allowed(bool enabled,uint64_t own,const HostStoryState& host){return enabled&&own&&host.id==own&&!host.active;}
 inline bool ambient_vehicle_guest_allowed(bool enabled,uint64_t own,const HostStoryState& host){return enabled&&own&&host.id&&host.id!=own&&!host.active;}
@@ -414,6 +449,7 @@ public:
   for(const auto& e:world){
    if(e.kind!=Kind||e.owner!=host||!e.id)continue;
    if constexpr(Kind==WorldPed){if(e.flags!=world_host_visual_ped)continue;}
+   if constexpr(Kind==WorldVehicle){if(moving_traffic_record(e)&&(!moving_traffic_sync_enabled()||!moving_traffic_visual_test_enabled()))continue;}
    auto found=replicas.find(e.id);
    if(e.op==WorldDespawn){if(found!=replicas.end()){discard(found->second);replicas.erase(found);}continue;}
    if(!valid_world(e)||(Kind==WorldVehicle&&!car_id(e.model))||e.seen==Clock::time_point{}||now<e.seen||now-e.seen>=std::chrono::seconds(3))continue;
@@ -432,7 +468,7 @@ public:
     replica.attempt=now;replica.handle=create(e);
     if(replica.handle&&!usable(replica.handle,replica.model)){discard(replica);replica.retired=true;continue;}
    }
-   if(replica.handle)move(replica.handle,e);
+   if(replica.handle){if constexpr(Kind==WorldVehicle)move(replica.handle,traffic_visual_pose(e,now));else move(replica.handle,e);}
   }
   for(auto it=replicas.begin();it!=replicas.end();){
    if(now>=it->second.seen&&now-it->second.seen>=std::chrono::seconds(3)){discard(it->second);it=replicas.erase(it);}else ++it;
@@ -1016,6 +1052,14 @@ class Client {
  }
  // Do not recycle local IDs when authority is ceded; the relay may retain tombstones.
  void forget_local_entities(uint8_t kind){for(auto it=local_tracks.begin();it!=local_tracks.end();){if(it->second.kind==kind)it=local_tracks.erase(it);else ++it;}}
+ // Retire a known traffic id rather than reuse it after a driver/model
+ // discontinuity. A tombstone is sent before a later fresh serial can spawn.
+ void retire_local_entity(uint8_t kind,uint32_t handle,std::vector<WorldEntity>& outgoing){
+  const uint64_t key=(uint64_t(kind)<<32)|handle;
+  auto it=local_tracks.find(key);if(it==local_tracks.end())return;
+  auto e=it->second.last;e.id=it->second.id;e.owner=own;e.kind=kind;e.op=WorldDespawn;
+  outgoing.push_back(e);local_tracks.erase(it);
+ }
  void begin_world_scan(){for(auto& kv:local_tracks)kv.second.seen=false;}
  uint64_t track_local_entity(uint8_t kind,uint32_t handle){
   if(!own||!handle||kind<WorldPed||kind>WorldObject)return 0;

@@ -317,6 +317,7 @@ func applyHostWaypoint(w *hostWaypoint,in hostWaypoint,host storyHost,p nativePe
 }
 func nativeServe(c *net.UDPConn)error{return nativeServeCount(c,nil)}
 func nativeServeCount(c *net.UDPConn,count *atomic.Int32)error{
+ movingTrafficEnabled:=os.Getenv("LLMP_SYNC_MOVING_TRAFFIC")=="1"
  peers:=map[string]nativePeer{}
  world:=map[uint64]WorldEntity{}
  var worldSnapshotSequence uint32
@@ -473,6 +474,7 @@ func nativeServeCount(c *net.UDPConn,count *atomic.Int32)error{
    peers[key]=p
    for _,entity:=range records{
     if !hostAmbientAllowed(entity,hostStory.id){continue}
+    if movingTraffic(entity)&&(!movingTrafficEnabled||now.Sub(p.seen)>nativeTTL||now.Sub(hostStory.seen)>nativeTTL){continue}
     if isHostVisual(entity)&&entity.Op!=worldDespawn&&hostStory.active{continue}
     _ = applyWorldEntity(world,entity,p.id,now)
    }

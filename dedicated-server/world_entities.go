@@ -33,6 +33,7 @@ const (
  worldSpawn uint8 = 1
  worldUpdate uint8 = 2
  worldDespawn uint8 = 3
+ worldHostMovingVehicle uint16 = 2
 )
 
 type WorldEntity struct {
@@ -72,10 +73,22 @@ func decodeWorldRecord(b []byte) (WorldEntity,bool) {
  return e,validWorldEntity(e)
 }
 
+func movingTrafficModel(model uint32)bool{
+ for _,name:=range []string{"admiral","banshee","comet","dukes","futo","infernus","sultan","sentinel","washington","buffalo"}{
+  var hash uint32
+  for _,c:=range []byte(name){hash+=uint32(c);hash+=hash<<10;hash^=hash>>6}
+  hash+=hash<<3;hash^=hash>>11;hash+=hash<<15
+  if model==hash{return true}
+ }
+ return false
+}
+func movingTraffic(e WorldEntity)bool{return e.Kind==worldVehicle&&e.Flags==worldHostMovingVehicle}
 func validWorldEntity(e WorldEntity) bool {
  if e.ID==0||e.Owner==0{return false}
  if e.Kind<worldPed||e.Kind>worldPlayer||e.Op<worldSpawn||e.Op>worldDespawn{return false}
  if e.Op!=worldDespawn && e.Model==0{return false}
+ if e.Kind==worldVehicle&&e.Flags!=0&&!movingTraffic(e){return false}
+ if movingTraffic(e)&&e.Op!=worldDespawn&&(!movingTrafficModel(e.Model)||math.Hypot(float64(e.VX),float64(e.VY))>65||math.Abs(float64(e.VZ))>10||e.Health!=0||e.State!=0||e.Animation!=0||e.Target!=0){return false}
  for _,v:=range []float32{e.X,e.Y,e.Z,e.Heading,e.VX,e.VY,e.VZ}{
   if math.IsNaN(float64(v))||math.IsInf(float64(v),0){return false}
  }
@@ -128,6 +141,11 @@ func marshalWorldSnapshot(recipient uint64,seq uint32,chunk,chunks uint16,record
 func applyWorldEntity(world map[uint64]WorldEntity,e WorldEntity,peer uint64,now time.Time) bool {
  if !validWorldEntity(e)||e.Owner!=peer{return false}
  old,exists:=world[e.ID]
+ if exists&&(movingTraffic(old)||movingTraffic(e))&&(old.Model!=e.Model||old.Flags!=e.Flags){return false}
+ if !exists&&movingTraffic(e){
+  // Prevent a second live dynamic visual with the same model nearly on top of the first.
+  for _,v:=range world{if v.Op==worldDespawn||!movingTraffic(v)||v.Model!=e.Model{continue};dx,dy,dz:=float64(v.X-e.X),float64(v.Y-e.Y),float64(v.Z-e.Z);if dx*dx+dy*dy+dz*dz<4{return false}}
+ }
  switch e.Op{
  case worldSpawn:
   if exists&&(old.Owner!=peer||old.Kind!=e.Kind||old.Op==worldDespawn){return false}
