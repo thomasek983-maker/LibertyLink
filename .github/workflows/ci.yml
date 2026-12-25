@@ -136,7 +136,7 @@ jobs:
           $env:PATH = "$cmakeBin;$env:PATH"
           & $cmakeExe --version
           if ($LASTEXITCODE -ne 0) { throw 'Portable CMake verification failed.' }
-      - name: Install verified portable Inno Setup 7.1.1
+      - name: Extract verified portable Inno Setup 7.1.1
         timeout-minutes: 5
         shell: powershell
         run: |
@@ -144,6 +144,7 @@ jobs:
           $ProgressPreference = 'SilentlyContinue'
           $installer = Join-Path $env:RUNNER_TEMP 'innosetup-7.1.1-x64.exe'
           $installDir = Join-Path $env:RUNNER_TEMP 'innosetup-7.1.1'
+          $log = Join-Path $env:RUNNER_TEMP 'innosetup-extract.log'
           $url = 'https://github.com/jrsoftware/issrc/releases/download/is-7_1_1/innosetup-7.1.1-x64.exe'
           $expected = '8a5a6711c3766a6e5fb74f280ba0e3551e719ce94538d901fdbd1f8f9920b3f0'
           $curl = Get-Command curl.exe -ErrorAction SilentlyContinue
@@ -155,15 +156,34 @@ jobs:
           $actual = (Get-FileHash $installer -Algorithm SHA256).Hash.ToLowerInvariant()
           if ($actual -ne $expected) { throw "Inno Setup SHA-256 mismatch: $actual" }
           if (Test-Path $installDir) { Remove-Item $installDir -Recurse -Force }
-          Write-Host 'SHA-256 verified. Installing Inno Setup into the runner temp directory...'
-          & $installer /VERYSILENT /SUPPRESSMSGBOXES /NORESTART /SP- /CURRENTUSER "/DIR=$installDir"
-          if ($LASTEXITCODE -ne 0) { throw "Inno Setup installation failed; exit code: $LASTEXITCODE" }
-          $iscc = Join-Path $installDir 'ISCC.exe'
-          if (!(Test-Path $iscc)) { throw "ISCC.exe was not installed at $iscc" }
+          New-Item -ItemType Directory -Force $installDir | Out-Null
+          Write-Host 'SHA-256 verified. Extracting Inno Setup in portable mode (no machine-wide install)...'
+          $arguments = @(
+            '/CURRENTUSER',
+            '/LANG="English"',
+            '/PORTABLE=1',
+            '/NOICONS',
+            '/TASKS=""',
+            ('/DIR="{0}"' -f $installDir),
+            '/SILENT',
+            '/SP-',
+            ('/LOG="{0}"' -f $log)
+          )
+          $process = Start-Process -FilePath $installer -ArgumentList $arguments -Wait -PassThru
+          if ($process.ExitCode -ne 0) {
+            if (Test-Path $log) { Get-Content $log -Tail 80 | Write-Host }
+            throw "Inno Setup portable extraction failed; exit code: $($process.ExitCode)"
+          }
+          $required = @('ISCC.exe','ISCmplr.dll','ISPP.dll','ISPPBuiltins.iss','Default.isl','Setup.e64','SetupLdr.e64','islzma-x64.dll')
+          $missing = @($required | Where-Object { !(Test-Path (Join-Path $installDir $_)) })
+          if ($missing.Count -gt 0) {
+            Write-Host 'Extracted directory contents:'
+            Get-ChildItem -Path $installDir -Force -Recurse | Select-Object -First 100 FullName | Format-Table -AutoSize | Out-String | Write-Host
+            if (Test-Path $log) { Get-Content $log -Tail 80 | Write-Host }
+            throw "Inno Setup portable extraction is incomplete. Missing: $($missing -join ', ')"
+          }
           Add-Content -Path $env:GITHUB_ENV -Value "INNO_SETUP_DIR=$installDir"
-          Write-Host "Inno Setup compiler ready: $iscc"
-          & $iscc /?
-          if ($LASTEXITCODE -ne 0) { throw 'Inno Setup compiler verification failed.' }
+          Write-Host "Inno Setup portable compiler verified: $(Join-Path $installDir 'ISCC.exe')"
       - name: Verify Windows build prerequisites
         shell: powershell
         run: |
