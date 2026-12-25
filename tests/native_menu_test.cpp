@@ -21,16 +21,24 @@ void test_environment_sync(){
  host.active=true;state.seq=2;assert(!accept_host_environment(current,state,host,now));host.active=false;
  assert(environment_clock_diff(23,59,0,1)==2);
  packet[25]=24;assert(!parse_host_environment(packet.data(),packet.size(),state));
+ EnvironmentAccess access{true,true,true,true,true,true,true};assert(environment_allowed(access));
+ for(int i=0;i<7;++i){auto local=access;switch(i){case 0:local.connected=false;break;case 1:local.outdoors=false;break;case 2:local.host_free_roam=false;break;case 3:local.local_free_roam=false;break;case 4:local.menu_clear=false;break;case 5:local.mini_clear=false;break;case 6:local.natives_ready=false;break;}assert(!environment_allowed(local));}
  EnvironmentFollower follower;EnvironmentState target{7,3,2,true,8,15,4,now};
  int clocks=0,weathers=0,releases=0;
  auto clock=[&](unsigned h,unsigned m){assert(h==8&&m==15);++clocks;};
- auto weather=[&](unsigned w){assert(w==4);++weathers;};auto release=[&]{++releases;};
- follower.tick(true,target,8,0,1,now,clock,weather,release);
- follower.tick(true,target,8,0,1,now+std::chrono::milliseconds(750),clock,weather,release);
- assert(clocks==1&&weathers==1&&!releases);
- follower.tick(false,target,8,0,1,now+std::chrono::seconds(1),clock,weather,release);
- follower.tick(false,target,8,0,1,now+std::chrono::seconds(2),clock,weather,release);
- assert(releases==1);
+ auto weather=[&](unsigned w){assert(w==4);++weathers;};auto release=[&]{assert(weathers==releases+1);++releases;};
+ follower.tick(true,target,8,0,1,now,false,clock,weather,release);
+ follower.tick(true,target,8,0,1,now+std::chrono::milliseconds(750),true,clock,weather,release);
+ assert(clocks==1&&!weathers&&!releases);
+ follower.tick(false,target,8,0,1,now+std::chrono::seconds(1),true,clock,weather,release);
+ follower.tick(true,target,8,0,1,now+std::chrono::seconds(2),true,clock,weather,release); // same sequence cannot reapply
+ assert(clocks==1&&!weathers&&!releases);
+ target.seq=3;target.seen=now+std::chrono::seconds(2);
+ follower.tick(true,target,8,0,1,target.seen,true,clock,weather,release);
+ assert(clocks==2&&weathers==1&&releases==1); // no retained weather lease
+ target.seq=4;follower.tick(true,target,8,0,1,now+std::chrono::seconds(6),true,clock,weather,release);
+ assert(clocks==2&&weathers==1&&releases==1); // stale target never applied
+
 }
 void test_vehicle_replica_retirement() {
  Pose driver{0,0,0,0,3,7,0};

@@ -9,7 +9,7 @@
 namespace recomp {std::atomic<int> g_key_down[256];}
 struct Ctx{};
 Ctx ctx;Ctx* g_c=&ctx;
-struct {uint32_t ped=0;bool menu=false;} g;
+struct {uint32_t ped=0;bool menu=false;int weather=-1;} g;
 namespace natives {uint32_t Find(Ctx&,uint32_t){return 0;}}
 uint32_t N(uint32_t,std::initializer_list<uint32_t>){return 0;}
 bool B(uint32_t,std::initializer_list<uint32_t>){return false;}

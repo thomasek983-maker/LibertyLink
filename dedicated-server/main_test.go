@@ -438,8 +438,12 @@ func TestEnvironmentActualRelay(t *testing.T) {
  v:=environmentState{id:1,epoch:epoch,seq:1,present:true,hour:10,minute:2,weather:4}
  send(host,v,true,10)
  poll:=v;poll.id=2;poll.hour=15;send(guest,poll,true,10)
- stale:=v;stale.seq=0;stale.hour=20;send(host,stale,true,10)
- time.Sleep(260*time.Millisecond);v.seq=2;v.hour=11;send(host,v,true,11);send(guest,poll,true,11)
+ // A guest cannot withdraw the host state; a host can explicitly withdraw
+ // on a local interior/cutscene transition BEFORE the normal upload cadence.
+ guestClear:=environmentState{id:2,epoch:epoch,seq:2};send(guest,guestClear,true,10)
+ clear:=environmentState{id:1,epoch:epoch,seq:2};send(host,clear,false,0);send(guest,poll,false,0)
+ send(host,v,false,0) // delayed old present packet cannot revive the environment
+ time.Sleep(260*time.Millisecond);v.seq=3;v.hour=11;send(host,v,true,11);send(guest,poll,true,11)
  time.Sleep(260*time.Millisecond);uplink[16]=1;binary.BigEndian.PutUint32(uplink[17:21],2)
  if _,e:=host.Write(uplink);e!=nil{t.Fatal(e)};state=readMagic(host,"LLS1DN00");poll.epoch=binary.BigEndian.Uint32(state[16:20]);send(guest,poll,false,0)
 }

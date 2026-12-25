@@ -478,23 +478,25 @@ public:
 using AmbientVehicleVisuals=AmbientVisuals<WorldVehicle>;
 using AmbientPedVisuals=AmbientVisuals<WorldPed>;
 inline bool environment_sync_enabled(){const char* v=std::getenv("LLMP_SYNC_ENVIRONMENT");return v&&std::strcmp(v,"1")==0;}
+inline bool environment_weather_test_enabled(){const char* v=std::getenv("LLMP_SYNC_WEATHER_TEST");return v&&std::strcmp(v,"1")==0;}
 inline int environment_clock_diff(unsigned h,unsigned m,unsigned target_h,unsigned target_m){
  int delta=std::abs(int(h*60+m)-int(target_h*60+target_m));return std::min(delta,1440-delta);
 }
-// Experimental free-roam-only application. Never force weather in a local
-// mission or after expiry. Only release weather which this adapter forced.
-class EnvironmentFollower{
- bool forced=false;uint8_t forced_weather=0;Clock::time_point last{};
- public:
+struct EnvironmentAccess {bool connected=false,outdoors=false,host_free_roam=false,local_free_roam=false,menu_clear=false,mini_clear=false,natives_ready=false;};
+inline bool environment_allowed(const EnvironmentAccess& a){return a.connected&&a.outdoors&&a.host_free_roam&&a.local_free_roam&&a.menu_clear&&a.mini_clear&&a.natives_ready;}
+// Application is bounded and never retains a global weather override. Even a
+// one-frame snap is developer-only: native API cannot identify script ownership.
+class EnvironmentFollower {
+ Clock::time_point last{};uint64_t last_host=0;uint32_t last_epoch=0,last_seq=0;
+public:
  template<class SetClock,class SetWeather,class Release>
- void tick(bool allowed,EnvironmentState target,unsigned h,unsigned m,unsigned weather,Clock::time_point now,SetClock set_clock,SetWeather set_weather,Release release){
-  if(!allowed||!target.present||!valid_environment(h,m,weather)){
-   if(forced){release();forced=false;}last={};return;
-  }
-  if(last!=Clock::time_point{}&&now-last<std::chrono::seconds(2))return;
-  last=now;
+ void tick(bool allowed,EnvironmentState target,unsigned h,unsigned m,unsigned weather,Clock::time_point now,bool weather_test,SetClock set_clock,SetWeather set_weather,Release release){
+  if(!allowed||!target.present||!target.id||!target.epoch||target.seen==Clock::time_point{}||now<target.seen||now-target.seen>=std::chrono::seconds(3)||!valid_environment(h,m,weather)||!valid_environment(target.hour,target.minute,target.weather))return;
+  if(last!=Clock::time_point{}&&(now<last||now-last<std::chrono::seconds(2)))return;
+  if(last_host==target.id&&last_epoch==target.epoch&&last_seq==target.seq)return;
+  last=now;last_host=target.id;last_epoch=target.epoch;last_seq=target.seq;
   if(environment_clock_diff(h,m,target.hour,target.minute)>2)set_clock(target.hour,target.minute);
-  if(weather!=target.weather||(forced&&forced_weather!=target.weather)){set_weather(target.weather);forced=true;forced_weather=target.weather;}
+  if(weather_test&&weather!=target.weather){set_weather(target.weather);release();}
  }
 };
 inline constexpr size_t waypoint_size=36;
@@ -885,7 +887,7 @@ class Client {
   if(hit_host!=h.id||hit_epoch!=h.epoch){reset_hits();hit_host=h.id;hit_epoch=h.epoch;}return true;}
  void send_hit_packet(std::string_view magic,const MissionHit& h){auto b=mission_hit_packet(magic,h);(void)send(fd,reinterpret_cast<const char*>(b.data()),static_cast<int>(b.size()),0);}
  HostMissionRoute host_route{};uint32_t route_seq=0;Clock::time_point route_sent{};
- EnvironmentState host_environment{};uint32_t environment_seq=0;
+ EnvironmentState host_environment{};uint32_t environment_seq=0;bool environment_published=false;
  struct LocalTrack {uint64_t id=0;uint8_t kind=0,missed=0;uint32_t handle=0;bool seen=false;WorldEntity last{};};
  std::unordered_map<uint64_t,LocalTrack> local_tracks;
  uint32_t local_entity_sequence=1;
@@ -921,10 +923,17 @@ class Client {
   return !current.active&&current.id&&v.id==current.id&&v.epoch==current.epoch&&v.seen!=Clock::time_point{}&&now>=v.seen&&now-v.seen<std::chrono::seconds(3)?v:EnvironmentState{};
  }
  bool environment_due(Clock::time_point now)const{return environment_sent==Clock::time_point{}||now-environment_sent>=std::chrono::milliseconds(750);}
+ // Preserve the receive watermark while discarding unsafe cached samples.
+ void suspend_environment(){host_environment.present=false;host_environment.hour=host_environment.minute=host_environment.weather=0;}
+ void withdraw_environment(Clock::time_point now){suspend_environment();const auto h=story(now);if(h.id==own&&own&&!h.active&&(environment_published||environment_due(now)))send_environment(false,0,0,0,now);}
  void send_environment(bool present,unsigned h,unsigned m,unsigned w,Clock::time_point now){
   const auto current=story(now);
-  if(fd==invalid||!own||!connected(now)||!current.id||current.active||!environment_due(now))return;
-  auto b=environment_sample(own,current.epoch,++environment_seq,present&&current.id==own,h,m,w);(void)send(fd,reinterpret_cast<const char*>(b.data()),static_cast<int>(b.size()),0);environment_sent=now;
+  if(fd==invalid||!own||!connected(now)||!current.id||current.active){environment_published=false;return;}
+  present=present&&current.id==own&&valid_environment(h,m,w);
+  const bool withdrawal=environment_published&&!present&&current.id==own;
+  if(!withdrawal&&!environment_due(now))return;
+  auto b=environment_sample(own,current.epoch,++environment_seq,present,h,m,w);
+  (void)send(fd,reinterpret_cast<const char*>(b.data()),static_cast<int>(b.size()),0);environment_sent=now;environment_published=present;
  }
  bool queue_mission_hit(const MissionActor& actor,uint8_t damage,Clock::time_point now){
   const auto h=story(now);if(fd==invalid||!own||!connected(now)||!sync_hits(h)||h.id==own||!guest_mission_gate().confirmed_guest()||
@@ -1025,7 +1034,7 @@ class Client {
  std::string peer_nickname(uint64_t id)const{for(const auto& p:peers)if(p.id==id&&Clock::now()-p.named_at<std::chrono::seconds(4))return p.nickname;return {};}
  void disconnect(){
   if(fd!=invalid){close_socket(fd);fd=invalid;}
-  own=0;seq=ack_seq=world_seq=story_seq=0;sent=attempt=ack=world_sent=nickname_sent=story_sent=mission_sent=waypoint_sent=environment_sent={};host_environment={};environment_seq=0;modules_={};modules_seq=0;modules_sent={};acl_={};acl_seq=0;acl_sent={};host_story={};host_mission_candidate={};mission_seq=0;host_mission_cue={};cue_seq=0;cue_sent={};host_waypoint={};waypoint_seq=0;host_route={};route_seq=0;route_sent={};host_result={};result_sent={};host_actors={};actors_sent={};actors_seq=0;reset_hits();peers={};world_map.clear();snapshot_window={};world_entities.clear();local_tracks.clear();local_entity_sequence=1;acknowledged={};acknowledged_at={};history={};rtt=-1;
+  own=0;seq=ack_seq=world_seq=story_seq=0;sent=attempt=ack=world_sent=nickname_sent=story_sent=mission_sent=waypoint_sent=environment_sent={};host_environment={};environment_seq=0;environment_published=false;modules_={};modules_seq=0;modules_sent={};acl_={};acl_seq=0;acl_sent={};host_story={};host_mission_candidate={};mission_seq=0;host_mission_cue={};cue_seq=0;cue_sent={};host_waypoint={};waypoint_seq=0;host_route={};route_seq=0;route_sent={};host_result={};result_sent={};host_actors={};actors_sent={};actors_seq=0;reset_hits();peers={};world_map.clear();snapshot_window={};world_entities.clear();local_tracks.clear();local_entity_sequence=1;acknowledged={};acknowledged_at={};history={};rtt=-1;
  }
  Client()=default;Client(const Client&)=delete;Client& operator=(const Client&)=delete;
  ~Client(){if(fd!=invalid)close_socket(fd);

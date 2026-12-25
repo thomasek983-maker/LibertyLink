@@ -288,7 +288,7 @@ func syncEnvironment(v *environmentState,h storyHost,now time.Time){
 func applyEnvironment(v *environmentState,h storyHost,p nativePeer,s environmentState,now time.Time)bool{
  syncEnvironment(v,h,now)
  if h.active||h.id==0||h.id!=p.id||s.id!=p.id||s.epoch!=h.epoch||p.address==nil||p.address.String()!=h.endpoint||now.Sub(h.seen)>nativeTTL||now.Sub(p.seen)>nativeTTL{return false}
- if v.sequenceSeen&&(!nativeNewer(s.seq,v.seq)||now.Sub(v.seen)<250*time.Millisecond){return false}
+ if v.sequenceSeen&&(!nativeNewer(s.seq,v.seq)||((s.present||!v.present)&&now.Sub(v.seen)<250*time.Millisecond)){return false}
  if s.present&&(s.hour>23||s.minute>59||s.weather>9)||!s.present&&(s.hour!=0||s.minute!=0||s.weather!=0){return false}
  s.seen=now;s.sequenceSeen=true;*v=s;return true
 }
