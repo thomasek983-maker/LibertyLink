@@ -57,7 +57,7 @@ internal sealed class Launcher:Form {
         host.Text="127.0.0.1"; host.Dock=DockStyle.Fill; host.BackColor=Surface; host.ForeColor=Ink;
         port.Text="27890"; port.Width=90; port.BackColor=Surface; port.ForeColor=Ink;
         start=Btn(cz?"Hostovat LAN":"Host LAN",StartServer); stop=Btn(cz?"Ukončit LAN":"Stop LAN",StopServer);
-        play=Btn(cz?"PŘIPOJIT":"JOIN SESSION",Play); play.BackColor=Accent; play.ForeColor=Bg;
+        play=Btn(cz?"HRÁT JAKO HOSTITEL":"PLAY AS HOST",Play); play.BackColor=Accent; play.ForeColor=Bg;
         play.FlatAppearance.BorderSize=0; play.Font=new Font(Font,FontStyle.Bold);
         play.FlatAppearance.MouseOverBackColor=Color.FromArgb(255,209,111); play.FlatAppearance.MouseDownBackColor=Color.FromArgb(219,155,42);
         cancel=Btn(cz?"Zrušit":"Cancel",CancelPlay); cancel.Enabled=false;
@@ -177,7 +177,7 @@ internal sealed class Launcher:Form {
         var hero=Card(home,"LIBERTYLINK / ORIGINAL LIBERTY CITY",cz?"Původní svět GTA IV. Žádná oddělená multiplayer mapa.":"The original GTA IV world. No separate multiplayer map.",210);
         var welcome=new Label{Text=cz?"MĚSTO ČEKÁ.":"THE CITY IS WAITING.",ForeColor=Ink,Font=new Font("Segoe UI",25,FontStyle.Bold),TextAlign=ContentAlignment.MiddleLeft};
         Add(hero,welcome,50);
-        var heroSub=new Label{Text=cz?"Připoj se do LAN session se svými přáteli.":"Join a LAN session with your friends.",ForeColor=Color.FromArgb(170,175,182),Font=new Font("Segoe UI",10)};
+        var heroSub=new Label{Text=cz?"Vývojový režim: Windows hostitel, izolace hosta zatím neověřena.":"Development mode: Windows host; guest isolation is not yet verified.",ForeColor=Color.FromArgb(170,175,182),Font=new Font("Segoe UI",10)};
         Add(hero,heroSub,28);
         var homePlay=Btn(cz?"HRÁT":"PLAY",Play);homePlay.BackColor=Accent;homePlay.ForeColor=Bg;homePlay.Font=new Font(Font,FontStyle.Bold);homePlay.FlatAppearance.BorderSize=0;
         var homeJoin=Btn(cz?"MULTIPLAYER":"MULTIPLAYER",()=>ShowPage("Multiplayer"));
@@ -189,14 +189,14 @@ internal sealed class Launcher:Form {
         Add(overviewActions,Row(Btn(cz?"Nastavení hry":"Game setup",()=>ShowPage("Game setup")),Btn(cz?"Najít servery":"Find servers",()=>{ShowPage("Servers");_ = Discover();}),Btn(cz?"Diagnostika":"Diagnostics",()=>ShowPage("Diagnostics"))),42);
 
         var multiplayer=CreatePage("Multiplayer");
-        var direct=Card(multiplayer,cz?"PŘÍMÉ PŘIPOJENÍ":"DIRECT CONNECT",cz?"Důvěryhodná LAN nebo virtuální LAN.":"Trusted LAN or virtual LAN only.",170);
+        var direct=Card(multiplayer,cz?"PŘÍMÉ PŘIPOJENÍ":"DIRECT CONNECT",cz?"Zahajte místní server. Spuštění hosta čeká na ověření izolace.":"Start a local relay. Guest launch awaits isolation verification.",170);
         Add(direct,Row(nickname),42);
         Add(direct,Row(host,port,play,cancel),48);
         var hostCard=Card(multiplayer,cz?"HOSTOVAT LAN":"HOST A LAN SESSION",cz?"Vyber lokální síťové rozhraní.":"Select the local network interface to bind.",110);
         Add(hostCard,Row(bind,start,stop),48);
 
         var serversPage=CreatePage("Servers");
-        var browserCard=Card(serversPage,cz?"LAN SERVER BROWSER":"LAN SERVER BROWSER",cz?"Výběr serveru spustí kontrolu a připojení.":"Selecting a server starts preflight and connection.",310);
+        var browserCard=Card(serversPage,cz?"LAN SERVER BROWSER":"LAN SERVER BROWSER",cz?"Servery lze vyhledat; vzdálené připojení je nyní blokováno ochranou savů.":"Servers can be discovered; remote join is currently gated by save protection.",310);
         var browserActions=Row(scan);Add(browserCard,browserActions,44);
         Add(browserCard,servers,205);
 
@@ -208,6 +208,8 @@ internal sealed class Launcher:Form {
         var gameCard=Card(gamePage,cz?"INSTALACE GTA IV":"GTA IV INSTALLATION",cz?"Detekce a bezpečná instalace pouze vlastních souborů LibertyLink.":"Detection and safe installation of only LibertyLink-owned files.",200);
         Add(gameCard,Row(game,browse,detect),44);
         Add(gameCard,Row(state,install,remove),48);
+        var guestCard=Card(gamePage,cz?"SAVY HOSTUJÍCÍHO HRÁČE":"GUEST SAVES",cz?"Připraví ověřenou místní kopii. Nespustí hru ani nezmění původní savy.":"Prepare a verified local copy. Does not launch the game or change original saves.",115);
+        Add(guestCard,Row(Btn(cz?"Připravit kopii savů":"Prepare guest save copy",()=>PrepareGuestSaves(cz))),44);
         var gameNote=Card(gamePage,cz?"KOMPATIBILITA":"COMPATIBILITY",cz?"Windows adaptér vyžaduje ověřenou verzi GTA IV 1.2.0.59.":"The Windows adapter currently targets verified GTA IV 1.2.0.59.",90);
         Add(gameNote,new Label{Text=cz?"Originální soubory, uložené pozice a ostatní mody zůstávají zachované.":"Original game files, saves and unrelated mods are preserved.",ForeColor=Color.FromArgb(165,170,178),Font=new Font("Segoe UI",9)},38);
 
@@ -325,6 +327,28 @@ internal sealed class Launcher:Form {
         launchCts.Cancel();
         Append("Join cancellation requested; waiting for the current bounded UDP check to finish.");
     }
+    async void PrepareGuestSaves(bool cz) {
+        if (working) return;
+        var confirmation = MessageBox.Show(this,
+            cz ? "Potvrďte až po vypnutí cloudových savů ve Steamu i Rockstar Games Launcheru. Vytvoří se jen oddělená kopie. Hra se nespustí."
+               : "Confirm only after disabling cloud saves in both Steam and Rockstar Games Launcher. This prepares a separate copy and does not start GTA IV.",
+            cz ? "Příprava savů hosta" : "Prepare guest saves", MessageBoxButtons.YesNo, MessageBoxIcon.Information, MessageBoxDefaultButton.Button2);
+        if (confirmation != DialogResult.Yes) return;
+        working=true;
+        play.Enabled=false;
+        try {
+            var draft=await Task.Run(()=>WindowsGuestSession.PrepareForCurrentUser(true));
+            MessageBox.Show(this,
+                (cz ? $"Ověřená kopie ({draft.SlotCount} savů). Spuštění hosta zatím není dostupné.\n"
+                    : $"Verified copy ({draft.SlotCount} saves). Guest play is still unavailable.\n")+draft.Directory,
+                cz ? "Kopie připravena" : "Guest copy prepared");
+        } catch(Exception e) { Append(e.Message); }
+        finally { working=false;play.Enabled=true; }
+    }
+
+    void RequireLocalHost(string ip,int port) =>
+        WindowsGuestSession.RequireSupportedLaunch(server is {HasExited:false} && serverEndpoint==$"{ip}:{port}");
+
     async void Play() {
         if(working)return;
         working=true;play.Enabled=false;cancel.Enabled=true;
@@ -332,8 +356,10 @@ internal sealed class Launcher:Form {
         var cancellationToken=launchCts.Token;
         try {
             if(!GameInstall.ValidNickname(nickname.Text))throw new IOException("Nickname: up to 24 ASCII letters, digits, interior spaces, - or _.");
+            var(ip,n)=Endpoint();
+            RequireLocalHost(ip,n);
             GameInstall.EnsureClosed();
-            var(ip,n)=Endpoint();string folder=GameInstall.Normalize(game.Text);
+            string folder=GameInstall.Normalize(game.Text);
             if(!GameInstall.Current(folder,payload)){Append("Updating game module before launch.");GameInstall.Install(folder,payload);}
             if(!GameInstall.Current(folder,payload))throw new IOException("Current game module not verified; launch cancelled.");
             cancellationToken.ThrowIfCancellationRequested();
@@ -349,6 +375,12 @@ internal sealed class Launcher:Form {
                 throw new IOException("No eligible local IPv4 interface is selected. Refresh the interface list and retry.");
             string localBind=local.Ip;
             Append("Preflight passed. Preparing automatic join after the story world is stable.");
+            GameInstall.EnsureClosed();
+            var snapshot=await Task.Run(WindowsSaveBackup.CreateForCurrentUser,cancellationToken);
+            cancellationToken.ThrowIfCancellationRequested();
+            GameInstall.EnsureClosed();
+            Append(snapshot.Count>0?$"Local story-save snapshot verified ({snapshot.Count} slots).":"No existing Complete Edition story save slots to back up.");
+            RequireLocalHost(ip,n);
             ClearGameRequest();
             string token=Guid.NewGuid().ToString("N");
             GameInstall.Configure(folder,ip,n,localBind,token,nickname.Text);
@@ -357,6 +389,7 @@ internal sealed class Launcher:Form {
             requestPath=Path.Combine(folder,"plugins","llmp-menu-request-"+token+".txt");
             var launcher=Path.Combine(folder,"PlayGTAIV.exe");
             if(!File.Exists(launcher)) launcher=Path.Combine(folder,"GTAIV.exe");
+            RequireLocalHost(ip,n);
             Process.Start(new ProcessStartInfo(launcher){UseShellExecute=true,WorkingDirectory=folder});
             Append("Game launched. LibertyLink will auto-join once the playable story world is stable. F10 opens multiplayer; F11 is the manual join shortcut.");
         } catch(OperationCanceledException){Append("Join attempt cancelled before GTA IV was started.");}
