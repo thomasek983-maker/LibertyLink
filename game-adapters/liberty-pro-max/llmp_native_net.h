@@ -55,10 +55,18 @@ class Client {
  bool winsock=false;
 #endif
  uint32_t seq=0,ack_seq=0;Clock::time_point sent{},attempt{},ack{};
+ struct Sent {uint32_t seq=0;Clock::time_point at{};};
+ std::array<Sent,64> history{};
+ int rtt=-1;
  public:
  std::array<Remote,3> peers{};
  Pose acknowledged{};Clock::time_point acknowledged_at{};
  uint64_t identity()const{return own;}
+ int ping_ms()const{return rtt;}
+ void disconnect(){
+  if(fd!=invalid){close_socket(fd);fd=invalid;}
+  own=0;seq=ack_seq=0;sent=attempt=ack={};peers={};acknowledged={};acknowledged_at={};history={};rtt=-1;
+ }
  Client()=default;Client(const Client&)=delete;Client& operator=(const Client&)=delete;
  ~Client(){if(fd!=invalid)close_socket(fd);
 #ifdef _WIN32
@@ -82,9 +90,9 @@ class Client {
   using namespace std::chrono;
   for(auto& q:peers)if(q.id&&now-q.seen>seconds(3))q={};
   if(fd==invalid){if(attempt!=Clock::time_point{}&&now-attempt<seconds(2))return;attempt=now;unsigned port=explicit_port?explicit_port:27890;const char* s=std::getenv("LLMP_NATIVE_PORT");if(!explicit_port&&s&&*s){char* end=nullptr;auto v=std::strtoul(s,&end,10);if(*end||v<1024||v>65535)return;port=unsigned(v);}if(!open(host?host:std::getenv("LLMP_NATIVE_HOST"),port))return;}
-  if(valid(p)&&(sent==Clock::time_point{}||now-sent>=milliseconds(50))){auto b=packet(own,++seq,p);(void)send(fd,reinterpret_cast<const char*>(b.data()),static_cast<int>(b.size()),0);sent=now;}
+  if(valid(p)&&(sent==Clock::time_point{}||now-sent>=milliseconds(50))){auto b=packet(own,++seq,p);history[seq%history.size()]={seq,now};(void)send(fd,reinterpret_cast<const char*>(b.data()),static_cast<int>(b.size()),0);sent=now;}
   for(int i=0;i<16;++i){std::array<uint8_t,256> data{};auto n=recv(fd,reinterpret_cast<char*>(data.data()),static_cast<int>(data.size()),0);if(n<0)break;if(n!=static_cast<decltype(n)>(Packet{}.size()))continue;Packet b{};std::copy_n(data.begin(),b.size(),b.begin());if(std::memcmp(b.data(),"LLN3DN00",8)!=0||!id(b)||!wire_valid(pose(b),id(b)))continue;
-   if(id(b)==own){auto q=get32(b,16);if(int32_t(q-seq)<=0&&(ack==Clock::time_point{}||int32_t(q-ack_seq)>0)){ack=now;ack_seq=q;acknowledged=pose(b);acknowledged_at=now;}continue;}
+   if(id(b)==own){auto q=get32(b,16);if(int32_t(q-seq)<=0&&(ack==Clock::time_point{}||int32_t(q-ack_seq)>0)){ack=now;ack_seq=q;acknowledged=pose(b);acknowledged_at=now;const auto& stamp=history[q%history.size()];if(stamp.seq==q&&stamp.at!=Clock::time_point{})rtt=static_cast<int>(duration_cast<milliseconds>(now-stamp.at).count());}continue;}
    Remote* q=nullptr;for(auto& x:peers)if(x.id==id(b)){q=&x;break;}if(!q)for(auto& x:peers)if(!x.id){q=&x;break;}if(!q)continue;
    auto nseq=get32(b,16);if(q->id&&int32_t(nseq-q->seq)<=0)continue;*q={id(b),nseq,pose(b),now};
   }

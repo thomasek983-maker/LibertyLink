@@ -185,7 +185,7 @@ struct LocalAddress: Codable, Identifiable, Hashable {
             let code = process.terminationStatus
             Task { @MainActor in self.gameProcess = nil; self.append("Game exited (\(code)).\n"); self.objectWillChange.send() }
         }
-        do { try p.run(); gameProcess = p; objectWillChange.send(); append(offline ? "Offline game requested.\n" : "Connecting in-game to \(host):\(port)\n") }
+        do { try p.run(); gameProcess = p; objectWillChange.send(); append(offline ? "Offline game requested.\n" : "Load into the playable world, then press F10 and select Join for \(host):\(port).\n") }
         catch { append("Game launch failed: \(error)\n") }
     }
     func openDiagnostics() {

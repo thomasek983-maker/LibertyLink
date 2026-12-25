@@ -25,15 +25,39 @@ void llmp_native_tick() {
   // Do not touch the game natives or join the relay during story initialization.
   // The user explicitly arms crossplay after the playable world has loaded.
   static bool armed=false, activate_key=true;
+  static Menu menu;
+  static Client client;
+  menu.init(llmp_native_host(),llmp_native_config().port,llmp_native_config().cars);
   static bool told=false;
   if(!told){told=true;log::info("LLMP: waiting for F10 after loading into the playable world; no multiplayer natives called yet");}
   if(!armed){
     if(!input::pressed(VK_F10,activate_key))return;
-    armed=true;
-    log::info("LLMP: F10 pressed, enabling native multiplayer");
+    armed=true;menu.toggle();
+    log::info("LLMP: F10 pressed, opening multiplayer menu");
   }
   if(!n::available())return;
-  static Client client;
+  // Stable text buffers: native draw commands may consume text later in the frame.
+  static std::array<std::array<std::array<char,128>,40>,2> lines{};
+  static size_t bank=0,line=0;bank^=1;line=0;
+  static bool keys[256]{};
+  static bool first_menu_frame=true;if(first_menu_frame){first_menu_frame=false;keys[VK_F10]=true;}
+  auto key=[&](int vk){return input::pressed(vk,keys[vk]);};
+  // First F10 has already been consumed by the startup gate.
+  auto draw_rect=[](float x,float y,float w,float h,unsigned r,unsigned g,unsigned b,unsigned a){
+    n::invoke(0x3B2526E3,x+w/2,y+h/2,w,h,r,g,b,a);
+  };
+  auto draw_text=[&](float x,float y,const std::string& value,float scale,unsigned r,unsigned g,unsigned b){
+    if(line>=lines[bank].size())return;
+    auto& dest=lines[bank][line++];std::snprintf(dest.data(),dest.size(),"%s",value.c_str());
+    n::invoke(0x75363BB5,0);n::invoke(0x15585A65,1);n::invoke(0x02C069E5,scale*.66f,scale);n::invoke(0x19C967B5,r,g,b,255);n::invoke(0x58F5023F,1,0,0,0,200);
+    n::invoke(0x661B239A,x,y,"STRING",dest.data());
+  };
+  static bool draw_ready=[] {for(uint32_t hash:{0x3B2526E3u,0x75363BB5u,0x15585A65u,0x02C069E5u,0x19C967B5u,0x58F5023Fu,0x661B239Au})if(!n::handler(hash))return false;return true;}();
+  if(draw_ready)menu.frame(client,Clock::now(),key,draw_rect,draw_text);
+  else {static bool logged=false;if(!logged){logged=true;log::error("LLMP: missing menu draw natives; menu unavailable");}return;}
+  static bool ever_joined=false;
+  if(menu.active())ever_joined=true;
+  if(!ever_joined)return;
   struct Avatar {uint64_t id=0;n::Ped ped=0;n::Vehicle car=0;uint32_t car_kind=0;Pose current{};Clock::time_point applied{};};
   static std::array<Avatar,3> avatars{};
   static uint64_t riding=0;static Clock::time_point ride_since{};static bool ride_key=true;
@@ -44,7 +68,8 @@ void llmp_native_tick() {
   if(!ready){const auto probe_now=Clock::now();if(last_probe!=Clock::time_point{}&&probe_now-last_probe<std::chrono::seconds(2))return;last_probe=probe_now;}
   if(!ready)ready=[] {for(uint32_t h:{0x62E319C6u,0x08274BA4u,0x511454A9u,0x46531797u,0x2B5C06E6u,0x057A3AC7u,0x68FF7165u,0x0A3D60CEu,0x0E2438E5u,0x771C2838u,0x502B5185u,0x4E61480Au,0x00FA0E33u,0x4A673763u,0x0E3B49BFu,0x76247429u,0x20266A86u,0x2A7413EBu,0x2A58578Bu,0x57C758F0u,0x46B5523Bu})if(!n::handler(h)){log::warn("LLMP: missing player native {} (retrying)",h);return false;}return true;}();
   if(!ready)return;
-  static const bool cars_ready=[] {if(!llmp_native_config().cars)return false;for(uint32_t h:{0x71184DA3u,0x21CC647Fu,0x67A42263u,0x22457083u,0x5FF84497u,0x2D432EABu,0x46803CFAu,0x295C4C52u,0x6A9033B3u,0x394E733Eu,0x7F71342Du,0x2F1D6843u,0x73D3504Au,0x12D64378u,0x75E40528u,0x172376FEu,0x6A77506Au,0x1BDA0DA5u,0x554014F1u,0x5E756B51u})if(!n::handler(h)){log::error("LLMP: missing vehicle native {}",h);return false;}return true;}();
+  static const bool car_natives=[] {for(uint32_t h:{0x71184DA3u,0x21CC647Fu,0x67A42263u,0x22457083u,0x5FF84497u,0x2D432EABu,0x46803CFAu,0x295C4C52u,0x6A9033B3u,0x394E733Eu,0x7F71342Du,0x2F1D6843u,0x73D3504Au,0x12D64378u,0x75E40528u,0x172376FEu,0x6A77506Au,0x1BDA0DA5u,0x554014F1u,0x5E756B51u})if(!n::handler(h)){log::error("LLMP: missing vehicle native {}",h);return false;}return true;}();
+  const bool cars_ready=car_natives&&menu.vehicles();
   const auto player=n::GetPlayerId();
   if(!n::IsPlayerPlaying(player))return;
   const n::Ped me=n::GetPlayerChar(player);
@@ -72,8 +97,8 @@ void llmp_native_tick() {
   if(own.seat){
     if(riding!=own.owner){riding=own.owner;ride_since=now;}
   }else riding=0;
-  client.tick(own,now,llmp_native_host().c_str(),llmp_native_config().port);
-  static auto last_wait=Clock::time_point{};if(!client.connected(now)&&(last_wait==Clock::time_point{}||now-last_wait>=std::chrono::seconds(5))){last_wait=now;log::info("LLMP: awaiting LAN server {}",llmp_native_host());}
+  if(menu.active())client.tick(own,now,menu.target().ip.c_str(),menu.target().port);
+  static auto last_wait=Clock::time_point{};if(menu.active()&&!client.connected(now)&&(last_wait==Clock::time_point{}||now-last_wait>=std::chrono::seconds(5))){last_wait=now;log::info("LLMP: awaiting LAN server {}",menu.target().label());}
   const bool denied=own.seat&&client.acknowledged_at>ride_since+std::chrono::milliseconds(400)&&
     (client.acknowledged.owner!=own.owner||client.acknowledged.seat!=own.seat);
   if(denied){n::WarpCharFromCarToCoord(me,{own.x+2.5f,own.y,own.z+0.2f});riding=0;}
@@ -141,7 +166,7 @@ void llmp_native_tick() {
       if(n::IsCharInAnyCar(a.ped))n::WarpCharFromCarToCoord(a.ped,{a.current.x,a.current.y,a.current.z});
       n::FreezeCharPosition(a.ped,true);n::SetCharCoordinatesNoOffset(a.ped,{a.current.x,a.current.y,a.current.z});
     }
-    if(input::pressed(VK_F12,ride_key)&&connected){
+    if(input::pressed(VK_F12,ride_key)&&connected&&!menu.open()){
       if(own.seat)n::WarpCharFromCarToCoord(me,{own.x+2.5f,own.y,own.z+0.2f});
       else if(!local_car){
         for(const auto& d:avatars)if(car_ours(d)){

@@ -11,7 +11,7 @@ def once(s,a,b):
 def transform(s):
     for anchor in ['namespace recomp::gen {','uint32_t N(uint32_t hash, std::initializer_list<uint32_t> args)', 'uint32_t Out(int i)', 'void RunTrainer(Ctx& c)', 'void GtaivTrainerFrame(Ctx&)', 'if (!B(IS_PAUSE_MENU_ACTIVE, {})) Frame();']:
         if anchor not in s: raise ValueError('Missing hook/ABI: '+anchor)
-    s=once(s,'#include "script_natives.h"','#include "script_natives.h"\n#include "llmp_native_net.h"')
+    s=once(s,'#include "script_natives.h"','#include "script_natives.h"\n#include "llmp_native_net.h"\n#include "llmp_menu.h"')
     s=once(s,'return on;','return on || llmp_native::enabled();')
     s=once(s,'void Frame() {','#include "llmp_native_frame.inc"\n\nvoid Frame() {')
     s=once(s,'if (!g.ped) return;','if (!g.ped) return;\n    if (llmp_native::enabled()) { LLMPNativeFrame(); return; }')
@@ -23,9 +23,9 @@ def patch(repo,commit):
     if 'GNU GENERAL PUBLIC LICENSE' not in (repo/'LICENSE').read_text():raise ValueError('Expected upstream GPL license')
     path=repo/'src/trainer.cpp'; source=transform(path.read_text());cm=(repo/'CMakeLists.txt').read_text()
     if 'src/trainer.cpp' not in cm:raise ValueError('Trainer not linked by this upstream build')
-    for name in ['llmp_native_net.h','llmp_native_frame.inc']:
+    for name in ['llmp_native_net.h','llmp_menu.h','llmp_native_frame.inc']:
         if (repo/'src'/name).exists():raise ValueError('Adapter already exists')
-    for name in ['llmp_native_net.h','llmp_native_frame.inc']:
+    for name in ['llmp_native_net.h','llmp_menu.h','llmp_native_frame.inc']:
         (repo/'src'/name).write_text((ADAPTER/name).read_text())
     path.write_text(source)
     print('Applied native adapter to',commit,'; not gameplay verified')
