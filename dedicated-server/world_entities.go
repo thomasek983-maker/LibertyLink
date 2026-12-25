@@ -15,6 +15,7 @@ const (
  worldHeaderSize = 28
  worldRecordSize = 64
  worldMaxRecords = 14
+ worldMaxChunks = 40 // ceil(512 / 14), with a small compatibility margin
  worldInterestRadius = 220.0
  worldEntityTTL = 3*time.Second
  worldEntityCap = 512
@@ -100,7 +101,7 @@ func parseWorldPacket(b []byte, peer uint64) (uint32,uint16,uint16,[]WorldEntity
  count:=binary.BigEndian.Uint16(b[20:22])
  chunk:=binary.BigEndian.Uint16(b[22:24])
  chunks:=binary.BigEndian.Uint16(b[24:26])
- if count>worldMaxRecords||chunks==0||chunk>=chunks||len(b)!=worldHeaderSize+int(count)*worldRecordSize{return 0,0,0,nil,false}
+ if count>worldMaxRecords||chunks==0||chunks>worldMaxChunks||chunk>=chunks||len(b)!=worldHeaderSize+int(count)*worldRecordSize{return 0,0,0,nil,false}
  records:=make([]WorldEntity,0,count)
  for i:=0;i<int(count);i++{
   e,ok:=decodeWorldRecord(b[worldHeaderSize+i*worldRecordSize:worldHeaderSize+(i+1)*worldRecordSize])
@@ -125,7 +126,7 @@ func applyWorldEntity(world map[uint64]WorldEntity,e WorldEntity,peer uint64,now
  old,exists:=world[e.ID]
  switch e.Op{
  case worldSpawn:
-  if exists&&old.Owner!=peer{return false}
+  if exists&&(old.Owner!=peer||old.Kind!=e.Kind||old.Op==worldDespawn){return false}
   if !exists{
    if len(world)>=worldEntityCap{return false}
    owned:=0;for _,v:=range world{if v.Owner==peer&&v.Op!=worldDespawn{owned++}}
@@ -142,9 +143,9 @@ func applyWorldEntity(world map[uint64]WorldEntity,e WorldEntity,peer uint64,now
    }
   }
  case worldUpdate:
-  if !exists||old.Owner!=peer||old.Op==worldDespawn{return false}
+  if !exists||old.Owner!=peer||old.Kind!=e.Kind||old.Op==worldDespawn{return false}
  case worldDespawn:
-  if !exists||old.Owner!=peer||old.Op==worldDespawn{return false}
+  if !exists||old.Owner!=peer||old.Kind!=e.Kind||old.Op==worldDespawn{return false}
  }
  e.Seen=now
  world[e.ID]=e

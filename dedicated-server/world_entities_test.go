@@ -40,6 +40,7 @@ func TestWorldPacketValidatesPeerAndChunks(t *testing.T) {
 		{"last chunk", peer, 1, 2, true},
 		{"zero chunk count", peer, 0, 0, false},
 		{"index equals count", peer, 1, 1, false},
+		{"overly many chunks", peer, 0, worldMaxChunks + 1, false},
 		{"foreign peer", peer + 1, 0, 1, false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -70,6 +71,8 @@ func TestWorldEntityOwnershipLifecycle(t *testing.T){
  despawn:=update;despawn.Op=worldDespawn
  if !applyWorldEntity(world,despawn,7,now.Add(2*time.Millisecond)){t.Fatal("owner despawn rejected")}
  if world[11].Op!=worldDespawn{t.Fatal("despawn tombstone missing")}
+ if applyWorldEntity(world,e,7,now.Add(3*time.Millisecond)){t.Fatal("stale spawn resurrected despawn")}
+ 
  expireWorldEntities(world,now.Add(worldEntityTTL+time.Second))
  if _,ok:=world[11];ok{t.Fatal("expired tombstone retained")}
 }
@@ -115,4 +118,13 @@ func TestDuplicateAmbientPedIsOwnedOnlyOnce(t *testing.T){
  if applyWorldEntity(world,duplicate,2,now){t.Fatal("near-identical ambient ped accepted from second owner")}
  distinct:=duplicate;distinct.ID=203;distinct.X=24
  if !applyWorldEntity(world,distinct,2,now){t.Fatal("distinct pedestrian should have independent ownership")}
+}
+
+func TestWorldChunkWindow(t *testing.T) {
+ var p nativePeer
+ if !acceptWorldChunk(&p,0xffffffff,1,2)||!acceptWorldChunk(&p,0xffffffff,0,2){t.Fatal("out of order chunks denied")}
+ if acceptWorldChunk(&p,0xffffffff,1,2)||acceptWorldChunk(&p,0xffffffff,0,3){t.Fatal("duplicate/conflicting batch accepted")}
+ if !acceptWorldChunk(&p,0,0,1){t.Fatal("wraparound rejected")}
+ if acceptWorldChunk(&p,0xffffffff,0,2)||acceptWorldChunk(&p,1,0,worldMaxChunks+1){t.Fatal("stale/oversized batch accepted")}
+ if !acceptWorldChunk(&p,1,0,1){t.Fatal("rejected header advanced generation")}
 }

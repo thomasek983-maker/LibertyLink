@@ -54,6 +54,7 @@ int main(){
  names.back()=1;assert(!parse_nickname(names.data(),names.size(),true,who,nick));
  assert(c.set_nickname("Martin")&&!c.set_nickname("bad\nname")&&c.nickname()=="Martin");
  MenuKeyEdges first_key,second_key;assert(first_key.pressed(13,true)&&second_key.pressed(13,true)&&!first_key.pressed(13,true));
+ WorldChunkWindow chunks;assert(chunks.accept(0xffffffffu,1,2));assert(chunks.accept(0xffffffffu,0,2));assert(!chunks.accept(0xffffffffu,0,2));assert(!chunks.accept(0xffffffffu,0,3));assert(chunks.accept(0,0,1));assert(!chunks.accept(0xffffffffu,1,2));assert(!chunks.accept(1,0,41));assert(chunks.accept(1,0,1));
  // Coordinate markers survive distant avatars and are removed on stale/disconnect.
  PeerMapMarkers markers;std::array<Remote,4> remote{};auto now=Clock::now();
  remote[0].id=42;remote[0].goal={1000.f,2000.f,30.f,90.f};remote[0].seen=now;

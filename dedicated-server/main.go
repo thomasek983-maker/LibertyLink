@@ -30,6 +30,8 @@ type nativePeer struct {
  seen time.Time
  worldSeq uint32
  worldSeqSeen bool
+ worldChunkCount uint16
+ worldChunkMask uint64
  nickname string
  nicknameSeen time.Time
 }
@@ -100,6 +102,19 @@ func applyNickname(peers map[string]nativePeer,key string,b []byte,now time.Time
  p.nickname=name;p.nicknameSeen=now;peers[key]=p;return true
 }
 func nativeNewer(a,b uint32)bool{return int32(a-b)>0}
+// Within a world batch, each chunk may be received out of order exactly once.
+// A stale batch never gets to mutate entity ownership or resurrect a tombstone.
+func acceptWorldChunk(p *nativePeer,seq uint32,chunk,chunks uint16)bool{
+ if chunks==0||chunks>worldMaxChunks||chunk>=chunks{return false}
+ if !p.worldSeqSeen||nativeNewer(seq,p.worldSeq){
+  p.worldSeq,p.worldSeqSeen=seq,true
+  p.worldChunkCount,p.worldChunkMask=chunks,0
+ }else if seq!=p.worldSeq||chunks!=p.worldChunkCount{return false}
+ bit:=uint64(1)<<chunk
+ if p.worldChunkMask&bit!=0{return false}
+ p.worldChunkMask|=bit
+ return true
+}
 func nativeServe(c *net.UDPConn)error{return nativeServeCount(c,nil)}
 func nativeServeCount(c *net.UDPConn,count *atomic.Int32)error{
  peers:=map[string]nativePeer{}
@@ -127,9 +142,9 @@ func nativeServeCount(c *net.UDPConn,count *atomic.Int32)error{
   // LLW1 carries bounded, owner-authenticated snapshots of original-world entities.
   if n>=worldHeaderSize&&string(buf[:8])==worldMagic{
    key:=a.String();p,ok:=peers[key];if !ok{continue}
-   seq,_,_,records,ok:=parseWorldPacket(buf[:n],p.id);if !ok{continue}
-   if p.worldSeqSeen&&seq!=p.worldSeq&&!nativeNewer(seq,p.worldSeq){continue}
-   p.worldSeq=seq;p.worldSeqSeen=true;peers[key]=p
+   seq,chunk,chunks,records,ok:=parseWorldPacket(buf[:n],p.id);if !ok{continue}
+   if !acceptWorldChunk(&p,seq,chunk,chunks){continue}
+   peers[key]=p
    for _,entity:=range records{_ = applyWorldEntity(world,entity,p.id,now)}
    sendWorldSnapshots(c,peers,world,&worldSnapshotSequence)
    continue

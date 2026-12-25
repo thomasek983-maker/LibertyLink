@@ -68,7 +68,7 @@ struct WorldEntity {
  uint32_t animation=0,target=0;
  Clock::time_point seen{};
 };
-inline constexpr size_t world_header_size=28,world_record_size=64,world_max_records=14;
+inline constexpr size_t world_header_size=28,world_record_size=64,world_max_records=14,world_max_chunks=40;
 inline bool valid_world(const WorldEntity& e){
  if(!e.id||!e.owner||e.kind<WorldPed||e.kind>WorldPlayer||e.op<WorldSpawn||e.op>WorldDespawn)return false;
  if(e.op!=WorldDespawn&&!e.model)return false;
@@ -118,6 +118,16 @@ inline std::string configured_nickname(){
  std::string value(raw);return valid_nickname(value)?value:std::string{};
 }
 struct Remote {uint64_t id=0;uint32_t seq=0;Pose goal{};Clock::time_point seen{};std::string nickname;Clock::time_point named_at{};};
+// Accept each snapshot chunk once; reject stale batches (including across uint32 wrap).
+struct WorldChunkWindow {
+ uint32_t seq=0;uint16_t chunks=0;uint64_t mask=0;bool initialized=false;
+ bool accept(uint32_t s,uint16_t chunk,uint16_t count){
+  if(!count||count>world_max_chunks||chunk>=count)return false;
+  if(!initialized||int32_t(s-seq)>0){seq=s;chunks=count;mask=0;initialized=true;}
+  else if(s!=seq||count!=chunks)return false;
+  const uint64_t bit=uint64_t(1)<<chunk;if(mask&bit)return false;mask|=bit;return true;
+ }
+};
 class Client {
  Socket fd=invalid;uint64_t own=0;
 #ifdef _WIN32
@@ -126,6 +136,7 @@ class Client {
  uint32_t seq=0,ack_seq=0,world_seq=0;Clock::time_point sent{},attempt{},ack{},world_sent{},nickname_sent{};
  std::string nickname_=configured_nickname();
  std::unordered_map<uint64_t,WorldEntity> world_map;
+ WorldChunkWindow snapshot_window;
  struct LocalTrack {uint64_t id=0;uint8_t kind=0,missed=0;uint32_t handle=0;bool seen=false;WorldEntity last{};};
  std::unordered_map<uint64_t,LocalTrack> local_tracks;
  uint32_t local_entity_sequence=1;
@@ -143,7 +154,7 @@ class Client {
  std::string peer_nickname(uint64_t id)const{for(const auto& p:peers)if(p.id==id&&Clock::now()-p.named_at<std::chrono::seconds(4))return p.nickname;return {};}
  void disconnect(){
   if(fd!=invalid){close_socket(fd);fd=invalid;}
-  own=0;seq=ack_seq=world_seq=0;sent=attempt=ack=world_sent=nickname_sent={};peers={};world_map.clear();world_entities.clear();local_tracks.clear();local_entity_sequence=1;acknowledged={};acknowledged_at={};history={};rtt=-1;
+  own=0;seq=ack_seq=world_seq=0;sent=attempt=ack=world_sent=nickname_sent={};peers={};world_map.clear();snapshot_window={};world_entities.clear();local_tracks.clear();local_entity_sequence=1;acknowledged={};acknowledged_at={};history={};rtt=-1;
  }
  Client()=default;Client(const Client&)=delete;Client& operator=(const Client&)=delete;
  ~Client(){if(fd!=invalid)close_socket(fd);
@@ -205,6 +216,7 @@ class Client {
   std::vector<WorldEntity> validRecords;validRecords.reserve(records.size());
   for(auto e:records)if(e.owner==own&&valid_world(e))validRecords.push_back(e);
   if(validRecords.empty())return;
+  if(validRecords.size()>world_max_records*world_max_chunks)validRecords.resize(world_max_records*world_max_chunks);
   const size_t chunks=(validRecords.size()+world_max_records-1)/world_max_records;
   const uint32_t batch=++world_seq;
   for(size_t chunk=0;chunk<chunks;++chunk){
@@ -235,8 +247,16 @@ class Client {
    if(n>=static_cast<decltype(n)>(world_header_size)&&std::memcmp(data.data(),"LLW1SNAP",8)==0){
     if(get64(data.data()+8)!=own)continue;
     const uint16_t count=get16(data.data()+20),chunk=get16(data.data()+22),chunks=get16(data.data()+24);
-    if(count>world_max_records||!chunks||chunk>=chunks||n!=static_cast<decltype(n)>(world_header_size+size_t(count)*world_record_size))continue;
-    for(uint16_t j=0;j<count;++j){WorldEntity e{};if(!decode_world_record(data.data()+world_header_size+size_t(j)*world_record_size,e))continue;
+    if(count>world_max_records||!chunks||chunks>world_max_chunks||chunk>=chunks||n!=static_cast<decltype(n)>(world_header_size+size_t(count)*world_record_size))continue;
+    uint32_t snapshot_seq=0;for(size_t i=16;i<20;++i)snapshot_seq=(snapshot_seq<<8)|data[i];
+    std::vector<WorldEntity> decoded;decoded.reserve(count);
+    for(uint16_t j=0;j<count;++j){WorldEntity e{};if(!decode_world_record(data.data()+world_header_size+size_t(j)*world_record_size,e))break;decoded.push_back(e);}
+    if(decoded.size()!=count||!snapshot_window.accept(snapshot_seq,chunk,chunks))continue;
+    for(auto e:decoded){
+     auto it=world_map.find(e.id);
+     // A newer batch may refresh the same entity but not change its owner/kind.
+     if(it!=world_map.end()&&(it->second.owner!=e.owner||it->second.kind!=e.kind||(it->second.op==WorldDespawn&&e.op!=WorldDespawn)))continue;
+     if(it==world_map.end()&&world_map.size()>=512)continue;
      e.seen=now;world_map[e.id]=e;
     }
     world_entities.clear();world_entities.reserve(world_map.size());for(const auto& kv:world_map)world_entities.push_back(kv.second);
