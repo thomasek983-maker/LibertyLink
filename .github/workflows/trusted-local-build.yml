@@ -1,0 +1,47 @@
+name: LibertyLink isolated Mac build (manual only)
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: libertylink-local-macos
+  cancel-in-progress: false
+
+jobs:
+  mac:
+    if: (github.actor == 'mrtnvltrs' || github.actor == 'thomasek983-maker') && github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/integration/post-rc1-local-validation'
+    runs-on: [self-hosted, macOS, ARM64, libertylink-mac-build]
+    timeout-minutes: 45
+    env:
+      DEVELOPER_DIR: /Applications/Xcode.app/Contents/Developer
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@v5
+        with:
+          go-version: '1.23.12'
+          cache: false
+      - name: Validate runner separation
+        run: |
+          test "$(id -un)" = libertybuild
+          for home in /Users/*; do
+            case "$home" in /Users/libertybuild|/Users/Shared) continue ;; esac
+            test ! -d "$home" || test ! -x "$home" || { echo "Another home is traversable; aborting."; exit 1; }
+          done
+      - name: Validate source and build package
+        run: |
+          set -euo pipefail
+          test "$(uname -m)" = arm64
+          (cd dedicated-server && go test -race ./...)
+          clang++ -std=c++20 tests/native_menu_test.cpp -o "${RUNNER_TEMP}/ll-menu"
+          "${RUNNER_TEMP}/ll-menu"
+          LLMP_UI_LANGUAGE=cs "${RUNNER_TEMP}/ll-menu"
+          clang++ -std=c++20 tests/native_frame_compile.cpp -o "${RUNNER_TEMP}/ll-frame"
+          "${RUNNER_TEMP}/ll-frame"
+          bash desktop/macos/package.sh
+          hdiutil verify dist-mac/LibertyLink-arm64.dmg
+          echo "Local files: dist-mac/ (not uploaded)"
