@@ -74,6 +74,34 @@ struct WorldEntity {
  uint32_t animation=0,target=0;
  Clock::time_point seen{};
 };
+// A short, bounded lead avoids continually tasking a replica toward a point
+// already behind it. Never extrapolate height, a car, or an expired sample.
+enum class RemoteMotion : uint8_t {Idle=0,Walk=2,Run=3,Sprint=4,Aim=5};
+struct RemoteMotionPlan {RemoteMotion mode=RemoteMotion::Idle;Pose target{};};
+inline RemoteMotionPlan remote_motion_plan(Pose goal,const WorldEntity& meta,Clock::time_point now,bool allow_aim){
+ RemoteMotionPlan plan{RemoteMotion::Idle,goal};
+ if(!valid(goal)||goal.car||meta.kind!=WorldPlayer||meta.op==WorldDespawn||
+    meta.seen==Clock::time_point{}||now<meta.seen||now-meta.seen>std::chrono::milliseconds(600)||
+    (meta.state&(16|128)))return plan;
+ if(allow_aim&&(meta.state&32)){plan.mode=RemoteMotion::Aim;return plan;}
+ const float speed=std::hypot(meta.vx,meta.vy);
+ if(!std::isfinite(speed)||speed<=.25f)return plan;
+ plan.mode=speed>4.f?RemoteMotion::Sprint:speed>2.f?RemoteMotion::Run:RemoteMotion::Walk;
+ const float lead=std::min(.20f,2.f/speed);
+ plan.target.x+=meta.vx*lead;plan.target.y+=meta.vy*lead;
+ if(!valid(plan.target))plan.target=goal;
+ return plan;
+}
+struct RemoteTaskCadence {
+ RemoteMotion previous=RemoteMotion::Idle;Clock::time_point sent{};bool initialized=false;
+ bool due(RemoteMotion next,Clock::time_point now){
+  if(!initialized||next!=previous||now<sent||(next!=RemoteMotion::Idle&&now-sent>=std::chrono::milliseconds(250))){
+   initialized=true;previous=next;sent=now;return true;
+  }
+  return false;
+ }
+ void reset(){initialized=false;sent={};}
+};
 inline constexpr size_t world_header_size=28,world_record_size=64,world_max_records=14,world_max_chunks=40;
 inline bool valid_world(const WorldEntity& e){
  if(!e.id||!e.owner||e.kind<WorldPed||e.kind>WorldPlayer||e.op<WorldSpawn||e.op>WorldDespawn)return false;

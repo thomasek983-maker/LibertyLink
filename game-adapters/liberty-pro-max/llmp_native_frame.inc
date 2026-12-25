@@ -48,7 +48,7 @@ void LLMPNativeFrame(bool trainer_toggle) {
       }else playable_frames=0;
     }
     static bool ever_joined=false;if(menu.active())ever_joined=true;if(!ever_joined)return;
-    struct Avatar {uint64_t id=0;uint32_t ped=0,car=0,car_kind=0;Pose current{};Clock::time_point applied{};uint32_t model=0,weapon=0;Clock::time_point last_task{};uint32_t blip=0; RemotePassengerHold seat_hold;};
+    struct Avatar {uint64_t id=0;uint32_t ped=0,car=0,car_kind=0;Pose current{};Clock::time_point applied{};uint32_t model=0,weapon=0;Clock::time_point last_task{};uint32_t blip=0; RemotePassengerHold seat_hold;RemoteTaskCadence motion;};
     static std::array<Avatar,3> avatars{};
     static AmbientVehicleVisuals parked_visuals;
     static AmbientPedVisuals ambient_peds;
@@ -274,7 +274,7 @@ void LLMPNativeFrame(bool trainer_toggle) {
         Wr32(Out(4),0);N(create,{4,remote_model,Bits(r.goal.x),Bits(r.goal.y),Bits(r.goal.z),Out(4),1});uint32_t ped=OutVal(4);
         if(!ped||ped==g.ped||!B(exists,{ped}))continue;
         Wr32(Out(5),0);N(get_model,{ped,Out(5)});if(OutVal(5)!=remote_model)continue;
-        a={r.id,ped,0,0,r.goal,now,remote_model,0,{},0,{}};
+        a={r.id,ped,0,0,r.goal,now,remote_model,0,{},0,{},{}};
         N(block,{ped,1});N(freeze,{ped,0});N(collision,{ped,1});N(SET_CHAR_INVINCIBLE,{ped,1});
         WarnF("LLMP: remote player ped created with replicated model\n");
       }
@@ -282,30 +282,38 @@ void LLMPNativeFrame(bool trainer_toggle) {
         a.seat_hold.set(false,[&](bool hold){N(freeze,{a.ped,uint32_t(hold)});});
       float dt=std::chrono::duration<float>(now-a.applied).count();a.applied=now;
       a.current=approach(a.current,r.goal,1.f-std::exp(-std::clamp(dt,0.f,.25f)*12.f));
+      if(r.goal.car&&!cars_ready){
+        a.motion.reset();
+        if(now-a.last_task>=std::chrono::milliseconds(100)){N(0x4AB470F3,{a.ped});N(move,{a.ped,Bits(a.current.x),Bits(a.current.y),Bits(a.current.z)});N(heading,{a.ped,Bits(a.current.h)});a.last_task=now;}
+        continue;
+      }
       if(!r.goal.car){
-        if(meta->animation&&meta->animation!=a.weapon){
-          N(0x6BA520F0,{a.ped});N(0x03E90416,{a.ped,meta->animation,9999,0});
-          N(0x6CF44DD6,{a.ped,meta->animation,1});a.weapon=meta->animation;
+        if(meta->animation!=a.weapon){
+          N(0x6BA520F0,{a.ped});if(meta->animation){N(0x03E90416,{a.ped,meta->animation,9999,0});
+          N(0x6CF44DD6,{a.ped,meta->animation,1});}a.weapon=meta->animation;
         }
-        if(now-a.last_task>=std::chrono::milliseconds(250)){
-          const float speed=std::sqrt(meta->vx*meta->vx+meta->vy*meta->vy+meta->vz*meta->vz);
+        const auto plan=remote_motion_plan(r.goal,*meta,now,true);
+        if(a.motion.due(plan.mode,now)){
           const float rad=a.current.h*3.14159265f/180.f;
           const uint32_t aimx=Bits(a.current.x+std::sin(rad)*8.f),aimy=Bits(a.current.y+std::cos(rad)*8.f),aimz=Bits(a.current.z);
-          if(meta->state&32)N(0x0AA202B0,{a.ped,aimx,aimy,aimz,600});
-          else if(speed>.25f){
-            const uint32_t movement=speed>4.f?4u:speed>2.f?3u:2u;
-            N(0x19591255,{a.ped,Bits(a.current.x),Bits(a.current.y),Bits(a.current.z),movement,700});
+          if(plan.mode==RemoteMotion::Aim)N(0x0AA202B0,{a.ped,aimx,aimy,aimz,600});
+          else if(plan.mode!=RemoteMotion::Idle){
+            const uint32_t movement=static_cast<uint32_t>(plan.mode);
+            N(0x19591255,{a.ped,Bits(plan.target.x),Bits(plan.target.y),Bits(plan.target.z),movement,700});
           }else{
             N(0x4AB470F3,{a.ped});N(heading,{a.ped,Bits(a.current.h)});
             for(int j=0;j<3;j++)Wr32(Out(j),0);N(coords,{a.ped,Out(0),Out(1),Out(2)});
             const float ex=a.current.x-Float(OutVal(0)),ey=a.current.y-Float(OutVal(1)),ez=a.current.z-Float(OutVal(2));
             if(ex*ex+ey*ey+ez*ez>9.f)N(move,{a.ped,Bits(a.current.x),Bits(a.current.y),Bits(a.current.z)});
           }
-          a.last_task=now;
+        }
+        if(plan.mode==RemoteMotion::Idle&&now-a.last_task>=std::chrono::milliseconds(100)){
+          N(heading,{a.ped,Bits(a.current.h)});a.last_task=now;
         }
         if(meta->state&8){const float rad=a.current.h*3.14159265f/180.f;N(0x25BB7D67,{a.ped,Bits(a.current.x+std::sin(rad)*12.f),Bits(a.current.y+std::cos(rad)*12.f),Bits(a.current.z)});}
         if(meta->health)N(0x575E2880,{a.ped,meta->health});
       }
+      if(r.goal.car)a.motion.reset();
       if(cars_ready&&driving(r.goal)){uint32_t hash=car_hash(r.goal.car);
         if(!a.car&&B(IS_MODEL_IN_CDIMAGE,{hash})){car_needed[r.goal.car-1]=true;car_requested[r.goal.car-1]=true;N(REQUEST_MODEL,{hash});if(B(HAS_MODEL_LOADED,{hash})){
           Wr32(Out(4),0);N(CREATE_CAR,{hash,Bits(a.current.x),Bits(a.current.y),Bits(a.current.z),Out(4),1});a.car=OutVal(4);a.car_kind=r.goal.car;

@@ -137,6 +137,19 @@ void test_host_pedestrian_visuals(){
  peds.tick(true,99,{},ped.seen,create,usable,move,release);assert(released==11);
  peds.tick(false,99,{},ped.seen,create,usable,move,release);assert(released==11);
 }
+void test_remote_motion_plan(){
+ const auto now=Clock::now();Pose g{1,2,3,10};WorldEntity e{};e.kind=WorldPlayer;e.op=WorldSpawn;e.seen=now;
+ assert(remote_motion_plan(g,e,now,true).mode==RemoteMotion::Idle);
+ e.vx=1.5f;e.vz=40.f;auto p=remote_motion_plan(g,e,now,true);assert(p.mode==RemoteMotion::Walk&&p.target.x>g.x&&p.target.z==g.z);
+ e.vx=3.f;assert(remote_motion_plan(g,e,now,true).mode==RemoteMotion::Run);
+ e.vx=40.f;p=remote_motion_plan(g,e,now,true);assert(p.mode==RemoteMotion::Sprint&&p.target.x<=g.x+2.01f);
+ e.state=32;assert(remote_motion_plan(g,e,now,true).mode==RemoteMotion::Aim);assert(remote_motion_plan(g,e,now,false).mode==RemoteMotion::Sprint);
+ e.state=16;assert(remote_motion_plan(g,e,now,true).mode==RemoteMotion::Idle);
+ e.state=0;assert(remote_motion_plan(g,e,now+std::chrono::seconds(1),true).mode==RemoteMotion::Idle);
+ RemoteTaskCadence c;assert(c.due(RemoteMotion::Walk,now));assert(!c.due(RemoteMotion::Walk,now+std::chrono::milliseconds(50)));
+ assert(c.due(RemoteMotion::Sprint,now+std::chrono::milliseconds(60)));assert(c.due(RemoteMotion::Idle,now+std::chrono::milliseconds(70)));
+ assert(!c.due(RemoteMotion::Idle,now+std::chrono::seconds(2)));c.reset();assert(c.due(RemoteMotion::Idle,now+std::chrono::seconds(3)));
+}
 void test_trainer_frame_keys(){
  MenuKeyEdges edges;TrainerKeyFrame frame;std::array<bool,256> physical{};
  auto sample=[&](){frame.sample([&](int vk){return edges.pressed(vk,physical[vk]);});};
@@ -154,6 +167,7 @@ int main(){
  test_mission_cue_wire();
  test_ambient_parked_vehicle_visuals();
  test_host_pedestrian_visuals();
+ test_remote_motion_plan();
  test_remote_passenger_hold();
  test_vehicle_replica_retirement();
  test_environment_sync();
