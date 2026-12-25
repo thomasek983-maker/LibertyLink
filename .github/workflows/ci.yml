@@ -32,6 +32,11 @@ on:
         required: false
         type: boolean
         default: false
+      build_macos:
+        description: 'Build macOS ARM64 launcher/server on GitHub-hosted Apple Silicon (uses Actions minutes).'
+        required: false
+        type: boolean
+        default: false
       build_linux:
         description: 'Build Linux server on GitHub-hosted runner (uses Actions minutes).'
         required: false
@@ -52,8 +57,8 @@ jobs:
   # Detect which platform actually needs rebuilding. Workflow-only changes
   # must not waste the already-working Windows runner/build.
   changes:
-    name: Detect changed platform files on the Windows runner
-    runs-on: [self-hosted, Windows, X64]
+    name: Detect changed platform files (GitHub-hosted)
+    runs-on: ubuntu-latest
     outputs:
       windows: ${{ steps.filter.outputs.windows }}
       macos: ${{ steps.filter.outputs.macos }}
@@ -77,7 +82,7 @@ jobs:
               - 'VERSION'
               - 'LICENSE'
             macos:
-              - '.github/workflows/**'
+              - '.github/workflows/ci.yml'
               - 'desktop/macos/**'
               - 'game-adapters/liberty-pro-max/**'
               - 'tools/build-native-mac.sh'
@@ -329,28 +334,85 @@ jobs:
           path: dist-windows/server/
           if-no-files-found: error
 
+
   macos:
     needs: changes
-    if: false # This run is Windows-only; native macOS packaging cannot run on Windows.
-    name: macOS launcher and server (GitHub-hosted Apple Silicon)
-    runs-on: [macOS]
-    timeout-minutes: 60
+    if: needs.changes.outputs.macos == 'true' || (github.event_name == 'workflow_dispatch' && inputs.build_macos)
+    name: macOS ARM64 launcher, server and native adapter checks
+    runs-on: macos-26
+    timeout-minutes: 75
     steps:
       - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
       - uses: actions/setup-go@v5
         with:
           go-version: '1.23.x'
           cache: false
-      - name: Build native launcher, server and DMG
-        run: bash desktop/macos/package.sh
-      - name: Verify DMG
-        run: hdiutil verify dist-mac/LibertyLink-arm64.dmg
-      - name: Prepare standalone server artifact from the already-built app
+      - name: Verify GitHub-hosted Apple Silicon toolchain
+        shell: bash
         run: |
+          set -euo pipefail
+          test "$(uname -s)" = Darwin
+          test "$(uname -m)" = arm64
+          echo "macOS: $(sw_vers -productVersion)"
+          echo "Architecture: $(uname -m)"
+          xcode-select -p
+          xcrun --find swiftc
+          xcrun --show-sdk-path
+          swiftc --version
+          go version
+          test "$(go env GOOS)" = darwin
+          test "$(go env GOARCH)" = arm64
+          command -v clang++
+          command -v lipo
+          command -v codesign
+          command -v hdiutil
+      - name: Test dedicated server
+        working-directory: dedicated-server
+        run: go test -count=1 ./...
+      - name: Build native launcher, ARM64 server and DMG
+        run: bash desktop/macos/package.sh
+      - name: Verify DMG, app bundle, signatures and ARM64 executables
+        shell: bash
+        run: |
+          set -euo pipefail
+          app="dist-mac/LibertyLink.app"
+          dmg="dist-mac/LibertyLink-arm64.dmg"
+          launcher="$app/Contents/MacOS/LibertyLink"
+          server="$app/Contents/Resources/project/bin/LibertyLink-Server"
+          test -d "$app"
+          test -x "$launcher"
+          test -x "$server"
+          test -s "$dmg"
+          test "$(lipo -archs "$launcher")" = arm64
+          test "$(lipo -archs "$server")" = arm64
+          codesign --verify --deep --strict "$app"
+          plutil -lint "$app/Contents/Info.plist"
+          /usr/libexec/PlistBuddy -c 'Print :CFBundleShortVersionString' "$app/Contents/Info.plist" | grep -Fx '0.4.0'
+          hdiutil verify "$dmg"
+          (cd dist-mac && shasum -a 256 -c SHA256SUMS.txt)
+          mount="$RUNNER_TEMP/libertylink-dmg"
+          mkdir -p "$mount"
+          hdiutil attach -readonly -nobrowse -mountpoint "$mount" "$dmg"
+          trap 'hdiutil detach "$mount" -quiet || true' EXIT
+          test -d "$mount/LibertyLink.app"
+          test "$(lipo -archs "$mount/LibertyLink.app/Contents/MacOS/LibertyLink")" = arm64
+          test "$(lipo -archs "$mount/LibertyLink.app/Contents/Resources/project/bin/LibertyLink-Server")" = arm64
+          codesign --verify --deep --strict "$mount/LibertyLink.app"
+          hdiutil detach "$mount" -quiet
+          trap - EXIT
+      - name: Prepare and verify standalone macOS ARM64 server artifact
+        shell: bash
+        run: |
+          set -euo pipefail
           mkdir -p dist-mac-server
-          cp dist-mac/LibertyLink.app/Contents/Resources/project/bin/LibertyLink-Server dist-mac-server/
-          cp LICENSE dist-mac-server/LICENSE
-          (cd dist-mac-server && shasum -a 256 LibertyLink-Server > SHA256SUMS.txt)
+          install -m 755 dist-mac/LibertyLink.app/Contents/Resources/project/bin/LibertyLink-Server dist-mac-server/LibertyLink-Server
+          cp LICENSE VERSION dist-mac-server/
+          printf '%s\n' 'LibertyLink 0.4.0 dedicated server' 'Target: macOS arm64 (Apple Silicon)' 'This is a LAN relay; do not expose it directly to the public internet.' > dist-mac-server/README.txt
+          (cd dist-mac-server && shasum -a 256 LibertyLink-Server > SHA256SUMS.txt && shasum -a 256 -c SHA256SUMS.txt)
+          test "$(lipo -archs dist-mac-server/LibertyLink-Server)" = arm64
       - uses: actions/upload-artifact@v4
         with:
           name: LibertyLink-macOS-launcher-development
@@ -358,11 +420,60 @@ jobs:
             dist-mac/LibertyLink-arm64.dmg
             dist-mac/SHA256SUMS.txt
           if-no-files-found: error
+          retention-days: 30
       - uses: actions/upload-artifact@v4
         with:
           name: LibertyLink-server-macos-arm64-development
           path: dist-mac-server/
           if-no-files-found: error
+          retention-days: 30
+      - name: Apply the pinned Liberty Pro Max adapter to upstream source (no GTA IV data)
+        shell: bash
+        run: |
+          set -euo pipefail
+          git init "$RUNNER_TEMP/lpm"
+          git -C "$RUNNER_TEMP/lpm" remote add origin https://github.com/Awis13/liberty-pro-max.git
+          git -C "$RUNNER_TEMP/lpm" fetch --depth 1 origin 9bc800e54577fe1d6b11d122e1e016a362473b6e
+          git -C "$RUNNER_TEMP/lpm" checkout --detach FETCH_HEAD
+          python3 tools/patch_liberty_pro_max.py "$RUNNER_TEMP/lpm" 9bc800e54577fe1d6b11d122e1e016a362473b6e
+          git -C "$RUNNER_TEMP/lpm" diff --check
+      - name: Compile the real patched trainer translation unit for ARM64
+        shell: bash
+        run: |
+          set -euo pipefail
+          runtime="$RUNNER_TEMP/lpm/vendor/x86recomp"
+          git init "$runtime"
+          git -C "$runtime" remote add origin https://github.com/Awis13/x86recomp.git
+          pin=$(cut -d' ' -f2 "$RUNNER_TEMP/lpm/X86RECOMP")
+          test "$pin" = 81f4bd71c2bf61ebb39fc3ec361c2be406ad91e3
+          git -C "$runtime" fetch --depth 1 origin "$pin"
+          git -C "$runtime" checkout --detach FETCH_HEAD
+          clang++ -std=c++20 -arch arm64 -O2 -I "$runtime/src" -I "$RUNNER_TEMP/lpm/src" -c "$RUNNER_TEMP/lpm/src/trainer.cpp" -o "$RUNNER_TEMP/trainer.o"
+          file "$RUNNER_TEMP/trainer.o" | grep -i arm64
+          shasum -a 256 "$RUNNER_TEMP/trainer.o"
+      - name: Compile and run native adapter fixture tests
+        shell: bash
+        run: |
+          set -euo pipefail
+          clang++ -arch arm64 -std=c++20 -Wall -Wextra -Werror tests/native_frame_compile.cpp -o "$RUNNER_TEMP/native_frame"
+          file "$RUNNER_TEMP/native_frame" | grep -i arm64
+          "$RUNNER_TEMP/native_frame"
+          clang++ -arch arm64 -std=c++20 -Wall -Wextra -Werror tests/native_menu_test.cpp -o "$RUNNER_TEMP/native_menu"
+          file "$RUNNER_TEMP/native_menu" | grep -i arm64
+          "$RUNNER_TEMP/native_menu"
+      - name: Validate native build scripts and record exact build scope
+        shell: bash
+        run: |
+          set -euo pipefail
+          for script in tools/build-native-mac.sh tools/install-native-mac.sh desktop/macos/package.sh; do bash -n "$script"; done
+          {
+            echo "Hosted runner: macos-26 / $(uname -m)"
+            echo "Built: SwiftUI macOS app bundle, ARM64 Go relay server, verified DMG and SHA-256 files."
+            echo "Native adapter: patched pinned Liberty Pro Max trainer translation unit compiled for ARM64; adapter fixture tests executed."
+            echo "Not built: the full GTA IV/Liberty Pro Max game executable. That build requires the user's licensed GTA IV 1.0.8.0 files, which are intentionally not present in GitHub cloud."
+            echo "World model: no second map/world is created; LibertyLink remains an overlay on each player's original Liberty City. Full mission, traffic, vehicle physics, police/wanted-level and ambient-world synchronization are not claimed as complete."
+            echo "Gameplay: compilation and source tests do not prove live Windows-to-macOS gameplay."
+          } >> "$GITHUB_STEP_SUMMARY"
 
   linux-server:
     needs: changes
@@ -391,50 +502,3 @@ jobs:
           name: LibertyLink-server-linux-x64-development
           path: dist-linux/
           if-no-files-found: error
-
-  native-mac-checks:
-    needs: changes
-    if: false # Native ARM64 macOS checks require an actual macOS runner.
-    name: Native Mac source checks (GitHub-hosted Apple Silicon)
-    runs-on: [macOS]
-    timeout-minutes: 45
-    steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-python@v5
-        with:
-          python-version: '3.12'
-      - name: Require actual ARM64 runner
-        run: test "$(uname -m)" = arm64
-      - name: Apply patch to pinned real upstream source
-        run: |
-          git init "$RUNNER_TEMP/lpm"
-          git -C "$RUNNER_TEMP/lpm" remote add origin https://github.com/Awis13/liberty-pro-max.git
-          git -C "$RUNNER_TEMP/lpm" fetch --depth 1 origin 9bc800e54577fe1d6b11d122e1e016a362473b6e
-          git -C "$RUNNER_TEMP/lpm" checkout --detach FETCH_HEAD
-          python3 tools/patch_liberty_pro_max.py "$RUNNER_TEMP/lpm" 9bc800e54577fe1d6b11d122e1e016a362473b6e
-          git -C "$RUNNER_TEMP/lpm" diff --check
-      - name: Compile real patched trainer translation unit with upstream runtime headers
-        run: |
-          runtime="$RUNNER_TEMP/lpm/vendor/x86recomp"
-          git init "$runtime"
-          git -C "$runtime" remote add origin https://github.com/Awis13/x86recomp.git
-          pin=$(cut -d' ' -f2 "$RUNNER_TEMP/lpm/X86RECOMP")
-          test "$pin" = 81f4bd71c2bf61ebb39fc3ec361c2be406ad91e3
-          git -C "$runtime" fetch --depth 1 origin "$pin"
-          git -C "$runtime" checkout --detach FETCH_HEAD
-          clang++ -std=c++20 -arch arm64 -O2 -I "$runtime/src" -I "$RUNNER_TEMP/lpm/src" -c "$RUNNER_TEMP/lpm/src/trainer.cpp" -o "$RUNNER_TEMP/trainer.o"
-          file "$RUNNER_TEMP/trainer.o" | grep -i arm64
-          shasum -a 256 "$RUNNER_TEMP/trainer.o"
-      - name: Compile and run independent ARM64 fixture (not gameplay)
-        run: |
-          clang++ -std=c++20 -Wall -Wextra -Werror tests/native_frame_compile.cpp -o "$RUNNER_TEMP/native_frame"
-          file "$RUNNER_TEMP/native_frame"
-          "$RUNNER_TEMP/native_frame"
-      - name: Compile and run shared in-game menu tests
-        run: |
-          clang++ -std=c++20 -Wall -Wextra -Werror tests/native_menu_test.cpp -o "$RUNNER_TEMP/native_menu"
-          "$RUNNER_TEMP/native_menu"
-      - name: Validate local build script
-        run: bash -n tools/build-native-mac.sh
-      - name: Record actual scope
-        run: echo 'Compiled patched upstream trainer translation unit against actual pinned runtime headers. Full native GTA build and gameplay require user-owned executable and data; no full game was built.' >> "$GITHUB_STEP_SUMMARY"
