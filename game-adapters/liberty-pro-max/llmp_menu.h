@@ -9,6 +9,122 @@
 #include <fstream>
 #include <utility>
 namespace llmp_native {
+// Display-only translation. Protocol strings and launcher commands remain unchanged.
+inline bool czech_ui(){
+ static const bool cs=[]{
+#ifdef _WIN32
+  if(const char* dir=std::getenv("LOCALAPPDATA")){
+   std::ifstream f(std::filesystem::path(dir)/"LibertyLink"/"ui-language.txt");
+   std::string code;if(f>>code)return code=="cs";
+  }
+#endif
+  const char* code=std::getenv("LLMP_UI_LANGUAGE");
+  return code&&std::string(code)=="cs";
+ }();
+ return cs;
+}
+inline std::string ui_text(const std::string& s){
+ if(!czech_ui())return s;
+ const auto footer=s.find("   Enter pick   Backspace back   F4 close");
+ if(footer!=std::string::npos)return s.substr(0,footer)+"   Enter vyber   Backspace zpet   F4 zavrit";
+ static const std::pair<const char*,const char*> labels[]={
+  {"PLAYER","HRAC"},{"WANTED LEVEL","HLEDANOST"},{"SPAWN VEHICLE","VYTVORIT VOZIDLO"},
+  {"MY VEHICLE","MOJE VOZIDLO"},{"WEAPONS","ZBRANE"},{"WORLD","SVET"},
+  {"Keep the desktop launcher running","Nech spusteny launcher"},
+  {"Previous launcher request still pending","Predchozi pozadavek stale ceka"},
+  {"Cannot contact launcher","Launcher neodpovida"},
+  {"Request sent to launcher","Pozadavek odeslan"},
+  {"CONNECTED","PRIPOJENO"},
+  {"CONNECTING","PRIPOJOVANI"},
+  {"Reconnect","Pripojit znovu"},
+  {"Join configured server","Pripojit k serveru"},
+  {"Server browser","Servery"},
+  {"Find LAN sessions","Najit hry v LAN"},
+  {"Host Game","Zalozit hru"},
+  {"Open desktop launcher","Otevrit launcher"},
+  {"Players","Hraci"},
+  {"Session roster","Seznam hracu"},
+  {"Friends","Pratele"},
+  {"Share your session address","Sdilet adresu hry"},
+  {"Settings","Nastaveni"},
+  {"Crossplay options","Hra mezi platformami"},
+  {"Disconnect","Odpojit"},
+  {"Leave multiplayer","Opustit hru vice hracu"},
+  {"Stop hosting","Ukoncit hostovani"},
+  {"Stop your local relay","Zastavit mistni server"},
+  {"Close menu","Zavrit menu"},
+  {"Return to game","Zpet do hry"},
+  {"SCANNING LOCAL NETWORK","HLEDANI V MISTNI SITI"},
+  {"LAN / VIRTUAL LAN","LAN / VIRTUALNI LAN"},
+  {"Refresh","Obnovit"},
+  {"Search local broadcast and configured IP","Prohledat LAN a nastavenou IP"},
+  {"Direct connection","Prime pripojeni"},
+  {" ms discovery"," ms odezva"},
+  {"Back","Zpet"},
+  {"Main menu","Hlavni menu"},
+  {"LIVE SESSION","PROBIHA HRA"},
+  {"NOT CONNECTED","NEPRIPOJENO"},
+  {"You","Ty"},
+  {"Local player","Mistni hrac"},
+  {"Passenger","Spolujezdec"},
+  {"Driving","Ridic"},
+  {"On foot","Pesky"},
+  {"SESSION SETTINGS","NASTAVENI HRY"},
+  {"Vehicle replication","Synchronizace vozidel"},
+  {"Enabled","Zapnuto"},
+  {"Disabled","Vypnuto"},
+  {"Voice chat","Hlasovy chat"},
+  {"Not available in this build","V teto verzi nedostupne"},
+  {"INVITE VIA LAN","POZVAT PRES LAN"},
+  {"Server address","Adresa serveru"},
+  {"Copy invite address","Kopirovat pozvanku"},
+  {"Copy current IP and port via launcher","Kopirovat IP a port pres launcher"},
+  {"Network","Sit"},
+  {"Same LAN or private virtual LAN","Stejna LAN nebo soukroma virtualni LAN"},
+  {"Player","Hrac"},
+  {"Wanted level","Hledanost"},
+  {"Spawn vehicle","Vytvorit vozidlo"},
+  {"My vehicle","Moje vozidlo"},
+  {"Weapons","Zbrane"},
+  {"World","Svet"},
+  {"God mode","Nesmrtelnost"},
+  {"Never wanted","Bez hledanosti"},
+  {"Never tired","Bez unavy"},
+  {"Heal + full armour","Uzdravit a doplnit vestu"},
+  {"Add $100,000","Pridat $100,000"},
+  {"Add $1,000,000","Pridat $1,000,000"},
+  {"Teleport to map marker","Presun na znacku mapy"},
+  {"Max it (6 stars)","Maximum (6 hvezd)"},
+  {"Clear","Zrusit"},
+  {"Fix + clean","Opravit a umyt"},
+  {"Indestructible","Neznicitelne"},
+  {"Boost!","Zrychlit!"},
+  {"Flip upright","Otocit na kola"},
+  {"Random colour","Nahodna barva"},
+  {"Explode it","Odpalit"},
+  {"Give ALL weapons","Vsechny zbrane"},
+  {"Slow motion","Zpomaleny cas"},
+  {"Empty streets","Prazdne ulice"},
+  {"Everyone runs from you","Vsichni utikaji"},
+  {"Moon gravity","Mesicni gravitace"},
+  {"Fly through windscreen","Pruletem pres sklo"},
+  {"Launch me into the sky","Vystrelit do nebe"},
+  {"Explosion in front","Vyber explozi pred hracem"},
+  {"6 stars + god mode","6 hvezd a nesmrtelnost"},
+  {"Disconnect before changing vehicle settings","Pred zmenou vozidel se odpoj"},
+  {"LIBERTYLINK  /  MULTIPLAYER","LIBERTYLINK  /  HRA V SITI"},
+  {"UP/DOWN  Select    ENTER  Confirm    F10  Close","NAHORU/DOLU  Vyber    ENTER  Potvrdit    F10  Zavrit"},
+  {"On","Zap"},
+  {"Off","Vyp"},
+  {"Weather","Pocasi"},
+  {"Time","Cas"},
+ };
+ for(auto entry:labels)if(s==entry.first)return entry.second;
+ if(s.rfind("Player ",0)==0)return "Hrac "+s.substr(7);
+ if(s.rfind("Players ",0)==0)return "Hraci "+s.substr(8);
+ if(s.size()>=13&&s.compare(s.size()-13,13," ms discovery")==0)return s.substr(0,s.size()-13)+" ms odezva";
+ return s;
+}
 inline bool multiplayer_menu_open=false;
 struct Endpoint {
  std::string ip; unsigned port=27890; unsigned count=0; int ping=-1;
@@ -116,7 +232,10 @@ class Menu {
  void toggle(){shown=!shown;page=Home;cursor=0;if(!shown)browser.stop();}
  // Key is a rising-edge predicate for virtual-key codes; Rect/Text use normalized screen coordinates.
  template<class Key,class Rect,class Text>
- void frame(Client& client,Clock::time_point now,Key key,Rect rect,Text text){
+ void frame(Client& client,Clock::time_point now,Key key,Rect rect,Text render){
+  auto text=[&](float x,float y,const std::string& label,float scale,unsigned r,unsigned g,unsigned b){
+   render(x,y,ui_text(label),scale,r,g,b);
+  };
   const bool toggle_key=key(0x79),up=key(0x26),down=key(0x28),enter=key(0x0d),back=key(0x08);
   if(toggle_key)toggle();
   if(!shown)return;
@@ -167,21 +286,22 @@ class Menu {
   }
   constexpr size_t visible=8;
   const size_t first=cursor>=visible?cursor-visible+1:0;
-  rect(.035f,.09f,.39f,.54f,13,19,29,235);
-  rect(.035f,.09f,.39f,.075f,28,101,151,255);
+  rect(.035f,.09f,.39f,.54f,22,23,25,246);
+  rect(.035f,.09f,.39f,.075f,36,38,41,255);
+  rect(.035f,.09f,.004f,.075f,250,189,64,255);
   text(.052f,.10f,"LIBERTYLINK  /  MULTIPLAYER",.49f,245,249,255);
   text(.052f,.143f,subtitle,.29f,220,239,250);
   const std::string ping=connected&&client.ping_ms()>=0?std::to_string(client.ping_ms())+" ms":"--";
   unsigned count=connected?1u:0u;if(connected)for(const auto& p:client.peers)if(p.id&&now-p.seen<std::chrono::seconds(3))++count;
-  text(.052f,.177f,"Players "+std::to_string(count)+"/4    RTT "+ping,.32f,141,203,244);
+  text(.052f,.177f,"Players "+std::to_string(count)+"/4    RTT "+ping,.32f,250,189,64);
   for(size_t i=first;i<rows.size()&&i<first+visible;++i){
    float y=.214f+float(i-first)*.041f;
-   if(i==cursor)rect(.045f,y-.002f,.37f,.039f,39,103,143,225);
+   if(i==cursor)rect(.045f,y-.002f,.37f,.039f,80,58,24,255);
    text(.054f,y,rows[i].title,.34f,245,248,255);
-   text(.054f,y+.019f,rows[i].detail,.25f,183,203,218);
+   text(.054f,y+.019f,rows[i].detail,.25f,223,222,215);
   }
-  text(.052f,.556f,"UP/DOWN  Select    ENTER  Confirm    F10  Close",.26f,180,210,228);
-  if(!notice_.empty())text(.052f,.589f,notice_,.26f,141,203,244);
+  text(.052f,.556f,"UP/DOWN  Select    ENTER  Confirm    F10  Close",.26f,216,218,218);
+  if(!notice_.empty())text(.052f,.589f,notice_,.26f,250,189,64);
  }
 };
 }

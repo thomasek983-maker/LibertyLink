@@ -15,6 +15,7 @@ def transform(s):
     s=once(s,'return on;','return on || llmp_native::enabled();')
     s=once(s,'void Frame() {','#include "llmp_native_frame.inc"\n\nvoid Frame() {')
     s=once(s,'if (!g.ped) return;','if (!g.ped) return;\n    if (llmp_native::enabled()) { LLMPNativeFrame(); if (llmp_native::multiplayer_menu_open) return; }')
+    s=once(s,'PutString(at, s, kLineSize);','PutString(at, llmp_native::ui_text(s), kLineSize);')
     return s
 def patch(repo,commit):
     if not re.fullmatch('[a-f0-9]{40}',commit):raise ValueError('Supply exact 40-character audited upstream commit')

@@ -34,7 +34,7 @@ internal sealed class Launcher:Form {
     record PortDiagnostic(bool Ok,long LatencyMs,string? Error);
     record NetworkDiagnostic(string Protocol,PortDiagnostic GamePort,PortDiagnostic DiscoveryPort,bool Success,string[]? Recommendations);
     static readonly JsonSerializerOptions JsonOptions=new(){PropertyNameCaseInsensitive=true};
-    static readonly Color Bg=Color.FromArgb(17,21,29), Surface=Color.FromArgb(28,35,47), Ink=Color.FromArgb(230,235,243), Accent=Color.FromArgb(34,107,186);
+    static readonly Color Bg=Color.FromArgb(22,23,25), Surface=Color.FromArgb(36,38,41), Ink=Color.FromArgb(245,245,240), Accent=Color.FromArgb(250,189,64);
     public Launcher() {
         Text="LibertyLink"; Width=970; Height=750; MinimumSize=new Size(850,650); BackColor=Bg; ForeColor=Ink; Font=new Font("Segoe UI",10);
         var root=new TableLayoutPanel {Dock=DockStyle.Fill,Padding=new Padding(24),ColumnCount=1,RowCount=9};
@@ -48,33 +48,41 @@ internal sealed class Launcher:Form {
         root.RowStyles.Add(new RowStyle(SizeType.Percent,58));
         root.RowStyles.Add(new RowStyle(SizeType.Absolute,44));
         Controls.Add(root);
-        var title=new Label{Text="LIBERTYLINK  /  SERVER BROWSER",Font=new Font("Segoe UI",23,FontStyle.Bold),Dock=DockStyle.Fill};
-        root.Controls.Add(title);
-        game.Dock=DockStyle.Fill; game.BackColor=Surface; game.ForeColor=Ink; game.PlaceholderText="GTA IV game folder";
-        browse=Btn("Browse",()=>{using var f=new FolderBrowserDialog();if(f.ShowDialog()==DialogResult.OK){game.Text=GameInstall.Normalize(f.SelectedPath);RefreshState();}});
-        detect=Btn("Detect",()=>{game.Text=GameInstall.Detect()??"";RefreshState();});
+        bool cz=System.Globalization.CultureInfo.CurrentUICulture.TwoLetterISOLanguageName=="cs";
+        var langFile=Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),"LibertyLink","ui-language.txt");
+        try { if(File.Exists(langFile))cz=File.ReadAllText(langFile).Trim()=="cs"; }
+        catch(IOException) {}
+        Environment.SetEnvironmentVariable("LLMP_UI_LANGUAGE",cz?"cs":"en");
+        var title=new Label{Text=cz?"///  LIBERTYLINK  /  SERVERY":"///  LIBERTYLINK  /  SERVER BROWSER",ForeColor=Accent,Font=new Font("Segoe UI",23,FontStyle.Bold),Dock=DockStyle.Fill};
+        var language=new ComboBox{DropDownStyle=ComboBoxStyle.DropDownList,Width=74};
+        language.Items.AddRange(new object[]{"CZ","EN"});
+        language.SelectedIndex=cz?0:1;
+        root.Controls.Add(Row(title,language));
+        game.Dock=DockStyle.Fill; game.BackColor=Surface; game.ForeColor=Ink; game.PlaceholderText=(cz?"Složka GTA IV":"GTA IV game folder");
+        browse=Btn((cz?"Vybrat":"Browse"),()=>{using var f=new FolderBrowserDialog();if(f.ShowDialog()==DialogResult.OK){game.Text=GameInstall.Normalize(f.SelectedPath);RefreshState();}});
+        detect=Btn((cz?"Najít":"Detect"),()=>{game.Text=GameInstall.Detect()??"";RefreshState();});
         root.Controls.Add(Row(game,browse,detect));
-        install=Btn("Install / Repair",()=>{var folder=game.Text;Run(()=>GameInstall.Install(folder,payload));});
-        remove=Btn("Uninstall mod",()=>{if(MessageBox.Show("Remove only files recorded as installed by LibertyLink?","Uninstall",MessageBoxButtons.YesNo)==DialogResult.Yes){var folder=game.Text;Run(()=>GameInstall.Remove(folder));}});
+        install=Btn((cz?"Instalovat / opravit":"Install / Repair"),()=>{var folder=game.Text;Run(()=>GameInstall.Install(folder,payload));});
+        remove=Btn((cz?"Odinstalovat mod":"Uninstall mod"),()=>{if(MessageBox.Show((cz?"Odebrat pouze soubory nainstalované LibertyLinkem?":"Remove only files recorded as installed by LibertyLink?"),"Uninstall",MessageBoxButtons.YesNo)==DialogResult.Yes){var folder=game.Text;Run(()=>GameInstall.Remove(folder));}});
         state.Dock=DockStyle.Fill; state.TextAlign=ContentAlignment.MiddleLeft;
         root.Controls.Add(Row(state,install,remove));
         host.Text="127.0.0.1"; host.Dock=DockStyle.Fill; host.BackColor=Surface; host.ForeColor=Ink;
         port.Text="27890";port.Width=90;port.BackColor=Surface;port.ForeColor=Ink;
-        start=Btn("Host LAN",StartServer);stop=Btn("Stop LAN",StopServer);
-        play=Btn("PLAY",Play);play.BackColor=Accent;
-        cancel=Btn("Cancel",CancelPlay);cancel.Enabled=false;
+        start=Btn(cz?"Založit LAN":"Host LAN",StartServer);stop=Btn(cz?"Ukončit LAN":"Stop LAN",StopServer);
+        play=Btn(cz?"PŘIPOJIT":"PLAY",Play);play.BackColor=Accent;play.ForeColor=Bg;play.FlatAppearance.BorderSize=0;play.Font=new Font(Font,FontStyle.Bold);
+        cancel=Btn(cz?"Zrušit":"Cancel",CancelPlay);cancel.Enabled=false;
         root.Controls.Add(Row(host,port,play,cancel));
         bind.Dock=DockStyle.Fill;bind.BackColor=Surface;bind.ForeColor=Ink;
         root.Controls.Add(Row(bind,start,stop));
-        scan=Btn("Find LAN servers",()=>_ = Discover());
-        var help=new Label{Text="Local / virtual LAN • Select a server to run preflight and auto-join. Global directory not connected.",Dock=DockStyle.Fill,TextAlign=ContentAlignment.MiddleLeft};
+        scan=Btn(cz?"Najít servery LAN":"Find LAN servers",()=>_ = Discover());
+        var help=new Label{Text=(cz?"LAN • Po výběru serveru proběhne kontrola a připojení.":"Local / virtual LAN • Select a server to run preflight and auto-join. Global directory not connected."),Dock=DockStyle.Fill,TextAlign=ContentAlignment.MiddleLeft};
         root.Controls.Add(Row(help,scan));
-        servers.Dock=DockStyle.Fill;servers.BackColor=Surface;servers.ForeColor=Ink;servers.SelectedIndexChanged+=(_,_)=>{if(servers.SelectedItem is Server s){host.Text=s.Ip;port.Text=s.Port.ToString();Play();}};
+        servers.Dock=DockStyle.Fill;servers.BackColor=Surface;servers.ForeColor=Ink;servers.BorderStyle=BorderStyle.None;servers.SelectedIndexChanged+=(_,_)=>{if(servers.SelectedItem is Server s){host.Text=s.Ip;port.Text=s.Port.ToString();Play();}};
         servers.DoubleClick+=(_,_)=>{if(servers.SelectedItem is Server s){host.Text=s.Ip;port.Text=s.Port.ToString();try{Play();}catch(Exception e){Append(e.Message);}}};
         root.Controls.Add(servers);
         log.Multiline=true;log.ReadOnly=true;log.ScrollBars=ScrollBars.Vertical;log.Dock=DockStyle.Fill;log.BackColor=Surface;log.ForeColor=Ink;log.Font=new Font("Consolas",10);
         root.Controls.Add(log);
-        diag=Btn("Export diagnostics",()=>{using var d=new SaveFileDialog{FileName="LibertyLink-diagnostics.txt"};if(d.ShowDialog()==DialogResult.OK){
+        diag=Btn(cz?"Export diagnostiky":"Export diagnostics",()=>{using var d=new SaveFileDialog{FileName="LibertyLink-diagnostics.txt"};if(d.ShowDialog()==DialogResult.OK){
             var report=new StringBuilder(log.Text);
             try {
                 string folder=GameInstall.Normalize(game.Text);
@@ -88,7 +96,14 @@ internal sealed class Launcher:Form {
             }catch(Exception e){report.AppendLine("Game diagnostics: "+e.Message);}
             File.WriteAllText(d.FileName,report.ToString());
         }});
-        root.Controls.Add(Row(new Label{Text="Development build — gameplay not verified",Dock=DockStyle.Fill,TextAlign=ContentAlignment.MiddleLeft},diag));
+        root.Controls.Add(Row(new Label{Text=(cz?"Vývojová verze — hra neověřena":"Development build — gameplay not verified"),Dock=DockStyle.Fill,TextAlign=ContentAlignment.MiddleLeft},diag));
+        language.SelectedIndexChanged+=(_,_)=>{
+            try {
+                Directory.CreateDirectory(Path.GetDirectoryName(langFile)!);
+                File.WriteAllText(langFile,language.SelectedIndex==0?"cs":"en");
+                MessageBox.Show(language.SelectedIndex==0?"Jazyk se změní po novém spuštění launcheru a hry.":"Restart the launcher and game to apply the language.");
+            }catch(Exception e){Append(e.Message);}
+        };
         game.Text=GameInstall.Detect()??"";RefreshState();
         requestTimer.Tick+=(_,_)=>PollGameRequest();requestTimer.Start();
         FormClosing+=(_,_)=>{launchCts?.Cancel();requestTimer.Stop();ClearGameRequest();StopServer();};

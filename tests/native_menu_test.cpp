@@ -1,3 +1,4 @@
+#include <algorithm>
 #include "../game-adapters/liberty-pro-max/llmp_menu.h"
 #include <cassert>
 #include <vector>
@@ -8,11 +9,16 @@ int main(){
  Menu m;Client c;m.init("192.168.1.73",27890,true);
  int pressed=0;std::vector<std::string> labels;
  auto key=[&](int k){return k==pressed;};
- auto rect=[](float,float,float,float,unsigned,unsigned,unsigned,unsigned){};
+ int draws=0;
+ auto rect=[&](float x,float y,float w,float h,unsigned,unsigned,unsigned,unsigned alpha){
+   ++draws;assert(x>=0&&y>=0&&w>0&&h>0&&x+w<=1&&y+h<=.64f&&alpha>=225&&alpha<=255);
+ };
  auto text=[&](float,float,const std::string& s,float,unsigned,unsigned,unsigned){labels.push_back(s);};
- auto frame=[&](int k){pressed=k;labels.clear();m.frame(c,Clock::now(),key,rect,text);};
+ auto frame=[&](int k){pressed=k;draws=0;labels.clear();m.frame(c,Clock::now(),key,rect,text);if(!m.open())assert(draws==0&&labels.empty());};
  frame(0);assert(!m.open()&&!m.active());
- frame(0x79);assert(m.open()&&!m.active()&&!labels.empty());
+ frame(0x79);assert(m.open()&&!m.active()&&!labels.empty()&&draws>=3);
+ assert(std::find(labels.begin(),labels.end(),czech_ui()?"Servery":"Server browser")!=labels.end());
+ assert(ui_text("1/7   Enter pick   Backspace back   F4 close")==(czech_ui()?"1/7   Enter vyber   Backspace zpet   F4 zavrit":"1/7   Enter pick   Backspace back   F4 close"));
  frame(0x0d);assert(!m.open()&&m.active());
  frame(0x79);assert(m.open());
  for(int i=0;i<6;i++)frame(0x28);
