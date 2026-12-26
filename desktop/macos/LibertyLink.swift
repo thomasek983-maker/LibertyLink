@@ -484,7 +484,7 @@ struct NetworkDiagnostic: Decodable {
             picker.canCreateDirectories = true
             picker.allowsMultipleSelection = false
             let cz = MacLanguagePreference.current() == "cs"
-            picker.message = cz ? "Vyber vlastní vyhrazenou složku na externím disku APFS, mimo složku hry. Potřebuješ nejméně 10 GiB volného místa." : "Choose your own dedicated folder on an external APFS disk, separate from the game. At least 10 GiB free is required."
+            picker.message = cz ? "Vyber vlastní vyhrazenou složku na externím disku APFS, mimo složku hry. Potřebuješ nejméně 6 GiB volného místa." : "Choose your own dedicated folder on an external APFS disk, separate from the game. At least 6 GiB free is required."
             guard picker.runModal() == .OK, let url = picker.url else { return }
             selectedRoot = url.path
         }

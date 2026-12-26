@@ -254,9 +254,10 @@ void LLMPNativeFrame(bool trainer_toggle,bool phone_network=false) {
     if(!menu.active()||!client.connected(Clock::now()))LLMPRaceMarkerFrame({},false,Clock::now());
     if(draw_ready&&!menu.active()&&!client.connected(Clock::now())&&!menu.open()&&!g.menu&&!trainer_toggle&&!mini.open())draw_minigame_hud(Clock::now(),rect,text);
     static bool ever_joined=false;if(menu.active())ever_joined=true;if(!ever_joined)return;
-    struct Avatar {uint64_t id=0;uint32_t ped=0,car=0,car_kind=0;Pose current{};Clock::time_point applied{};uint32_t model=0,weapon=0;Clock::time_point last_task{};uint32_t blip=0; RemotePassengerHold seat_hold;RemoteTaskCadence motion;uint32_t car_serial=0;DriverReplicaMount mount;RemoteHealthObservation body_health;ReplicaRetireOnce car_retire,ped_retire;RemoteAvatarScreenProbe screen_probe;};
+    struct Avatar {uint64_t id=0;uint32_t ped=0,car=0,car_kind=0;Pose current{};Clock::time_point applied{};uint32_t model=0,weapon=0;Clock::time_point last_task{};uint32_t blip=0; RemotePassengerHold seat_hold;RemoteTaskCadence motion;uint32_t car_serial=0;DriverReplicaMount mount;RemoteHealthObservation body_health;ReplicaRetireOnce car_retire,ped_retire;RemoteAvatarScreenProbe screen_probe;bool car_borrowed=false;};
     static std::array<Avatar,3> avatars{};static ReplicaSeatIntents seat_intents;
     static MissionActorReplicas objective_visuals;
+    static HostWorldPublisher host_world;static HostCarGrants host_car_grants;static GuestCarTake guest_car;
     static DriverSeatPublisher driver_seats;
     static AmbientVehicleVisuals parked_visuals;
     static TrafficObservations traffic_observations;
@@ -647,7 +648,6 @@ void LLMPNativeFrame(bool trainer_toggle,bool phone_network=false) {
       add_driver_seat_map(self,seats);
       // LLW2 host cut from the engine's own ped/vehicle pools (1.0.8.0 only:
       // the pinned Mac executable). Replaces the legacy 3x3 sample while active.
-      static HostWorldPublisher host_world;
       static EntityPoolReader host_ped_pool{entity_pools_1080.peds},host_car_pool{entity_pools_1080.vehicles};
       const bool host_world_natives=natives::Find(*g_c,0x05801768u)&&natives::Find(*g_c,0x37C85316u)&&natives::Find(*g_c,0x6A6B4F18u)&&natives::Find(*g_c,0x3B977FD4u)&&
         natives::Find(*g_c,exists)&&natives::Find(*g_c,get_model)&&natives::Find(*g_c,coords)&&natives::Find(*g_c,uint32_t(GET_CHAR_HEADING))&&natives::Find(*g_c,uint32_t(IS_CHAR_IN_ANY_CAR));
@@ -879,9 +879,9 @@ void LLMPNativeFrame(bool trainer_toggle,bool phone_network=false) {
         if(seat_intents.car_pending(a.car,now))return ReplicaRetireAction::Wait;
         const bool in=B(IS_CHAR_IN_ANY_CAR,{g.ped});const auto local_actual=in?ped_car(g.ped):0;
         const bool local_inside=in&&(!local_actual||local_actual==a.car);
-        return !a.car_serial||local_inside||occupied_car(a.car)?ReplicaRetireAction::Relinquish:ReplicaRetireAction::Delete;
-      },[&](){Wr32(Out(4),a.car);N(delete_car,{Out(4)});},[&](){N(car_freeze,{a.car,0});N(car_collision,{a.car,1});N(SET_CAR_CAN_BE_DAMAGED,{a.car,1});});
-      if(done){a.car=0;a.car_kind=0;a.car_serial=0;a.mount.reset();a.car_retire.reset();}return done;
+        return a.car_borrowed||!a.car_serial||local_inside||occupied_car(a.car)?ReplicaRetireAction::Relinquish:ReplicaRetireAction::Delete;
+      },[&](){Wr32(Out(4),a.car);N(delete_car,{Out(4)});},[&](){N(car_freeze,{a.car,0});N(car_collision,{a.car,1});N(SET_CAR_CAN_BE_DAMAGED,{a.car,1});if(a.car_borrowed&&natives::Find(*g_c,0x20C76FD1u)){Wr32(Out(4),a.car);N(0x20C76FD1u,{Out(4)});}});
+      if(done){a.car_borrowed=false;a.car=0;a.car_kind=0;a.car_serial=0;a.mount.reset();a.car_retire.reset();}return done;
     };
     auto remove_blip=[&](Avatar& a){if(a.blip){if(blip_natives)N(0x7BBF3625,{a.blip});a.blip=0;}};
     auto remove=[&](Avatar& a){a.ped_retire.active=true;remove_blip(a);if(!release_car(a))return false;
@@ -965,6 +965,7 @@ void LLMPNativeFrame(bool trainer_toggle,bool phone_network=false) {
         }
         continue;
       }
+      if(!r.goal.car&&host_car_grants.boarding(r.id,now))continue; // climbing into a granted car
       if(!r.goal.car){
         if(in_replica_car){if(cars_ready)exit_car(a.ped,a.current);a.motion.reset();continue;}
         if(!body_ready)continue;
@@ -1003,7 +1004,7 @@ void LLMPNativeFrame(bool trainer_toggle,bool phone_network=false) {
         else if(body_ready&&foot_natives&&a.motion.due(RemoteMotion::Idle,now))N(0x4AB470F3,{a.ped});
       }
       if(cars_ready&&driving(r.goal)&&fresh_remote_driver(r,a.id,r.goal.car,now)){uint32_t hash=car_hash(r.goal.car);
-        if(!a.car&&B(IS_MODEL_IN_CDIMAGE,{hash})){car_needed[r.goal.car-1]=true;car_requested[r.goal.car-1]=true;N(REQUEST_MODEL,{hash});if(B(HAS_MODEL_LOADED,{hash})){
+        if(!a.car&&!host_car_grants.holds(r.id)&&B(IS_MODEL_IN_CDIMAGE,{hash})){car_needed[r.goal.car-1]=true;car_requested[r.goal.car-1]=true;N(REQUEST_MODEL,{hash});if(B(HAS_MODEL_LOADED,{hash})){
           Wr32(Out(4),0);N(CREATE_CAR,{hash,Bits(a.current.x),Bits(a.current.y),Bits(a.current.z),Out(4),replica_register_with_gta_network});a.car=OutVal(4);a.car_kind=r.goal.car;a.car_serial=remote_seats.serial;
           if(car_ours(a)&&a.car!=local_car&&!parked_visuals.uses(a.car)&&!std::any_of(avatars.begin(),avatars.end(),[&](const auto& q){return &q!=&a&&q.car==a.car;})){N(car_freeze,{a.car,1});N(car_collision,{a.car,0});N(SET_CAR_CAN_BE_DAMAGED,{a.car,0});N(freeze,{a.ped,0});a.mount.reset();WarnF("LLMP: remote driver replica created\n");}else{a.car=0;a.car_kind=0;a.car_serial=0;}
         }}
@@ -1204,10 +1205,20 @@ void LLMPNativeFrame(bool trainer_toggle,bool phone_network=false) {
       return parked_vehicle_identity(h,model)&&natives::Find(*g_c,uint32_t(IS_CHAR_IN_ANY_CAR))&&natives::Find(*g_c,uint32_t(GET_CAR_CHAR_IS_USING))&&
         h!=local_car&&h!=CurrentCar()&&parked_vehicle_occupancy(h)==AmbientVehicleOccupancy::Empty;
     };
+    struct {std::function<bool(uint32_t,uint32_t)> identity,free;std::function<Pose(uint32_t)> position;std::function<void(uint32_t)> open,close,enter,forget;std::function<void()> stop;std::function<void(uint32_t,bool)> lock;std::function<void(uint32_t,Pose)> place;} guest_car_native{
+      parked_vehicle_identity,parked_vehicle_free,parked_vehicle_position,
+      [&](uint32_t h){N(car_freeze,{h,0});N(car_collision,{h,1});N(SET_CAR_CAN_BE_DAMAGED,{h,1});if(natives::Find(*g_c,0x6702757Cu))N(0x6702757Cu,{h,1});},
+      [&](uint32_t h){N(car_freeze,{h,1});N(car_collision,{h,0});N(SET_CAR_CAN_BE_DAMAGED,{h,0});},
+      [&](uint32_t h){N(0x5BF03315u,{g.ped,h,6000});},
+      [&](uint32_t h){N(car_freeze,{h,0});N(car_collision,{h,1});N(SET_CAR_CAN_BE_DAMAGED,{h,1});if(natives::Find(*g_c,0x20C76FD1u)){Wr32(Out(4),h);N(0x20C76FD1u,{Out(4)});}},
+      [&](){N(0x4AB470F3u,{g.ped});},
+      [&](uint32_t h,bool on){if(natives::Find(*g_c,0x6702757Cu))N(0x6702757Cu,{h,on?2u:1u});},
+      [&](uint32_t h,Pose p){N(car_move,{h,Bits(p.x),Bits(p.y),Bits(p.z)});N(SET_CAR_HEADING,{h,Bits(p.h)});}};
     if(car_natives)parked_visuals.tick(ambient_vehicle_guest_allowed(parked_allowed&&connected,client.identity(),parked_story),parked_story.id,client.world_entities,now,
       [&](const WorldEntity& e)->AmbientVehicleAllocation{
         if(!B(IS_MODEL_IN_CDIMAGE,{e.model}))return {};
         if(!moving_traffic_record(e)&&!ambient_vehicle_sync_enabled())return {};
+        if(guest_car.waiting_for(e,guest_car_native))return {guest_car.readmit(e,guest_car_native),false};
         if(moving_traffic_record(e)){
           Wr32(Out(6),0);N(0x0A7E36E5,{Bits(e.x),Bits(e.y),Bits(e.z),Bits(8.f),0,0,Out(6)});if(OutVal(6))return {};
         }
@@ -1278,7 +1289,8 @@ void LLMPNativeFrame(bool trainer_toggle,bool phone_network=false) {
         if(ped_car(a.ped))exit_car(a.ped,a.current);
         hold(true);N(move,{a.ped,Bits(a.current.x),Bits(a.current.y),Bits(a.current.z)});
       }
-      if(Pressed(0x7B)&&connected&&!menu.open()){
+      const bool ride_pressed=Pressed(0x7B)&&connected&&!menu.open();
+      if(ride_pressed){
         if(own.seat){Pose p=own;p.x+=2.5f;p.z+=.2f;exit_car(g.ped,p);}
         else if(!local_car)for(const auto& d:avatars)if(car_ours(d)&&ours(d)){
           bool fresh_donor=false;for(const auto& p:client.peers)if(fresh_remote_driver(p,d.id,d.car_kind,now)){fresh_donor=true;break;}
@@ -1292,6 +1304,41 @@ void LLMPNativeFrame(bool trainer_toggle,bool phone_network=false) {
           if(!entered&&require_known)WarnF("LLMP: host mission vehicle has no confirmed free passenger seat\n");
           if(entered)break;
         }
+      }
+    // LLV1 host: another player may take a parked car of this world. Only this
+    // game's own readback proves it empty; nobody is ever put out of a car.
+    auto granted_car_usable=[&](uint32_t h,uint32_t hash,uint32_t body){
+      if(!h||!B(car_exists,{h})||get_car_model(h)!=hash||h==local_car||h==CurrentCar()||parked_visuals.uses(h)||objective_visuals.uses_vehicle(h)||
+        std::any_of(avatars.begin(),avatars.end(),[&](const auto& q){return q.car==h;}))return false;
+      Wr32(Out(5),0);N(GET_CAR_CHAR_IS_USING,{g.ped,Out(5)});if(OutVal(5)==h)return false; // the host is getting in
+      Wr32(Out(6),0xffffffffu);N(driver,{h,Out(6)});const uint32_t at_wheel=OutVal(6);if(at_wheel&&at_wheel!=body)return false;
+      const uint32_t seats=raw_seats(h);if(seats>8u)return false;for(uint32_t q=0;q<seats;++q)if(!seat_free(h,q))return false;
+      return true;};
+    const bool host_cars_ready=host_car_sync_enabled()&&host_world_cut_enabled()&&cars_ready&&connected&&natives::Find(*g_c,uint32_t(GET_CAR_CHAR_IS_USING))&&natives::Find(*g_c,driver)&&natives::Find(*g_c,0x554014F1u)&&natives::Find(*g_c,0x1BDA0DA5u);
+    host_car_grants.tick(client,host_cars_ready,now,
+      [&](uint64_t entity)->std::optional<HostCarGrants::Car>{const auto v=host_world.published_vehicle(entity);if(!v||!car_id(v->model))return std::nullopt;return HostCarGrants::Car{v->handle,v->model,car_position(v->handle)};},
+      [&](const HostCarGrants::Car& c){return granted_car_usable(c.handle,c.model,0);},
+      [&](uint64_t guest,uint32_t h){for(auto& a:avatars)if(a.id==guest&&ours(a)&&!a.car&&!B(IS_CHAR_IN_ANY_CAR,{a.ped})&&natives::Find(*g_c,0x5BF03315u)){
+        const auto p=car_position(h);if(std::hypot(p.x-a.current.x,p.y-a.current.y,p.z-a.current.z)>10.f)continue;
+        a.motion.reset();N(freeze,{a.ped,0});N(0x5BF03315u,{a.ped,h,6000});}
+        WarnF("LLMP: parked car handed to another player\n");});
+    // The guest is at the wheel in its own game: its body gets this same car.
+    for(size_t i=0;i<avatars.size();++i){auto& a=avatars[i];const auto& r=client.peers[i];
+      if(!host_cars_ready||!host_car_grants.holds(r.id)||!ours(a)||!fresh_remote_driver(r,a.id,r.goal.car,now))continue;
+      const auto hash=car_hash(r.goal.car);const auto remote_seats=driver_seat_map(client.world_entity(r.id),r.goal,now);
+        if(!a.car){const uint32_t given=host_car_grants.adopt(r.id,hash,[&](uint32_t h){return granted_car_usable(h,hash,a.ped);});
+          if(given){a.car=given;a.car_kind=r.goal.car;a.car_serial=remote_seats.serial;a.car_borrowed=true;
+            if(car_ours(a)){if(natives::Find(*g_c,0x210A33B2u))N(0x210A33B2u,{a.car});N(car_freeze,{a.car,1});N(car_collision,{a.car,0});N(SET_CAR_CAN_BE_DAMAGED,{a.car,0});N(freeze,{a.ped,0});a.mount.reset();}
+            else{a.car=0;a.car_kind=0;a.car_serial=0;a.car_borrowed=false;}}}
+    }
+      // LLV1 guest: F12 beside a parked car of the host's world asks for it, if no
+      // player's car offered a seat to this same key press.
+      if(host_car_sync_enabled()&&natives::Find(*g_c,0x5BF03315u)){
+        const bool may_take=ambient_vehicle_guest_allowed(parked_allowed&&connected,client.identity(),parked_story);
+        const auto said=guest_car.tick(client,parked_visuals,guest_car_native,may_take,ride_pressed&&!own.seat&&!seat_intents.ped_pending(g.ped,now),uint32_t(local_car),[&]{if(!local_car)return false;Wr32(Out(5),0);N(driver,{local_car,Out(5)});return OutVal(5)==g.ped;}(),own,now);
+        const char* text=said==GuestCarTake::Notice::Granted?"LLMP: the host's car is yours, getting in":said==GuestCarTake::Notice::Refused?"LLMP: the host's car is not free":
+          said==GuestCarTake::Notice::TimedOut?"LLMP: no answer about the car, or it was not entered in time":said==GuestCarTake::Notice::LeftBehind?"LLMP: the returned car was left to this game":nullptr;
+        if(text){WarnF("%s\n",text);}
       }
     }
     for(size_t i=0;i<car_requested.size();++i)if(car_requested[i]&&!car_needed[i]){N(MARK_MODEL_AS_NO_LONGER_NEEDED,{car_hash(uint32_t(i+1))});car_requested[i]=false;}

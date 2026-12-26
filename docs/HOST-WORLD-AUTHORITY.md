@@ -247,6 +247,7 @@ save, network or Community setting:
     LLMP_SYNC_AMBIENT_VEHICLES=1
     LLMP_WINDOWS_REPLICA_MODE=full
     LLMP_SYNC_THIN_GUEST_POPULATION=1
+    LLMP_SYNC_TAKE_HOST_CARS=1
 
 Mac, launcher closed first:
 
@@ -263,3 +264,19 @@ cut, at least one verified replica, no wanted level and the host within 100 m
 deleted. Any frame without that proof, including early returns, sets 1.0 again;
 if the natives are unavailable the restore is retried. The effect of the
 multipliers on both game versions has not been seen in the game yet.
+
+## Taking a parked host car (LLV1, `LLMP_SYNC_TAKE_HOST_CARS=1`)
+
+F12 beside a parked car of the host's world asks for it. The relay allows one
+live claim per car and guest, checks scope, distance and cut membership, and
+never decides that a car is free. The host grants only after native readback
+(same model, no driver, no passenger, not its own car or the one it is getting
+into) and starts the climb-in on the guest's body. When the guest really drives,
+the host's own car becomes that body's car and leaves the cut; the guest's own
+replica becomes its car. Neither is recreated. On leaving, disconnect or loss
+the host's car is handed back, never deleted; the guest's copy is reused when the
+next cut names the car again, or unlocked and left to the game after 10 s.
+Occupied cars are refused; riding along with a remote driver is the existing F12
+passenger path. Request/OK/taken from crmntt/gta-iv-coop `vehicles.inl` @
+`74fae3e` (GPL-3.0); boarding event from iv-coop `puppet.cpp` @ `c81bc1e` (MIT).
+Covered by a relay test with two real clients, not by a game run.

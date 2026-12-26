@@ -29,6 +29,7 @@ def main(repo):
 
     source = r"""
 #include "llmp_native_net.h"
+#include "llmp_host_car.h"
 #include <cstdio>
 using namespace llmp_native;
 using namespace std::chrono_literals;
@@ -72,6 +73,7 @@ void invoke(unsigned hash,int c,int* out){if(hash==0x22457083u)*out=driverOf(c);
 void invoke(unsigned hash,int,uint32_t* out){if(hash==0x554014F1u)*out=capacity;}
 void invoke(unsigned,int,float){}
 void invoke(unsigned,uint32_t){}
+void invoke(unsigned,int*){}
 }
 int main(){
     int failures=0;
@@ -81,7 +83,7 @@ int main(){
     struct ClientFixture{std::array<Remote,3> peers{};uint64_t identity()const{return 7;}} client;
     n::Vehicle local_car=0;Pose own{};
 """ + block("  struct Avatar {", "  static MissionActorReplicas") + r"""
-    AmbientVehicleVisuals parked_visuals;
+    AmbientVehicleVisuals parked_visuals;HostCarGrants host_car_grants;
     std::array<bool,12> car_requested{},car_needed{};
     DriverSeatMap remote_seats{};remote_seats.serial=12;remote_seats.kind=1;
 """ + block("  auto ped_identity=", "  if(cars_ready&&local_car){") + block(
@@ -94,7 +96,7 @@ int main(){
         "log::info(", "logstub::info(") + r"""
     }};
     auto ride=[&]{client.peers[0].seen=now;client.peers[1].seen=now;
-""" + block("  if(cars_ready){\n    for(size_t i=0;i<avatars.size();++i){\n      auto& a=avatars[i]", "    if(input::pressed(VK_F12") + r"""
+""" + block("  if(cars_ready){\n    for(size_t i=0;i<avatars.size();++i){\n      auto& a=avatars[i]", "    const bool ride_pressed=") + r"""
     }};
     auto reset=[&](Pose goal){
         for(auto& q:avatars)q={};

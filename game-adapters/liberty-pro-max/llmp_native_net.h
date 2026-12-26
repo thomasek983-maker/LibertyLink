@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: GPL-3.0-only
 // LLMP experimental native position transport. POSIX and WinSock backends.
 #include <array>
+#include <functional>
 #include <chrono>
 #include <cmath>
 #include <cstdint>
@@ -690,6 +691,23 @@ inline bool parse_host_world_binding(const uint8_t* b,size_t n,uint64_t own,Host
  for(size_t i=0;i<count;++i){const uint64_t id=get64(b+host_world_binding_size+8*i);if(!id||(i&&id<=v.ids.back()))return false;v.ids.push_back(id);}
  out=std::move(v);return true;
 }
+// LLV1: hand-over of a parked host car to one guest; see llmp_host_car.h and
+// dedicated-server/host_car_claim.go.
+inline constexpr uint8_t host_car_ask=1,host_car_give_up=2;
+inline constexpr uint8_t host_car_pending=1,host_car_granted=2,host_car_refused=3,host_car_taken=4,host_car_ended=5;
+inline constexpr size_t host_car_up_size=56,host_car_state_size=64;
+struct HostCarClaim{uint64_t inc=0,host=0,guest=0;uint32_t epoch=0,seq=0;uint64_t entity=0;uint8_t state=0;Clock::time_point seen{};};
+inline std::array<uint8_t,host_car_up_size> host_car_packet(const char* magic,const HostCarClaim& c,uint8_t op){
+ std::array<uint8_t,host_car_up_size> b{};std::memcpy(b.data(),magic,8);put64(b.data()+8,c.guest);put64(b.data()+16,c.inc);put64(b.data()+24,c.host);
+ host_world_put32(b.data()+32,c.epoch);host_world_put32(b.data()+36,c.seq);put64(b.data()+40,c.entity);b[48]=op;return b;
+}
+inline bool parse_host_car_state(const uint8_t* b,size_t n,uint64_t own,HostCarClaim& out){
+ if(n!=host_car_state_size||std::memcmp(b,"LLV1ST00",8)||!own||get64(b+8)!=own)return false;
+ for(size_t i=57;i<n;++i)if(b[i])return false;
+ HostCarClaim c{get64(b+16),get64(b+24),get64(b+32),host_world_u32(b+40),host_world_u32(b+44),get64(b+48),b[56],{}};
+ if(!c.inc||!c.host||!c.guest||c.guest==c.host||(own!=c.host&&own!=c.guest)||!c.epoch||!c.seq||!c.entity||c.state<host_car_pending||c.state>host_car_ended)return false;
+ out=c;return true;
+}
 // Acknowledged local host active-state edges (public collaboration origin
 // 20c5e2e27cb86b6c7c4407ff52bffce383e76abf). Keep new mission effects
 // suspended until an actual relay epoch acknowledges queued transitions.
@@ -1079,6 +1097,23 @@ public:
  // Network IDs of replicas verified in the latest tick (not merely held).
  // The received records the verified replicas were placed at, latest tick.
  std::vector<WorldEntity> verified_records()const{std::vector<WorldEntity> v;for(const auto& r:replicas)if(r.second.handle&&r.second.verified)v.push_back(r.second.applied);return v;}
+ // LLV1: the nearest parked replica verified in the latest tick.
+ std::optional<WorldEntity> nearest_parked(Pose at,float reach)const{
+  std::optional<WorldEntity> best;float d=reach;
+  if constexpr(Kind==WorldVehicle)for(const auto& r:replicas)if(r.second.handle&&r.second.verified&&!moving_traffic_record(r.second.applied)){
+   const auto& e=r.second.applied;const float x=std::hypot(e.x-at.x,e.y-at.y,e.z-at.z);if(x<=d){d=x;best=e;}}
+  return best;
+ }
+ // Give a verified replica's handle away without releasing it. Its record
+ // makes no new replica until the host's cut drops it or attach() returns it.
+ uint32_t detach(uint64_t id){
+  const auto it=replicas.find(id);if(it==replicas.end()||!it->second.handle||!it->second.verified)return 0;
+  const auto h=it->second.handle;it->second.handle=0;it->second.verified=false;it->second.retired=true;return h;
+ }
+ bool attach(uint64_t id,uint32_t handle,Pose at){
+  const auto it=replicas.find(id);if(!handle||!valid(at)||it==replicas.end()||it->second.handle||!it->second.retired)return false;
+  it->second.handle=handle;it->second.retired=false;it->second.vehicle={};it->second.vehicle.allocated(at);return true;
+ }
  std::vector<uint64_t> live_ids()const{std::vector<uint64_t> v;for(const auto& r:replicas)if(r.second.handle&&r.second.verified)v.push_back(r.first);std::sort(v.begin(),v.end());return v;}
  template<class Create,class Usable,class Move,class Release>
  void tick(bool allowed,uint64_t host,const std::vector<WorldEntity>& world,Clock::time_point now,Create create,Usable usable,Move move,Release release){
@@ -2346,6 +2381,7 @@ class Client {
  HostStoryState host_story{};StorySampleQueue story_samples_{};RelayIncarnation relay_incarnation_{};
  HostWorldObservation host_world_{};uint32_t host_world_request_=0,host_world_upload_seq_=0;Clock::time_point host_world_polled_{},host_world_uploaded_{};
  HostWorldReceipts host_world_receipts_{};Clock::time_point host_world_acked_{};uint32_t host_world_ack_seq_=0;
+ std::array<HostCarClaim,8> host_cars_{};uint32_t host_car_seq_=0;
  // Complete LLW1 snapshots (every chunk received) and their relay bindings,
  // kept for the last few rounds. Only a complete snapshot with a binding
  // naming exactly its records can be acknowledged.
@@ -2738,7 +2774,7 @@ class Client {
   }
   chat_.reset();social_.reset();
   kicked_=false;kick_pending_={};kick_confirmed_={};kick_sent_=kick_confirmed_at_={};kick_sequence_=0;
-  own=0;seq=ack_seq=world_seq=story_seq=0;sent=attempt=ack=world_sent=nickname_sent=mission_sent=waypoint_sent=environment_sent=environment_requested={};host_environment={};environment_seq=0;environment_published=false;observed_wanted={};wanted_seq=0;wanted_sent={};wanted_published=false;modules_={};modules_seq=0;modules_sent={};cargo_handle_=cargo_model_=cargo_generation_=cargo_sent_seq_=0;cargo_announced_=false;taxi_generation_.reset();taxi_sent_seq_=0;human_previous_={};human_sent_seq_=0;acl_={};acl_write_={};acl_seq=0;acl_sent={};host_story={};story_samples_={};relay_incarnation_={};host_world_={};host_world_receipts_={};host_world_acked_={};host_world_ack_seq_=0;snapshot_batch_.clear();complete_snapshots_={};host_world_bindings_={};host_world_request_=host_world_upload_seq_=0;host_world_polled_=host_world_uploaded_={};host_mission_candidate={};result_candidate_witness={};mission_seq=0;host_mission_cue={};cue_seq=0;cue_sent={};host_waypoint={};waypoint_seq=0;host_route={};route_seq=0;route_sent={};host_coordinates={};coordinate_seq=0;coordinate_sent={};host_checkpoints={};checkpoint_seq=0;checkpoint_sent={};host_result={};result_sent={};verified_result_epoch_sent_=verified_result_seq_sent_=0;host_actors={};actors_sent={};actors_seq=0;reset_hits();host_scene_camera={};scene_camera_seq=0;scene_camera_sent={};peers={};world_map.clear();snapshot_window={};parked_appearance_cap_seen={};parked_appearance_cap_batch=false;world_entities.clear();local_tracks.clear();local_entity_sequence=1;acknowledged={};acknowledged_at=seat_revoked_at={};history={};rtt=-1;
+  own=0;seq=ack_seq=world_seq=story_seq=0;sent=attempt=ack=world_sent=nickname_sent=mission_sent=waypoint_sent=environment_sent=environment_requested={};host_environment={};environment_seq=0;environment_published=false;observed_wanted={};wanted_seq=0;wanted_sent={};wanted_published=false;modules_={};modules_seq=0;modules_sent={};cargo_handle_=cargo_model_=cargo_generation_=cargo_sent_seq_=0;cargo_announced_=false;taxi_generation_.reset();taxi_sent_seq_=0;human_previous_={};human_sent_seq_=0;acl_={};acl_write_={};acl_seq=0;acl_sent={};host_story={};story_samples_={};relay_incarnation_={};host_world_={};host_world_receipts_={};host_world_acked_={};host_world_ack_seq_=0;host_cars_={};snapshot_batch_.clear();complete_snapshots_={};host_world_bindings_={};host_world_request_=host_world_upload_seq_=0;host_world_polled_=host_world_uploaded_={};host_mission_candidate={};result_candidate_witness={};mission_seq=0;host_mission_cue={};cue_seq=0;cue_sent={};host_waypoint={};waypoint_seq=0;host_route={};route_seq=0;route_sent={};host_coordinates={};coordinate_seq=0;coordinate_sent={};host_checkpoints={};checkpoint_seq=0;checkpoint_sent={};host_result={};result_sent={};verified_result_epoch_sent_=verified_result_seq_sent_=0;host_actors={};actors_sent={};actors_seq=0;reset_hits();host_scene_camera={};scene_camera_seq=0;scene_camera_sent={};peers={};world_map.clear();snapshot_window={};parked_appearance_cap_seen={};parked_appearance_cap_batch=false;world_entities.clear();local_tracks.clear();local_entity_sequence=1;acknowledged={};acknowledged_at=seat_revoked_at={};history={};rtt=-1;
  }
  Client()=default;Client(const Client&)=delete;Client& operator=(const Client&)=delete;
  ~Client(){if(fd!=invalid)close_socket(fd);
@@ -2820,6 +2856,29 @@ public:
   return out;
  }
  uint32_t host_world_upload_sequence()const{return host_world_upload_seq_;}
+ // Guest side of LLV1. The sequence never restarts while the process lives.
+ uint32_t next_host_car_seq(){if(!++host_car_seq_)++host_car_seq_;return host_car_seq_;}
+ bool send_host_car(uint64_t entity,uint32_t sequence,uint8_t op,Clock::time_point now=Clock::now()){
+  const auto h=story(now);const auto inc=relay_incarnation_.value();
+  if(!connected(now)||fd==invalid||!own||!inc||!h.id||h.id==own||h.active||!h.epoch||!entity||!sequence)return false;
+  const auto b=host_car_packet("LLV1RQ00",{inc,h.id,own,h.epoch,sequence,entity,0,{}},op);
+  return send(fd,reinterpret_cast<const char*>(b.data()),static_cast<int>(b.size()),0)==static_cast<int>(b.size());
+ }
+ // 0: no current answer for exactly this request.
+ uint8_t host_car_answer(uint64_t entity,uint32_t sequence,Clock::time_point now=Clock::now())const{
+  for(const auto& c:host_cars_)if(own&&c.guest==own&&c.entity==entity&&c.seq==sequence&&now>=c.seen&&now-c.seen<=std::chrono::milliseconds(1500))return c.state;
+  return 0;
+ }
+ // Host side: every guest's newest claim, fresh ones only.
+ std::vector<HostCarClaim> host_car_requests(Clock::time_point now=Clock::now())const{
+  std::vector<HostCarClaim> v;const auto h=story(now);if(!connected(now)||!own||h.id!=own||h.active)return v;
+  for(const auto& c:host_cars_)if(c.guest&&c.host==own&&c.epoch==h.epoch&&now>=c.seen&&now-c.seen<=std::chrono::milliseconds(600))v.push_back(c);
+  return v;
+ }
+ bool send_host_car_decision(const HostCarClaim& c,uint8_t op){
+  if(fd==invalid||c.host!=own)return false;const auto b=host_car_packet("LLV1GR00",c,op);
+  return send(fd,reinterpret_cast<const char*>(b.data()),static_cast<int>(b.size()),0)==static_cast<int>(b.size());
+ }
  bool parked_appearance_capable(Clock::time_point now)const{return connected(now)&&parked_appearance_cap_seen!=Clock::time_point{}&&now>=parked_appearance_cap_seen&&now-parked_appearance_cap_seen<=std::chrono::milliseconds(600);}
  const WorldEntity* world_entity(uint64_t entity)const{
   for(const auto& e:world_entities)if(e.id==entity)return &e;
@@ -2923,6 +2982,16 @@ public:
    if(n>=4&&!std::memcmp(data.data(),"LLC1",4)){if(connected(now)){if(n>=6&&data[5]>=8&&data[5]<=13){if(chat_ready(now))social_.accept(data.data(),size_t(n),now);}else chat_.accept(data.data(),size_t(n),own,now);}continue;}
    if(n>=static_cast<decltype(n)>(host_world_binding_size)&&!std::memcmp(data.data(),"LLW2SN00",8)){
     HostWorldBinding v{};if(connected(now)&&parse_host_world_binding(data.data(),size_t(n),own,v)){v.seen=now;host_world_bindings_[v.snapshot%host_world_bindings_.size()]=std::move(v);}continue;
+   }
+   if(n==static_cast<decltype(n)>(host_car_state_size)&&!std::memcmp(data.data(),"LLV1ST00",8)){
+    HostCarClaim c{};const auto h=story(now);
+    if(connected(now)&&parse_host_car_state(data.data(),size_t(n),own,c)&&c.inc==relay_incarnation_.value()&&c.host==h.id&&c.epoch==h.epoch){
+     // One slot per guest; a delayed state of an older request never wins,
+     // and within one request the state only moves forward.
+     c.seen=now;auto slot=std::find_if(host_cars_.begin(),host_cars_.end(),[&](const auto& q){return q.guest==c.guest;});
+     if(slot==host_cars_.end())slot=std::min_element(host_cars_.begin(),host_cars_.end(),[](const auto& a,const auto& b){return a.seen<b.seen;});
+     if(slot->guest!=c.guest||slot->inc!=c.inc||slot->epoch!=c.epoch||int32_t(c.seq-slot->seq)>0||(c.seq==slot->seq&&c.state>=slot->state))*slot=c;
+    }continue;
    }
    if(n>=static_cast<decltype(n)>(host_world_receipt_header)&&!std::memcmp(data.data(),"LLW2RC00",8)){
     HostWorldReceipts r{};if(connected(now)&&parse_host_world_receipts(data.data(),size_t(n),own,r)){r.seen=now;host_world_receipts_=std::move(r);}continue;

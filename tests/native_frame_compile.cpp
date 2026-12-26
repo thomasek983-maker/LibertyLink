@@ -12,6 +12,7 @@ namespace recomp {std::atomic<int> g_key_down[256];}
 namespace llmp_community {bool requested(){return false;}}
 struct Ctx{};
 Ctx ctx;Ctx* g_c=&ctx;
+#include "../game-adapters/liberty-pro-max/llmp_host_car.h"
 struct {uint32_t ped=0,player=0;bool menu=false;int weather=-1;std::string loading;} g;
 namespace natives {uint32_t Find(Ctx&,uint32_t){return 0;}}
 uint32_t N(uint32_t,std::initializer_list<uint32_t>){return 0;}

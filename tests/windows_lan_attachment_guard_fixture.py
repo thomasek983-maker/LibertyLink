@@ -27,6 +27,7 @@ int StoreCarCharIsInNoSave(int p){return p==1?local:inside;}int GetDriverOfCar(i
 uint32_t GetMaximumNumberOfPassengers(int){return capacity;}
 bool IsCarPassengerSeatFree(int,unsigned s){return !(passenger&&s==0)&&!(npc&&s==1);}
 int GetCharInCarPassengerSeat(int,unsigned s){return passenger&&s==0?1:33;}
+void invoke(uint32_t,int*){assert(false);}
 void invoke(uint32_t hash,int,int* out){assert(hash==0x22457083u);*out=driver;}
 void invoke(uint32_t hash,int,uint32_t* out){assert(hash==0x554014F1u);*out=capacity;}
 Vector3 GetCarCoordinates(int){return {10,20,3};}float GetCarHeading(int){return 4;}

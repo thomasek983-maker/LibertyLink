@@ -36,7 +36,7 @@ NETWORK=(
     'relay_host_terminal_reconnect_integration',
     'zombie_preview_client_test','session_admin_client_test','relay_expanded_mission_coverage_integration',
     'taxi_job_client_test','f3_party_race_lifecycle','lan_menu_connection_test','online_minigame_config_relay_test',
-    'relay_waypoint_lifecycle_integration','f10_permission_visibility_test','f10_permission_visibility_test_cs','relay_host_world_integration','relay_host_world_cut_integration',
+    'relay_waypoint_lifecycle_integration','f10_permission_visibility_test','f10_permission_visibility_test_cs','relay_host_world_integration','relay_host_world_cut_integration','relay_host_car_handover_integration',
 )
 # The fault proxy uses POSIX sockets; on Windows it is not built (and not reported as passed).
 if os.name!='nt':NETWORK+=('relay_host_world_status_loss_integration','relay_host_world_snapshot_loss_integration')

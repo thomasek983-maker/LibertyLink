@@ -54,6 +54,26 @@ with tempfile.TemporaryDirectory() as work:
     target2=work/'bad';target2.mkdir()
     broken=dict(entries);oid,size,mode=broken['src/fixture.c'];broken['src/fixture.c']=('0'*40,size,mode)
     reject(lambda:cache.materialize(source,target2,broken,pin))
+    # Bounded clean-up of one own build tree: intermediates go, results stay.
+    tree=builds/'native.Ab12Cd34';release=tree/'out/build/release'
+    for d in ('generated','out/build/release/lto-cache','out/build/release/CMakeFiles','out/build/release/x86recomp/CMakeFiles','out/build/release/Liberty Pro Max.app','out/build/release/_deps/coremath-src'):
+        (tree/d).mkdir(parents=True);(tree/d/'f').write_text('x'*9000)
+    (release/'x86recomp/librecomp.dylib').write_text('lib');(release/'gtaiv').symlink_to(source/'LICENSE')
+    assert cache.prune(tree)>=4*8192
+    assert not (tree/'generated').exists() and not (release/'lto-cache').exists() and not (release/'CMakeFiles').exists()
+    assert (release/'x86recomp/librecomp.dylib').exists() and (release/'Liberty Pro Max.app/f').exists() and (release/'_deps/coremath-src/f').exists()
+    assert (release/'gtaiv').is_symlink() and (source/'LICENSE').exists()
+    reject(lambda:cache.prune(work));reject(lambda:cache.prune(home))
+    # A refusing server falls through to the next one; the content decides.
+    import contextlib,io
+    subprocess.run(['git','-C',str(source),'config','uploadpack.allowAnySHA1InWant','true'],check=True)
+    parent=work/'cache-parent';parent.mkdir()
+    with contextlib.redirect_stderr(io.StringIO()) as said:
+        bare=cache.obtain(parent,(str(work/'no-such-server'),str(source)),pin,tree=git(source,'rev-parse','HEAD^{tree}'))
+        assert bare==parent/cache.CACHE_NAME and 'not available' in said.getvalue()
+        assert len(cache.exact_files(bare,pin,git(source,'rev-parse','HEAD^{tree}')))==2
+        other=work/'other-parent';other.mkdir()
+        reject(lambda:cache.obtain(other,(str(source),),pin,'0'*40));assert not any(other.iterdir())
     # The installer refuses low-space before any archive copy or download.
     with patch.object(cache.shutil,'disk_usage',return_value=type('Disk',(),{'free':cache.MIN_FREE-1})()):
         reject(lambda:cache.check_space(work))

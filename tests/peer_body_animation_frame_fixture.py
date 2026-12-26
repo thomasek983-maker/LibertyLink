@@ -6,6 +6,7 @@ import os, subprocess, tempfile
 ROOT=Path(__file__).resolve().parents[1]
 common=r'''
 #include "llmp_native_net.h"
+#include "llmp_host_car.h"
 #include <cassert>
 #include <iostream>
 using namespace llmp_native;
@@ -78,7 +79,7 @@ for platform,path,decl in [('Mac','game-adapters/liberty-pro-max/llmp_native_fra
  actual_avatar=part('struct Avatar {','\n').strip()
  actual_motion=part('const bool foot_state_readable=','if(cars_ready&&driving(r.goal)&&fresh_remote_driver')
  source=common+decl+actual_avatar+r'''
-int main(){
+int main(){[[maybe_unused]] HostCarGrants host_car_grants;
  Avatar a{};a.ped=2;a.id=22;a.model=100;a.current=here;
  Remote r{};r.id=22;r.goal=here;
  WorldEntity e{};e.id=e.owner=22;e.kind=WorldPlayer;e.op=WorldSpawn;e.model=100;e.x=here.x;e.y=here.y;e.z=here.z;e.health=180;e.vx=3;

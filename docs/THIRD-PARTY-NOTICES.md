@@ -4,9 +4,9 @@ LibertyLink is GPL-3.0. Adapted source keeps its own notice.
 
 | Project | Pinned revision | Licence | Used in LibertyLink |
 |---|---|---|---|
-| DanOSG/iv-coop | `c81bc1e01d70d6a92242d4b91237d253c4058317` | MIT | Windows game client base (patched at build); guest population thinning in `llmp_host_world.h`, method and constants from `src/sync/ambient_sync.cpp` |
+| DanOSG/iv-coop | `c81bc1e01d70d6a92242d4b91237d253c4058317` | MIT | Windows game client base (patched at build); guest population thinning in `llmp_host_world.h`, method and constants from `src/sync/ambient_sync.cpp`; early boarding from `src/sync/puppet.cpp` |
 | Awis13/liberty-pro-max | `9bc800e54577fe1d6b11d122e1e016a362473b6e` | GPL-3.0 | Mac engine boundary (patched locally by the user) |
-| crmntt/gta-iv-coop | `74fae3e8d5fb8bbd0a9d6b71e586588307c3ab86` | GPL-3.0 | Reviewed only; no source copied so far |
+| crmntt/gta-iv-coop | `74fae3e8d5fb8bbd0a9d6b71e586588307c3ab86` | GPL-3.0 | Car hand-over in `llmp_host_car.h` and `host_car_claim.go`: order and timeouts of `plugin/source/vehicles.inl` |
 
 ## iv-coop licence
 

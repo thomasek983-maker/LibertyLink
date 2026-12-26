@@ -46,6 +46,12 @@ public:
  static constexpr auto attempt_interval=std::chrono::milliseconds(200),renew_after=std::chrono::milliseconds(1500);
  const HostWorldStats& stats()const{return stats_;}
  bool due(Clock::time_point now)const{return attempt_==Clock::time_point{}||now<attempt_||now-attempt_>=attempt_interval;}
+ // The host's own vehicle behind a currently published record.
+ struct Published {uint32_t handle=0,model=0;};
+ std::optional<Published> published_vehicle(uint64_t id)const{
+  for(const auto& t:tracks_)if(id&&t.second.id==id&&(t.first>>32)==WorldVehicle)return Published{uint32_t(t.first),t.second.model};
+  return std::nullopt;
+ }
  // IDs from a lost/ceded/expired authority are terminal at the relay.
  void reset(){renew_ids();complete_={};own_=incarnation_=0;epoch_=0;}
  // peds()/cars() -> EntityPoolCut are called only after the authority and

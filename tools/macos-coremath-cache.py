@@ -18,7 +18,10 @@ import tempfile
 PIN = "74fcd1094a316164c94481f40f5c9658439bee63"
 TREE = "e47f5e260522b7093bfc8346d16fa830ba376118"
 RECIPE_SHA256 = "ba997b98a881ff3bc86436d907b6ff29ecf35e1e99edbfdd722a71a4ea31a3b4"
-MIN_FREE = 10 * 1024**3
+# A finished tree measures 1.8 GiB and the build deletes nothing on the way, so
+# this leaves more than three times that for compiler temporaries. Running out is
+# still safe: the previous game stays registered and this tree is pruned.
+MIN_FREE = 6 * 1024**3
 MAX_ARCHIVE_BYTES = 700 * 1024**2
 MAX_FILES = 2000
 CACHE_NAME = "core-math.cache"
@@ -187,7 +190,7 @@ def candidates(home, repo):
 def check_space(path):
     free = shutil.disk_usage(canonical_dir(path)).free
     if free < MIN_FREE:
-        raise ValueError(f"Not enough build space: {free / 1024**3:.1f} GiB free, 10 GiB needed / Malo mista: volno {free / 1024**3:.1f} GiB, potreba 10 GiB. Free space or choose an external APFS build folder in Game setup; nothing was changed.")
+        raise ValueError(f"Not enough build space: {free / 1024**3:.1f} GiB free, 6 GiB needed / Malo mista: volno {free / 1024**3:.1f} GiB, potreba 6 GiB. Free space or choose an external APFS build folder in Game setup; nothing was changed.")
 
 
 def external_root(path, game, *, expected_uuid=None, expected_inode=None, reserve=True, volume_base=Path("/Volumes")):
@@ -241,7 +244,7 @@ def prepare(repo):
             shutil.rmtree(target)
             raise
         return str(target)
-    # The archive is a few MB and part of the 10 GiB reserve checked above;
+    # The archive is a few MB and part of the reserve checked above;
     # it is not added on top of it.
     for source in candidates(Path.home(), repo):
         try:

@@ -6,6 +6,7 @@ import os,subprocess,tempfile
 ROOT=Path(__file__).resolve().parents[1]
 common=r'''
 #include "llmp_native_net.h"
+#include "llmp_host_car.h"
 #include <cassert>
 #include <iostream>
 #include <map>
@@ -79,6 +80,8 @@ void invoke(uint32_t hash,Vehicle h,Ped* out){assert(hash==0x22457083u);if(!cars
 void invoke(uint32_t hash,Vehicle h,float* out){assert(has(hash));auto& c=cars.at(uint32_t(h));if(hash==0x46803CFAu){if(!unknown_position)*out=c.pose.h;}else if(hash==0x571152F5u){*out=c.dirt;if(occupy_on_dirt_read)c.driver=1;if(setter_disappears)missing=0x06441EAFu;}else assert(false);}
 void invoke(uint32_t hash,Vehicle h,float* x,float* y,float* z){assert(hash==0x2D432EABu);if(!unknown_position){auto p=cars.at(uint32_t(h)).pose;*x=p.x;*y=p.y;*z=p.z;}}
 void invoke(uint32_t hash,Vehicle h,float value){if(hash==0x02A57428u)dirt(uint32_t(h),value);else if(hash==0x75E40528u){assert(h==50);cars.at(uint32_t(h)).pose.h=value;}else assert(false);}
+void invoke(uint32_t,Vehicle,unsigned){assert(false);}void invoke(uint32_t,Vehicle*){assert(false);}void invoke(uint32_t,int,Vehicle,unsigned){assert(false);}
+void ClearCharTasks(int){assert(false);}
 void invoke(uint32_t hash,uint32_t model,float x,float y,float z,Vehicle* h,bool network){assert(hash==0x2F1D6843u&&!network);*h=Vehicle(spawn(model,{x,y,z,4}));}
 void invoke(uint32_t hash,float,float,float,float,unsigned,bool,Vehicle* v){assert(hash==0x0A7E36E5u);*v=0;}
 }
@@ -101,6 +104,8 @@ for platform,path,decl in [('Mac','game-adapters/liberty-pro-max/llmp_native_fra
  source=common+decl+r'''
 int main(){
  setenv("LLMP_SYNC_AMBIENT_VEHICLES","1",1); // only this fake native fixture
+ // Hand-over (LLV1) is off here; relay_host_car_handover_integration covers it.
+ GuestCarTake guest_car;[[maybe_unused]]struct{uint32_t ped=1;}g;
  AmbientVehicleVisuals parked_visuals;bool car_natives=true,connected=true,parked_allowed=true;
  HostStoryState parked_story{1,1,false,Clock::now()};
  const auto start=Clock::time_point{}+seconds(10);

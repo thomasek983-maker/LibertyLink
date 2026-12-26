@@ -14,7 +14,7 @@ TOOLS = ("tools/macos-native-manifest.py", "tools/build-native-mac.sh", "tools/m
          "tools/upstream-lock.json", "VERSION")
 REQUIRED = """llmp_chat.h llmp_community_frame.h llmp_community_frame.inc
 llmp_community_mailbox_pump.h llmp_community_profile.h llmp_draw_guard.h
-llmp_entity_pool.h llmp_host_world.h
+llmp_entity_pool.h llmp_host_world.h llmp_host_car.h
 llmp_local_driver.h llmp_menu.h llmp_minigames.h llmp_native_frame.inc
 llmp_native_net.h llmp_online_menu.h llmp_save_path_audit.h llmp_social.h
 llmp_trainer_policy.h llmp_trainer_ui.h llmp_zombie.h""".split()

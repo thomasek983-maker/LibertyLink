@@ -12,6 +12,13 @@ if [[ $3 == --runtime-only ]]; then runtime_only=1; else
   export GTAIV_GAME_DIR=$(cd "$3" && pwd)
   [[ -f "$GTAIV_GAME_DIR/GTAIV.exe" ]] || { echo 'GTAIV.exe missing'; exit 1; }
 fi
+# The pinned renderer needs the macOS 26 SDK. Say so now, not after minutes of
+# compiling with an error about an unknown Metal type.
+if ! printf '#import <MetalFX/MetalFX.h>\nid<MTLFXTemporalDenoisedScaler> probe;\n' | clang -x objective-c -fsyntax-only - >/dev/null 2>&1; then
+  echo "Not usable: Apple developer tools are too old (SDK $(xcrun --show-sdk-version 2>/dev/null || echo unknown), needed 26 or newer)."
+  echo "Prilis stare nastroje Applu: nainstaluj aktualni Command Line Tools / Xcode (Nastaveni > Obecne > Aktualizace softwaru) a spust sestaveni znovu."
+  exit 5
+fi
 for cmd in git cmake ninja python3; do command -v "$cmd" >/dev/null || { echo "Missing $cmd; install upstream prerequisites first"; exit 1; }; done
 python3 "$ROOT/tools/macos-coremath-cache.py" check-space "$repo"
 [[ $runtime_only == 1 ]] || python3 "$ROOT/tools/verify_upstream.py" game "$GTAIV_GAME_DIR/GTAIV.exe"
