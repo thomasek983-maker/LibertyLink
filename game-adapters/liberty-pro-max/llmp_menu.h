@@ -325,7 +325,7 @@ class Menu {
  }
  struct Row{std::string title,detail;int action;uint64_t peer=0;uint32_t invitation=0;uint8_t code=0;};
  Row social_armed_{};
- enum {Join=1,Scan,PlayerList,Options,Invite,Leave,Close,Back,ToggleCars,Host,StopHost,CopyInvite,HostOptions,ACLDefaultHeal,ACLDefaultVehicle,ACLDefaultUnarmed,ACLPlayerHeal,ACLPlayerVehicle,ACLPlayerUnarmed,ACLPlayerInherit,ChatOpen,SocialOpen,SocialInvite,SocialRespond,SocialStats,KickOpen,KickNow,Choose=100,ACLChoose=200};
+ enum {Join=1,Scan,PlayerList,Options,Invite,Leave,Close,Back,ToggleCars,Host,StopHost,CopyInvite,HostOptions,ACLDefaultHeal,ACLDefaultVehicle,ACLDefaultUnarmed,ACLPlayerHeal,ACLPlayerVehicle,ACLPlayerUnarmed,ACLPlayerInherit,ChatOpen,SocialOpen,SocialInvite,SocialRespond,SocialStats,KickOpen,KickNow,SessionOpen,Choose=100,ACLChoose=200};
  public:
  void init(std::string host,unsigned port,bool cars,DiscoveryScope scope=DiscoveryScope::Lan){if(initialized)return;initialized=true;target_={std::move(host),port?port:27890,0,-1};vehicles_=cars;discovery_scope_=scope;}
  void controls(std::string host,unsigned port,std::filesystem::path path,std::string token){
@@ -349,12 +349,13 @@ class Menu {
  template<class Key,class Rect,class Text>
  void frame(Client& client,Clock::time_point now,Key key,Rect rect,Text render){
   auto text=[&](float x,float y,const std::string& value,float scale,unsigned r,unsigned g,unsigned b){render(x,y,ui_text(value),scale,r,g,b);};
-  if(active_&&client.was_kicked()){active_=false;trainer_session_rights=0;client.disconnect();chat_editor_.clear();social_armed_={};kick_target_=0;page=Home;cursor=0;shown=true;armed_server_valid_=false;browser.stop();notice_=czech_ui()?"Hostitel te odebral. Pro novy vstup zvol Pripojit.":"Removed by session host. Select Join to reconnect.";}
+  const bool kicked_now=active_&&client.was_kicked();
+  if(kicked_now){active_=false;trainer_session_rights=0;client.disconnect();chat_editor_.clear();social_armed_={};kick_target_=0;page=Home;cursor=0;shown=true;armed_server_valid_=false;browser.stop();notice_=czech_ui()?"Hostitel te odebral. Zvol Rychle pripojeni.":"Removed by session host. Select Quick connect to rejoin.";}
   trainer_session_rights=active_?client.trainer_rights(now):0;
   const bool toggle_key=menu_toggle_key(0x79)&&key(0x79);
   const bool up_hit=key(0x26),down_hit=key(0x28),left_hit=key(0x25),right_hit=key(0x27),enter_hit=key(0x0d),back_hit=key(0x08);
   const bool up=shown&&!toggle_key&&up_hit,down=shown&&!toggle_key&&down_hit,
-    enter=shown&&!toggle_key&&enter_hit,back=shown&&!toggle_key&&back_hit;
+    enter=shown&&!toggle_key&&!kicked_now&&enter_hit,back=shown&&!toggle_key&&back_hit;
   if(toggle_key)toggle(true);
 
   float dt=.016f;
@@ -373,6 +374,8 @@ class Menu {
    cursor=0;notice_.clear();armed_server_valid_=false;
   }
   const bool connected=client.connected(now);
+  // An active/pending LAN session is not a disposable browser selection.
+  const bool session_held=active_||connected;
   const auto acl=client.host_permissions(now);
   const bool own_acl=connected&&acl.host&&acl.host==client.identity()&&acl.supported;
   const auto write_view=permission_write_view(client,now);
@@ -443,34 +446,38 @@ class Menu {
     browser.fresh(now)?label("LAN discovery results (last scan)","Vysledky posledniho hledani LAN"):
     label("Refresh to find nearby LAN sessions","Obnov pro vyhledani mistnich her");
    const bool target_ok=target_.trusted(),launcher_ok=!request_path_.empty();
-   rows.push_back({active_?label("Reconnect","Pripojit znovu"):label("Quick connect","Rychle pripojeni"),
+   if(session_held)rows.push_back({connected?label("Current LAN session","Aktualni LAN relace"):label("Connection in progress","Probiha pripojovani"),
+    target_.label()+label("  /  Open session controls","  /  Otevrit ovladani relace"),SessionOpen});
+   else rows.push_back({label("Quick connect","Rychle pripojeni"),
     target_ok?target_.label():label("Choose a private LAN address in the launcher","Vyber soukromou adresu v launcheru"),target_ok?Join:0});
    rows.push_back({label("Refresh LAN servers","Obnovit LAN servery"),
     browser.scanning()?label("Waiting for discovery replies","Cekam na odpovedi serveru"):label("Scan LAN and configured address","Prohledat LAN a nastavenou adresu"),browser.scanning()?0:Scan});
    rows.push_back({label("Host LAN game","Zalozit LAN hru"),
-    launcher_ok?host_endpoint_.label():label("Open desktop launcher first","Nejdrive otevri launcher"),launcher_ok?Host:0});
+    session_held?label("Disconnect before hosting","Pred hostovanim se odpoj"):launcher_ok?host_endpoint_.label():label("Open desktop launcher first","Nejdrive otevri launcher"),!session_held&&launcher_ok?Host:0});
    if(browser.fresh(now)){
     for(size_t i=0;i<browser.results.size();++i){
      const auto& endpoint=browser.results[i];
-     const bool full=endpoint.count>=4;
+     const bool full=endpoint.count>=4, current=session_held&&endpoint.same(target_);
+     const std::string suffix=current?label("   CURRENT","   AKTUALNI"):session_held?
+       label("   DISCONNECT FIRST","   NEJDRIV SE ODPOJ"):full?label("   FULL","   PLNO"):"";
      rows.push_back({endpoint.label(),std::to_string(endpoint.count)+"/4   "+std::to_string(endpoint.ping)+
-       label(" ms discovery"," ms odezva hledani")+(full?label("   FULL","   PLNO"):""),full?0:Choose+int(i)});
+       label(" ms discovery"," ms odezva hledani")+suffix,current?SessionOpen:session_held||full?0:Choose+int(i)});
     }
    }
    if(!browser.scanning()&&(!browser.fresh(now)||browser.results.empty()))
-    rows.push_back({label("No current LAN results","Zadne aktualni LAN vysledky"),label("Refresh or use Quick connect","Obnov nebo pouzij rychle pripojeni"),0});
+    rows.push_back({label("No current LAN results","Zadne aktualni LAN vysledky"),session_held?label("Refresh or open current session","Obnov nebo otevri aktualni relaci"):label("Refresh or use Quick connect","Obnov nebo pouzij rychle pripojeni"),0});
   }else if(page==Session){
    if(connected){
     const auto host_story=client.story(now);
     subtitle=(own_acl?label("Host","Hostitel"):acl.supported&&acl.host?label("Guest","Host"):label("Role unknown","Role nezname"))+
      " / "+(host_story.id?(host_story.active?label("Host mission active","Hostitel v misi"):label("Host free roam","Hostitel mimo misi")):label("Host activity unknown","Aktivita hostitele neznama"));
-   }else subtitle=label("Join a LAN session first","Nejdrive se pripoj k LAN");
+   }else subtitle=session_held?label("Connection in progress / cancel below","Probiha pripojovani / lze zrusit nize"):label("Join a LAN session first","Nejdrive se pripoj k LAN");
    rows={{label("Players","Hraci"),connected?label("Players seen in this session","Hraci videni v teto relaci"):label("Not connected","Nepripojeno"),connected?PlayerList:0},
     {label("Permissions","Opravneni"),!connected?label("Not connected","Nepripojeno"):own_acl?label("Host settings / manage player access","Nastaveni hostitele / pristup hracu"):acl.supported?label("View your trainer access","Zobrazit pristup k traineru"):label("Waiting for compatible server","Cekam na kompatibilni server"),connected?HostOptions:0},
     {label("LAN chat","LAN chat"),connected?label("Text messages in your session","Textove zpravy v relaci"):label("Not connected","Nepripojeno"),connected?ChatOpen:0},
     {label("Invites and statistics","Pozvanky a statistiky"),connected?label("Session invitations and server counters","Pozvanky a udaje serveru"):label("Not connected","Nepripojeno"),connected?SocialOpen:0},
     {label("Share server address","Sdilet adresu serveru"),target_.trusted()?target_.label():label("No configured address","Zadna nastavena adresa"),target_.trusted()?Invite:0},
-    {active_&&!connected?label("Cancel connection","Zrusit pripojovani"):label("Disconnect","Odpojit"),active_?label("Leave or cancel the current session","Opustit nebo zrusit relaci"):label("Not connected","Nepripojeno"),active_?Leave:0},
+    {session_held&&!connected?label("Cancel connection","Zrusit pripojovani"):label("Disconnect","Odpojit"),session_held?label("Leave or cancel the current session","Opustit nebo zrusit relaci"):label("Not connected","Nepripojeno"),session_held?Leave:0},
     {label("Stop local hosting","Ukoncit mistni hostovani"),request_path_.empty()?label("Open desktop launcher first","Nejdrive otevri launcher"):label("Ask launcher to stop its local relay","Pozadat launcher o zastaveni serveru"),request_path_.empty()?0:StopHost}};
   }else if(page==Players){
    subtitle=connected?"LIVE SESSION":"NOT CONNECTED";
@@ -520,7 +527,7 @@ class Menu {
    if(own_acl&&selected_acl&&selected_acl->id==kick_target_&&client.story(now).epoch==kick_epoch_&&kick_target_!=client.identity())rows.push_back({label("Remove from current session","Odebrat z aktualni relace"),acl_name(kick_target_),KickNow});
   }else if(page==Settings){
    subtitle="SESSION SETTINGS";
-   rows={{"Vehicle replication",active_?label("Disconnect before changing settings","Pred zmenou se odpoj"):vehicles_?"Enabled":"Disabled",active_?0:ToggleCars},
+   rows={{"Vehicle replication",session_held?label("Disconnect before changing settings","Pred zmenou se odpoj"):vehicles_?"Enabled":"Disabled",session_held?0:ToggleCars},
     {"Voice chat","Not available in this build",0},
     {label("Network diagnostics","Diagnostika site"),label("Use the desktop launcher for network checks","Kontrolu site spust v launcheru"),0},
     {label("Community multiplayer","Komunitni hra"),label("Not available in this client","V tomto klientu nedostupne"),0}};
@@ -533,11 +540,14 @@ class Menu {
   if(shown&&!tab_move&&!back&&up)cursor=(cursor+rows.size()-1)%rows.size();
   if(shown&&!tab_move&&!back&&down)cursor=(cursor+1)%rows.size();
   const Page presented_page=page;const size_t presented_cursor=cursor;
-  if(shown&&enter&&!tab_move&&!back){
+  // Navigation plus Enter in one sampled frame is selection only. This
+  // avoids accidentally leaving a session (or sending an ACL/host request).
+  if(shown&&enter&&!tab_move&&!back&&!up&&!down&&!left_hit&&!right_hit){
    int a=rows[cursor].action;
    if(a==Close){shown=false;browser.stop();}
    else if(a==Back){page=back_page(page);cursor=0;armed_server_valid_=false;}
    else if(a==Scan){cursor=0;armed_server_valid_=false;notice_.clear();browser.start(target_,discovery_scope_);}
+   else if(a==SessionOpen){page=Session;cursor=0;notice_.clear();armed_server_valid_=false;}
    else if(a==PlayerList){page=Players;cursor=0;}
    else if(a==Options){page=Settings;cursor=0;}
    else if(a==HostOptions){page=HostSettings;cursor=0;}
@@ -564,19 +574,19 @@ class Menu {
    }
    else if(a==Invite){page=Friends;cursor=0;}
    else if(a==Leave){active_=false;trainer_session_rights=0;client.disconnect();page=Home;cursor=0;armed_server_valid_=false;notice_=label("Disconnected","Odpojeno");}
-   else if(a==Host){if(request("host")){target_=host_endpoint_;a=Join;}else a=0;}
+   else if(a==Host){if(!session_held&&request("host")){target_=host_endpoint_;a=Join;}else a=0;}
    else if(a==StopHost){if(request("stop")&&target_.same(host_endpoint_)){active_=false;client.disconnect();}}
    else if(a==CopyInvite){request("copy",target_.label());}
-   else if(a==ToggleCars){if(!active_)vehicles_=!vehicles_;else notice_="Disconnect before changing vehicle settings";}
+   else if(a==ToggleCars){if(!session_held)vehicles_=!vehicles_;else notice_="Disconnect before changing vehicle settings";}
    else if(a>=Choose&&size_t(a-Choose)<browser.results.size()){
     // A reply can arrive in the same frame as Enter while the formerly
     // selected row was empty. Only act on a previously rendered endpoint.
     const auto& endpoint=browser.results[size_t(a-Choose)];
-    if(!up&&!down&&armed_server_valid_&&armed_server_.same(endpoint)&&browser.fresh(now)&&endpoint.trusted()&&endpoint.count<4){
+    if(!session_held&&armed_server_valid_&&armed_server_.same(endpoint)&&browser.fresh(now)&&endpoint.trusted()&&endpoint.count<4){
      target_=endpoint;a=Join;
     }else notice_=label("Server selection changed; press Enter again","Vyber serveru se zmenil; stiskni Enter znovu");
    }
-   if(a==Join){trainer_session_rights=0;client.disconnect();active_=true;shown=false;browser.stop();armed_server_valid_=false;}
+   if(a==Join&&!session_held){trainer_session_rights=0;client.disconnect();active_=true;shown=false;browser.stop();armed_server_valid_=false;}
   }
 
   if(page==presented_page&&page==Social&&cursor<rows.size())social_armed_=rows[cursor];else social_armed_={};
