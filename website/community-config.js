@@ -1,3 +1,6 @@
-// Set to the operator-verified HTTPS API origin when public hosting is ready.
-// This is an origin, never a secret. The empty value keeps GitHub Pages accounts safely disabled.
-window.LIBERTYLINK_COMMUNITY_API_ORIGIN = '';
+// Public settings only. Use an operator-verified HTTPS origin without a trailing slash.
+// Directory access never implies permission to send credentials.
+window.LIBERTYLINK_COMMUNITY = Object.freeze({
+  apiOrigin: '',
+  accountsEnabled: false
+});
