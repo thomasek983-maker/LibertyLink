@@ -1,0 +1,80 @@
+name: Isolated Windows native bridge validation
+on:
+  push:
+    branches: ['validation/windows-native-bridge-20261226']
+    paths: ['.github/workflows/windows-native-bridge-isolated.yml']
+permissions:
+  contents: read
+jobs:
+  validate:
+    if: github.ref == 'refs/heads/validation/windows-native-bridge-20261226' && github.event_name == 'push'
+    runs-on: windows-2025
+    timeout-minutes: 25
+    env:
+      DOTNET_CLI_TELEMETRY_OPTOUT: '1'
+      GOTOOLCHAIN: local
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
+          ref: ${{ github.sha }}
+      - uses: actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16
+        with:
+          go-version: '1.26.12'
+          cache: false
+      - uses: actions/setup-dotnet@26b0ec14cb23fa6904739307f278c14f94c95bf1
+        with:
+          dotnet-version: '8.0.416'
+      - name: Install pinned Node ARM-independent Windows x64 tools
+        shell: pwsh
+        run: |
+          $nodeZip = Join-Path $env:RUNNER_TEMP 'node-v24.24.0-win-x64.zip'
+          curl.exe -fsSL --retry 2 https://nodejs.org/dist/v24.24.0/node-v24.24.0-win-x64.zip -o $nodeZip
+          if ($LASTEXITCODE) { throw 'Node download failed' }
+          if ((Get-FileHash $nodeZip -Algorithm SHA256).Hash.ToLowerInvariant() -ne '22ebf01fa7ef63ffb48a9cd23feec0d790d9e427d7b99166a49ec8ae5cb637cd') { throw 'Node checksum mismatch' }
+          Expand-Archive $nodeZip -DestinationPath $env:RUNNER_TEMP
+          Join-Path $env:RUNNER_TEMP 'node-v24.24.0-win-x64' | Out-File -Append -Encoding utf8 $env:GITHUB_PATH
+          if (-not (Get-Command openssl.exe -ErrorAction SilentlyContinue)) {
+            $gitOpenSsl = 'C:\Program Files\Git\usr\bin'
+            if (!(Test-Path (Join-Path $gitOpenSsl 'openssl.exe'))) { throw 'OpenSSL unavailable' }
+            $gitOpenSsl | Out-File -Append -Encoding utf8 $env:GITHUB_PATH
+          }
+      - name: Go transport and Node entry tests
+        shell: pwsh
+        run: |
+          if ((go env GOOS) -ne 'windows' -or (go env GOARCH) -ne 'amd64') { throw 'Unexpected target' }
+          node --version
+          python --version
+          openssl version
+          Push-Location community-server
+          node --test
+          if ($LASTEXITCODE) { throw 'Node tests failed' }
+          Pop-Location
+          Push-Location community-server/transport
+          go test -count=1 ./...
+          if ($LASTEXITCODE) { throw 'Go tests failed' }
+          go build -trimpath -o "$env:RUNNER_TEMP/lct1.exe" .
+          if ($LASTEXITCODE) { throw 'Go build failed' }
+          Pop-Location
+      - name: Compile real Windows native pipe test
+        shell: cmd
+        run: |
+          for /f "usebackq tokens=*" %%I in (`"%ProgramFiles(x86)%\Microsoft Visual Studio\Installer\vswhere.exe" -latest -products * -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath`) do set "VSROOT=%%I"
+          if not defined VSROOT exit /b 1
+          call "%VSROOT%\Common7\Tools\VsDevCmd.bat" -arch=x64 -host_arch=x64 || exit /b 1
+          cl /nologo /std:c++20 /EHsc /utf-8 /DNOMINMAX /DWIN32_LEAN_AND_ME /D_WIN32_WINNT=0x0A00 "tests\community_pipe_codec_test.cpp" /Fe:"%RUNNER_TEMP%\community-codec.exe" || exit /b 1
+          "%RUNNER_TEMP%\community-codec.exe" || exit /b 1
+          cl /nologo /std:c++20 /EHsc /utf-8 /DNOMINMAX /DWIN32_LEAN_AND_ME /D_WIN32_WINNT=0x0A00 "tests\windows_community_pipe_fixture.cpp" /Fe:"%RUNNER_TEMP%\community-native.exe" || exit /b 1
+      - name: Exercise actual authenticated Windows named pipe and TLS fixture
+        shell: pwsh
+        run: |
+          if ($env:RUNNER_ENVIRONMENT -ne 'github-hosted') { throw 'Expected ephemeral GitHub-hosted runner' }
+          python community-server/transport/verify-windows-client.py "$env:RUNNER_TEMP/lct1.exe" "$env:RUNNER_TEMP/community-native.exe"
+          if ($LASTEXITCODE) { throw 'Native bridge fixture failed' }
+      - name: Publish standalone development launcher internally
+        shell: pwsh
+        run: |
+          Set-Content -Encoding ascii global.json '{"sdk":{"version":"8.0.416","rollForward":"disable"}}'
+          dotnet publish desktop/windows/LibertyLink.csproj -c Release -r win-x64 --self-contained true -o "$env:RUNNER_TEMP/launcher" -p:DebugType=None
+          if ($LASTEXITCODE) { throw 'Launcher build failed' }
+          Get-FileHash "$env:RUNNER_TEMP/launcher/LibertyLink.exe" -Algorithm SHA256
