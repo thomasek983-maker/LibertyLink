@@ -277,7 +277,7 @@ enum LLFixtureDomainStatus: UInt16 { case ok=200, malformed=400, refused=403, un
 struct LLFixtureOwned: Equatable { let id: String; let ownership: String; let capacity: UInt8; let available: Bool? }
 // Retain verified row identity internally to check that transfer did not
 // replace any entitlements. CID2 still exposes only the bounded count.
-struct LLFixtureVehicle: Equatable { let id: String; let modelID: String }
+struct LLFixtureVehicle: Equatable { let id: String; let modelID: String; let modelAvailable: Bool? }
 struct LLFixtureProperties: Equatable {
     let revision: UInt64; let apartment: LLFixtureOwned?; let garage: LLFixtureOwned?
     let vehicles: [LLFixtureVehicle]
@@ -292,18 +292,22 @@ enum LLFixtureActivity: Equatable {
 struct LLFixtureProfile: Equatable { let descriptivePoints: UInt32; let completions: UInt16; let bestCount: UInt16 }
 enum LLFixtureDomainValue: Equatable { case properties(LLFixtureProperties), catalog(LLFixtureCatalog), routes([LLFixtureRoute]), activity(LLFixtureActivity), profile(LLFixtureProfile) }
 
-private func llDescriptor(_ v: LLFixtureJSON, owned: Bool, garage: Bool, available: Bool) throws -> LLFields {
+private func llDescriptor(_ v: LLFixtureJSON, owned: Bool, garage: Bool, available: Bool, entitlement: Bool = false) throws -> LLFields {
     var required = ["id","label"], optional = [String]()
     if owned { required.append("ownershipId"); optional.append("available") }
     if garage { if owned { optional.append("capacity") } else { required.append("capacity") } }
     if available { required.append("available") }
+    if entitlement { optional.append("available") }
     let m = try v.object(required,optional:optional)
     _ = try m.field("id").id(.catalog)
     let label = try m.field("label").text()
     guard (1...256).contains(label.utf8.count) else { throw LLFixtureFailure.invalid }
     if owned { _ = try m.field("ownershipId").id(.ownership) }
     if let value = m["capacity"] { _ = try value.uint(1,16) }
-    if let value = m["available"] { _ = try value.bool() }
+    if let value = m["available"] {
+        let flag = try value.bool()
+        if entitlement && flag { throw LLFixtureFailure.invalid }
+    }
     return m
 }
 private func llOwned(_ v: LLFixtureJSON, garage: Bool) throws -> LLFixtureOwned? {
@@ -318,8 +322,8 @@ private func llProperties(_ v: LLFixtureJSON) throws -> LLFixtureProperties {
     for row in rows {
         let a = try row.object(["vehicleId","model","status"]), id = try a.field("vehicleId").id(.ownership)
         guard try a.field("status").text() == "virtual-entitlement", seen.insert(id).inserted else { throw LLFixtureFailure.invalid }
-        let model = try llDescriptor(a.field("model"),owned:false,garage:false,available:false)
-        vehicles.append(try LLFixtureVehicle(id:id,modelID:model.field("id").id(.catalog)))
+        let model = try llDescriptor(a.field("model"),owned:false,garage:false,available:false,entitlement:true)
+        vehicles.append(try LLFixtureVehicle(id:id,modelID:model.field("id").id(.catalog),modelAvailable:model["available"]?.bool()))
     }
     let apartment = try llOwned(m.field("apartment"),garage:false), garage = try llOwned(m.field("garage"),garage:true)
     if let a = apartment, let g = garage { guard a.ownership != g.ownership else { throw LLFixtureFailure.invalid } }

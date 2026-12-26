@@ -277,6 +277,17 @@ func descriptor(v any, owned, garage, available bool) bool {
 	}
 	return true
 }
+
+// Only inventory snapshots may name a retired model. The server's tombstone
+// is explicit false; catalog rows still require exactly id and label.
+func entitlementModel(v any) bool {
+	m, ok := fields(v, []string{"id", "label"}, "available")
+	if !ok || !match(m["id"], propertyID) || !boundedText(m["label"], 256) {
+		return false
+	}
+	flag, exists := m["available"]
+	return !exists || flag == false
+}
 func propertyState(v any) bool {
 	m, ok := fields(v, []string{"revision", "apartment", "garage", "vehicles", "nativeEffects"})
 	return ok && number(m["revision"], 0, 9007199254740990) && m["nativeEffects"] == false &&
@@ -284,7 +295,7 @@ func propertyState(v any) bool {
 		(m["garage"] == nil || descriptor(m["garage"], true, true, false)) &&
 		array(m["vehicles"], 0, 16, func(v any) bool {
 			a, ok := fields(v, []string{"vehicleId", "model", "status"})
-			return ok && match(a["vehicleId"], identity) && a["status"] == "virtual-entitlement" && descriptor(a["model"], false, false, false)
+			return ok && match(a["vehicleId"], identity) && a["status"] == "virtual-entitlement" && entitlementModel(a["model"])
 		})
 }
 func propertyCatalog(v any) bool {

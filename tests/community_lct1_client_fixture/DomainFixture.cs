@@ -13,6 +13,26 @@ internal sealed partial class Launcher
     static void Refused<T>(CommunityTransport.DomainResult<T> result, CommunityTransport.DomainStatus expected) where T : class
         => Check(result.Status == expected && result.Value == null, "Expected bounded domain refusal");
 
+    static async Task ExerciseRetiredDomainAsync(string[] args)
+    {
+        var origin=CommunityOrigin();
+        var bearer=Console.ReadLine();
+        Check(args.Length==2 && origin?.Host=="127.0.0.1" && bearer?.Length==43,"Disposable retired model fixture");
+        var launcher=new Launcher {communityEndpoint=origin,communitySession=bearer};
+        await using var transport=launcher.CreateCommunityDomainFixture();
+        await transport.JoinFixtureAsync(int.Parse(args[1]));
+        var before=Ok(await transport.ReadPropertiesAsync());
+        var catalog=Ok(await transport.ReadPropertyCatalogAsync());
+        Check(before.Revision==2 && before.Garage?.Id=="garage-a" && before.Vehicles.Count==1 &&
+            before.Vehicles[0].Model.Id=="model-a" && before.Vehicles[0].Model.Available==false &&
+            catalog.VehicleModels.Count==0 && !before.NativeEffects,"Read durable retired model");
+        var moved=Ok(await transport.TransferGarageAsync(2,before.Garage!.OwnershipId,"garage-b"));
+        Check(moved.Revision==3 && moved.Garage?.Id=="garage-b" && moved.Garage.OwnershipId!=before.Garage.OwnershipId &&
+            moved.Vehicles.SequenceEqual(before.Vehicles) && !moved.NativeEffects,"Preserve retired model on transfer");
+        await transport.LeaveAsync();
+        Console.WriteLine("PASS real C# retired-model entitlement and transfer");
+    }
+
     static async Task ExerciseDomainAsync(string[] args)
     {
         Check(args.Length >= 7, "Expected actual local TLS fixture and malformed response ports");

@@ -185,7 +185,10 @@ def main():
                         '--artifacts-path',str(tmp/'build')],check=True,timeout=90)
         dll=next((tmp/'build/bin').rglob('Fixture.dll'))
         empty=b'{"revision":0,"apartment":null,"garage":null,"vehicles":[],"nativeEffects":false}'
+        retired_model=b'{"revision":2,"apartment":null,"garage":{"id":"garage-a","label":"A","ownershipId":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","capacity":2},"vehicles":[{"vehicleId":"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb","model":{"id":"model-a","label":"Unavailable catalog entry","available":false},"status":"virtual-entitlement"}],"nativeEffects":false}'
         malformed=[
+            *[reply(200,retired_model.replace(b'"available":false',b'"available":'+flag)) for flag in (b'true',b'null',b'0',b'"false"')],
+            reply(200,retired_model.replace(b'"available":false',b'"available":false,"admin":true')),
             reply(200, empty[:-1]+b',"revision":0}'), # duplicate
             reply(200, empty[:-1]+b',"accountId":"forged"}'), # unexpected identity
             reply(200,empty.replace(b'false',b'true')), # forbidden native effects
