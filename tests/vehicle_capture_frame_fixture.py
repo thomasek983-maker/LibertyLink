@@ -67,6 +67,8 @@ void invoke(uint32_t hash,Vehicle h,uint32_t* v){assert(hash==0x554014F1u&&h==20
 void invoke(uint32_t hash,Vehicle h,Ped* v){assert(hash==0x22457083u&&h==20);if(!driver_unknown)*v=Ped(actual_driver);}
 Vector3 GetCarCoordinates(Vehicle h){assert(h==20);auto p=read_position();return {p.x,p.y,p.z};}
 float GetCarHeading(Vehicle){return 4;}
+void invoke(uint32_t hash,Vehicle h,float* x,float* y,float* z){assert(h==20&&hash==0x2D432EABu);auto p=read_position();*x=p.x;*y=p.y;*z=p.z;}
+void invoke(uint32_t hash,Vehicle h,float* heading){assert(h==20&&hash==0x46803CFAu);*heading=4;}
 }
 '''
 for platform,path,decl in [('Mac','game-adapters/liberty-pro-max/llmp_native_frame.inc',mac),('Windows','game-client/native_crossplay.inc',win)]:
@@ -80,6 +82,12 @@ for platform,path,decl in [('Mac','game-adapters/liberty-pro-max/llmp_native_fra
  actual_publish=part('auto driver_seat_source=','add_driver_seat_map(self,seats);')
  actual_occupied=part('auto occupied_car=','if(!scan_parked)')
  actual_traffic=part('auto traffic_source=','scanned_cars.push_back(candidate);')
+ actual_guard=part('struct WindowsAmbientOverlap {','// Windows LAN host ambient observations') if platform=='Windows' else ''
+ win_guard_context=r'''
+ WindowsAmbientOverlap ambient_overlap;ambient_overlap.count=1;ambient_overlap.peers[0]=own;
+ auto known_ped=[&](uint32_t h){return std::any_of(avatars.begin(),avatars.end(),[&](const auto& a){return uint32_t(a.ped)==h;});};
+ auto known_car=[](uint32_t){return false;};assert(!windows_ambient_car_candidate(candidate,me,candidate,known_car));
+ ''' if platform=='Windows' else ''
  win_ops=r'''
  bool local_driver_natives=true;
  LocalDriverOps driver_ops{
@@ -92,7 +100,7 @@ for platform,path,decl in [('Mac','game-adapters/liberty-pro-max/llmp_native_fra
    [](uint32_t){return Pose{10,20,3,4};}
  };
 ''' if platform=='Windows' else ''
- source=common+decl+r'''
+ source=common+decl+actual_guard+r'''
 int main(){
  bool cars_ready=true;[[maybe_unused]] const int me=1;
  const '''+('uint32_t' if platform=='Mac' else 'n::Vehicle')+r''' local_car=20;
@@ -126,6 +134,7 @@ int main(){
  // Ambient moving traffic may be advertised only after whole capacity and
  // exact real civilian driver's seat/vehicle are rechecked after capture.
  own.car=0;bool moving_traffic=true;const '''+('uint32_t' if platform=='Mac' else 'n::Vehicle')+r''' candidate=20;uint32_t model=actual_model;
+'''+win_guard_context+r'''
  auto scan=[&](){unsigned accepted=0;seat_reads=0;std::vector<WorldEntity> found;
  for(int i=0;i<1;++i){
 '''+actual_traffic+r'''
