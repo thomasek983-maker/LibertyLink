@@ -1,5 +1,7 @@
 # LibertyLink
 
+**Website:** [libertylink project website](https://thomasek983-maker.github.io/LibertyLink/) · [live development status](https://mrtnvltrs.github.io/libertylink.html)
+
 **Development version 0.4.0 · native protocol LLN3**
 
 LibertyLink is an experimental LAN crossplay integration for a locally built Apple Silicon Liberty Pro Max client and a Windows Steam GTA IV installation.
