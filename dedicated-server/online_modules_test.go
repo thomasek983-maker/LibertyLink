@@ -550,11 +550,19 @@ func TestVIPConvoyFreshSharedGatesTimeoutAndAbort(t *testing.T) {
 	if m.clients[a].checkpoint != 0 {
 		t.Fatal("solo VIP advanced")
 	}
+	now = now.Add(50 * time.Millisecond)
 	makeDriver(b, 0, true)
+	m.vipPose(peers, now)
+	if m.clients[a].checkpoint != 0 || m.clients[b].checkpoint != 0 {
+		t.Error("pre-start VIP pose advanced convoy")
+	}
+	now = now.Add(50 * time.Millisecond)
+	makeDriver(a, 0, true)
 	m.vipPose(peers, now)
 	if m.clients[a].checkpoint != 1 || m.clients[b].checkpoint != 1 {
 		t.Fatal("shared advance")
 	}
+	now = now.Add(50 * time.Millisecond)
 	makeDriver(a, 100, true)
 	makeDriver(b, 100, true)
 	q := peers[b]
@@ -571,6 +579,31 @@ func TestVIPConvoyFreshSharedGatesTimeoutAndAbort(t *testing.T) {
 	}
 	if p := m.packet(a, now, hostWaypoint{}); p[9] != 4 || p[46] != 2 || p[44] == 1 {
 		t.Fatal("bad result")
+	}
+	// Legal 36 m spacing gives the escort a 12 m overlap. A single
+	// observation there must not serve both gates, even inside the TTL.
+	run(a, modStop, 0)
+	makeDriver(a, 0, true)
+	makeDriver(b, 18, true)
+	run(a, modStartVIP, 0, modPoint{0, 0, 0}, modPoint{36, 0, 0})
+	now = now.Add(50 * time.Millisecond)
+	makeDriver(a, 0, true)
+	makeDriver(b, 18, true)
+	m.vipPose(peers, now)
+	if m.clients[a].checkpoint != 1 || m.clients[b].checkpoint != 1 {
+		t.Fatal("shared first gate after restart")
+	}
+	now = now.Add(300 * time.Millisecond)
+	makeDriver(a, 36, true)
+	m.vipPose(peers, now)
+	if m.vipWon || m.clients[b].checkpoint != 1 {
+		t.Error("same escort observation used at two gates")
+	}
+	now = now.Add(50 * time.Millisecond)
+	makeDriver(b, 18, true)
+	m.vipPose(peers, now)
+	if !m.vipWon || m.clients[b].finish != now.Sub(m.start) {
+		t.Fatal("new stationary escort sample should allow finish at its arrival")
 	}
 	run(a, modStop, 0)
 	run(a, modStartVIP, 0, points...)
