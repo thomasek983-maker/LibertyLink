@@ -30,6 +30,15 @@ struct MacCommunityProfile {
         }
     }
 
+    // Foundation directory URLs and POSIX paths have subtly different
+    // normalization on macOS (e.g. trailing slashes). Emit exact realpath
+    // spellings so the native guard never needs to accept ambiguous aliases.
+    private static func posixCanonical(_ url: URL) throws -> String {
+        guard let resolved = realpath(url.path, nil) else { throw refused() }
+        defer { free(resolved) }
+        return String(cString: resolved)
+    }
+
     private static func overlaps(_ a: URL, _ b: URL) -> Bool {
         let lhs = a.path, rhs = b.path
         return lhs == rhs || lhs.hasPrefix(rhs + "/") || rhs.hasPrefix(lhs + "/")
@@ -66,12 +75,17 @@ struct MacCommunityProfile {
                                attributes: [.posixPermissions: 0o700])
         do {
             try privateDirectory(root)
+            let rootPath = try posixCanonical(root)
+            var directoryPaths = [String:String]()
             for leaf in subfolders {
                 let folder = root.appendingPathComponent(leaf, isDirectory: true)
                 try fm.createDirectory(at: folder, withIntermediateDirectories: false,
                                        attributes: [.posixPermissions: 0o700])
                 try privateDirectory(folder)
                 guard try fm.contentsOfDirectory(atPath: folder.path).isEmpty else { throw refused() }
+                let canonical = try posixCanonical(folder)
+                guard canonical == rootPath + "/" + leaf else { throw refused() }
+                directoryPaths[leaf] = canonical
             }
             // Restrict child environment to benign display/locale settings.
             // In particular HOME/XDG values, cloud flags, LLN3 and credentials
@@ -81,12 +95,12 @@ struct MacCommunityProfile {
                 if let value = baseEnvironment[key], value.utf8.count <= 256 { env[key] = value }
             }
             env["PATH"] = "/usr/bin:/bin"
-            env["HOME"] = root.appendingPathComponent("home").path
-            env["XDG_DATA_HOME"] = root.appendingPathComponent("data").path
-            env["XDG_CONFIG_HOME"] = root.appendingPathComponent("config").path
-            env["XDG_CACHE_HOME"] = root.appendingPathComponent("cache").path
-            env["TMPDIR"] = root.appendingPathComponent("tmp").path
-            env["LLMP_COMMUNITY_ISOLATED_ROOT"] = root.path
+            env["HOME"] = directoryPaths["home"]
+            env["XDG_DATA_HOME"] = directoryPaths["data"]
+            env["XDG_CONFIG_HOME"] = directoryPaths["config"]
+            env["XDG_CACHE_HOME"] = directoryPaths["cache"]
+            env["TMPDIR"] = directoryPaths["tmp"]
+            env["LLMP_COMMUNITY_ISOLATED_ROOT"] = rootPath
             env["LLMP_COMMUNITY_PROFILE_PROBE"] = "1"
             for key in ["GTAIV_SAVE_SYNC", "GTAIV_ACHIEVEMENTS", "GTAIV_STEAM_ACHIEVEMENTS",
                         "GTAIV_TRAINER", "GTAIV_CONTINUE", "GTAIV_SKIP_INTRO", "GTAIV_MODS"] {

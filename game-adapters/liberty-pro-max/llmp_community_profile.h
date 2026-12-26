@@ -37,32 +37,39 @@ inline bool empty_dir(const fs::path& path) {
 }
 // No credentials, normal LAN env, trainer, external mods or save-sync flags.
 // The root and each child must be an actual owner-only directory with no prior files.
-inline bool valid_probe_environment() noexcept {
+// Only static diagnostic codes are returned; never print local paths,
+// account details or any environment values.
+inline const char* probe_failure() noexcept {
     try {
-        if(std::string_view(value("LLMP_COMMUNITY_PROFILE_PROBE"))!="1")return false;
+        if(std::string_view(value("LLMP_COMMUNITY_PROFILE_PROBE"))!="1")return "probe-mode";
         fs::path root(value("LLMP_COMMUNITY_ISOLATED_ROOT"));
-        if(!private_canonical_dir(root)||root.parent_path().filename()!="community-sessions"||
-           !uuid_name(root.filename().string())||!private_canonical_dir(root.parent_path()))return false;
+        if(!private_canonical_dir(root))return "root-path-owner-mode";
+        if(root.parent_path().filename()!="community-sessions"||!uuid_name(root.filename().string()))
+            return "root-name";
+        if(!private_canonical_dir(root.parent_path()))return "parent-path-owner-mode";
         constexpr std::array keys{"XDG_DATA_HOME","HOME","TMPDIR","XDG_CONFIG_HOME","XDG_CACHE_HOME"};
         constexpr std::array leaves{"data","home","tmp","config","cache"};
         for(size_t i=0;i<keys.size();++i){
             const auto leaf=root/leaves[i];
-            if(leaf!=fs::path(value(keys[i]))||!private_canonical_dir(leaf)||!empty_dir(leaf))return false;
+            if(leaf!=fs::path(value(keys[i])))return keys[i]; // static key only
+            if(!private_canonical_dir(leaf))return "leaf-path-owner-mode";
+            if(!empty_dir(leaf))return "leaf-not-empty";
         }
         std::error_code ec;
         size_t count=0;
         for(fs::directory_iterator it(root,ec),end; !ec&&it!=end;it.increment(ec))++count;
-        if(ec||count!=leaves.size())return false;
+        if(ec||count!=leaves.size())return "root-layout";
         for(const auto* k:{"GTAIV_SAVE_SYNC","GTAIV_ACHIEVEMENTS","GTAIV_STEAM_ACHIEVEMENTS",
                            "GTAIV_TRAINER","GTAIV_CONTINUE","GTAIV_SKIP_INTRO","GTAIV_MODS"})
-            if(std::string_view(value(k))!="0")return false;
+            if(std::string_view(value(k))!="0")return k;
         for(const auto* k:{"LLMP_NATIVE_HOST","LLMP_NATIVE_PORT","LLMP_NATIVE_VEHICLES","LLMP_AUTO_JOIN",
                            "LLMP_LOCAL_BIND","LLMP_MENU_REQUEST","LLMP_MENU_TOKEN","LL_COMMUNITY_ORIGIN",
                            "GTAIV_LOG","GTAIV_GAME_DIR","DYLD_INSERT_LIBRARIES"})
-            if(std::getenv(k)!=nullptr)return false;
-        return true;
-    } catch(...) {return false;}
+            if(std::getenv(k)!=nullptr)return k;
+        return nullptr;
+    } catch(...) {return "profile-probe-exception";}
 }
+inline bool valid_probe_environment() noexcept {return probe_failure()==nullptr;}
 // Called at the very first line of the pinned upstream main. Return a result
 // before launching native app UI, writing logs, syncing cloud saves, or entering
 // any game code. Even a valid probe is NOT authorization for a Community launch.
