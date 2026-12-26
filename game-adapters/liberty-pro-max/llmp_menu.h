@@ -595,12 +595,28 @@ class Menu {
    return;
   }
   const auto state_label=[&](uint16_t rights,uint16_t bit){return rights&bit?label("Allowed","Povoleno"):label("Blocked","Zakazano");};
+  // The configured grant is not effective trainer access. During a mission
+  // or event the relay accepts configuration changes but suspends their
+  // effect; the local network gate can also observe the event before LLA1.
+  const bool trainer_paused=acl.supported&&(acl.suspended||client.story(now).active||client.modules(now).race_active);
+  const auto paused_suffix=trainer_paused?label(" / TRAINER PAUSED"," / TRAINER POZASTAVEN"):std::string{};
+  const auto grant_detail=[&](uint16_t rights,uint16_t bit){
+   return label("Grant: ","Nastaveni: ")+state_label(rights,bit)+(trainer_paused?label(" / paused"," / pozastaveno"):"");
+  };
+  const auto effective_detail=[&](const ACLRow* row,uint16_t effective,uint16_t bit,bool self){
+   return label("Grant: ","Nastaveni: ")+(row?state_label(row->configured,bit):label("Unknown","Nezname"))+
+    (self?label(" / Session: "," / Relace: "):label(" / Relay: "," / Server: "))+state_label(effective,bit);
+  };
   const auto acl_name=[&](uint64_t id){
    auto name=id==client.identity()?label("You / host","Ty / hostitel"):client.peer_nickname(id);
    char number[24]{};std::snprintf(number,sizeof number," #%04X",unsigned(id&0xffffu));
    return (name.empty()?label("Player","Hrac"):name)+number;
   };
-  const ACLRow* selected_acl=nullptr;for(size_t i=0;i<acl.count;++i)if(acl.rows[i].id==selected_acl_player_)selected_acl=&acl.rows[i];
+  const ACLRow* selected_acl=nullptr;const ACLRow* own_acl_row=nullptr;
+  for(size_t i=0;i<acl.count;++i){
+   if(acl.rows[i].id==selected_acl_player_)selected_acl=&acl.rows[i];
+   if(acl.rows[i].id==client.identity())own_acl_row=&acl.rows[i];
+  }
   std::vector<Row> rows;
   std::string subtitle;
   if(page==Home){
@@ -636,7 +652,7 @@ class Menu {
      " / "+(host_story.id?(host_story.active?label("Host mission active","Hostitel v misi"):label("Host free roam","Hostitel mimo misi")):label("Host activity unknown","Aktivita hostitele neznama"));
    }else subtitle=session_held?label("Connection in progress / cancel below","Probiha pripojovani / lze zrusit nize"):label("Join a LAN session first","Nejdrive se pripoj k LAN");
    rows={{label("Players","Hraci"),connected?label("Players seen in this session","Hraci videni v teto relaci"):label("Not connected","Nepripojeno"),connected?PlayerList:0},
-    {label("Permissions","Opravneni"),!connected?label("Not connected","Nepripojeno"):own_acl?label("Host settings / manage player access","Nastaveni hostitele / pristup hracu"):acl.supported?label("View your trainer access","Zobrazit pristup k traineru"):label("Waiting for compatible server","Cekam na kompatibilni server"),connected?HostOptions:0},
+    {label("Permissions","Opravneni"),!connected?label("Not connected","Nepripojeno"):own_acl?(trainer_paused?label("Manage grants / trainer paused","Spravovat opravneni / trainer pozastaven"):label("Host settings / manage player access","Nastaveni hostitele / pristup hracu")):acl.supported?(trainer_paused?label("View grants / trainer paused","Zobrazit opravneni / trainer pozastaven"):label("View your trainer access","Zobrazit pristup k traineru")):label("Waiting for compatible server","Cekam na kompatibilni server"),connected?HostOptions:0},
     {label("LAN chat","LAN chat"),connected?label("Text messages in your session","Textove zpravy v relaci"):label("Not connected","Nepripojeno"),connected?ChatOpen:0},
     {label("Invites and statistics","Pozvanky a statistiky"),connected?label("Session invitations and server counters","Pozvanky a udaje serveru"):label("Not connected","Nepripojeno"),connected?SocialOpen:0},
     {label("Share server address","Sdilet adresu serveru"),target_.trusted()?target_.label():label("No configured address","Zadna nastavena adresa"),target_.trusted()?Invite:0},
@@ -648,24 +664,26 @@ class Menu {
    if(connected){const auto story=client.story(now);rows.push_back({"Host story",story.id?(story.active?"Host mission active":"Host free roam"):"Host story unavailable",0});if(story.active){const auto label=mission_script_label(client.observed_host_mission(now));rows.push_back({"Observed mission script",label.empty()?"Script unknown / ambiguous":std::string(label),0});}const auto cue=client.observed_host_mission_cue(now);if(cue)rows.push_back({"Host mission presentation",cue==2?"Presentation playing (observed)":"Presentation idle (observed)",0});}
    rows.push_back({"Back",label("Session","Relace"),Back});
   }else if(page==HostSettings){
-   subtitle=own_acl?label("HOST / LAN PERMISSIONS","HOSTITEL / OPRAVNENI LAN"):label("YOUR TRAINER PERMISSIONS","TVA OPRAVNENI TRAINERU");
+   subtitle=(own_acl?label("HOST / LAN PERMISSIONS","HOSTITEL / OPRAVNENI LAN"):label("YOUR TRAINER PERMISSIONS","TVA OPRAVNENI TRAINERU"))+paused_suffix;
    if(!acl.supported)rows.push_back({label("Waiting for compatible server","Cekam na kompatibilni server"),label("Trainer locked until permission arrives","Trainer zamcen do potvrzeni"),0});
    else if(own_acl){
-    rows.push_back({label("Default: heal + armour","Vychozi: zivot a vesta"),state_label(acl.default_rights,aclHeal),permission_locked?0:ACLDefaultHeal});
-    rows.push_back({label("Default: repair own car","Vychozi: oprava vlastniho auta"),state_label(acl.default_rights,aclVehicle),permission_locked?0:ACLDefaultVehicle});
-    rows.push_back({label("Default: equip unarmed","Vychozi: schovat zbran"),state_label(acl.default_rights,aclUnarmed),permission_locked?0:ACLDefaultUnarmed});
+    rows.push_back({label("Default: heal + armour","Vychozi: zivot a vesta"),grant_detail(acl.default_rights,aclHeal),permission_locked?0:ACLDefaultHeal});
+    rows.push_back({label("Default: repair own car","Vychozi: oprava vlastniho auta"),grant_detail(acl.default_rights,aclVehicle),permission_locked?0:ACLDefaultVehicle});
+    rows.push_back({label("Default: equip unarmed","Vychozi: schovat zbran"),grant_detail(acl.default_rights,aclUnarmed),permission_locked?0:ACLDefaultUnarmed});
     for(size_t i=0;i<acl.count;++i){const auto& r=acl.rows[i];rows.push_back({acl_name(r.id),r.override_set?label("Individual permissions","Vlastni opravneni"):label("Inherits default","Dedi vychozi"),ACLChoose+int(i)});}
    }else{
-    rows.push_back({label("Heal + armour","Zivot a vesta"),state_label(acl.rights,aclHeal),0});
-    rows.push_back({label("Repair own car","Oprava vlastniho auta"),state_label(acl.rights,aclVehicle),0});
-    rows.push_back({label("Equip unarmed","Schovat zbran"),state_label(acl.rights,aclUnarmed),0});
+    rows.push_back({label("Heal + armour","Zivot a vesta"),effective_detail(own_acl_row,client.trainer_rights(now),aclHeal,true),0});
+    rows.push_back({label("Repair own car","Oprava vlastniho auta"),effective_detail(own_acl_row,client.trainer_rights(now),aclVehicle,true),0});
+    rows.push_back({label("Equip unarmed","Schovat zbran"),effective_detail(own_acl_row,client.trainer_rights(now),aclUnarmed,true),0});
    }
-   if(acl.suspended&&acl.supported)rows.push_back({label("Permissions suspended","Opravneni pozastavena"),label("Mission or race in progress","Probiha mise nebo zavod"),0});
+   if(trainer_paused)rows.push_back({label("Permissions suspended","Opravneni pozastavena"),label("Mission or race in progress","Probiha mise nebo zavod"),0});
    rows.push_back({"Back",label("Session","Relace"),Back});
   }else if(page==PlayerPermissions){
-   subtitle=selected_acl?acl_name(selected_acl->id):label("Player left","Hrac se odpojil");
+   subtitle=(selected_acl?acl_name(selected_acl->id):label("Player left","Hrac se odpojil"))+paused_suffix;
    if(own_acl&&selected_acl){
-    rows={{label("Heal + armour","Zivot a vesta"),state_label(selected_acl->configured,aclHeal),permission_locked?0:ACLPlayerHeal},{label("Repair own car","Oprava vlastniho auta"),state_label(selected_acl->configured,aclVehicle),permission_locked?0:ACLPlayerVehicle},{label("Equip unarmed","Schovat zbran"),state_label(selected_acl->configured,aclUnarmed),permission_locked?0:ACLPlayerUnarmed},{label("Inherit server default","Dedit vychozi server"),selected_acl->override_set?label("Individual override","Vlastni nastaveni"):label("Already inherited","Jiz dedi"),(permission_locked||!selected_acl->override_set)?0:ACLPlayerInherit}};
+    const bool editing_self=selected_acl->id==client.identity();
+    const uint16_t effective=editing_self?client.trainer_rights(now):selected_acl->effective;
+    rows={{label("Heal + armour","Zivot a vesta"),effective_detail(selected_acl,effective,aclHeal,editing_self),permission_locked?0:ACLPlayerHeal},{label("Repair own car","Oprava vlastniho auta"),effective_detail(selected_acl,effective,aclVehicle,editing_self),permission_locked?0:ACLPlayerVehicle},{label("Equip unarmed","Schovat zbran"),effective_detail(selected_acl,effective,aclUnarmed,editing_self),permission_locked?0:ACLPlayerUnarmed},{label("Inherit server default","Dedit vychozi server"),selected_acl->override_set?label("Individual override","Vlastni nastaveni"):label("Already inherited","Jiz dedi"),(permission_locked||!selected_acl->override_set)?0:ACLPlayerInherit}};
    }
    if(own_acl&&selected_acl&&selected_acl->id!=client.identity())rows.push_back({label("Remove player from LAN session","Odebrat hrace z LAN relace"),label("Requires confirmation; not a ban","Vyzaduje potvrzeni; nejde o ban"),KickOpen});
    rows.push_back({"Back",label("Host settings","Nastaveni serveru"),Back});
