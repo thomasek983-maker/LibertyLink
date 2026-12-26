@@ -2,6 +2,7 @@
 import { isIP } from 'node:net';
 import { createEntry } from './entry.mjs';
 import { createRoom } from './room.mjs';
+import { createDomain } from './domain.mjs';
 import { createServer } from 'node:http';
 import { createHash, randomBytes, scrypt, timingSafeEqual } from 'node:crypto';
 import { promisify } from 'node:util';
@@ -45,11 +46,14 @@ function validateSettings(input, existing) {
 }
 const assets = new Map([['index.html','text/html'],['community.html','text/html'],['getting-started.html','text/html'],['server-guide.html','text/html'],['styles.css','text/css'],['experience.css','text/css'],['app.js','text/javascript'],['experience.js','text/javascript'],['community.js','text/javascript'],['community-config.js','text/javascript'],['assets/liberty-city.svg','image/svg+xml']]);
 const webRoot=fileURLToPath(new URL('../website/',import.meta.url));
-export function createCommunity({database=':memory:', adminKey, now=Date.now, publicOrigin='', experimentalRoom=false, proxy=false, registrationLocked=false, entryKey, elapsed=()=>performance.now()}={}) {
+export function createCommunity({database=':memory:', adminKey, now=Date.now, publicOrigin='', experimentalRoom=false, proxy=false, registrationLocked=false, entryKey, elapsed=()=>performance.now(), domainConfig}={}) {
   if(publicOrigin && (new URL(publicOrigin).protocol!=='https:' || new URL(publicOrigin).origin!==publicOrigin)) throw new Error('Public Origin must be an HTTPS origin');
   if(typeof adminKey!=='string'||adminKey.length<32) throw new Error('Provide a randomly generated admin key of at least 32 characters');
   if(entryKey!==undefined && (typeof entryKey!=='string' || !/^[A-Za-z0-9_-]{43}$/.test(entryKey) || sameToken(entryKey,adminKey)))
     throw new Error('Use a separate random 32-byte base64url entry key');
+  if(domainConfig!==undefined&&(!entryKey||typeof domainConfig?.key!=='string'||!(/^[A-Za-z0-9_-]{43}$/).test(domainConfig.key)||
+    sameToken(domainConfig.key,adminKey)||sameToken(domainConfig.key,entryKey)))
+    throw new Error('A separate domain service key and Entry service are required');
   if(database!==':memory:') mkdirSync(dirname(resolve(database)), {recursive:true, mode:0o700});
   const room=createRoom(now,reject);
   const db=new DatabaseSync(database);
@@ -63,6 +67,10 @@ export function createCommunity({database=':memory:', adminKey, now=Date.now, pu
     CREATE TABLE IF NOT EXISTS settings (id INTEGER PRIMARY KEY CHECK(id=1), data TEXT NOT NULL);`);
   db.prepare('INSERT OR IGNORE INTO settings VALUES (1,?)').run(JSON.stringify({...defaultSettings,allowRegistration:!proxy}));
   const entry=entryKey ? createEntry(db,now,reject,elapsed) : null;
+  const domainKey=domainConfig?.key;
+  let domain=null;
+  try { if(domainConfig!==undefined)domain=createDomain(db,entry,domainConfig,{now,elapsed,reject}); }
+  catch(error) { db.close();throw error; }
   const settings=()=>JSON.parse(db.prepare('SELECT data FROM settings WHERE id=1').get().data);
   // This database stores only the official community listing and its account preferences.
   const previous=settings();
@@ -165,6 +173,15 @@ export function createCommunity({database=':memory:', adminKey, now=Date.now, pu
           reject(403,'Game service required');
         const data=await body(req);
         return json(res,200,path==='/internal/v1/redeem'?entry.redeem(data):entry.verify(data,path==='/internal/v1/close'));
+      }
+      if(domain&&verb==='POST'&&path==='/internal/v1/domain'){
+        if(req.socket.remoteAddress!=='127.0.0.1'||req.headers['x-forwarded-for']!==undefined||
+           (proxy&&ip!=='127.0.0.1')||!sameToken(req.headers.authorization,'Bearer '+domainKey))
+          reject(403,'Trusted game domain service required');
+        limit('domain:'+ip,120,1000);
+        const data=await body(req);
+        if(Object.keys(data).length!==3||!['actor','action','payload'].every(k=>Object.hasOwn(data,k)))reject(400,'Invalid domain envelope');
+        return json(res,200,domain(data));
       }
       limit(`api:${ip}`,120,60000);
       if(verb==='GET'&&path==='/health') return json(res,200,{status:'ok',service:'libertylink-community',version:1,registrationOpen:registrationOpen()});

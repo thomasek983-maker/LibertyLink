@@ -1,0 +1,145 @@
+// SPDX-License-Identifier: GPL-3.0-only
+#pragma once
+#include "community_pipe_client.h"
+#include <atomic>
+#include <chrono>
+#include <mutex>
+#include <optional>
+#include <thread>
+#include <utility>
+
+namespace llct1 {
+// All fields are established by trusted native/main-thread code, not wire data.
+// Until real profile isolation is proven, profile_verified must stay false.
+struct FrameInput {
+    bool profile_verified=false;
+    bool main_script=false;
+    bool world_ready=false;
+    bool free_roam=false;
+    Pose position{};
+    bool safe() const noexcept {
+        return profile_verified && main_script && world_ready && free_roam && position.valid();
+    }
+};
+
+class FrameMailbox {
+public:
+    using Clock=std::chrono::steady_clock;
+    using Moment=Clock::time_point;
+    struct Capture { Pose position; std::uint64_t epoch; Moment time; };
+private:
+    struct View {Snapshot data;std::uint64_t epoch;Moment time;};
+    std::mutex mutex_;
+    std::atomic<std::uint64_t> epoch_{1};
+    std::atomic<bool> safe_{false};
+    std::optional<Capture> pending_;
+    std::optional<View> snapshot_;
+public:
+    // Called on the frame thread: only attempt the mutex, never wait on IPC.
+    void suspend() noexcept {
+        safe_.store(false,std::memory_order_release);
+        epoch_.fetch_add(1,std::memory_order_acq_rel);
+    }
+    bool offer(const FrameInput& frame,Moment now=Clock::now()) noexcept {
+        if(!frame.safe()){suspend();return false;}
+        std::unique_lock lock(mutex_,std::try_to_lock);
+        if(!lock)return false;
+        const auto epoch=epoch_.load(std::memory_order_acquire);
+        pending_=Capture{frame.position,epoch,now};
+        safe_.store(true,std::memory_order_release);
+        return true;
+    }
+    bool try_snapshot(Snapshot& output,Moment now=Clock::now()) noexcept {
+        std::unique_lock lock(mutex_,std::try_to_lock);
+        if(!lock||!safe_.load(std::memory_order_acquire)||!snapshot_||
+           snapshot_->epoch!=epoch_.load(std::memory_order_acquire)||
+           now<snapshot_->time||now-snapshot_->time>std::chrono::milliseconds(750))return false;
+        output=snapshot_->data;
+        return true;
+    }
+    // Called exclusively by the dedicated worker, never the game frame.
+    std::optional<Capture> take(Moment now=Clock::now()) noexcept {
+        std::lock_guard lock(mutex_);
+        auto value=std::exchange(pending_,std::nullopt);
+        if(!value||!safe_.load(std::memory_order_acquire)||
+           value->epoch!=epoch_.load(std::memory_order_acquire)||
+           now<value->time||now-value->time>std::chrono::milliseconds(250))return {};
+        return value;
+    }
+    bool publish(const Capture& capture,const Snapshot& data,Moment now=Clock::now()) noexcept {
+        std::lock_guard lock(mutex_);
+        if(!safe_.load(std::memory_order_acquire)||
+           capture.epoch!=epoch_.load(std::memory_order_acquire)||
+           now<capture.time||now-capture.time>std::chrono::milliseconds(1000))return false;
+        snapshot_=View{data,capture.epoch,now};
+        return true;
+    }
+};
+#ifdef _WIN32
+// The instance belongs to a verified process-lifetime coordinator, not DllMain
+// or a rendering/frame callback. Only offer/try_snapshot/suspend are frame-safe.
+class FrameBridge {
+public:
+    enum class State {New,Starting,Live,Stopping,Closed};
+private:
+    FrameMailbox mailbox_;
+    HANDLE stop_=CreateEventW(nullptr,TRUE,FALSE,nullptr);
+    std::thread worker_;
+    std::atomic<State> state_{State::New};
+public:
+    FrameBridge()=default;
+    FrameBridge(const FrameBridge&)=delete;
+    FrameBridge& operator=(const FrameBridge&)=delete;
+    ~FrameBridge(){request_stop();if(worker_.joinable())worker_.join();if(stop_)CloseHandle(stop_);}
+    State state()const noexcept{return state_.load(std::memory_order_acquire);}
+    // No implicit fallback, auto-reconnect or second start.
+    bool start(std::wstring name,DWORD launcher_pid,bool verified_profile) {
+        if(!verified_profile||!stop_||WaitForSingleObject(stop_,0)!=WAIT_TIMEOUT||!valid_pipe_name(name)||!launcher_pid)return false;
+        State expected=State::New;
+        if(!state_.compare_exchange_strong(expected,State::Starting))return false;
+        try {
+            worker_=std::thread([this,name=std::move(name),launcher_pid]{
+                PipeClient pipe(stop_);
+                State starting=State::Starting;
+                if(pipe.connect(name,launcher_pid)&&state_.compare_exchange_strong(starting,State::Live)){
+                    auto last=FrameMailbox::Clock::now();
+                    while(WaitForSingleObject(stop_,25)==WAIT_TIMEOUT){
+                        auto capture=mailbox_.take();
+                        if(!capture){
+                            if(FrameMailbox::Clock::now()-last>std::chrono::seconds(5))break;
+                            continue;
+                        }
+                        Snapshot response{};
+                        if(!pipe.exchange(capture->position,response))break;
+                        if(!mailbox_.publish(*capture,response))break;
+                        last=FrameMailbox::Clock::now();
+                    }
+                    pipe.leave();
+                }
+                mailbox_.suspend();
+                state_.store(State::Closed,std::memory_order_release);
+            });
+        } catch(...) {
+            state_.store(State::Closed,std::memory_order_release);
+            return false;
+        }
+        return true;
+    }
+    bool offer(const FrameInput& frame) noexcept {
+        if(state()!=State::Live)return false;
+        if(!frame.safe()){request_stop();return false;}
+        return mailbox_.offer(frame);
+    }
+    bool try_snapshot(Snapshot& output) noexcept {
+        return state()==State::Live&&mailbox_.try_snapshot(output);
+    }
+    // Safe for a frame callback. The owner joins later, off the game thread.
+    void request_stop() noexcept {
+        auto current=state_.load(std::memory_order_acquire);
+        while((current==State::Starting||current==State::Live)&&!state_.compare_exchange_weak(current,State::Stopping)){}
+        mailbox_.suspend();
+        if(stop_)SetEvent(stop_);
+    }
+};
+#endif
+} // namespace llct1

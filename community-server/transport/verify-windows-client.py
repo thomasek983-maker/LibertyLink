@@ -136,6 +136,39 @@ def fake_listener(stack, ctx, malformed):
     return l.getsockname()[1]
 
 
+def admission_edge(stack, ctx, mode, marker_dir):
+    listener = stack.enter_context(socket.socket())
+    listener.bind((host, 0))
+    listener.listen(2)
+    listener.settimeout(45)
+    def exchange(expect, on_request):
+        raw, _ = listener.accept()
+        with raw, ctx.wrap_socket(raw, server_side=True) as conn:
+            conn.settimeout(10)
+            conn.sendall(b'LCT1' + secrets.token_urlsafe(32).encode())
+            actual = recv_exact(conn, 44 if expect == b'J' else 87)
+            assert actual[:1] == expect
+            on_request(conn)
+    def worker():
+        if mode == 'identity':
+            def delayed_ack(conn):
+                (marker_dir/'admission-received').touch()
+                limit = time.monotonic() + 10
+                while not (marker_dir/'admission-release').exists():
+                    if time.monotonic() >= limit: raise TimeoutError('Identity test barrier timed out')
+                    time.sleep(.01)
+                conn.sendall(b'A\x00' + secrets.token_urlsafe(32).encode())
+            exchange(b'J', delayed_ack)
+        elif mode == 'lost-ack':
+            exchange(b'J', lambda conn: conn.sendall(b'A\x00' + secrets.token_urlsafe(32).encode()))
+            # The reconnect request has been consumed; deliberately drop A.
+            exchange(b'R', lambda conn: None)
+        else:
+            raise ValueError('Unknown admission fixture')
+    threading.Thread(target=worker, daemon=True).start()
+    return listener.getsockname()[1]
+
+
 with tempfile.TemporaryDirectory() as d, contextlib.ExitStack() as stack:
     root_tmp = Path(d)
     crt, key = cert(root_tmp, 'trusted')
@@ -197,7 +230,10 @@ with tempfile.TemporaryDirectory() as d, contextlib.ExitStack() as stack:
     wrong = fake_listener(stack, tls_context(wrongcrt, wrongkey), False)
     tls12 = fake_listener(stack, tls_context(crt, key, legacy=True), False)
     malformed = fake_listener(stack, tls_context(crt, key), True)
-    cmd = ['dotnet', str(dll), str(port), str(untrusted), str(wrong), str(tls12), str(malformed)]
+    identity = admission_edge(stack, tls_context(crt, key), 'identity', root_tmp)
+    lost_ack = admission_edge(stack, tls_context(crt, key), 'lost-ack', root_tmp)
+    cmd = ['dotnet', str(dll), str(port), str(untrusted), str(wrong), str(tls12), str(malformed),
+           str(identity), str(lost_ack), str(root_tmp)]
     if os.name == 'nt':
         cmd.append(str(Path(sys.argv[2]).resolve()))
     print('Running managed TLS and native IPC fixture', flush=True)

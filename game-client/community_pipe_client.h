@@ -65,42 +65,72 @@ inline bool valid_pipe_name(std::wstring_view name) noexcept {
 #define WIN32_LEAN_AND_ME
 #endif
 #include <windows.h>
+#include <atomic>
+#include <memory>
+#include <new>
 #include <string>
+#include <cstring>
 
 namespace llct1 {
 // Synchronous API for an explicitly dedicated worker thread only. Overlapped
 // I/O with bounded waits; never call from a game's frame or rendering thread.
 class PipeClient {
     HANDLE pipe_=INVALID_HANDLE_VALUE;
+    HANDLE stop_=nullptr; // borrowed, must outlive the dedicated worker
+    inline static std::atomic_bool io_quarantined_{false};
+    struct PendingIo {
+        OVERLAPPED ov{};
+        std::array<std::uint8_t,53> bytes{};
+        DWORD moved=0;
+        ~PendingIo(){if(ov.hEvent) CloseHandle(ov.hEvent);}
+    };
+    bool stopping() const noexcept {
+        return stop_ && WaitForSingleObject(stop_,0)!=WAIT_TIMEOUT;
+    }
     bool exact(void* data, DWORD size, bool write, ULONGLONG deadline) noexcept {
         auto* p=static_cast<std::uint8_t*>(data);
         while(size) {
-            OVERLAPPED ov{};
-            const HANDLE ev=CreateEventW(nullptr,TRUE,FALSE,nullptr);
-            if(!ev) return false;
-            ov.hEvent=ev;
-            DWORD moved=0;
-            BOOL ok=write ? WriteFile(pipe_,p,size,&moved,&ov) : ReadFile(pipe_,p,size,&moved,&ov);
+            if(stopping()||GetTickCount64()>=deadline||size>53||io_quarantined_.load()) return false;
+            auto pending=std::unique_ptr<PendingIo>(new(std::nothrow) PendingIo{});
+            if(!pending) return false;
+            pending->ov.hEvent=CreateEventW(nullptr,TRUE,FALSE,nullptr);
+            if(!pending->ov.hEvent) return false;
+            if(write) std::memcpy(pending->bytes.data(),p,size);
+            BOOL ok=write ? WriteFile(pipe_,pending->bytes.data(),size,&pending->moved,&pending->ov)
+                          : ReadFile(pipe_,pending->bytes.data(),size,&pending->moved,&pending->ov);
             if(!ok && GetLastError()==ERROR_IO_PENDING) {
                 const auto now=GetTickCount64();
                 const DWORD wait=now>=deadline?0:static_cast<DWORD>(deadline-now);
-                if(WaitForSingleObject(ev,wait)==WAIT_OBJECT_0)
-                    ok=GetOverlappedResult(pipe_,&ov,&moved,FALSE);
+                HANDLE events[]{pending->ov.hEvent,stop_};
+                const DWORD result=WaitForMultipleObjects(stop_?2u:1u,events,FALSE,wait);
+                if(result==WAIT_OBJECT_0)
+                    ok=GetOverlappedResult(pipe_,&pending->ov,&pending->moved,FALSE);
                 else {
-                    CancelIoEx(pipe_,&ov);
-                    // Drain cancellation before stack OVERLAPPED/buffer lifetime ends.
-                    GetOverlappedResult(pipe_,&ov,&moved,TRUE);
-                    ok=FALSE;
+                    CancelIoEx(pipe_,&pending->ov);
+                    // Never let an unresponsive driver pin the worker forever.
+                    // Keep the entire I/O buffer and OVERLAPPED alive until
+                    // completion; if even closing the pipe cannot drain it,
+                    // fail closed for this process and quarantine that one buffer.
+                    if(WaitForSingleObject(pending->ov.hEvent,1000)==WAIT_OBJECT_0) {
+                        GetOverlappedResult(pipe_,&pending->ov,&pending->moved,FALSE);
+                    } else {
+                        close();
+                        if(WaitForSingleObject(pending->ov.hEvent,1000)!=WAIT_OBJECT_0) {
+                            io_quarantined_.store(true);
+                            (void)pending.release(); // OS process teardown owns the last outstanding I/O
+                        }
+                    }
+                    return false;
                 }
             }
-            CloseHandle(ev);
-            if(!ok||moved==0||moved>size) return false;
-            p+=moved;size-=moved;
+            if(!ok||stopping()||pending->moved==0||pending->moved>size) return false;
+            if(!write) std::memcpy(p,pending->bytes.data(),pending->moved);
+            p+=pending->moved;size-=pending->moved;
         }
         return true;
     }
 public:
-    PipeClient()=default;
+    explicit PipeClient(HANDLE stop=nullptr) noexcept : stop_(stop) {}
     PipeClient(const PipeClient&)=delete;
     PipeClient& operator=(const PipeClient&)=delete;
     ~PipeClient(){close();}
@@ -109,9 +139,9 @@ public:
     }
     bool connect(std::wstring_view name,DWORD launcherPid) {
         close();
-        if(!valid_pipe_name(name)||!launcherPid) return false;
+        if(stopping()||io_quarantined_.load()||!valid_pipe_name(name)||!launcherPid) return false;
         const std::wstring full=L"\\\\.\\pipe\\"+std::wstring(name);
-        if(!WaitNamedPipeW(full.c_str(),2000)) return false;
+        if(!WaitNamedPipeW(full.c_str(),2000)||stopping()) return false;
         pipe_=CreateFileW(full.c_str(),GENERIC_READ|GENERIC_WRITE,0,nullptr,OPEN_EXISTING,
             FILE_FLAG_OVERLAPPED|SECURITY_SQOS_PRESENT|SECURITY_IDENTIFICATION,nullptr);
         if(pipe_==INVALID_HANDLE_VALUE) return false;

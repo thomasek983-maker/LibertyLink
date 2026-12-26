@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-only
 using System.Net;
 using System.Diagnostics;
+using System.IO.Pipes;
 using System.Security.Authentication;
 using System.Security.Cryptography;
 
@@ -33,16 +34,17 @@ internal sealed partial class Launcher
     static string Opaque() => Convert.ToBase64String(RandomNumberGenerator.GetBytes(32)).TrimEnd('=')
         .Replace('+', '-').Replace('/', '_');
 
-    static async Task ExerciseNativePipe(Uri origin, int port, string executable, bool wrongPid)
+    static async Task ExerciseNativePipe(Uri origin, int port, string executable, bool wrongPid, bool frameWorker = false)
     {
         if (!OperatingSystem.IsWindows()) throw new PlatformNotSupportedException("Actual Windows pipe test required");
-        var launcher = await Register(origin, wrongPid ? "PipeWrong" : "PipeGood");
+        var launcher = await Register(origin, wrongPid ? "PipeWrong" : frameWorker ? "PipeFrame" : "PipeGood");
         await using var connection = launcher.CreateCommunityTransportFixture();
         await connection.JoinFixtureAsync(port);
         await using var bridge = new CommunityNativePipe(connection);
         var start = new ProcessStartInfo(Path.GetFullPath(executable)) { UseShellExecute = false };
         start.ArgumentList.Add(bridge.Name);
         start.ArgumentList.Add(Environment.ProcessId.ToString());
+        if (frameWorker) start.ArgumentList.Add("frame");
         using var child = Process.Start(start) ?? throw new Exception("Native fixture did not start");
         using var current = Process.GetCurrentProcess();
         using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(30));
@@ -56,7 +58,8 @@ internal sealed partial class Launcher
             }
             else
             {
-                await bridge.RunFixtureAsync(child, timeout.Token);
+                try { await bridge.RunFixtureAsync(child, timeout.Token); }
+                catch (EndOfStreamException) when (frameWorker) { /* orderly worker stop closes pipe */ }
                 await child.WaitForExitAsync(timeout.Token);
                 Check(child.ExitCode == 0, "Native pipe exchange failed: " + child.ExitCode);
             }
@@ -69,10 +72,45 @@ internal sealed partial class Launcher
         }
     }
 
+    static async Task ExerciseNativeCancellation(string executable)
+    {
+        if (!OperatingSystem.IsWindows()) throw new PlatformNotSupportedException();
+        var name = CommunityNativePipe.Prefix + Guid.NewGuid().ToString("N");
+        using var pipe = new NamedPipeServerStream(name, PipeDirection.InOut, 1, PipeTransmissionMode.Byte,
+            PipeOptions.Asynchronous | PipeOptions.CurrentUserOnly, 256, 256);
+        var start = new ProcessStartInfo(Path.GetFullPath(executable)) { UseShellExecute = false };
+        start.ArgumentList.Add(name);
+        start.ArgumentList.Add(Environment.ProcessId.ToString());
+        start.ArgumentList.Add("cancel");
+        using var child = Process.Start(start) ?? throw new Exception("Native cancellation fixture did not start");
+        using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(10));
+        try
+        {
+            await pipe.WaitForConnectionAsync(timeout.Token);
+            await pipe.WriteAsync("CIP1"u8.ToArray(), timeout.Token);
+            var position = new byte[13];
+            await pipe.ReadExactlyAsync(position, timeout.Token);
+            Check(position[0] == (byte)'P', "Expected pending native exchange");
+            // Intentionally keep the pipe open without returning S. Cancellation
+            // must drain actual pending overlapped ReadFile and exit promptly.
+            var watch = Stopwatch.StartNew();
+            await child.WaitForExitAsync(timeout.Token);
+            Check(child.ExitCode == 0 && watch.Elapsed < TimeSpan.FromSeconds(4),
+                "Native cancellation did not finish in bound: " + child.ExitCode);
+        }
+        finally
+        {
+            if (!child.HasExited) { child.Kill(entireProcessTree: true); await child.WaitForExitAsync(); }
+        }
+        Console.WriteLine("WINDOWS NATIVE CANCELLATION PASSED: withheld snapshot, bounded worker exit");
+    }
+
     static async Task Main(string[] args)
     {
-        Check(args.Length is 5 or 6 && args.Take(5).All(s => int.TryParse(s, out _)), "Expected loopback fixture ports");
+        Check(args.Length is 8 or 9 && args.Take(7).All(s => int.TryParse(s, out _)), "Expected loopback fixture ports");
         int port = int.Parse(args[0]), untrustedPort = int.Parse(args[1]), wrongEndpointPort = int.Parse(args[2]), tls12Port = int.Parse(args[3]), malformedPort = int.Parse(args[4]);
+        int identityPort = int.Parse(args[5]), lostAckPort = int.Parse(args[6]);
+        string barrierDir = args[7];
         var origin = CommunityOrigin();
         Check(origin is not null && origin.Host == "127.0.0.1", "Expected loopback issuer TLS");
         var la = await Register(origin!, "ClientA");
@@ -131,7 +169,61 @@ internal sealed partial class Launcher
         // Reconnecting after switching the signed-in identity must fail before entering.
         la.communitySession = lb.communitySession;
         await ExpectFailure(() => a.ReconnectFixtureAsync(), "Changed launcher account");
-        Check(a.State == CommunityTransport.ConnectionState.Interrupted, "Changed identity closed old connection");
+        Check(a.State == CommunityTransport.ConnectionState.Closed, "Changed identity terminally closed old connection");
+
+        // Once the launcher selection changes, no samples or native handoff
+        // may continue under the previous identity, even after switching back.
+        var active = await Register(origin!, "ActiveChange");
+        var savedSession = active.communitySession;
+        await using (var old = active.CreateCommunityTransportFixture())
+        {
+            await old.JoinFixtureAsync(port);
+            active.communitySession = lb.communitySession;
+            active.communitySession = savedSession;
+            await ExpectFailure(() => old.ExchangeFixturePoseAsync(new(1,2,3)), "Account changed and restored");
+            Check(old.State == CommunityTransport.ConnectionState.Closed, "Account generation invalidated active state");
+            await ExpectFailure(() => old.ReconnectFixtureAsync(), "Changed account reconnect");
+        }
+        await CommunityRequest(origin!, "logout", savedSession, null);
+        var selected = await Register(origin!, "OriginChange");
+        await using (var old = selected.CreateCommunityTransportFixture())
+        {
+            await old.JoinFixtureAsync(port);
+            selected.communityEndpoint = new Uri("https://127.0.0.1:12345");
+            await ExpectFailure(() => old.EnsureActiveFixtureAsync(), "Changed origin native handoff");
+            Check(old.State == CommunityTransport.ConnectionState.Closed, "Origin invalidated active state");
+        }
+        await CommunityRequest(origin!, "logout", selected.communitySession, null);
+
+        // Barrier files are test-only, with no credential or game/save data.
+        // Wait until the test server has consumed J, change identity, then let A arrive.
+        int identityValid = 1;
+        await using (var inFlight = new CommunityTransport((_, _, _) => Task.FromResult(Opaque()),
+                     () => Volatile.Read(ref identityValid) == 1))
+        {
+            var pending = inFlight.JoinFixtureAsync(identityPort);
+            using var barrierTimeout = new CancellationTokenSource(TimeSpan.FromSeconds(10));
+            try
+            {
+                while (!File.Exists(Path.Combine(barrierDir, "admission-received")))
+                    await Task.Delay(20, barrierTimeout.Token);
+                Volatile.Write(ref identityValid, 0);
+            }
+            finally { File.WriteAllText(Path.Combine(barrierDir, "admission-release"), "release"); }
+            await ExpectFailure(() => pending, "Changed selection during A");
+            Check(inFlight.State == CommunityTransport.ConnectionState.Closed, "In-flight old admission rejected");
+        }
+
+        // If a server consumed R but loses A, the old binding is uncertain.
+        // Neither another R nor J is permitted on this transport object.
+        await using (var uncertain = new CommunityTransport((_, _, _) => Task.FromResult(Opaque())))
+        {
+            await uncertain.JoinFixtureAsync(lostAckPort);
+            await ExpectFailure(() => uncertain.ReconnectFixtureAsync(), "Lost R acknowledgement");
+            Check(uncertain.State == CommunityTransport.ConnectionState.Closed, "Uncertain admission closed");
+            await ExpectFailure(() => uncertain.ReconnectFixtureAsync(), "Stale R refused");
+            await ExpectFailure(() => uncertain.JoinFixtureAsync(lostAckPort), "Implicit J refused");
+        }
 
         // Valid TLS and admission, but server sends two records for one slot. Reject
         // the complete bad snapshot without exposing partial peer state to callers.
@@ -141,12 +233,15 @@ internal sealed partial class Launcher
         Check(malformed.State == CommunityTransport.ConnectionState.Interrupted, "Malformed snapshot fails closed");
         await malformed.LeaveAsync();
         Check(malformed.State == CommunityTransport.ConnectionState.Closed, "Explicit leave terminal");
-        if (args.Length == 6)
+        if (args.Length == 9)
         {
-            await ExerciseNativePipe(origin!, port, args[5], false);
-            await ExerciseNativePipe(origin!, port, args[5], true);
+            await ExerciseNativePipe(origin!, port, args[8], false);
+            await ExerciseNativePipe(origin!, port, args[8], true);
+            await ExerciseNativeCancellation(args[8]);
+            await ExerciseNativePipe(origin!, port, args[8], false, true);
+            Console.WriteLine("WINDOWS FRAME WORKER PASSED: nonblocking frame capture and invalidation");
             Console.WriteLine("WINDOWS NATIVE NAMED PIPE PASSED: actual C++ process, PID verification and exit revocation");
         }
-        Console.WriteLine("WINDOWS LCT1 CLIENT FIXTURE PASSED: TLS trust, two peers, rotation, revocation, identity lock, malformed snapshot");
+        Console.WriteLine("WINDOWS LCT1 CLIENT FIXTURE PASSED: TLS trust, two peers, rotation, revocation, identity lock, in-flight change, uncertain reconnect, malformed snapshot");
     }
 }

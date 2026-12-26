@@ -1,0 +1,98 @@
+// SPDX-License-Identifier: GPL-3.0-only
+// Disposable trusted relay simulation exercising the actual internal HTTPS-edge service contract.
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import { once } from 'node:events';
+import { randomBytes } from 'node:crypto';
+import { mkdtemp, rm } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { createCommunity } from './server.mjs';
+import { cleanup, trackServer } from './fixture-cleanup.mjs';
+
+const adminKey='A'.repeat(43),entryKey='B'.repeat(43),domainKey='C'.repeat(43);
+const scope={version:1,server:'official-community',context:'Community',mode:'Freeroam'};
+const catalog={apartments:[{id:'test-unit',label:'Fixture apartment'}],
+ garages:[{id:'test-garage',label:'Fixture garage',capacity:1}],vehicleModels:[]};
+const routes=[{id:'test-taxi',kind:'Taxi',checkpoints:[[0,0,0],[60,0,0]],radiusM:5,timeLimitMs:30000,points:25}];
+function configuration(verifiedNativeAdapter=false){return {key:domainKey,routes,catalog,verifiedNativeAdapter};}
+
+async function start(t,options={}){
+  const server=createCommunity({adminKey,entryKey,...options});
+  const close=trackServer(t,server);
+  server.listen(0,'127.0.0.1');await once(server,'listening');
+  const root='http://127.0.0.1:'+server.address().port;
+  const post=async(path,payload,key=null,headers={})=>{
+    const response=await fetch(root+path,{method:'POST',
+      headers:{'content-type':'application/json',...(key?{authorization:'Bearer '+key}:{}),...headers},
+      body:JSON.stringify(payload)});
+    return {status:response.status,body:await response.json()};
+  };
+  const require=async(path,payload,key,status=200,headers)=>{
+    const r=await post(path,payload,key,headers);assert.equal(r.status,status,JSON.stringify(r.body));return r.body;
+  };
+  const newAccount=async username=>(await require('/v1/accounts',{username,password:'only test password'},null,201)).token;
+  const entry=async token=>{
+    const challenge=randomBytes(32).toString('base64url');
+    const ticket=await require('/v1/entry',{...scope,challenge,previous:null},token);
+    const grant=await require('/internal/v1/redeem',{...scope,challenge,previous:null,ticket:ticket.ticket},entryKey);
+    return {...scope,accountId:grant.accountId,binding:grant.binding};
+  };
+  const domain=(actor,action,payload={},status=200,key=domainKey,headers)=>
+    require('/internal/v1/domain',{actor,action,payload},key,status,headers);
+  return {close,newAccount,domain,entry,require};
+}
+
+test('domain stays off by default, denies browser and wrong service credentials',async t=>{
+  const off=await start(t);
+  const a=await off.newAccount('NoDomain'),actor=await off.entry(a);
+  await off.domain(actor,'properties.view',{},404);
+  assert.throws(()=>createCommunity({adminKey,entryKey,domainConfig:{...configuration(),key:entryKey}}));
+  const on=await start(t,{domainConfig:configuration()});
+  const token=await on.newAccount('Configured'),bound=await on.entry(token);
+  await on.domain(bound,'properties.view',{},403,token);
+  await on.domain(bound,'properties.view',{},403,entryKey);
+  await on.domain(bound,'properties.view',{},403,domainKey,{Origin:'https://example.test'});
+  await on.domain({...bound,admin:true},'properties.view',{},400);
+  const snapshot=await on.domain(bound,'properties.view');
+  assert.equal(snapshot.nativeEffects,false);
+  await on.domain(bound,'activities.start',{routeId:'test-taxi'},503);
+  await on.domain(bound,'activities.complete',{points:10000},400);
+});
+
+test('trusted gameplay service preserves property and activity data across restart',async t=>{
+  const dir=await mkdtemp(join(tmpdir(),'ll-domain-'));
+  cleanup(t,()=>rm(dir,{recursive:true,force:true}));
+  let monotonic=100,wall=1000000;
+  const options={database:join(dir,'domain.sqlite'),elapsed:()=>monotonic,now:()=>wall,domainConfig:configuration(true)};
+  let api=await start(t,options);
+  const token=await api.newAccount('DomainA'),actor=await api.entry(token);
+  const b=await api.newAccount('DomainB'),other=await api.entry(b);
+  await api.domain({...actor,binding:other.binding},'properties.view',{},403);
+  const prop=await api.domain(actor,'properties.view');
+  await api.domain(actor,'properties.claimApartment',{revision:prop.revision,catalogId:'test-unit'});
+  const claimed=await api.domain(actor,'properties.view');
+  assert.equal(claimed.apartment.id,'test-unit');
+  assert.equal(claimed.nativeEffects,false);
+  await api.domain(actor,'activities.start',{routeId:'test-taxi'},409);
+  const sample=(sequence,x)=>({sequence,position:[x,0,0],freeRoam:true,role:'driver',vehicleId:'fixture-car',vehicleKind:'Taxi'});
+  await api.domain(actor,'activities.observe',sample(1,0));
+  await api.domain(actor,'activities.start',{routeId:'test-taxi'});
+  monotonic+=1000;wall+=1000;
+  await api.domain(actor,'activities.observe',sample(2,0));
+  monotonic+=1000;wall+=1000;
+  const result=await api.domain(actor,'activities.observe',sample(3,60));
+  assert.equal(result.lastResult.status,'completed');
+  assert.equal(result.lastResult.points,25);
+  await api.domain(actor,'activities.observe',sample(3,60),409);
+  assert.equal((await api.domain(actor,'activities.profile')).points,25);
+  await api.close();
+  api=await start(t,options);
+  await api.domain(actor,'properties.view',{},403);
+  const newActor=await api.entry(token);
+  const restored=await api.domain(newActor,'properties.view');
+  assert.equal(restored.apartment.id,'test-unit');
+  assert.equal((await api.domain(newActor,'activities.profile')).points,25);
+  await api.require('/v1/logout',{},token);
+  await api.domain(newActor,'properties.view',{},403);
+});

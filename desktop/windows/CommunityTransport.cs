@@ -23,6 +23,7 @@ internal sealed class CommunityTransport : IAsyncDisposable
     internal enum ConnectionState { New, Connected, Interrupted, Closed }
 
     private readonly Func<string, string?, CancellationToken, Task<string>> issueTicket;
+    private readonly Func<bool> identityCurrent;
     private readonly SemaphoreSlim gate = new(1, 1);
     private TcpClient? tcp;
     private SslStream? tls;
@@ -31,11 +32,37 @@ internal sealed class CommunityTransport : IAsyncDisposable
     private uint sequence;
     private long lastResponse;
     private int? port;
-    private ConnectionState state;
+    private volatile ConnectionState state;
     internal ConnectionState State => state;
 
-    internal CommunityTransport(Func<string, string?, CancellationToken, Task<string>> issueTicket)
-        => this.issueTicket = issueTicket ?? throw new ArgumentNullException(nameof(issueTicket));
+    internal CommunityTransport(Func<string, string?, CancellationToken, Task<string>> issueTicket,
+        Func<bool>? identityCurrent = null)
+    {
+        this.issueTicket = issueTicket ?? throw new ArgumentNullException(nameof(issueTicket));
+        this.identityCurrent = identityCurrent ?? (() => true); // synthetic fixtures only
+    }
+
+    // Called with gate ownership. Identity changes are terminal, not reconnectable.
+    private void RequireIdentity()
+    {
+        if (identityCurrent()) return;
+        binding = null;
+        DropSocket();
+        state = ConnectionState.Closed;
+        throw new InvalidOperationException("Community account or origin changed; fresh session required");
+    }
+
+    internal async Task EnsureActiveFixtureAsync(CancellationToken cancellationToken = default)
+    {
+        await gate.WaitAsync(cancellationToken).ConfigureAwait(false);
+        try
+        {
+            RequireIdentity();
+            if (state != ConnectionState.Connected || tls == null)
+                throw new InvalidOperationException("Community connection unavailable");
+        }
+        finally { gate.Release(); }
+    }
 
     private static bool ValidOpaque(string? value)
     {
@@ -79,6 +106,7 @@ internal sealed class CommunityTransport : IAsyncDisposable
         await gate.WaitAsync(cancellationToken).ConfigureAwait(false);
         try
         {
+            RequireIdentity();
             if (state != ConnectionState.New) throw new InvalidOperationException("Explicit new Community session required");
             if (tlsPort is < 1024 or > 65535) throw new ArgumentOutOfRangeException(nameof(tlsPort));
             port = tlsPort;
@@ -93,6 +121,7 @@ internal sealed class CommunityTransport : IAsyncDisposable
         await gate.WaitAsync(cancellationToken).ConfigureAwait(false);
         try
         {
+            RequireIdentity();
             if (state is not (ConnectionState.Connected or ConnectionState.Interrupted) || binding is null)
                 throw new InvalidOperationException("No prior Community binding");
             var previous = binding;
@@ -107,10 +136,12 @@ internal sealed class CommunityTransport : IAsyncDisposable
         byte[] response = new byte[45];
         byte[] greeting = new byte[47];
         byte[]? frame = null;
+        bool admissionAttempted = false;
         using var admission = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
         admission.CancelAfter(TimeSpan.FromSeconds(25));
         try
         {
+            RequireIdentity();
             tcp = new TcpClient(AddressFamily.InterNetwork) { NoDelay = true };
             using (var handshake = CancellationTokenSource.CreateLinkedTokenSource(admission.Token))
             {
@@ -130,11 +161,15 @@ internal sealed class CommunityTransport : IAsyncDisposable
             if (!greeting.AsSpan(0, 4).SequenceEqual("LCT1"u8)) throw new InvalidDataException("Unsupported Community transport");
             var challenge = Encoding.ASCII.GetString(greeting, 4, 43);
             if (!ValidOpaque(challenge)) throw new InvalidDataException("Invalid Community challenge");
+            RequireIdentity();
             var ticket = await issueTicket(challenge, previous, admission.Token).WaitAsync(admission.Token).ConfigureAwait(false);
+            RequireIdentity();
             if (!ValidOpaque(ticket)) throw new InvalidDataException("Invalid Community entry");
             frame = Encoding.ASCII.GetBytes(previous is null ? "J" + ticket : "R" + previous + ticket);
+            admissionAttempted = true; // even a partial write might have been consumed
             await tls.WriteAsync(frame.AsMemory(), admission.Token).ConfigureAwait(false);
             await ReadFull(tls, response, admission.Token).ConfigureAwait(false);
+            RequireIdentity();
             var next = Encoding.ASCII.GetString(response, 2, 43);
             if (response[0] != (byte)'A' || response[1] > 3 || !ValidOpaque(next) ||
                 (previous != null && (response[1] != slot || next == previous)))
@@ -147,9 +182,12 @@ internal sealed class CommunityTransport : IAsyncDisposable
         }
         catch
         {
+            // Once J/R could have reached the server, a missing or invalid A
+            // means the previous binding may be consumed. Never retry a stale R
+            // or fall back to J; wait for revocation/expiry and require a new
+            // user-confirmed session outside this transport instance.
+            if (admissionAttempted) binding = null;
             Interrupted();
-            // The caller must explicitly reconnect with the previous binding, or establish a
-            // fresh session only after old state is revoked/expired. Never downgrade to LAN.
             throw;
         }
         finally
@@ -167,6 +205,7 @@ internal sealed class CommunityTransport : IAsyncDisposable
         await gate.WaitAsync(cancellationToken).ConfigureAwait(false);
         try
         {
+            RequireIdentity();
             if (state != ConnectionState.Connected || tls == null) throw new InvalidOperationException("Community connection unavailable");
             if (sequence == uint.MaxValue) throw new InvalidOperationException("Community sequence exhausted");
             using var timeout = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
@@ -178,6 +217,7 @@ internal sealed class CommunityTransport : IAsyncDisposable
                     var wait = TimeSpan.FromMilliseconds(110) - Stopwatch.GetElapsedTime(lastResponse);
                     if (wait > TimeSpan.Zero) await Task.Delay(wait, timeout.Token).ConfigureAwait(false);
                 }
+                RequireIdentity();
                 var frame = new byte[17];
                 frame[0] = (byte)'P';
                 BinaryPrimitives.WriteUInt32BigEndian(frame.AsSpan(1), ++sequence);
@@ -204,6 +244,7 @@ internal sealed class CommunityTransport : IAsyncDisposable
                     seen |= 1 << peer;
                     samples[i] = new PeerSample(peer, n, p);
                 }
+                RequireIdentity();
                 lastResponse = Stopwatch.GetTimestamp();
                 return samples;
             }
@@ -246,18 +287,18 @@ internal sealed partial class Launcher
     // invalidates all later admissions, including reconnect. No UI/Play() fallback.
     internal CommunityTransport CreateCommunityTransportFixture()
     {
-        var session = communitySession;
-        var endpoint = communityEndpoint;
-        if (session == null || endpoint == null || CommunityOrigin() != endpoint)
+        var captured = CaptureCommunityIdentity();
+        if (captured.Session == null || captured.Endpoint == null || !IsCommunityIdentityCurrent(captured))
             throw new InvalidOperationException("Community sign-in required");
         return new CommunityTransport(async (challenge, previous, ct) =>
         {
-            if (session != communitySession || endpoint != communityEndpoint)
+            if (!IsCommunityIdentityCurrent(captured))
                 throw new InvalidOperationException("Community account changed");
-            var ticket = await RequestCommunityEntry(challenge, previous).WaitAsync(ct).ConfigureAwait(false);
-            if (session != communitySession || endpoint != communityEndpoint)
+            var ticket = await IssueCommunityTicket(captured.Endpoint, captured.Session, challenge, previous)
+                .WaitAsync(ct).ConfigureAwait(false);
+            if (!IsCommunityIdentityCurrent(captured))
                 throw new InvalidOperationException("Community account changed");
             return ticket;
-        });
+        }, () => IsCommunityIdentityCurrent(captured));
     }
 }

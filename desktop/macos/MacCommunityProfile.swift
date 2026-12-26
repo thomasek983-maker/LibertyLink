@@ -1,0 +1,104 @@
+// SPDX-License-Identifier: GPL-3.0-only
+import Foundation
+#if canImport(Darwin)
+import Darwin
+#else
+import Glibc
+#endif
+
+/// A one-use, empty local workspace for a Community account. Account progress
+/// belongs to the Community service; the launcher never copies campaign saves.
+/// This only prepares the native profile probe, not a launch authorization.
+struct MacCommunityProfile {
+    let accountID: String // retained by the launcher, never placed in the child environment
+    let root: URL
+    let environment: [String: String]
+
+    private static let subfolders = ["data", "home", "tmp", "config", "cache"]
+    private static func refused() -> NSError {
+        NSError(domain: "LibertyLink.CommunityProfile", code: 1,
+                userInfo: [NSLocalizedDescriptionKey: "Community profile isolation could not be established."])
+    }
+
+    private static func privateDirectory(_ url: URL) throws {
+        let attr = try FileManager.default.attributesOfItem(atPath: url.path)
+        guard attr[.type] as? FileAttributeType == .typeDirectory,
+              (attr[.posixPermissions] as? NSNumber)?.intValue == 0o700,
+              (attr[.ownerAccountID] as? NSNumber)?.uint32Value == getuid(),
+              url.resolvingSymlinksInPath().standardizedFileURL.path == url.path else {
+            throw refused()
+        }
+    }
+
+    private static func overlaps(_ a: URL, _ b: URL) -> Bool {
+        let lhs = a.path, rhs = b.path
+        return lhs == rhs || lhs.hasPrefix(rhs + "/") || rhs.hasPrefix(lhs + "/")
+    }
+
+    static func prepare(accountID: String, sourceDataHome: URL, protectionRoot: URL,
+                        baseEnvironment: [String: String]) throws -> MacCommunityProfile {
+        // Only the ID returned by a successful authenticated account response
+        // belongs here, never a request parameter, nickname or bearer.
+        guard accountID.utf8.count == 32, accountID.utf8.allSatisfy({
+            (48...57).contains($0) || (97...102).contains($0)
+        }) else { throw refused() }
+        let fm = FileManager.default
+        let base = protectionRoot.resolvingSymlinksInPath().standardizedFileURL
+        let story = sourceDataHome.resolvingSymlinksInPath().standardizedFileURL
+            .appendingPathComponent("gtaiv", isDirectory: true).resolvingSymlinksInPath().standardizedFileURL
+        let category = base.appendingPathComponent("community-sessions", isDirectory: true)
+        guard !overlaps(story, category), base.path.hasPrefix("/"), base.path != "/" else {
+            throw refused()
+        }
+        // Never follow a redirected protection hierarchy.
+        guard protectionRoot.standardizedFileURL.path == base.path else { throw refused() }
+        try fm.createDirectory(at: base, withIntermediateDirectories: true)
+        do {
+            try fm.createDirectory(at: category, withIntermediateDirectories: false,
+                                   attributes: [.posixPermissions: 0o700])
+        } catch {
+            // Existing directory is acceptable only after owner/mode/no-link checks.
+            try privateDirectory(category)
+        }
+        try privateDirectory(category)
+        let root = category.appendingPathComponent(UUID().uuidString.lowercased(), isDirectory: true)
+        try fm.createDirectory(at: root, withIntermediateDirectories: false,
+                               attributes: [.posixPermissions: 0o700])
+        do {
+            try privateDirectory(root)
+            for leaf in subfolders {
+                let folder = root.appendingPathComponent(leaf, isDirectory: true)
+                try fm.createDirectory(at: folder, withIntermediateDirectories: false,
+                                       attributes: [.posixPermissions: 0o700])
+                try privateDirectory(folder)
+                guard try fm.contentsOfDirectory(atPath: folder.path).isEmpty else { throw refused() }
+            }
+            // Restrict child environment to benign display/locale settings.
+            // In particular HOME/XDG values, cloud flags, LLN3 and credentials
+            // from the launcher or parent shell cannot bleed into this process.
+            var env = [String: String]()
+            for key in ["LANG", "LC_ALL", "LC_CTYPE", "TZ"] {
+                if let value = baseEnvironment[key], value.utf8.count <= 256 { env[key] = value }
+            }
+            env["PATH"] = "/usr/bin:/bin"
+            env["HOME"] = root.appendingPathComponent("home").path
+            env["XDG_DATA_HOME"] = root.appendingPathComponent("data").path
+            env["XDG_CONFIG_HOME"] = root.appendingPathComponent("config").path
+            env["XDG_CACHE_HOME"] = root.appendingPathComponent("cache").path
+            env["TMPDIR"] = root.appendingPathComponent("tmp").path
+            env["LLMP_COMMUNITY_ISOLATED_ROOT"] = root.path
+            env["LLMP_COMMUNITY_PROFILE_PROBE"] = "1"
+            for key in ["GTAIV_SAVE_SYNC", "GTAIV_ACHIEVEMENTS", "GTAIV_STEAM_ACHIEVEMENTS",
+                        "GTAIV_TRAINER", "GTAIV_CONTINUE", "GTAIV_SKIP_INTRO", "GTAIV_MODS"] {
+                env[key] = "0"
+            }
+            return MacCommunityProfile(accountID: accountID, root: root, environment: env)
+        } catch {
+            // Nothing is removed automatically, even on failure. A private
+            // one-use directory can be reviewed and cleaned by the operator.
+            throw error
+        }
+    }
+
+    func belongs(to currentAccountID: String) -> Bool { currentAccountID == accountID }
+}
