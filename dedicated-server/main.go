@@ -355,6 +355,7 @@ func nativeServeCount(c *net.UDPConn,count *atomic.Int32)error{
  var worldSnapshotSequence uint32
  var hostStory storyHost
  var hostWorld hostWorldAuthority
+ var hostCars hostCarClaims
  var snapshotClock worldSnapshotClock
  flushWorld:=func(now time.Time){
   if snapshotClock.take(now){sendWorldSnapshots(c,peers,world,&worldSnapshotSequence);sendHostWorldBindings(c,peers,hostWorld.bindSnapshots(peers,world,hostStory,worldSnapshotSequence,incarnation,now))}
@@ -393,6 +394,7 @@ func nativeServeCount(c *net.UDPConn,count *atomic.Int32)error{
   priorStoryHost:=hostStory.id
   expireStoryHost(&hostStory,peers,now)
   if hostWorld.sync(world,hostStory,now){snapshotClock.request()}
+  hostCars.sync(peers,hostStory,now)
   clearReservedPassengerClaims(peers,world,hostStory,now)
   if priorStoryHost!=hostStory.id{restrictParkedVehicles(world,hostStory,now);snapshotClock.request()}
   modules.sync(hostStory,peers,now)
@@ -615,6 +617,12 @@ func nativeServeCount(c *net.UDPConn,count *atomic.Int32)error{
    p,ok:=peers[a.String()];if !ok||p.id!=binary.BigEndian.Uint64(buf[8:16])||incarnation!=binary.BigEndian.Uint64(buf[16:24])||now.Sub(p.seen)>nativeTTL{continue}
    _,_=c.WriteToUDP(hostWorld.status(p.id,incarnation,hostStory,binary.BigEndian.Uint32(buf[24:28]),now),a)
    if r:=hostWorld.receiptPacket(p.id,incarnation,hostStory,peers,now);r!=nil{_,_=c.WriteToUDP(r,a)}
+   continue
+  }
+  if n==hostCarUpSize&&(string(buf[:8])==hostCarRequest||string(buf[:8])==hostCarDecision){
+   decision:=string(buf[:8])==hostCarDecision
+   v,valid:=parseHostCarWire(buf[:n],string(buf[:8]));p,registered:=peers[a.String()];if !valid||!registered{continue}
+   if decision&&hostCars.decide(p,hostStory,peers,v,incarnation,now)||!decision&&hostCars.request(p,hostStory,&hostWorld,v,incarnation,now){hostCars.report(c,peers,v.guest,incarnation)}
    continue
   }
   if n>=hostWorldAckSize&&string(buf[:8])==hostWorldAck{
