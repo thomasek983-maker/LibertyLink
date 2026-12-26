@@ -2837,6 +2837,9 @@ class Client {
 // Player-only radar markers. Verify both the expected private marker colour
 // and its last position before touching a handle that might have been recycled
 // by the game. A failed proof suppresses that peer until the observation ends.
+// Create contract (both adapters): create() returns the raw handle it just
+// allocated (0 only if allocation failed), never a filtered 0; this class
+// proves it and removes an unproven one at once, so no arrow is orphaned.
 inline bool peer_marker_matches(Pose expected,Pose actual,int colour){
  if(colour!=6||!valid(expected)||!valid(actual))return false;
  const float x=expected.x-actual.x,y=expected.y-actual.y,z=expected.z-actual.z;
