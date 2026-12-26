@@ -231,12 +231,12 @@ static void test_server_browser_rows(){
      reply[28]=uint8_t(port>>8);reply[29]=uint8_t(port);reply[30]=uint8_t(players);
      assert(sendto(fd,reinterpret_cast<const char*>(reply.data()),int(reply.size()),0,reinterpret_cast<sockaddr*>(&source),len)==static_cast<int>(reply.size()));
     };
-    send_reply(37990,2);send_reply(37991,4);responded=true;
+    send_reply(37990,2);send_reply(37991,4);send_reply(37992,1);responded=true;
    }else std::this_thread::sleep_for(std::chrono::milliseconds(2));
   }
   assert(responded);
-  while(Clock::now()<deadline){frame(0);if(has("127.0.0.1:37990")&&has("127.0.0.1:37991"))break;std::this_thread::sleep_for(std::chrono::milliseconds(2));}
-  assert(has("127.0.0.1:37990")&&has("127.0.0.1:37991"));
+  while(Clock::now()<deadline){frame(0);if(has("127.0.0.1:37990")&&has("127.0.0.1:37991")&&has("127.0.0.1:37992"))break;std::this_thread::sleep_for(std::chrono::milliseconds(2));}
+  assert(has("127.0.0.1:37990")&&has("127.0.0.1:37991")&&has("127.0.0.1:37992"));
  };
  reply_scan();
  bool count_seen=false,full_seen=false;
@@ -256,6 +256,18 @@ static void test_server_browser_rows(){
  frame(0x79);reply_scan();
  for(int i=0;i<3;i++)frame(0x28); // focus available discovery row
  frame(0x0d);assert(!menu.open()&&menu.active()&&menu.target().port==37990&&menu.target().ip=="127.0.0.1");
+ // In a pending session, the real discovery rows remain visible but another
+ // available relay cannot silently replace the target. Current row is labeled.
+ frame(0x79);reply_scan();
+ assert(has("Connection in progress"));
+ bool current_seen=false,locked_seen=false;
+ for(const auto& value:labels){if(value.starts_with("2/4   ")&&value.ends_with("CURRENT"))current_seen=true;
+  if(value.starts_with("1/4   ")&&value.ends_with("DISCONNECT FIRST"))locked_seen=true;}
+ assert(current_seen&&locked_seen);
+ for(int i=0;i<5;i++)frame(0x28); // another available server, but locked
+ frame(0x0d);assert(menu.active()&&menu.open()&&menu.target().port==37990);
+ frame(0x26);frame(0x26); // back to CURRENT endpoint
+ frame(0x0d);frame(0);assert(menu.active()&&menu.open()&&has("SESSION CONTROLS"));
  close_socket(fd);
 #ifdef _WIN32
  WSACleanup();

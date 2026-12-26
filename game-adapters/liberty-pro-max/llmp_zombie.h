@@ -80,14 +80,26 @@ struct ZombieMode {
 };
 // Exact host-native owned waves only; observers never spawn or report kills.
 struct OnlineZombieWave {
- ZombieMode mode;uint32_t token=0;uint64_t host=0;bool aborted=false;
- bool has_work()const{return token||mode.has_work();}
+ ZombieMode mode;uint32_t token=0,epoch=0;uint64_t host=0;bool aborted=false;
+ bool has_work()const{return (token&&!aborted)||mode.has_work();}
  bool owns(uint32_t ped)const{return ped&&std::any_of(mode.peds.begin(),mode.peds.end(),[&](const ZombieMode::Ped& p){return p.handle==ped;});}
  static unsigned quota(unsigned confirmed){return confirmed<4?4:confirmed<10?10:18;}
  template<class Ops,class Send> void tick(const ModuleState& s,uint64_t self,bool allowed,uint32_t me,Pose where,Clock::time_point now,Ops& op,Send send){
-  bool active=s.zombie_active&&s.zombie_token&&s.host==self&&self&&s.joined&&!s.zombie_finished;
-  if(!active||token!=s.zombie_token||host!=self){mode.stop(op,me);token=0;host=0;aborted=false;if(!active)return;token=s.zombie_token;host=self;mode.confirmed_kills=0;}
-  if(!allowed||!me||!valid(where)||!op.exists(me)||op.dead(me)||(mode.player&&mode.player!=me)||aborted){
+  const bool active=s.zombie_active&&s.zombie_token&&s.host==self&&self&&s.joined&&!s.zombie_finished;
+  // An empty snapshot can mean packet loss, not acknowledgement of Stop.
+  // Release native work immediately, but remember the retired round.
+  if(!active){
+   mode.stop(op,me);
+   if(token)aborted=true;
+   return;
+  }
+  if(token!=s.zombie_token||host!=self||epoch!=s.epoch){
+   mode.stop(op,me);
+   token=s.zombie_token;host=self;epoch=s.epoch;mode.confirmed_kills=0;
+   // A fresh local controller cannot reconstruct an already scored wave.
+   aborted=s.zombie_count!=0;
+  }
+  if(aborted||!allowed||!me||!valid(where)||!op.exists(me)||op.dead(me)||(mode.player&&mode.player!=me)){
    aborted=true;mode.stop(op,me);send(ModuleCommand::StopRace,0);return;
   }
   mode.tick(true,me,where,now,op,true,quota(s.zombie_count));
