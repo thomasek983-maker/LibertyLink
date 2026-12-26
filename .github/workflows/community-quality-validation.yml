@@ -1,0 +1,388 @@
+name: LibertyLink quality server-first integration
+on:
+  push:
+    branches:
+      - validation/quality-server-first-20261226
+permissions:
+  contents: read
+env:
+  SOURCE_SHA: bac21753b5de79572f08ac7337e8078d9036d420
+concurrency:
+  group: liberty-quality-server-first
+  cancel-in-progress: false
+jobs:
+  windows-native:
+    if: github.repository == 'thomasek983-maker/LibertyLink' && github.event_name == 'push' && github.ref == 'refs/heads/validation/quality-server-first-20261226' && github.actor == 'thomasek983-maker'
+    runs-on: windows-2025
+    timeout-minutes: 42
+    env:
+      DOTNET_CLI_TELEMETRY_OPTOUT: '1'
+      GOTOOLCHAIN: local
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
+          ref: ${{ env.SOURCE_SHA }}
+      - uses: actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16
+        with:
+          go-version: '1.26.12'
+          cache: false
+      - uses: actions/setup-dotnet@26b0ec14cb23fa6904739307f278c14f94c95bf1
+        with:
+          dotnet-version: '8.0.416'
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
+        with:
+          node-version: '24.24.0'
+      - name: Verify pinned Node and OpenSSL
+        shell: pwsh
+        run: |
+          if ((node --version) -ne 'v24.24.0') { throw 'Unexpected Node version' }
+          if (-not (Get-Command openssl.exe -ErrorAction SilentlyContinue)) {
+            $gitOpenSsl = 'C:\Program Files\Git\usr\bin'
+            if (!(Test-Path (Join-Path $gitOpenSsl 'openssl.exe'))) { throw 'OpenSSL unavailable' }
+            $gitOpenSsl | Out-File -Append -Encoding utf8 $env:GITHUB_PATH
+          }
+      - name: Verify frozen source
+        shell: pwsh
+        run: |
+          if ((git rev-parse HEAD) -ne $env:SOURCE_SHA) { throw 'Unexpected source commit' }
+      - name: Node entry and account lifecycle tests
+        timeout-minutes: 3
+        shell: pwsh
+        working-directory: community-server
+        run: |
+          node --test --test-timeout=60000 entry.test.mjs server.test.mjs activities.test.mjs properties.test.mjs domain.test.mjs
+          if ($LASTEXITCODE) { throw 'Node tests failed' }
+      - name: Go transport tests
+        timeout-minutes: 4
+        shell: pwsh
+        working-directory: community-server/transport
+        run: |
+          if ((go env GOOS) -ne 'windows' -or (go env GOARCH) -ne 'amd64') { throw 'Unexpected target' }
+          go test -v -count=1 -timeout=90s ./...
+          if ($LASTEXITCODE) { throw 'Go tests failed' }
+      - name: Build Windows transport
+        timeout-minutes: 4
+        shell: pwsh
+        working-directory: community-server/transport
+        run: |
+          go build -trimpath -o "$env:RUNNER_TEMP/lct1.exe" .
+          if ($LASTEXITCODE) { throw 'Go build failed' }
+      - name: Compile real Windows native pipe test
+        shell: cmd
+        run: |
+          for /f "usebackq tokens=*" %%I in (`"%ProgramFiles(x86)%\Microsoft Visual Studio\Installer\vswhere.exe" -latest -products * -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath`) do set "VSROOT=%%I"
+          if not defined VSROOT exit /b 1
+          call "%VSROOT%\Common7\Tools\VsDevCmd.bat" -arch=x86 -host_arch=x64 || exit /b 1
+          cl /nologo /std:c++20 /EHsc /utf-8 /DNOMINMAX /DWIN32_LEAN_AND_ME /D_WIN32_WINNT=0x0A00 "tests\community_pipe_codec_test.cpp" /Fe:"%RUNNER_TEMP%\community-codec.exe" || exit /b 1
+          "%RUNNER_TEMP%\community-codec.exe" || exit /b 1
+          cl /nologo /std:c++20 /EHsc /utf-8 /DNOMINMAX /DWIN32_LEAN_AND_ME /D_WIN32_WINNT=0x0A00 "tests\community_frame_bridge_test.cpp" /Fe:"%RUNNER_TEMP%\community-frame.exe" || exit /b 1
+          "%RUNNER_TEMP%\community-frame.exe" || exit /b 1
+          cl /nologo /std:c++20 /EHsc /utf-8 /DNOMINMAX /DWIN32_LEAN_AND_ME /D_WIN32_WINNT=0x0A00 "tests\community_generation_replicas_test.cpp" /Fe:"%RUNNER_TEMP%\community-generation.exe" || exit /b 1
+          "%RUNNER_TEMP%\community-generation.exe" || exit /b 1
+          cl /nologo /std:c++20 /EHsc /utf-8 /DNOMINMAX /DWIN32_LEAN_AND_ME /D_WIN32_WINNT=0x0A00 "tests\windows_community_pipe_fixture.cpp" /Fe:"%RUNNER_TEMP%\community-native.exe" || exit /b 1
+      - name: Exercise actual authenticated Windows named pipe and TLS fixture
+        shell: pwsh
+        run: |
+          if ($env:RUNNER_ENVIRONMENT -ne 'github-hosted') { throw 'Expected ephemeral GitHub-hosted runner' }
+          $env:LLCT1_TEST_GENERATION = "1"
+          python community-server/transport/verify-windows-client.py "$env:RUNNER_TEMP/lct1.exe" "$env:RUNNER_TEMP/community-native.exe"
+          if ($LASTEXITCODE) { throw 'Native bridge fixture failed' }
+      - name: Publish standalone development launcher internally
+        shell: pwsh
+        run: |
+          Set-Content -Encoding ascii global.json '{"sdk":{"version":"8.0.416","rollForward":"disable"}}'
+          dotnet publish desktop/windows/LibertyLink.csproj -c Release -r win-x64 --self-contained true -o "$env:RUNNER_TEMP/launcher" -p:DebugType=None
+          if ($LASTEXITCODE) { throw 'Launcher build failed' }
+          Get-FileHash "$env:RUNNER_TEMP/launcher/LibertyLink.exe" -Algorithm SHA256
+      - name: Validate Windows Community profile refusal and local installer tests
+        shell: pwsh
+        run: |
+          dotnet run --project tests/windows_community_profile_fixture/Fixture.csproj -c Release
+          if ($LASTEXITCODE) { throw 'Windows profile fixture failed' }
+          dotnet run --project tests/windows_install_fixture/Fixture.csproj -c Release
+          if ($LASTEXITCODE) { throw 'Windows installer fixture failed' }
+          dotnet run --project tests/windows_dashboard_bridge_fixture/Fixture.csproj -c Release
+          if ($LASTEXITCODE) { throw 'Dashboard bridge fixture failed' }
+          dotnet run --project tools/windows-community-acceptance/Acceptance.csproj -c Release -- --self-test
+          if ($LASTEXITCODE) { throw 'Windows actual-game observer self-test failed' }
+      - name: Build patched native Win32 game adapter from pinned source
+        timeout-minutes: 18
+        shell: pwsh
+        run: |
+          cmake --version
+          & ./tools/build-engine.ps1
+          if ($LASTEXITCODE) { throw 'Win32 adapter build failed' }
+          Get-FileHash dist/game-client/iv-coop.asi -Algorithm SHA256
+      - name: Assemble portable Windows package and pinned ASI loader
+        timeout-minutes: 8
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force dist-windows/portable/payload,release-win | Out-Null
+          Copy-Item "$env:RUNNER_TEMP/launcher/*" dist-windows/portable/
+          Copy-Item dist/game-client/* dist-windows/portable/payload/
+          Copy-Item VERSION dist-windows/portable/payload/LibertyLink-Version.txt
+          Copy-Item docs/COMMUNITY-PREVIEW-1.md dist-windows/portable/README-COMMUNITY-PREVIEW.md
+          $manifest = Get-Content dist-windows/portable/payload/LibertyLink-Version.txt
+          if ($manifest -notcontains 'LibertyLink=0.4.0' -or $manifest -notcontains 'Protocol=LLN3') { throw 'Invalid native payload version' }
+          Push-Location dedicated-server
+          go test -count=1 ./...
+          if ($LASTEXITCODE) { throw 'LAN server tests failed' }
+          go build -trimpath -o ../dist-windows/portable/LibertyLink-Server.exe .
+          if ($LASTEXITCODE) { throw 'LAN server build failed' }
+          Pop-Location
+          $loader = Join-Path $env:RUNNER_TEMP 'll-preview-loader.zip'
+          curl.exe --fail --location --show-error --retry 2 --max-time 180 --output $loader 'https://github.com/ThirteenAG/Ultimate-ASI-Loader/releases/download/v10.1.4/Ultimate-ASI-Loader-NoPDB.zip'
+          if ($LASTEXITCODE) { throw 'ASI loader download failed' }
+          if ((Get-FileHash $loader -Algorithm SHA256).Hash.ToLowerInvariant() -ne '3b4b3a491ae0a55cb9c2a4ad0106dc4126368a7efb2e02d39d4f7119fd129a0a') { throw 'ASI loader checksum mismatch' }
+          Expand-Archive $loader "$env:RUNNER_TEMP/ll-preview-loader"
+          $dlls = @(Get-ChildItem "$env:RUNNER_TEMP/ll-preview-loader" -Recurse -File -Filter dinput8.dll)
+          if ($dlls.Count -ne 1) { throw 'Expected one pinned ASI loader' }
+          Copy-Item $dlls[0].FullName dist-windows/portable/payload/dinput8.dll
+          $h = (Get-FileHash dist-windows/portable/payload/dinput8.dll -Algorithm SHA256).Hash.ToLowerInvariant()
+          Set-Content -Encoding ascii dist-windows/portable/payload/LOADER-SHA256.txt "$h  dinput8.dll"
+          Copy-Item desktop/windows/ASI-LOADER-LICENSE.txt dist-windows/portable/payload/
+          Copy-Item LICENSE dist-windows/portable/LICENSE
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: validation-windows-engine
+          path: dist-windows/portable/
+          retention-days: 1
+          compression-level: 0
+          if-no-files-found: error
+  tauri-windows:
+    if: github.repository == 'thomasek983-maker/LibertyLink' && github.event_name == 'push' && github.ref == 'refs/heads/validation/quality-server-first-20261226' && github.actor == 'thomasek983-maker'
+    runs-on: windows-2025
+    timeout-minutes: 30
+    env:
+      GOTOOLCHAIN: local
+      CARGO_TERM_COLOR: always
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
+          ref: ${{ env.SOURCE_SHA }}
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
+        with:
+          node-version: '24.24.0'
+      - uses: actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16
+        with:
+          go-version: '1.26.12'
+          cache: false
+      - name: Verify frozen source
+        shell: pwsh
+        run: |
+          if ((git rev-parse HEAD) -ne $env:SOURCE_SHA) { throw 'Unexpected source commit' }
+      - name: Build local LAN relay resource
+        working-directory: dedicated-server
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force ../desktop/launcher/src-tauri/resources | Out-Null
+          go build -trimpath -o ../desktop/launcher/src-tauri/resources/LibertyLink-Server.exe .
+          if ($LASTEXITCODE) { throw 'LAN relay build failed' }
+      - name: Locked frontend and directory tests
+        working-directory: desktop/launcher
+        shell: pwsh
+        run: |
+          npm ci
+          if ($LASTEXITCODE) { throw 'npm ci failed' }
+          npm test
+          if ($LASTEXITCODE) { throw 'Frontend tests failed' }
+          rustc --version
+          cargo test --manifest-path src-tauri/community-directory/Cargo.toml --locked
+          if ($LASTEXITCODE) { throw 'Rust directory tests failed' }
+      - name: Native Tauri application build (no distribution)
+        working-directory: desktop/launcher
+        shell: pwsh
+        run: |
+          npm run tauri:build -- --no-bundle -- --locked
+          if ($LASTEXITCODE) { throw 'Native Tauri build failed' }
+          git diff --exit-code -- src-tauri/Cargo.lock
+          if ($LASTEXITCODE) { throw 'Unexpected Cargo lockfile change' }
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: validation-windows-dashboard
+          path: desktop/launcher/src-tauri/target/release/libertylink-launcher.exe
+          retention-days: 1
+          compression-level: 0
+          if-no-files-found: error
+  mac-validation:
+    if: github.repository == 'thomasek983-maker/LibertyLink' && github.event_name == 'push' && github.ref == 'refs/heads/validation/quality-server-first-20261226' && github.actor == 'thomasek983-maker'
+    runs-on: [self-hosted, macOS, ARM64, libertylink-mac-build]
+    timeout-minutes: 30
+    steps:
+      - name: Require authorized isolated nonpersonal Mac account before checkout
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$RUNNER_ENVIRONMENT" = self-hosted
+          test "$RUNNER_NAME" = LibertyBuild-Mac-persistent
+          test "$(uname -s)" = Darwin
+          test "$(uname -m)" = arm64
+          test "$(id -un)" = libertybuild
+          test "$(id -u)" -ne 0
+          test "$HOME" = /Users/libertybuild
+          if id -Gn | tr ' ' '\n' | grep -qx admin; then
+            echo "Runner must not use an administrative account"; exit 1
+          fi
+          for home in /Users/*; do
+            case "$home" in /Users/libertybuild|/Users/Shared) continue ;; esac
+            test ! -d "$home" || test ! -x "$home" || { echo "Another home is traversable; aborting."; exit 1; }
+          done
+          for path in "$RUNNER_TEMP" "$GITHUB_WORKSPACE"; do
+            canonical="$(cd -P -- "$path" && pwd -P)"
+            case "$canonical" in /Users/libertybuild/*) ;; *) echo "Workspace outside dedicated build account"; exit 1 ;; esac
+          done
+          xcrun --find swiftc
+          xcrun --find clang++
+          command -v python3
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
+          ref: ${{ env.SOURCE_SHA }}
+      - name: Verify frozen source and prepare isolated Go tool cache
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$SOURCE_SHA"
+          cache="$RUNNER_TEMP/ll-preview-toolcache"
+          mkdir -p "$cache"
+          echo "RUNNER_TOOL_CACHE=$cache" >> "$GITHUB_ENV"
+      - uses: actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16
+        with:
+          go-version: '1.26.12'
+          cache: false
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
+        with:
+          node-version: '24.24.0'
+      - name: Test profile, native frame, exact pinned hook, and launcher source only
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$(id -un)" = libertybuild
+          if [[ -x /opt/homebrew/bin/python3 ]]; then export PATH="/opt/homebrew/bin:$PATH"; fi
+          tmp="$(mktemp -d "$RUNNER_TEMP/ll-community.XXXXXXXX")"
+          trap 'rm -rf -- "$tmp"' EXIT
+          mkdir "$tmp/fixture-tmp"
+          chmod 700 "$tmp/fixture-tmp"
+          export TMPDIR="$tmp/fixture-tmp"
+          xcrun clang++ -arch arm64 -std=c++20 -Wall -Wextra -Werror tests/mac_community_profile_probe.cpp -o "$tmp/probe"
+          xcrun clang++ -arch arm64 -std=c++20 -Wall -Wextra -Werror -pthread tests/mac_community_frame_test.cpp -o "$tmp/frame"
+          python3 tests/mac_community_profile_probe.py "$tmp/probe"
+          "$tmp/frame"
+          xcrun clang++ -arch arm64 -std=c++20 -Wall -Wextra -Werror -pthread tests/mac_community_mailbox_ipc_fixture.cpp -o "$tmp/mailbox"
+          test "$(node --version)" = v24.24.0
+          if [[ -x /opt/homebrew/opt/openssl@3/bin/openssl ]]; then export PATH="/opt/homebrew/opt/openssl@3/bin:$PATH"; fi
+          (cd community-server/transport && go build -trimpath -o "$tmp/lct1" .)
+          LLMP_MAC_GENERATION_MAILBOX_FIXTURE="$tmp/mailbox" python3 community-server/transport/verify.py "$tmp/lct1"
+          xcrun swiftc -disable-sandbox -swift-version 5 -parse-as-library desktop/macos/MacCommunityProfile.swift tests/macos_community_profile_test.swift -o "$tmp/launcher"
+          "$tmp/launcher" "$tmp/probe"
+          upstream="$tmp/lpm"
+          git init "$upstream"
+          git -C "$upstream" fetch --no-tags --depth 1 https://github.com/Awis13/liberty-pro-max.git 9bc800e54577fe1d6b11d122e1e016a362473b6e
+          git -C "$upstream" checkout --detach FETCH_HEAD
+          python3 tools/verify_upstream.py macos "$upstream"
+          python3 tests/trainer_permission_fixture.py "$upstream"
+          python3 tools/patch_liberty_pro_max.py "$upstream" 9bc800e54577fe1d6b11d122e1e016a362473b6e
+          runtime="$tmp/x86recomp"
+          test "$(cut -d' ' -f2 "$upstream/X86RECOMP")" = 81f4bd71c2bf61ebb39fc3ec361c2be406ad91e3
+          git init "$runtime"
+          git -C "$runtime" fetch --no-tags --depth 1 https://github.com/Awis13/x86recomp.git 81f4bd71c2bf61ebb39fc3ec361c2be406ad91e3
+          git -C "$runtime" checkout --detach FETCH_HEAD
+          test "$(git -C "$runtime" rev-parse HEAD)" = 81f4bd71c2bf61ebb39fc3ec361c2be406ad91e3
+          xcrun clang++ -std=c++20 -arch arm64 -O2 -I "$runtime/src" -I "$upstream/src" -c "$upstream/src/trainer.cpp" -o "$tmp/trainer.o"
+          xcrun clang++ -std=c++20 -arch arm64 -I "$runtime/src" -I "$upstream/src" -fsyntax-only "$upstream/src/main.cpp"
+          file "$tmp/trainer.o" | grep -i arm64
+          xcrun swiftc -disable-sandbox -swift-version 5 -parse-as-library -O -target arm64-apple-macos15.0 desktop/macos/LibertyLink.swift desktop/macos/MacSaveProtection.swift desktop/macos/LauncherDashboard.swift desktop/macos/StructuredDiagnostics.swift desktop/macos/MacCommunityProfile.swift -o "$tmp/LibertyLink"
+          test -x "$tmp/LibertyLink"
+          echo "MAC COMMUNITY VALIDATION PASSED: no game launch or personal data"
+  portable-integration:
+    needs: [windows-native, tauri-windows]
+    if: github.repository == 'thomasek983-maker/LibertyLink' && github.event_name == 'push' && github.ref == 'refs/heads/validation/quality-server-first-20261226' && github.actor == 'thomasek983-maker'
+    runs-on: windows-2025
+    timeout-minutes: 8
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
+          ref: ${{ env.SOURCE_SHA }}
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
+        with:
+          name: validation-windows-engine
+          path: dist-windows/portable
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
+        with:
+          name: validation-windows-dashboard
+          path: dashboard-input
+      - name: Verify combined native package and Tauri bridge probe (no game)
+        shell: pwsh
+        run: |
+          if ((git rev-parse HEAD) -ne $env:SOURCE_SHA) { throw 'Unexpected source commit' }
+          & ./desktop/windows/integrate-dashboard.ps1 -PortableDirectory dist-windows/portable -DashboardExecutable dashboard-input/libertylink-launcher.exe
+          if (!(Test-Path dist-windows/portable/LibertyLink-Dashboard.exe) -or !(Test-Path dist-windows/portable/LibertyLink-LAN-Bridge.txt)) { throw 'Primary dashboard package missing' }
+          Get-FileHash dist-windows/portable/LibertyLink-Dashboard.exe -Algorithm SHA256
+  linux-transport-fixtures:
+    if: github.repository == 'thomasek983-maker/LibertyLink' && github.event_name == 'push' && github.ref == 'refs/heads/validation/quality-server-first-20261226' && github.actor == 'thomasek983-maker'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
+          ref: ${{ env.SOURCE_SHA }}
+      - uses: actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16
+        with:
+          go-version: '1.26.12'
+          cache: false
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
+        with:
+          node-version: '24.24.0'
+      - uses: actions/setup-dotnet@26b0ec14cb23fa6904739307f278c14f94c95bf1
+        with:
+          dotnet-version: '8.0.416'
+      - name: Actual disposable SDK and two-peer loopback TLS/IPC tests
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$SOURCE_SHA"
+          test "$(node --version)" = v24.24.0
+          export GOTOOLCHAIN=local
+          (cd community-server && node --test)
+          tmp="$(mktemp -d "$RUNNER_TEMP/ll-test.XXXXXXXX")"
+          trap 'rm -rf -- "$tmp"' EXIT
+          (cd community-server/transport && go vet ./... && go test -race -count=1 ./... && go build -race -trimpath -o "$tmp/lct1" .)
+          python3 community-server/transport/verify.py "$tmp/lct1"
+          LL_VERIFY_GENERATIONS=1 python3 community-server/transport/verify.py "$tmp/lct1"
+          c++ -std=c++20 -Wall -Wextra -Werror -pthread tests/mac_community_mailbox_ipc_fixture.cpp -o "$tmp/mailbox"
+          LLMP_MAC_MAILBOX_FIXTURE="$tmp/mailbox" python3 community-server/transport/verify.py "$tmp/lct1"
+          LLMP_MAC_GENERATION_MAILBOX_FIXTURE="$tmp/mailbox" python3 community-server/transport/verify.py "$tmp/lct1"
+          python3 community-server/transport/verify_domain.py "$tmp/lct1"
+          python3 community-server/transport/verify-windows-domain-client.py "$tmp/lct1"
+          python3 community-server/transport/verify-generation-windows-client.py
+      - name: Actual Go UDP relay plus shared server-first menu and ACL regressions
+        shell: bash
+        run: |
+          set -euo pipefail
+          tmp="$(mktemp -d "$RUNNER_TEMP/ll-lan.XXXXXXXX")"
+          trap 'rm -rf -- "$tmp"' EXIT
+          (cd dedicated-server && go test -race -count=1 ./... && go build -trimpath -o "$tmp/relay" .)
+          for test in native_menu host_permissions_client lan_chat_client lan_social_client session_admin_client; do
+            c++ -std=c++20 -pthread "tests/${test}_test.cpp" -o "$tmp/$test"
+          done
+          "$tmp/native_menu"
+          python3 - "$tmp" <<'PY'
+          import pathlib,socket,subprocess,sys,time
+          root=pathlib.Path(sys.argv[1])
+          for name in ("host_permissions_client","lan_chat_client","lan_social_client","session_admin_client"):
+              with socket.socket(socket.AF_INET,socket.SOCK_DGRAM) as probe:
+                  probe.bind(("127.0.0.1",0));port=probe.getsockname()[1]
+              with subprocess.Popen([str(root/"relay"),"--bind","127.0.0.1","--port",str(port),"--discovery-port","0"],stdout=subprocess.DEVNULL,stderr=subprocess.PIPE) as relay:
+                  try:
+                      time.sleep(.25)
+                      if relay.poll() is not None: raise RuntimeError("relay failed")
+                      subprocess.run([str(root/name),str(port)],check=True,timeout=60)
+                  finally:
+                      relay.terminate()
+                      try: relay.wait(timeout=5)
+                      except subprocess.TimeoutExpired: relay.kill();relay.wait()
+          PY
