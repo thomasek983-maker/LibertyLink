@@ -94,3 +94,44 @@ incarnation restart, old epoch, guest reconnect, legacy upload downgrade and
 lifecycle expiry. Actual C++ client queries and publishes synthetic bounded
 records to actual local Go relay. No real gameplay, local profile, external
 service, production clean-world suppression or new release was tested.
+
+## Native producer: engine pool cut (`LLMP_SYNC_HOST_WORLD=1`, developer opt-in)
+
+`llmp_entity_pool.h` reads the engine's own `CPool<CPed>` / `CPool<CVehicle>`
+slot table read-only (no entity memory, no writes). A script handle is
+`slot << 8 | generation`. A cut counts as complete only if, within one frame:
+the header is plausible and `m_nUsed` equals the live slots; `DOES_CHAR_EXIST` /
+`DOES_VEHICLE_EXIST` accepts every enumerated handle; handles obtained without
+the pool (local player ped, own car, `GET_CLOSEST_CAR`) are members of it;
+and header plus slot bytes are unchanged after all entities were read.
+Otherwise no cut is sent (never an empty one). The memory reader checks page
+commitment/protection on Mac and uses `ReadProcessMemory` on Windows, so a
+wrong address fails instead of faulting.
+
+Pool variables per exact executable, never transplanted:
+1.0.8.0 (Mac): vehicles `0x01252CD0` (used by pinned liberty-pro-max itself),
+peds `0x018CB03C` (IV-SDK 1.0.8.0 column + 0x400000). 1.2.0.59 (Windows):
+peds `0x018B6F1C` (pinned iv-coop), vehicles `0x012E22A4` (GrandCoopIV,
+IV-SDK .NET 12059.ini); Windows also requires `query_game_version()` to equal
+iv-coop's supported version. The witness checks are what make a wrong
+address show up as a refusal in the log instead of a false world.
+
+`llmp_host_world.h` turns the cut into LLW2: every eligible entity within a
+bounded region (110 m, shrinking when more than 112 records would be needed,
+15 m exit margin) is included. Eligible = on-foot non-mission non-player
+ambient peds with ordinary models; empty, alive, non-mission supported cars.
+Excluded entities are positively classified; any unreadable one aborts the
+cut. A published entity missing from a later cut is counted *destroyed* only
+if its handle left the pool, otherwise *withdrawn* (streaming/region/contract).
+IDs are fresh per entity and per generation; after a relay lease expiry,
+authority change or a gap over 10 s all IDs are renewed. While active, the
+legacy 3x3 LLW1 ambient sample is off.
+
+Not covered yet (blockers): guest-side acknowledgement and complete
+application (the existing guest replica cap of 9 still applies), guest
+traffic/ped suppression with restoration, moving traffic, police, damage,
+seats of ambient cars, and missions. The relay retires at most 4096 IDs per
+epoch; a long free-roam session can exhaust that and needs a new epoch.
+Tests: `native_entity_pool_test` (synthetic memory) and
+`relay_host_world_cut_integration` (actual C++ host/guest, actual Go relay).
+No GTA runtime was available.

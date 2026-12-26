@@ -154,6 +154,15 @@ void LLMPEnvironmentSuspend(){
  if(llmp_native::environment_sync_enabled())LLMPNativeClient().withdraw_environment(now);
  if(llmp_native::wanted_hud_enabled())LLMPNativeClient().withdraw_wanted(now);
 }
+// Read-only guest memory for the engine pool reader: every page must be
+// committed and readable first, so a wrong address cannot fault the game.
+bool LLMPGuestRead(uint32_t at,uint8_t* out,uint32_t n){
+ if(!n||at>0xffffffffu-n+1)return false;
+ for(uint64_t page=at&~0xfffull;page<uint64_t(at)+n;page+=0x1000)
+  if(!g_proc->mem.IsCommitted(uint32_t(page))||(uint8_t(g_proc->mem.QueryProt(uint32_t(page)))&uint8_t(Prot::R))==0)return false;
+ for(uint32_t i=0;i<n;++i)out[i]=Rd8(at+i);
+ return true;
+}
 void LLMPNativeFrame(bool trainer_toggle) {
     using namespace llmp_native;
     AvatarFrameGuard avatar_guard;
@@ -617,7 +626,46 @@ void LLMPNativeFrame(bool trainer_toggle) {
         return true; // scripted/ambient occupants must never be displaced
       });
       add_driver_seat_map(self,seats);
-      const bool ambient_authorized=scan_peds||scan_parked;
+      // LLW2 host cut from the engine's own ped/vehicle pools (1.0.8.0 only:
+      // the pinned Mac executable). Replaces the legacy 3x3 sample while active.
+      static HostWorldPublisher host_world;
+      static EntityPoolReader host_ped_pool{entity_pools_1080.peds},host_car_pool{entity_pools_1080.vehicles};
+      const bool host_world_natives=natives::Find(*g_c,0x05801768u)&&natives::Find(*g_c,0x37C85316u)&&natives::Find(*g_c,0x6A6B4F18u)&&natives::Find(*g_c,0x3B977FD4u)&&
+        natives::Find(*g_c,exists)&&natives::Find(*g_c,get_model)&&natives::Find(*g_c,coords)&&natives::Find(*g_c,uint32_t(GET_CHAR_HEADING))&&natives::Find(*g_c,uint32_t(IS_CHAR_IN_ANY_CAR));
+      const uint16_t host_world_scope=host_world_cut_enabled()&&host_world_natives&&participation_ready?
+        uint16_t((scan_peds?host_world_peds:0)|(scan_parked&&!moving_traffic&&natives::Find(*g_c,0x0A7E36E5u)?host_world_vehicles:0)):uint16_t(0);
+      if(!host_world_scope)host_world.reset();
+      else if(host_world.due(now)){
+        auto known_ped=[&](uint32_t h){return ambient_peds.uses(h)||objective_visuals.uses_ped(h)||online_zombie_wave().owns(h)||std::any_of(avatars.begin(),avatars.end(),[&](const auto& a){return a.ped==h;});};
+        auto known_car=[&](uint32_t h){return parked_visuals.uses(h)||objective_visuals.uses_vehicle(h)||std::any_of(avatars.begin(),avatars.end(),[&](const auto& a){return a.car==h;});};
+        std::vector<uint32_t> car_witness;if(local_car)car_witness.push_back(local_car);
+        if(host_world_scope&host_world_vehicles){Wr32(Out(6),0);N(0x0A7E36E5,{Bits(own.x),Bits(own.y),Bits(own.z),Bits(60.f),0,0,Out(6)});if(OutVal(6))car_witness.push_back(OutVal(6));}
+        const auto ped_cut=(host_world_scope&host_world_peds)?host_ped_pool.enumerate(LLMPGuestRead,[&](uint32_t h){return B(exists,{h});},{g.ped}):EntityPoolCut{};
+        const auto car_cut=(host_world_scope&host_world_vehicles)?host_car_pool.enumerate(LLMPGuestRead,[&](uint32_t h){return B(car_exists,{h});},car_witness):EntityPoolCut{};
+        auto read_pose=[&](uint32_t pos_native,uint32_t heading_native,uint32_t h,WorldEntity& e){
+          for(int j=0;j<4;++j)Wr32(Out(j),0x7fc00000u);N(pos_native,{h,Out(0),Out(1),Out(2)});N(heading_native,{h,Out(3)});
+          e.x=Float(OutVal(0));e.y=Float(OutVal(1));e.z=Float(OutVal(2));e.heading=Float(OutVal(3));};
+        const auto result=host_world.publish(client,own,host_world_scope,ped_cut,car_cut,now,[&](uint8_t kind,uint32_t h,WorldEntity& e)->HostRead{
+          if(kind==WorldPed){
+            if(h==g.ped||known_ped(h)||B(0x6A6B4F18u,{h})||B(IS_CHAR_IN_ANY_CAR,{h})||B(0x05801768u,{h})||B(0x37C85316u,{h}))return HostRead::Excluded;
+            Wr32(Out(5),0);N(get_model,{h,Out(5)});e.model=OutVal(5);if(!e.model)return HostRead::Unreadable;if(!ordinary_ped_model_allowed(e.model))return HostRead::Excluded;
+            read_pose(coords,uint32_t(GET_CHAR_HEADING),h,e);
+            for(int j=0;j<3;++j)Wr32(Out(j),0x7fc00000u);N(0x3B977FD4,{h,Out(0),Out(1),Out(2)});e.vx=Float(OutVal(0));e.vy=Float(OutVal(1));e.vz=Float(OutVal(2));
+            e.flags=world_host_visual_ped;return HostRead::Eligible;
+          }
+          if(h==local_car||h==CurrentCar()||known_car(h)||B(0x7A422E14,{h})||B(0x2AAB340A,{h})||occupied_car(h))return HostRead::Excluded;
+          e.model=get_car_model(h);if(!e.model)return HostRead::Unreadable;if(!car_id(e.model))return HostRead::Excluded;
+          read_pose(car_coords,car_heading,h,e);e.vx=e.vy=e.vz=0;e.flags=0;return HostRead::Eligible;
+        },[&](uint8_t kind,const EntityPoolCut& c){return (kind==WorldPed?host_ped_pool:host_car_pool).unchanged(LLMPGuestRead,c);});
+        static Clock::time_point host_world_notice{};static HostCut host_world_noted=HostCut::Idle;
+        if(result!=host_world_noted||host_world_notice==Clock::time_point{}||now<host_world_notice||now-host_world_notice>=std::chrono::seconds(5)){
+          host_world_notice=now;host_world_noted=result;const auto& st=host_world.stats();
+          WarnF("LLMP: host world cut %s (pool %s); live peds=%u vehicles=%u; published peds=%u vehicles=%u radius=%.0f; destroyed=%llu withdrawn=%llu renewed=%llu\n",
+            host_cut_name(result),pool_failure_name(st.pool),st.live_peds,st.live_cars,st.peds,st.cars,double(st.radius),
+            (unsigned long long)st.destroyed,(unsigned long long)st.withdrawn,(unsigned long long)st.renewed);
+        }
+      }
+      const bool ambient_authorized=(scan_peds||scan_parked)&&!host_world_scope;
       if(!ambient_authorized){ambient_out.clear();client.forget_local_entities(WorldPed);last_ambient_scan={};}
       if(ambient_scan_due(ambient_authorized,last_ambient_scan,now)){
         last_ambient_scan=now;client.begin_world_scan();std::vector<WorldEntity> found;std::vector<uint32_t> scanned;

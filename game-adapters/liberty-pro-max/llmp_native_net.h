@@ -2669,6 +2669,12 @@ class Client {
   outgoing.push_back(e);local_tracks.erase(it);
  }
  void begin_world_scan(){for(auto& kv:local_tracks)kv.second.seen=false;}
+ // A fresh network ID not bound to any local handle (LLW2 host cuts). Shares
+ // the monotonic serial with track_local_entity, so neither reuses the other's.
+ uint64_t reserve_entity_id(){
+  if(!own)return 0;
+  for(;;){uint32_t serial=local_entity_sequence++;if(!serial)continue;const uint64_t id=(own&0xffffffff00000000ull)|serial;if(id!=own)return id;}
+ }
  uint64_t track_local_entity(uint8_t kind,uint32_t handle){
   if(!own||!handle||kind<WorldPed||kind>WorldObject)return 0;
   const uint64_t key=(uint64_t(kind)<<32)|handle;
