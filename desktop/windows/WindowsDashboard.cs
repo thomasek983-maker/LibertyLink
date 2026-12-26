@@ -505,12 +505,13 @@ internal sealed partial class Launcher
 
         void ShowPage(string key)
         {
-            foreach (var pair in pages) pair.Value.Visible = pair.Key == key;
+            string visualKey = key == "Servers" ? "Multiplayer" : key;
+            foreach (var pair in pages) pair.Value.Visible = pair.Key == visualKey;
             foreach (var pair in navButtons) pair.Value.Selected = pair.Key == key;
             var page = pageNames.First(item => item.Key == key);
             pageTitleLabel.Text = (cz ? page.Cz : page.En).ToUpperInvariant();
             pageSubtitleLabel.Text = cz ? page.SubtitleCz : page.SubtitleEn;
-            if (pages.TryGetValue(key, out var selectedPage)) selectedPage.BringToFront();
+            if (pages.TryGetValue(visualKey, out var selectedPage)) selectedPage.BringToFront();
         }
 
         navigateDashboard=ShowPage;
@@ -649,12 +650,34 @@ internal sealed partial class Launcher
             MakeButton(cz ? "Diagnostika" : "Diagnostics", () => ShowPage("Diagnostics"), DashboardButtonKind.Secondary, 150)), 48);
 
         var multiplayer = CreatePage("Multiplayer");
-        var direct = Card(multiplayer, cz ? "PŘÍMÉ PŘIPOJENÍ" : "DIRECT CONNECT",
-            cz ? "Zadej adresu důvěryhodné LAN nebo privátní virtuální LAN session." : "Connect to a trusted LAN or private virtual-LAN session.", 220);
-        Add(direct, Row(nickname), 42);
-        Add(direct, Row(host, port, play, cancel), 48);
-        directReady=new Label{ForeColor=DashboardTheme.Muted,Font=new Font("Segoe UI",9),TextAlign=ContentAlignment.MiddleLeft,AutoEllipsis=true};
-        Add(direct,directReady,30);
+        var sessionBrowser = Card(multiplayer, cz ? "LIBERTY CITY · SERVERY" : "LIBERTY CITY · SERVERS",
+            cz ? "Vyber skutečný LAN server nebo zadej privátní adresu. Veřejný matchmaking zatím není aktivní." : "Select a discovered LAN session or enter a private address. Public matchmaking is not active yet.", 473);
+        var browserSplit = new TableLayoutPanel { Dock = DockStyle.Fill, ColumnCount = 2, RowCount = 1,
+            BackColor = DashboardTheme.Panel, Margin = new Padding(0), Padding = new Padding(0) };
+        browserSplit.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 60));
+        browserSplit.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 40));
+        var serverColumn = new TableLayoutPanel { Dock = DockStyle.Fill, ColumnCount = 1, RowCount = 0,
+            BackColor = DashboardTheme.Panel, Margin = new Padding(0, 0, 12, 0) };
+        var connectColumn = new TableLayoutPanel { Dock = DockStyle.Fill, ColumnCount = 1, RowCount = 0,
+            BackColor = DashboardTheme.Panel, Margin = new Padding(12, 0, 0, 0) };
+        Label SectionLabel(string text) => new Label { Text = text, ForeColor = DashboardTheme.Accent,
+            Font = new Font("Segoe UI", 10, FontStyle.Bold), TextAlign = ContentAlignment.MiddleLeft, AutoEllipsis = true };
+        Add(serverColumn, SectionLabel(cz ? "NALEZENÉ LAN RELACE" : "DISCOVERED LAN SESSIONS"), 28);
+        Add(serverColumn, Row(scan, joinSelectedButton), 44);
+        Add(serverColumn, servers, 300);
+        Add(connectColumn, SectionLabel(cz ? "RYCHLÉ PŘIPOJENÍ" : "QUICK CONNECT"), 28);
+        Add(connectColumn, nickname, 42);
+        Add(connectColumn, Row(host, port), 42);
+        Add(connectColumn, play, 42);
+        Add(connectColumn, cancel, 42);
+        directReady = new Label { ForeColor = DashboardTheme.Muted, Font = new Font("Segoe UI", 9),
+            TextAlign = ContentAlignment.MiddleLeft, AutoEllipsis = true };
+        Add(connectColumn, directReady, 42);
+        Add(connectColumn, new Label { Text = cz ? "Pouze důvěryhodná LAN / VPN. Veřejná komunitní hra zatím není dostupná." : "Trusted LAN / VPN only. Public community play is not available yet.",
+            ForeColor = DashboardTheme.Muted, Font = new Font("Segoe UI", 9), TextAlign = ContentAlignment.MiddleLeft }, 64);
+        browserSplit.Controls.Add(serverColumn, 0, 0);
+        browserSplit.Controls.Add(connectColumn, 1, 0);
+        Add(sessionBrowser, browserSplit, 382);
 
         var hostCard = Card(multiplayer, cz ? "HOSTOVAT LAN" : "HOST A LAN SESSION",
             cz ? "Vyber síťové rozhraní, na kterém poběží lokální relay." : "Choose the local network interface for your relay.", 140);
@@ -668,12 +691,6 @@ internal sealed partial class Launcher
             ForeColor = DashboardTheme.Muted,
             Font = new Font("Segoe UI", 9)
         }, 30);
-
-        var serversPage = CreatePage("Servers");
-        var browserCard = Card(serversPage, cz ? "PROHLÍŽEČ LAN SERVERŮ" : "LAN SERVER BROWSER",
-            cz ? "Vyhledávání v místní síti a privátní virtuální LAN." : "Discover sessions on your local network or private virtual LAN.", 350);
-        Add(browserCard, Row(scan, joinSelectedButton), 44);
-        Add(browserCard, servers, 218);
 
         var playersPage = CreatePage("Players");
         var playersCard = Card(playersPage, cz ? "SEZNAM HRÁČŮ" : "PLAYER ROSTER",
@@ -807,7 +824,7 @@ internal sealed partial class Launcher
         var exitCard=Card(settingsPage,cz?"UKONČIT":"EXIT",cz?"Ukončí launcher a jeho lokální relay.":"Closes the launcher and its local relay.",140);
         exitButton=MakeButton(cz?"Ukončit launcher":"Exit launcher",Close,DashboardButtonKind.Secondary,160);
         Add(exitCard,Row(exitButton),48);
-        ShowPage("Home");
+        ShowPage("Servers");
     }
 
     void RefreshControls(){

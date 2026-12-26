@@ -1,0 +1,132 @@
+// SPDX-License-Identifier: GPL-3.0-only
+import { createServer } from 'node:http';
+import { createHash, randomBytes, scrypt, timingSafeEqual } from 'node:crypto';
+import { promisify } from 'node:util';
+import { DatabaseSync } from 'node:sqlite';
+import { pathToFileURL, fileURLToPath } from 'node:url';
+import { chmodSync, mkdirSync, readFileSync } from 'node:fs';
+import { dirname, resolve } from 'node:path';
+const derive = promisify(scrypt);
+const digest = value => createHash('sha256').update(value).digest('hex');
+const token = () => randomBytes(32).toString('base64url');
+const validName = value => typeof value === 'string' && /^[a-zA-Z0-9_-]{3,24}$/.test(value);
+const validPassword = value => typeof value === 'string' && value.length >= 12 && Buffer.byteLength(value) <= 128;
+const json = (res, status, data) => {
+  res.writeHead(status, {'Content-Type':'application/json; charset=utf-8','Cache-Control':'no-store','X-Content-Type-Options':'nosniff'});
+  res.end(JSON.stringify(data));
+};
+class HttpError extends Error { constructor(status, message){ super(message); this.status=status; } }
+const reject = (status, message) => { throw new HttpError(status,message); };
+async function body(req) {
+  if ((req.headers['content-type'] ?? '').split(';')[0] !== 'application/json') reject(415,'JSON required');
+  let size=0; const chunks=[];
+  for await (const chunk of req) { size += chunk.length; if (size>8192) reject(413,'Request too large'); chunks.push(chunk); }
+  let value; try { value=JSON.parse(Buffer.concat(chunks).toString('utf8')); } catch { reject(400,'Invalid JSON'); }
+  if (!value || Array.isArray(value) || typeof value !== 'object') reject(400,'Expected JSON object');
+  return value;
+}
+const sameToken=(a,b)=>typeof a==='string' && typeof b==='string' && timingSafeEqual(Buffer.from(digest(a),'hex'),Buffer.from(digest(b),'hex'));
+const valueFields=['name','description','mode','maxPlayers','allowRegistration'];
+const defaultSettings = {name:'LibertyLink Community',description:'Official community server',mode:'Freeroam',maxPlayers:4,allowRegistration:true};
+function validateSettings(input, existing) {
+  if (Object.keys(input).some(k=>!valueFields.includes(k))) reject(400,'Unknown settings field');
+  const next={...existing,...input};
+  if(typeof next.name!=='string'||!next.name.trim()||next.name.length>64||typeof next.description!=='string'||next.description.length>280||!['Freeroam','Story','Minigames'].includes(next.mode)||!Number.isInteger(next.maxPlayers)||next.maxPlayers<1||next.maxPlayers>4||typeof next.allowRegistration!=='boolean') reject(400,'Invalid settings');
+  return next;
+}
+const assets = new Map([['index.html','text/html'],['community.html','text/html'],['getting-started.html','text/html'],['server-guide.html','text/html'],['styles.css','text/css'],['experience.css','text/css'],['app.js','text/javascript'],['experience.js','text/javascript'],['community.js','text/javascript'],['community-config.js','text/javascript'],['assets/liberty-city.svg','image/svg+xml']]);
+const webRoot=fileURLToPath(new URL('../website/',import.meta.url));
+export function createCommunity({database=':memory:', adminKey, now=Date.now, publicOrigin=''}={}) {
+  if(publicOrigin && (new URL(publicOrigin).protocol!=='https:' || new URL(publicOrigin).origin!==publicOrigin)) throw new Error('Public Origin must be an HTTPS origin');
+  if(typeof adminKey!=='string'||adminKey.length<32) throw new Error('Provide a randomly generated admin key of at least 32 characters');
+  if(database!==':memory:') mkdirSync(dirname(resolve(database)), {recursive:true, mode:0o700});
+  const db=new DatabaseSync(database);
+  if(database!==':memory:') chmodSync(database,0o600);
+  db.exec(`PRAGMA journal_mode=WAL; PRAGMA foreign_keys=ON;
+    CREATE TABLE IF NOT EXISTS accounts (id TEXT PRIMARY KEY, username TEXT NOT NULL UNIQUE COLLATE NOCASE, salt TEXT NOT NULL, hash TEXT NOT NULL, created INTEGER NOT NULL);
+    CREATE TABLE IF NOT EXISTS sessions (hash TEXT PRIMARY KEY, account_id TEXT NOT NULL REFERENCES accounts(id) ON DELETE CASCADE, expires INTEGER NOT NULL);
+    CREATE TABLE IF NOT EXISTS settings (id INTEGER PRIMARY KEY CHECK(id=1), data TEXT NOT NULL);`);
+  db.prepare('INSERT OR IGNORE INTO settings VALUES (1,?)').run(JSON.stringify(defaultSettings));
+  const settings=()=>JSON.parse(db.prepare('SELECT data FROM settings WHERE id=1').get().data);
+  const getAccount=req=>{
+    const auth=req.headers.authorization;
+    if(typeof auth!=='string'||!/^Bearer [A-Za-z0-9_-]{43}$/.test(auth)) reject(401,'Authentication required');
+    const hashed=digest(auth.slice(7));
+    const account=db.prepare('SELECT a.id,a.username FROM sessions s JOIN accounts a ON a.id=s.account_id WHERE s.hash=? AND s.expires>?').get(hashed,now());
+    if(!account) reject(401,'Authentication required'); return {account,hashed};
+  };
+  const requireAdmin=req=>{if(!sameToken(req.headers.authorization,`Bearer ${adminKey}`)) reject(403,'Admin credentials required');};
+  const issueSession=account=>{
+    const sessionToken=token(); db.prepare('DELETE FROM sessions WHERE expires<=?').run(now());
+    db.prepare('INSERT INTO sessions VALUES (?,?,?)').run(digest(sessionToken),account.id,now()+7*86400000);
+    return {account,token:sessionToken,expiresIn:604800};
+  };
+  const rate=new Map(); let ongoing=0;
+  function limit(key,max,interval) {
+    const time=now();
+    for (const [k,v] of rate) if(v.reset<=time) rate.delete(k);
+    const entry=rate.get(key);
+    if(entry){if(entry.count>=max) reject(429,'Too many requests');entry.count++;}
+    else { if(rate.size>=4096) reject(429,'Try later'); rate.set(key,{count:1,reset:time+interval}); }
+  }
+  async function passwordHash(password,salt){
+    if(ongoing>=4) reject(429,'Try later'); ongoing++;
+    try{return Buffer.from(await derive(password,Buffer.from(salt,'hex'),64,{N:32768,r:8,p:1,maxmem:64*1024*1024})).toString('hex');}finally{ongoing--;}
+  }
+  const server=createServer({requestTimeout:10000,headersTimeout:5000,maxHeaderSize:8192},async(req,res)=>{
+    try {
+      const path=new URL(req.url,'http://localhost').pathname;
+      const verb=req.method;
+      if(publicOrigin&&req.headers.origin===publicOrigin){
+        res.setHeader('Access-Control-Allow-Origin',publicOrigin);res.setHeader('Vary','Origin');
+        res.setHeader('Access-Control-Allow-Methods','GET, POST, PATCH, OPTIONS');res.setHeader('Access-Control-Allow-Headers','Content-Type, Authorization');
+      }
+      if(verb==='OPTIONS') {if(!publicOrigin||req.headers.origin!==publicOrigin) return json(res,403,{error:'Origin not allowed'});res.writeHead(204);return res.end();}
+      if(verb==='GET'&&(path==='/'||assets.has(path.slice(1)))){
+        const asset=path==='/'?'index.html':path.slice(1);const mime=assets.get(asset);
+        let content;try{content=readFileSync(resolve(webRoot,asset));}catch{return json(res,404,{error:'Asset missing'});}
+        res.writeHead(200,{'Content-Type':mime+'; charset=utf-8','Cache-Control':'no-cache','X-Content-Type-Options':'nosniff','Content-Security-Policy':"default-src 'self'; img-src 'self' https://shared.akamai.steamstatic.com; style-src 'self'; script-src 'self'; connect-src 'self'; frame-ancestors 'none'; base-uri 'self'; form-action 'self'"});return res.end(content);
+      }
+      const ip=req.socket.remoteAddress??'unknown';
+      limit(`api:${ip}`,120,60000);
+      if(verb==='GET'&&path==='/health') return json(res,200,{status:'ok',service:'libertylink-community',version:1});
+      if(verb==='GET'&&path==='/v1/servers') {
+        const s=settings(); return json(res,200,{servers:[{id:'official-community',name:s.name,description:s.description,mode:s.mode,maxPlayers:s.maxPlayers,online:false,players:null,joinable:false,reason:'Public gameplay transport is not yet verified'}]});
+      }
+      if(verb==='POST'&&(path==='/v1/accounts'||path==='/v1/login')) {
+        limit(`auth:${ip}`,10,60000);
+        const {username,password}=await body(req);
+        if(!validName(username)||!validPassword(password)) reject(400,'Username 3–24 letters, numbers, _ or -; password at least 12 characters');
+        if(path==='/v1/accounts') {
+          if(!settings().allowRegistration) reject(403,'Registration closed');
+          const salt=randomBytes(16).toString('hex'); const hash=await passwordHash(password,salt);
+          const account={id:randomBytes(16).toString('hex'),username};
+          try {db.prepare('INSERT INTO accounts VALUES (?,?,?,?,?)').run(account.id,username,salt,hash,now());} catch(e) {if(String(e.message).includes('UNIQUE constraint')) reject(409,'Username unavailable');throw e;}
+          return json(res,201,issueSession(account));
+        }
+        const found=db.prepare('SELECT * FROM accounts WHERE username=? COLLATE NOCASE').get(username);
+        const computed=await passwordHash(password,found?.salt??'00000000000000000000000000000000');
+        if(!found||!sameToken(computed,found.hash)) reject(401,'Invalid login');
+        return json(res,200,issueSession({id:found.id,username:found.username}));
+      }
+      if(verb==='GET'&&path==='/v1/me') return json(res,200,getAccount(req).account);
+      if(verb==='POST'&&path==='/v1/logout') {const {hashed}=getAccount(req);db.prepare('DELETE FROM sessions WHERE hash=?').run(hashed);return json(res,200,{ok:true});}
+      if(path==='/v1/admin/settings') {
+        requireAdmin(req);
+        if(verb==='GET') return json(res,200,settings());
+        if(verb==='PATCH'){const next=validateSettings(await body(req),settings());db.prepare('UPDATE settings SET data=? WHERE id=1').run(JSON.stringify(next));return json(res,200,next);}
+      }
+      return json(res,404,{error:'Not found'});
+    } catch(e) {
+      if(!res.headersSent&&!res.destroyed) json(res,e instanceof HttpError?e.status:500,{error:e instanceof HttpError?e.message:'Internal error'});
+    }
+  });
+  server.on('close',()=>db.close());
+  return server;
+}
+if(process.argv[1]&&pathToFileURL(resolve(process.argv[1])).href===import.meta.url){
+  const port=Number(process.env.LL_COMMUNITY_PORT??8080);
+  if(!Number.isInteger(port)||port<1024||port>65535) throw new Error('Invalid port');
+  const server=createCommunity({database:process.env.LL_COMMUNITY_DATABASE??'./data/community.sqlite',adminKey:process.env.LL_COMMUNITY_ADMIN_KEY,publicOrigin:process.env.LL_COMMUNITY_PUBLIC_ORIGIN??''});
+  server.listen(port,'127.0.0.1',()=>console.log(`LibertyLink community control plane on 127.0.0.1:${port}`));
+}

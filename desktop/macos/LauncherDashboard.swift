@@ -126,7 +126,7 @@ struct LibertyLinkDashboard: View {
     @StateObject private var model = Installer()
     @AppStorage("LLMP_UI_LANGUAGE") private var language = Locale.current.language.languageCode?.identifier == "cs" ? "cs" : "en"
     @AppStorage("LLMP_REDUCED_MOTION") private var reducedMotion = false
-    @State private var activePage: DashboardPage = .home
+    @State private var activePage: DashboardPage = .servers
     @State private var installConfirm = false
     private var cz: Bool { language == "cs" }
 
@@ -358,25 +358,34 @@ struct LibertyLinkDashboard: View {
         }
     }
 
-    private var multiplayerPage: some View {
-        ScrollView {
-            VStack(alignment: .leading, spacing: 18) {
-                serverBrowserCard
-                directConnectCard
-                hostCard
-            }.padding(28)
-        }
-    }
+    private var multiplayerPage: some View { sessionBrowserPage }
 
-    private var serversPage: some View {
+    private var serversPage: some View { sessionBrowserPage }
+
+    private var sessionBrowserPage: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: 18) {
-                LibertyCard(title: cz ? "LAN SERVER BROWSER" : "LAN SERVER BROWSER", detail: cz ? "Servery nalezené ve stejné nebo virtuální LAN síti." : "Servers discovered on the same or virtual LAN.") {
-                    serverList
+                HStack {
+                    VStack(alignment: .leading, spacing: 6) {
+                        Text("LIBERTY CITY / ONLINE").font(.system(size: 10, weight: .bold, design: .monospaced)).tracking(1.7).foregroundStyle(Color.llGold)
+                        Text(cz ? "Vyber si relaci." : "Find your session.").font(.system(size: 32, weight: .black, design: .rounded)).foregroundStyle(Color.llText)
+                        Text(cz ? "Skutečné LAN servery, přímé připojení a lokální hosting." : "Real LAN servers, quick connect and local hosting.").font(.system(size: 13)).foregroundStyle(Color.llMuted)
+                    }
+                    Spacer()
+                    Label(cz ? "DŮVĚRYHODNÁ LAN" : "TRUSTED LAN", systemImage: "lock.shield.fill").font(.system(size: 11, weight: .bold)).foregroundStyle(Color.llGold)
+                }.padding(20).frame(maxWidth: .infinity, alignment: .leading)
+                    .background(LinearGradient(colors: [Color.llSurface, Color.llPanel, Color.llBackground], startPoint: .topLeading, endPoint: .bottomTrailing), in: RoundedRectangle(cornerRadius: 18))
+                HStack(alignment: .top, spacing: 14) {
+                    serverBrowserCard.frame(maxWidth: .infinity)
+                    VStack(spacing: 14) {
+                        directConnectCard
+                        LibertyCard(title: cz ? "KOMUNITNÍ SERVER" : "COMMUNITY SERVER") {
+                            Label(cz ? "Zatím nedostupný" : "Not available yet", systemImage: "lock.fill").foregroundStyle(Color.llMuted)
+                            Text(cz ? "Veřejné připojení zpřístupníme až po ověření bezpečného transportu." : "Public sessions will be enabled only after a secure transport is verified.").font(.system(size: 11)).foregroundStyle(Color.llMuted)
+                        }
+                    }.frame(width: 350)
                 }
-                LibertyCard(title: cz ? "PŘÍMÉ PŘIPOJENÍ" : "DIRECT CONNECT") {
-                    directFields
-                }
+                hostCard
             }.padding(28)
         }
     }
@@ -404,7 +413,7 @@ struct LibertyLinkDashboard: View {
             .frame(maxWidth: .infinity).padding(.vertical, 24)
         } else {
             ForEach(model.servers) { server in
-                Button { model.choose(server, join: true) } label: {
+                Button { model.choose(server) } label: {
                     HStack(spacing: 13) {
                         Image(systemName: "building.2.crop.circle").font(.system(size: 18)).foregroundStyle(Color.llGold)
                             .frame(width: 42, height: 42).background(Color.llGold.opacity(0.10), in: RoundedRectangle(cornerRadius: 11))
@@ -415,7 +424,7 @@ struct LibertyLinkDashboard: View {
                         Spacer()
                         Text("\(server.players)/\(server.cap)").font(.system(size: 11, weight: .semibold, design: .monospaced)).foregroundStyle(Color.llText)
                         Text("\(server.pingMs) ms").font(.system(size: 11, weight: .semibold, design: .monospaced)).foregroundStyle(Color.llGold).frame(width: 65, alignment: .trailing)
-                        Image(systemName: "arrow.up.right").font(.system(size: 10, weight: .bold)).foregroundStyle(Color.llMuted)
+                        Image(systemName: model.selectedServer == server.id ? "checkmark.circle.fill" : "circle").font(.system(size: 12, weight: .bold)).foregroundStyle(model.selectedServer == server.id ? Color.llGold : Color.llMuted)
                     }
                     .padding(12)
                     .background(Color.llSurface.opacity(model.selectedServer == server.id ? 0.95 : 0.48), in: RoundedRectangle(cornerRadius: 13))
@@ -441,13 +450,13 @@ struct LibertyLinkDashboard: View {
             }
             HStack(spacing: 10) {
                 TextField(cz ? "Privátní IPv4 adresa" : "Private IPv4 address", text: $model.host).textFieldStyle(.roundedBorder)
-                TextField("Port", text: $model.port).frame(width: 90).textFieldStyle(.roundedBorder)
-                Button { model.play() } label: { Label(cz ? "PŘIPOJIT" : "JOIN", systemImage: "arrow.right") }
-                    .buttonStyle(ActionButtonStyle(primary: true))
-                    .disabled(!model.installed || model.busy || model.gameRunning || !model.nicknameValid)
-                if model.launching {
-                    Button(cz ? "Zrušit" : "Cancel") { model.cancelPlay() }.buttonStyle(ActionButtonStyle())
-                }
+                TextField("Port", text: $model.port).frame(width: 70).textFieldStyle(.roundedBorder)
+            }
+            Button { model.play() } label: { Label(cz ? "PŘIPOJIT" : "JOIN", systemImage: "arrow.right").frame(maxWidth: .infinity) }
+                .buttonStyle(ActionButtonStyle(primary: true))
+                .disabled(!model.installed || model.busy || model.gameRunning || !model.nicknameValid)
+            if model.launching {
+                Button(cz ? "Zrušit" : "Cancel") { model.cancelPlay() }.buttonStyle(ActionButtonStyle())
             }
             Text(cz ? "Veřejný server browser a globální matchmaking zatím nejsou připojené." : "Public server listing and global matchmaking are not connected yet.")
                 .font(.system(size: 10)).foregroundStyle(Color.llMuted)
