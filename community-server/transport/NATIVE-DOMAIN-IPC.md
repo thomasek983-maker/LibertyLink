@@ -120,6 +120,10 @@ certificates on a user's normal machine. The Python harness now supports
 `--windows-pipe` **only** on an ephemeral GitHub-hosted runner: it generates a
 unique one-day loopback certificate, installs and removes only that exact
 fixture root, starts disposable Node/Go, runs the matched native child and
-cleans up. The full hosted Windows execution remains a separate validation
-step. The real game F10 menu, main-frame scheduling, Mac equivalent, actual
+cleans up. The hosted Windows named-pipe fixture passed on the actual Windows runner
+in workflow run 51952831850, job 160628352907, against source 0821689f (exact
+launcher/child PID guards, including wrong-PID refusal). A later static test
+failed on Windows text encoding, not the pipe; native ASI/package and actual
+GTA gameplay remain separate. The fixture still cannot authorize a game PID
+or physical effects. The real game F10 menu, main-frame scheduling, Mac equivalent, actual
 save/cloud isolation and genuine GTA world acceptance are still outstanding.

@@ -15,7 +15,7 @@ const creds={username:'PortalFixture',password:'unique local fixture passphrase'
 async function waitFor(fn){for(let i=0;i<200;i++){if(fn())return;await new Promise(r=>setTimeout(r,15));}assert.fail('Portal state did not settle');}
 function dom(origin){
   const d=new JSDOM(html,{url:portal+'/community.html',runScripts:'outside-only'});
-  d.window.LIBERTYLINK_COMMUNITY_API_ORIGIN=origin;d.window.AbortSignal=AbortSignal;d.window.TextDecoder=TextDecoder;
+  d.window.LIBERTYLINK_COMMUNITY_API_ORIGIN=origin;d.window.AbortSignal=AbortSignal;d.window.TextDecoder=TextDecoder;d.window.TextEncoder=TextEncoder;
   return d;
 }
 const world={id:'official-community',name:'Fixture community',description:'Synthetic listing',mode:'Freeroam',persistent:true,campaign:false,equalPlayerAccess:true,playerOperators:false,privilegedTrainer:false,plannedActivities:['Jobs','Apartments','Garages','Racing','Minigames'],maxPlayers:4,online:true,players:1,joinable:false,reason:'Entry closed'};
@@ -62,10 +62,23 @@ test('portal verified identity and preference share the native account; invalid 
   assert.equal((await (await direct('/v1/me',{bearer:native.token})).json()).preferredMode,'Jobs');
   assert.equal(webTokens.size,1);for(const token of webTokens)assert.ok(!w.document.documentElement.outerHTML.includes(token));
   assert.ok(!w.document.documentElement.outerHTML.includes(native.token));assert.equal(w.localStorage.length,0);assert.equal(w.sessionStorage.length,0);
-  bad=true;$('[data-refresh]').click();await waitFor(()=>$('#server-status').textContent.includes('unavailable'));
+  bad=true;$('[data-refresh]').click();await waitFor(()=>$('#server-status').textContent.includes('Could not verify'));
   assert.equal($('#account-user').hidden,false);assert.equal(preference.elements.preferredMode.disabled,true);
   bad=false;$('[data-refresh]').click();await waitFor(()=>!preference.elements.preferredMode.disabled);
   $('[data-logout-all]').click();await waitFor(()=>$('#account-user').hidden);
   assert.equal((await direct('/v1/me',{bearer:native.token})).status,401);
+  // The newer public design must retain password rotation and all-device logout.
+  accountForm.elements.username.value=creds.username;accountForm.elements.password.value=creds.password;
+  accountForm.dispatchEvent(new w.SubmitEvent('submit',{bubbles:true,cancelable:true,submitter:$('[value=login]')}));
+  await waitFor(()=>!$('#account-user').hidden);
+  const oldNative=await (await direct('/v1/login',{method:'POST',body:creds})).json();
+  const nextPassword='new isolated portal fixture password';
+  const passwordForm=$('#password-form');passwordForm.elements.currentPassword.value=creds.password;passwordForm.elements.newPassword.value=nextPassword;
+  passwordForm.dispatchEvent(new w.SubmitEvent('submit',{bubbles:true,cancelable:true}));
+  await waitFor(()=>$('#account-user').hidden);
+  assert.equal((await direct('/v1/me',{bearer:oldNative.token})).status,401);
+  assert.equal((await direct('/v1/login',{method:'POST',body:creds})).status,401);
+  const fresh=await (await direct('/v1/login',{method:'POST',body:{...creds,password:nextPassword}})).json();
+  assert.equal(fresh.account.id,native.account.id);assert.equal(fresh.preferredMode,'Jobs');
   assert.ok(calls.filter(c=>c.path==='/v1/servers'||c.path==='/health'||c.path==='/v1/accounts').every(c=>!c.auth));
 });

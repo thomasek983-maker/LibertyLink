@@ -6,7 +6,7 @@ import subprocess, tempfile, platform, os
 root=Path(__file__).resolve().parents[1]
 if platform.system()!='Darwin':
     raise SystemExit('Run this native fixture on macOS; Linux source contract is separate.')
-source=(root/'desktop/macos/LauncherDashboard.swift').read_text()
+source=(root/'desktop/macos/LauncherDashboard.swift').read_text(encoding="utf-8")
 start=source.index('// BEGIN CommunityEntryV1')
 end=source.index('private struct CommunityCard: View',start)
 with tempfile.TemporaryDirectory() as work:

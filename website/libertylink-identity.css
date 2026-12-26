@@ -1,0 +1,40 @@
+/* LibertyLink unified visual identity. Original project CSS; Barlow fonts are SIL OFL 1.1.
+   Local copies from Google Fonts / Barlow Project; see fonts/OFL.txt. */
+@font-face{font-family:"LL Barlow";src:url("fonts/Barlow-Regular.ttf") format("truetype");font-style:normal;font-weight:400;font-display:swap}
+@font-face{font-family:"LL Barlow Display";src:url("fonts/BarlowCondensed-Black.ttf") format("truetype");font-style:normal;font-weight:900;font-display:swap}
+:root{--ll-ink:#f6f3eb;--ll-night:#0b0d0f;--ll-panel:#181c20;--ll-amber:#f6b458;--ll-gold:#ffce85;--ll-moss:#73d6a0;--ll-body:"LL Barlow",Inter,ui-sans-serif,system-ui,sans-serif;--ll-display:"LL Barlow Display","Arial Narrow",Impact,ui-sans-serif,sans-serif;--ll-ease:cubic-bezier(.16,1,.3,1);--bg:var(--ll-night);--panel:var(--ll-panel);--amber:var(--ll-amber);--amber-strong:var(--ll-gold);--orange:var(--ll-amber);--gold:var(--ll-gold);--green:var(--ll-moss)}
+body{font-family:var(--ll-body);letter-spacing:.005em;-webkit-font-smoothing:antialiased}
+button,input,select,textarea{font-family:var(--ll-body)}
+h1,h2,h3,.large-version,.target-version,.score strong{font-family:var(--ll-display);font-weight:900}
+h1,h2,.hero h1,.page-hero h1,.section-heading h2,.section-intro h2,.server-callout h2,.faq-intro h2,.source-build h2,.troubleshooting h2,.progress-heading h2{letter-spacing:-.025em;line-height:.98}
+.cinema-copy h1,.hero h1{font-family:var(--ll-display);font-size:clamp(72px,10.3vw,151px);font-weight:900;letter-spacing:-.023em;line-height:.79;text-transform:uppercase;text-shadow:0 6px 0 #07090a80,0 16px 38px #000b}
+.cinema-copy h1 em,.hero h1 em,.page-hero h1 em{color:var(--ll-amber);font-style:normal}
+.page-hero h1{font-family:var(--ll-display);font-weight:900;text-transform:uppercase;letter-spacing:-.02em}
+.scene-card h3,.task h3,.timeline h3{font-family:var(--ll-display);font-weight:900;letter-spacing:0;font-size:clamp(22px,2.1vw,30px);line-height:1}
+.task h3,.timeline h3{font-size:24px}
+.large-version,.target-version,.score strong{font-family:var(--ll-display);letter-spacing:-.02em;font-weight:900}
+.brand{font-family:var(--ll-display);font-weight:900;font-size:18px;letter-spacing:.08em}
+.brand small{font-family:var(--ll-body);font-size:10px;font-weight:700;letter-spacing:.14em}
+.brand-mark,.mark{font-family:var(--ll-display);font-size:16px;letter-spacing:-.04em;color:#15110c;border:1px solid #ffce858c;background:linear-gradient(135deg,#ffd99e,#d98c37);box-shadow:0 6px 24px #e8a34c27;transform:skew(-7deg);border-radius:1px;clip-path:none}
+.site-header,body>header{border-bottom:1px solid #f6b45828;box-shadow:0 8px 26px #0003}
+.site-nav a,.nav-links a,.header-actions .button,.back,.language-toggle,.refresh,.filters button{letter-spacing:.075em;font-weight:800;text-transform:uppercase}
+.edition-tag,.hero-overline,.overline,.eyebrow,.label,.chapter,.hero-kicker,.card-kicker,.session-card-top,.tiny-tag,.badge,.chip,.platform-note,.state-pill{font-family:var(--ll-body);letter-spacing:.14em;font-weight:800}
+.button,.back,.refresh,.filters button{border-radius:4px;transition:background .22s var(--ll-ease),color .22s var(--ll-ease),border-color .22s var(--ll-ease),box-shadow .3s var(--ll-ease),transform .3s var(--ll-ease)}
+.button-primary,.filters button.active{background:var(--ll-amber);border-color:var(--ll-amber);color:#17120e}
+.button:hover,.back:hover,.refresh:hover,.filters button:hover{transform:translateY(-2px);border-color:var(--ll-amber);box-shadow:0 5px 25px #f6b45816}
+.cinema-copy,.hero-copy{animation:ll-enter .9s var(--ll-ease) both}
+.city-panel,.hero-data{animation:ll-enter 1.1s .13s var(--ll-ease) both;border-color:#f6b4582e;border-radius:10px}
+.cinema-slide.is-current,.city{animation:ll-city-zoom 13s ease-out both}
+.edition-tag span:first-child,.edition-tag i,.live:before,.status-dot,.live-pulse{animation:ll-pulse 2.6s ease-in-out infinite}
+.scene-card,.task,.feature-card,.session-card,.server-card{transition:transform .35s var(--ll-ease),border-color .3s var(--ll-ease),box-shadow .35s var(--ll-ease)}
+.scene-card:hover,.task:hover,.feature-card:hover,.server-card:hover{transform:translateY(-4px);border-color:#f6b45875;box-shadow:0 16px 36px #0004}
+.cinema-grain{background:repeating-linear-gradient(0deg,transparent 0 3px,#00000010 4px);opacity:.28}
+.progress-track{border-color:#f6b45835;background:#080a0b}.progress-fill{background:linear-gradient(90deg,#c77934,var(--ll-amber),var(--ll-gold));transition:width 1.05s var(--ll-ease)}
+.progress-fill:after{animation:ll-scan 4s ease-in-out infinite}
+@keyframes ll-enter{from{opacity:0;transform:translateY(17px)}to{opacity:1;transform:translateY(0)}}
+@keyframes ll-city-zoom{from{transform:scale(1.015)}to{transform:scale(1.075)}}
+@keyframes ll-pulse{0%,100%{opacity:1}50%{opacity:.55}}
+@keyframes ll-scan{0%,45%{transform:translateX(-130%)}75%,100%{transform:translateX(130%)}}
+@media(max-width:850px){.cinema-copy h1,.hero h1{font-size:clamp(63px,13vw,115px)}}
+@media(max-width:550px){.cinema-copy h1,.hero h1{font-size:clamp(48px,12.7vw,80px);letter-spacing:-.015em}.brand{font-size:14px}.brand small{font-size:8px}.task h3,.timeline h3{font-size:23px}.brand-mark,.mark{font-size:15px}}
+@media(prefers-reduced-motion:reduce){*,*::before,*::after{animation:none!important;transition:none!important;scroll-behavior:auto!important}}

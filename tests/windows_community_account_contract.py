@@ -4,8 +4,8 @@ Actual WinForms compilation and runtime HTTP behavior are separate acceptance st
 """
 from pathlib import Path
 root=Path(__file__).resolve().parents[1]
-api=(root/'desktop/windows/CommunityPanel.cs').read_text()
-ui=(root/'desktop/windows/WindowsDashboard.cs').read_text()
+api=(root/'desktop/windows/CommunityPanel.cs').read_text(encoding="utf-8")
+ui=(root/'desktop/windows/WindowsDashboard.cs').read_text(encoding="utf-8")
 assert 'AllowAutoRedirect = false, UseCookies = false, UseProxy = false' in api
 assert 'CommunityAuthenticatedRoute(string route) => route is "me" or "logout" or "logout-all" or "password" or "entry"' in api
 assert 'origin != CommunityOrigin()' in api

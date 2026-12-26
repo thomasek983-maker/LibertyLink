@@ -6,8 +6,8 @@ from pathlib import Path
 import re
 
 root = Path(__file__).resolve().parents[1]
-ui = (root / "desktop/macos/LauncherDashboard.swift").read_text()
-installer = (root / "desktop/macos/LibertyLink.swift").read_text()
+ui = (root / "desktop/macos/LauncherDashboard.swift").read_text(encoding="utf-8")
+installer = (root / "desktop/macos/LibertyLink.swift").read_text(encoding="utf-8")
 
 def section(start, end):
     return ui.split(start, 1)[1].split(end, 1)[0]

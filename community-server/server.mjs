@@ -44,7 +44,7 @@ function validateSettings(input, existing) {
   if(typeof next.name!=='string'||!next.name.trim()||next.name.length>64||typeof next.description!=='string'||next.description.length>280||next.mode!=='Freeroam'||!Number.isInteger(next.maxPlayers)||next.maxPlayers<1||next.maxPlayers>4||typeof next.allowRegistration!=='boolean') reject(400,'Invalid settings');
   return next;
 }
-const assets = new Map([['index.html','text/html'],['community.html','text/html'],['getting-started.html','text/html'],['server-guide.html','text/html'],['styles.css','text/css'],['experience.css','text/css'],['app.js','text/javascript'],['experience.js','text/javascript'],['community.js','text/javascript'],['community-config.js','text/javascript'],['assets/liberty-city.svg','image/svg+xml']]);
+const assets = new Map([['index.html','text/html'],['community.html','text/html'],['getting-started.html','text/html'],['server-guide.html','text/html'],['styles.css','text/css'],['experience.css','text/css'],['app.js','text/javascript'],['experience.js','text/javascript'],['community.js','text/javascript'],['community-config.js','text/javascript'],['assets/liberty-city.svg','image/svg+xml'],['libertylink-identity.css','text/css'],['libertylink-redesign.css','text/css'],['fonts/Barlow-Regular.ttf','font/ttf'],['fonts/BarlowCondensed-Black.ttf','font/ttf'],['fonts/OFL.txt','text/plain']]);
 const webRoot=fileURLToPath(new URL('../website/',import.meta.url));
 export function createCommunity({database=':memory:', adminKey, now=Date.now, publicOrigin='', experimentalRoom=false, proxy=false, registrationLocked=false, entryKey, elapsed=()=>performance.now(), domainConfig}={}) {
   if(publicOrigin && (new URL(publicOrigin).protocol!=='https:' || new URL(publicOrigin).origin!==publicOrigin)) throw new Error('Public Origin must be an HTTPS origin');
@@ -148,7 +148,7 @@ export function createCommunity({database=':memory:', adminKey, now=Date.now, pu
       if(verb==='GET'&&(path==='/'||assets.has(path.slice(1)))){
         const asset=path==='/'?'index.html':path.slice(1);const mime=assets.get(asset);
         let content;try{content=readFileSync(resolve(webRoot,asset));}catch{return json(res,404,{error:'Asset missing'});}
-        res.writeHead(200,{'Content-Type':mime+'; charset=utf-8','Cache-Control':'no-cache','X-Content-Type-Options':'nosniff','Content-Security-Policy':"default-src 'self'; img-src 'self' https://shared.akamai.steamstatic.com; style-src 'self'; script-src 'self'; connect-src 'self'; frame-ancestors 'none'; base-uri 'self'; form-action 'self'"});return res.end(content);
+        res.writeHead(200,{'Content-Type':mime.startsWith('font/')?mime:mime+'; charset=utf-8','Cache-Control':'no-cache','X-Content-Type-Options':'nosniff','Content-Security-Policy':"default-src 'self'; img-src 'self' https://shared.akamai.steamstatic.com; style-src 'self'; script-src 'self'; connect-src 'self'; frame-ancestors 'none'; base-uri 'self'; form-action 'self'"});return res.end(content);
       }
       const ip=proxy ? req.headers['x-real-ip'] : req.socket.remoteAddress;
       if(!isIP(ip ?? '')) reject(400,'Client address required');

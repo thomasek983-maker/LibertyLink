@@ -287,3 +287,18 @@ test('one portal identity across Windows and Mac sessions, selective and global 
   assert.equal((await call('/health')).registrationOpen,false);
   const world=(await call('/v1/servers')).servers[0];assert.equal(world.joinable,false);assert.equal(world.online,false);
 });
+
+
+test('current public site styles and licensed fonts are explicitly available in the local preview',async t=>{
+  const s=createCommunity({adminKey:key});trackServer(t,s);s.listen(0,'127.0.0.1');await once(s,'listening');
+  const root='http://127.0.0.1:'+s.address().port;
+  for(const name of ['libertylink-identity.css','libertylink-redesign.css']){
+    const r=await fetch(root+'/'+name);assert.equal(r.status,200);assert.match(r.headers.get('content-type'),/^text\/css/);assert.ok((await r.text()).length>100);
+  }
+  for(const name of ['Barlow-Regular.ttf','BarlowCondensed-Black.ttf']){
+    const r=await fetch(root+'/fonts/'+name);assert.equal(r.status,200);assert.equal(r.headers.get('content-type'),'font/ttf');
+    const b=Buffer.from(await r.arrayBuffer());assert.ok(b.length>1024);assert.ok(b.subarray(0,4).equals(Buffer.from([0,1,0,0]))||b.subarray(0,4).toString()==='OTTO');
+  }
+  const license=await fetch(root+'/fonts/OFL.txt');assert.equal(license.status,200);assert.match(await license.text(),/SIL OPEN FONT LICENSE/i);
+  assert.equal((await fetch(root+'/fonts/private.txt')).status,404);
+});
