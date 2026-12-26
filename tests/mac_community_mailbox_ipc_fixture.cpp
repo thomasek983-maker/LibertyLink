@@ -147,14 +147,21 @@ int main(int argc,char** argv){
     FrameMailbox mailbox;
     MailboxPump pump(mailbox);
     std::thread worker([&]{(void)pump.run_fixture(channel,1,channel.self());});
-    const auto until=Clock::now()+4s;
-    while(pump.state()!=MailboxPump::State::Live&&pump.state()!=MailboxPump::State::Closed&&Clock::now()<until)
+    // This no-game fixture must not simulate the 120-frame stability check
+    // using wall-clock sleeps. macOS timer coalescing on a background runner
+    // can stretch each sleep until the entire admission budget is spent.
+    // The real mailbox still requires its 120 stable frames and the worker
+    // capture/exchange/cancellation bounds remain unchanged.
+    const auto admission_until=Clock::now()+8s;
+    while(pump.state()!=MailboxPump::State::Live&&pump.state()!=MailboxPump::State::Closed&&Clock::now()<admission_until)
         std::this_thread::sleep_for(2ms);
     const auto live=pump.state()==MailboxPump::State::Live;
-    while(live&&pump.state()==MailboxPump::State::Live&&!channel.sent.load()&&Clock::now()<until){
+    if(live)for(unsigned frame=0;frame<121;++frame)mailbox.frame({1,2,3},Clock::now());
+    while(live&&pump.state()==MailboxPump::State::Live&&!channel.sent.load()&&Clock::now()<admission_until){
         mailbox.frame({1,2,3},Clock::now());
         std::this_thread::sleep_for(2ms);
     }
+    const auto until=Clock::now()+4s;
     const auto sent=channel.sent.load()!=0;
     bool observed=false;
     const auto started=Clock::now();
@@ -174,7 +181,7 @@ int main(int argc,char** argv){
     const auto elapsed=Clock::now()-started;
     pump.request_stop();
     worker.join();
-    if(!live||!sent||!completed||mailbox.admitted()||mailbox.peers(Clock::now()))return 16;
+    if(!live||!sent||!completed||mailbox.admitted()||mailbox.peers(Clock::now())){\n        std::cerr<<"MAC MAILBOX fixture incomplete: live="<<live<<" sent="<<sent<<" closed="<<completed<<"\\n";return 16;\n    }
     if(mode=="normal"&&!observed)return 17;
     if(mode!="normal"&&(elapsed>750ms||channel.sent.load()!=1))return 18;
     std::cout<<"MAC MAILBOX IPC FIXTURE "<<mode<<" PASSED\n";
