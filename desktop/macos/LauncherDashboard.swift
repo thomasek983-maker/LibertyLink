@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-only
 import SwiftUI
+import Foundation
 
 private enum DashboardPage: String, CaseIterable, Identifiable {
     case home, multiplayer, servers, players, gameSetup, mods, diagnostics, keybinds, settings
@@ -126,7 +127,8 @@ struct LibertyLinkDashboard: View {
     @StateObject private var model = Installer()
     @AppStorage("LLMP_UI_LANGUAGE") private var language = Locale.current.language.languageCode?.identifier == "cs" ? "cs" : "en"
     @AppStorage("LLMP_REDUCED_MOTION") private var reducedMotion = false
-    @State private var activePage: DashboardPage = .home
+    @StateObject private var community = CommunityAccount()
+    @State private var activePage: DashboardPage = .servers
     @State private var installConfirm = false
     private var cz: Bool { language == "cs" }
 
@@ -358,25 +360,31 @@ struct LibertyLinkDashboard: View {
         }
     }
 
-    private var multiplayerPage: some View {
-        ScrollView {
-            VStack(alignment: .leading, spacing: 18) {
-                serverBrowserCard
-                directConnectCard
-                hostCard
-            }.padding(28)
-        }
-    }
+    private var multiplayerPage: some View { sessionBrowserPage }
 
-    private var serversPage: some View {
+    private var serversPage: some View { sessionBrowserPage }
+
+    private var sessionBrowserPage: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: 18) {
-                LibertyCard(title: cz ? "LAN SERVER BROWSER" : "LAN SERVER BROWSER", detail: cz ? "Servery nalezené ve stejné nebo virtuální LAN síti." : "Servers discovered on the same or virtual LAN.") {
-                    serverList
+                HStack {
+                    VStack(alignment: .leading, spacing: 6) {
+                        Text("LIBERTY CITY / ONLINE").font(.system(size: 10, weight: .bold, design: .monospaced)).tracking(1.7).foregroundStyle(Color.llGold)
+                        Text(cz ? "Vyber si relaci." : "Find your session.").font(.system(size: 32, weight: .black, design: .rounded)).foregroundStyle(Color.llText)
+                        Text(cz ? "Skutečné LAN servery, přímé připojení a lokální hosting." : "Real LAN servers, quick connect and local hosting.").font(.system(size: 13)).foregroundStyle(Color.llMuted)
+                    }
+                    Spacer()
+                    Label(cz ? "DŮVĚRYHODNÁ LAN" : "TRUSTED LAN", systemImage: "lock.shield.fill").font(.system(size: 11, weight: .bold)).foregroundStyle(Color.llGold)
+                }.padding(20).frame(maxWidth: .infinity, alignment: .leading)
+                    .background(LinearGradient(colors: [Color.llSurface, Color.llPanel, Color.llBackground], startPoint: .topLeading, endPoint: .bottomTrailing), in: RoundedRectangle(cornerRadius: 18))
+                HStack(alignment: .top, spacing: 14) {
+                    serverBrowserCard.frame(maxWidth: .infinity)
+                    VStack(spacing: 14) {
+                        directConnectCard
+                        CommunityCard(account: community, cz: cz)
+                    }.frame(width: 350)
                 }
-                LibertyCard(title: cz ? "PŘÍMÉ PŘIPOJENÍ" : "DIRECT CONNECT") {
-                    directFields
-                }
+                hostCard
             }.padding(28)
         }
     }
@@ -404,7 +412,7 @@ struct LibertyLinkDashboard: View {
             .frame(maxWidth: .infinity).padding(.vertical, 24)
         } else {
             ForEach(model.servers) { server in
-                Button { model.choose(server, join: true) } label: {
+                Button { model.choose(server) } label: {
                     HStack(spacing: 13) {
                         Image(systemName: "building.2.crop.circle").font(.system(size: 18)).foregroundStyle(Color.llGold)
                             .frame(width: 42, height: 42).background(Color.llGold.opacity(0.10), in: RoundedRectangle(cornerRadius: 11))
@@ -415,7 +423,7 @@ struct LibertyLinkDashboard: View {
                         Spacer()
                         Text("\(server.players)/\(server.cap)").font(.system(size: 11, weight: .semibold, design: .monospaced)).foregroundStyle(Color.llText)
                         Text("\(server.pingMs) ms").font(.system(size: 11, weight: .semibold, design: .monospaced)).foregroundStyle(Color.llGold).frame(width: 65, alignment: .trailing)
-                        Image(systemName: "arrow.up.right").font(.system(size: 10, weight: .bold)).foregroundStyle(Color.llMuted)
+                        Image(systemName: model.selectedServer == server.id ? "checkmark.circle.fill" : "circle").font(.system(size: 12, weight: .bold)).foregroundStyle(model.selectedServer == server.id ? Color.llGold : Color.llMuted)
                     }
                     .padding(12)
                     .background(Color.llSurface.opacity(model.selectedServer == server.id ? 0.95 : 0.48), in: RoundedRectangle(cornerRadius: 13))
@@ -441,13 +449,13 @@ struct LibertyLinkDashboard: View {
             }
             HStack(spacing: 10) {
                 TextField(cz ? "Privátní IPv4 adresa" : "Private IPv4 address", text: $model.host).textFieldStyle(.roundedBorder)
-                TextField("Port", text: $model.port).frame(width: 90).textFieldStyle(.roundedBorder)
-                Button { model.play() } label: { Label(cz ? "PŘIPOJIT" : "JOIN", systemImage: "arrow.right") }
-                    .buttonStyle(ActionButtonStyle(primary: true))
-                    .disabled(!model.installed || model.busy || model.gameRunning || !model.nicknameValid)
-                if model.launching {
-                    Button(cz ? "Zrušit" : "Cancel") { model.cancelPlay() }.buttonStyle(ActionButtonStyle())
-                }
+                TextField("Port", text: $model.port).frame(width: 70).textFieldStyle(.roundedBorder)
+            }
+            Button { model.play() } label: { Label(cz ? "PŘIPOJIT" : "JOIN", systemImage: "arrow.right").frame(maxWidth: .infinity) }
+                .buttonStyle(ActionButtonStyle(primary: true))
+                .disabled(!model.installed || model.busy || model.gameRunning || !model.nicknameValid)
+            if model.launching {
+                Button(cz ? "Zrušit" : "Cancel") { model.cancelPlay() }.buttonStyle(ActionButtonStyle())
             }
             Text(cz ? "Veřejný server browser a globální matchmaking zatím nejsou připojené." : "Public server listing and global matchmaking are not connected yet.")
                 .font(.system(size: 10)).foregroundStyle(Color.llMuted)
@@ -637,3 +645,196 @@ struct LibertyLinkDashboard: View {
     }
 }
 
+
+// BEGIN CommunityEntryV1 (Foundation-only, also compiled by the staging probe)
+enum CommunityEntryV1 {
+    private static func valid(_ value: String) -> Bool {
+        value.utf8.count == 43 && value.utf8.allSatisfy {
+            (65...90).contains($0) || (97...122).contains($0) ||
+            (48...57).contains($0) || $0 == 45 || $0 == 95
+        }
+    }
+
+    static func issue(client: URLSession, origin: URL, session: String,
+                      challenge: String, previous: String?) async throws -> String {
+        guard origin.scheme == "https", origin.host?.isEmpty == false, origin.user == nil,
+              origin.password == nil, origin.path.isEmpty, origin.query == nil, origin.fragment == nil,
+              valid(session), valid(challenge), previous.map(valid) ?? true else {
+            throw URLError(.badURL)
+        }
+        let fields: [String:Any] = ["version":1, "server":"official-community",
+            "context":"Community", "mode":"Freeroam", "challenge":challenge,
+            "previous":previous as Any? ?? NSNull()]
+        var request = URLRequest(url: origin.appendingPathComponent("v1/entry"))
+        request.httpMethod = "POST"
+        request.setValue("Bearer " + session, forHTTPHeaderField:"Authorization")
+        request.setValue("application/json", forHTTPHeaderField:"Content-Type")
+        request.httpBody = try JSONSerialization.data(withJSONObject:fields)
+        let (data,response) = try await client.data(for:request)
+        struct Reply: Decodable {
+            let version, expiresInMs: Int
+            let server, context, mode, challenge, ticket: String
+            let previous: String?
+        }
+        guard (response as? HTTPURLResponse)?.statusCode == 200, data.count <= 4096,
+              let object = try JSONSerialization.jsonObject(with:data) as? [String:Any],
+              Set(object.keys) == Set(fields.keys).union(["ticket","expiresInMs"]) else {
+            throw URLError(.badServerResponse)
+        }
+        let reply = try JSONDecoder().decode(Reply.self,from:data)
+        guard reply.version == 1, reply.expiresInMs == 30000, reply.server == "official-community",
+              reply.context == "Community", reply.mode == "Freeroam", reply.challenge == challenge,
+              reply.previous == previous, valid(reply.ticket) else { throw URLError(.badServerResponse) }
+        return reply.ticket
+    }
+}
+// END CommunityEntryV1
+
+private final class NoCommunityRedirect: NSObject, URLSessionTaskDelegate {
+    func urlSession(_ session: URLSession, task: URLSessionTask,
+                    willPerformHTTPRedirection response: HTTPURLResponse,
+                    newRequest request: URLRequest,
+                    completionHandler: @escaping (URLRequest?) -> Void) {
+        completionHandler(nil)
+    }
+}
+
+@MainActor final class CommunityAccount: ObservableObject {
+    @Published var username = ""
+    @Published var mode = "Freeroam"
+    @Published var directory = ""
+    @Published var message = ""
+    @Published var busy = false
+    @Published private var token: String?
+    var signedIn: Bool { token != nil }
+    let origin: URL? = {
+        guard let raw = ProcessInfo.processInfo.environment["LL_COMMUNITY_ORIGIN"],
+              let url = URL(string: raw), url.scheme == "https", url.host?.isEmpty == false,
+              url.user == nil, url.password == nil, url.path.isEmpty, url.query == nil,
+              url.fragment == nil else { return nil }
+        return url
+    }()
+    private static let client: URLSession = {
+        let config = URLSessionConfiguration.ephemeral
+        config.httpShouldSetCookies = false
+        config.urlCache = nil
+        config.timeoutIntervalForResource = 8
+        return URLSession(configuration: config, delegate: NoCommunityRedirect(), delegateQueue: nil)
+    }()
+    func requestCommunityEntry(challenge: String, previous: String?) async throws -> String {
+        guard !busy, let origin, let session = token else { throw URLError(.userAuthenticationRequired) }
+        let ticket = try await CommunityEntryV1.issue(client: Self.client, origin: origin, session: session,
+                                                     challenge: challenge, previous: previous)
+        guard token == session, !busy else { throw URLError(.cancelled) }
+        return ticket
+    }
+    private struct Login: Decodable {
+        struct Identity: Decodable { let username: String }
+        let account: Identity
+        let token: String
+        let preferredMode: String
+    }
+    private struct Directory: Decodable {
+        struct Entry: Decodable { let id, name, mode: String; let online, joinable: Bool }
+        let servers: [Entry]
+    }
+    func send(_ route: String, password: String = "", cz: Bool) async {
+        guard !busy, let origin else { return }
+        busy = true
+        defer {
+            busy = false
+            if route == "logout" { token = nil }
+        }
+        var request = URLRequest(url: origin.appendingPathComponent("v1").appendingPathComponent(route))
+        request.httpMethod = route == "servers" ? "GET" : route == "me" ? "PATCH" : "POST"
+        if let token, route != "servers" {
+            request.setValue("Bearer " + token, forHTTPHeaderField: "Authorization")
+        }
+        do {
+            if ["login","accounts","me"].contains(route) {
+                let payload = route == "me" ? ["preferredMode":mode] : ["username":username,"password":password]
+                request.httpBody = try JSONEncoder().encode(payload)
+                request.setValue("application/json", forHTTPHeaderField: "Content-Type")
+            }
+            let (bytes, response) = try await Self.client.bytes(for: request)
+            let status = (response as? HTTPURLResponse)?.statusCode
+            if status == 401 { token = nil }
+            guard status == 200 || status == 201 else { throw URLError(.badServerResponse) }
+            var data = Data()
+            for try await byte in bytes {
+                guard data.count < 65536 else { throw URLError(.dataLengthExceedsMaximum) }
+                data.append(byte)
+            }
+            switch route {
+            case "servers":
+                guard let row = try JSONDecoder().decode(Directory.self, from: data).servers.first,
+                      row.id == "official-community", row.mode == "Freeroam", !row.joinable || row.online
+                    else { throw URLError(.badServerResponse) }
+                let state = row.joinable ? (cz ? "Klient nepodporován" : "Client unsupported") : "OFFLINE"
+                directory = [row.name, row.mode, state].joined(separator: " · ")
+            case "logout": message = cz ? "Odhlášeno" : "Signed out"
+            case "me": message = cz ? "Aktivita uložena" : "Activity saved"
+            default:
+                let login = try JSONDecoder().decode(Login.self, from: data)
+                guard login.account.username.lowercased() == username.lowercased(),
+                      login.token.utf8.count == 43,
+                      login.token.range(of: "^[A-Za-z0-9_-]{43}$", options: .regularExpression) != nil,
+                      ["Freeroam","Jobs","Racing","Minigames"].contains(login.preferredMode)
+                    else { throw URLError(.badServerResponse) }
+                username = login.account.username
+                mode = login.preferredMode
+                token = login.token
+                message = cz ? "Přihlášeno" : "Signed in"
+            }
+        } catch {
+            if route == "servers" { directory = cz ? "Seznam nedostupný" : "Directory unavailable" }
+            message = route == "logout" ? (cz ? "Odhlášeno pouze lokálně" : "Signed out locally only")
+                : (cz ? "Zkontroluj údaje a připojení." : "Check credentials and connection.")
+        }
+    }
+}
+
+private struct CommunityCard: View {
+    @ObservedObject var account: CommunityAccount
+    let cz: Bool
+    @State private var password = ""
+    private func submit(_ route: String) {
+        let secret = password
+        password = ""
+        Task { await account.send(route, password: secret, cz: cz) }
+    }
+    var body: some View {
+        LibertyCard(title: cz ? "ÚČET LIBERTYLINK" : "LIBERTYLINK ACCOUNT",
+                    detail: account.origin?.host ?? (cz ? "Komunitní služba není nastavena." : "Community service is not configured.")) {
+            HStack {
+                Text(account.directory.isEmpty ? (cz ? "Veřejná hra nedostupná" : "Public play unavailable") : account.directory)
+                    .font(.caption).foregroundStyle(Color.llGold)
+                Spacer()
+                Button(cz ? "Obnovit" : "Refresh") { submit("servers") }
+            }
+            Text(cz ? "Plánovaný trvalý svět bez kampaně. Práce, byty, garáže a závody. Stejná práva pro všechny, bez OP a výhod z traineru. Příběh patří do soukromého co-opu."
+                    : "Planned persistent world with jobs, apartments, garages and races. Equal access, no OP or trainer perks. Story co-op is private only.")
+                .font(.caption).foregroundStyle(Color.llMuted).fixedSize(horizontal: false, vertical: true)
+            if account.signedIn {
+                Text(account.username).bold()
+                Picker(cz ? "Aktivita" : "Activity", selection: $account.mode) {
+                    ForEach(["Freeroam","Jobs","Racing","Minigames"], id: \.self) { Text($0) }
+                }
+                HStack {
+                    Button(cz ? "Uložit aktivitu" : "Save activity") { submit("me") }
+                    Button(cz ? "Odhlásit" : "Sign out") { submit("logout") }
+                }
+            } else {
+                TextField(cz ? "Uživatel" : "Username", text: $account.username)
+                SecureField(cz ? "Vlastní heslo · min. 12 znaků" : "Unique password · 12+ characters", text: $password)
+                HStack {
+                    Button(cz ? "Přihlásit" : "Sign in") { submit("login") }
+                    Button(cz ? "Vytvořit účet" : "Register") { submit("accounts") }
+                }
+            }
+            Text(account.message.isEmpty ? (cz ? "Nikdy nepoužívej heslo Rockstar." : "Never use your Rockstar password.") : account.message)
+                .font(.caption).foregroundStyle(Color.llMuted)
+        }
+        .disabled(account.origin == nil || account.busy)
+    }
+}

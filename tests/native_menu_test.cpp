@@ -180,7 +180,8 @@ void test_avatar_preference_and_hud(){
  unsigned count=0;auto rect=[&](float x,float y,float w,float h,unsigned r,unsigned g,unsigned b,unsigned a){
   assert(std::isfinite(x)&&std::isfinite(y)&&w>0&&h>0);assert(r<=255&&g<=255&&b<=255&&a<=255);++count;
  };
- HudTheme::panel_frame(rect,.625f,.12f,.335f,.72f,.5f);HudTheme::selection(rect,.64f,.3f,.30f,.04f,.5f,.5f);assert(count==8);
+ HudTheme::panel_frame(rect,.625f,.12f,.335f,.72f,.5f);assert(count==6); // shadow, panel, header, inset, accent, divider
+ HudTheme::selection(rect,.64f,.3f,.30f,.04f,.5f,.5f);assert(count==9);
 }
 int main(){
  test_avatar_preference_and_hud();

@@ -149,18 +149,19 @@ inline std::string ui_text(const std::string& s){
 }
 // GTA IV-inspired graphite HUD: common colors and geometry, native fonts, no external artwork.
 struct HudTheme {
- static constexpr unsigned ink=14, panel=23, header=31, orange_r=232, orange_g=141, orange_b=58;
+ static constexpr unsigned ink=12, panel=21, header=34, orange_r=232, orange_g=141, orange_b=58;
  static constexpr unsigned text_r=245,text_g=245,text_b=241;
  template<class Rect> static void panel_frame(Rect rect,float x,float y,float w,float h,float e){
   auto a=[&](float v){return unsigned(std::clamp(v*e,0.f,255.f));};
   rect(x-.004f,y-.004f,w+.008f,h+.008f,0,0,0,a(150));
-  rect(x,y,w,h,panel,panel,panel,a(248));rect(x,y,w,.105f,header,header,header,a(255));
+  rect(x,y,w,h,panel,panel+2,panel+4,a(242));rect(x,y,w,.105f,header,header+2,header+4,a(255));
+  rect(x+.012f,y+.112f,w-.024f,h-.122f,12,15,18,a(75));
   rect(x,y,w,.004f,orange_r,orange_g,orange_b,a(255));
   rect(x,y+.103f,w,.002f,94,94,94,a(210));
  }
  template<class Rect>static void selection(Rect rect,float x,float y,float w,float h,float e,float pulse){
   auto a=[&](float v){return unsigned(std::clamp(v*e,0.f,255.f));};
-  rect(x,y,w,h,69,69,67,a(240));
+  rect(x,y,w,h,43,59,52,a(245));
   rect(x,y,.005f,h,orange_r,orange_g,orange_b,a(255));
   rect(x+.007f,y+h-.002f,(w-.007f)*(.18f+.13f*std::clamp(pulse,0.f,1.f)),.002f,orange_r,orange_g,orange_b,a(220));
  }
@@ -501,7 +502,7 @@ class Menu {
   if(page==Social&&cursor<rows.size())social_armed_=rows[cursor];else social_armed_={};
   const float e=std::clamp(open_amount_,0.f,1.f);
   const float slide=(1.f-e)*.065f;
-  const float x=.052f-slide,y=.075f+(1.f-e)*.018f,w=.525f,h=.735f;
+  const float x=.052f-slide,y=.075f+(1.f-e)*.018f,w=.58f,h=.735f;
   const auto alpha=[&](float value){return unsigned(std::clamp(value*e,0.f,255.f));};
   HudTheme::panel_frame(rect,x,y,w,h,e);
   text(x+.026f,y+.018f,"LIBERTYLINK",.48f,245,245,241);
@@ -529,7 +530,8 @@ class Menu {
    if(i==cursor){
     HudTheme::selection(rect,x+.018f,ry-.003f,w-.036f,.049f,e,pulse);
    }else{
-    rect(x+.026f,ry+.047f,w-.052f,.001f,64,63,59,alpha(90));
+    rect(x+.018f,ry-.003f,w-.036f,.049f,34,38,42,alpha(205));
+    rect(x+.026f,ry+.047f,w-.052f,.001f,64,68,71,alpha(100));
    }
    text(x+.035f,ry+.002f,rows[i].title,.315f,246,249,253);
    text(x+.035f,ry+.025f,rows[i].detail,.225f,i==cursor?244u:189u,i==cursor?225u:186u,i==cursor?182u:177u);
@@ -537,6 +539,7 @@ class Menu {
   rect(x+.027f,y+.672f,w-.054f,.002f,74,72,65,alpha(150));
   text(x+.027f,y+.688f,"UP/DOWN  NAVIGATE    ENTER  SELECT    BACKSPACE  BACK",.205f,193,192,186);
   text(x+.027f,y+.713f,"F10  MULTIPLAYER MENU   /   F4  TRAINER",.205f,250,189,64);
+  if(!rows.empty())text(x+w-.095f,y+.713f,std::to_string(cursor+1)+" / "+std::to_string(rows.size()),.205f,180,185,190);
   if(!notice_.empty())text(x+.027f,y+.644f,notice_,.22f,244,190,106);
  }
 };

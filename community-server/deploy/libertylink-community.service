@@ -1,0 +1,32 @@
+[Unit]
+Description=LibertyLink community accounts and directory
+After=network.target
+
+[Service]
+Type=simple
+DynamicUser=yes
+StateDirectory=libertylink-community
+StateDirectoryMode=0700
+WorkingDirectory=/opt/libertylink/community-server
+ExecStart=/usr/bin/node server.mjs
+EnvironmentFile=/etc/libertylink/community.env
+Environment=LL_COMMUNITY_DATABASE=/var/lib/libertylink-community/accounts.sqlite
+Environment=LL_TRUST_LOCAL_PROXY=1
+Restart=on-failure
+RestartSec=5
+UMask=0077
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+PrivateDevices=yes
+ProtectKernelTunables=yes
+ProtectControlGroups=yes
+RestrictAddressFamilies=AF_INET AF_UNIX
+IPAddressDeny=any
+IPAddressAllow=localhost
+CapabilityBoundingSet=
+LimitCORE=0
+
+[Install]
+WantedBy=multi-user.target
