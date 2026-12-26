@@ -1,0 +1,31 @@
+name: Exact integrated Windows native WebView2 window smoke
+on:
+  push:
+    branches: [validation/windows-native-window-20261226]
+permissions:
+  contents: read
+  actions: read
+jobs:
+  native-dashboard:
+    if: github.repository == 'thomasek983-maker/LibertyLink' && github.ref == 'refs/heads/validation/windows-native-window-20261226' && github.actor == 'thomasek983-maker'
+    runs-on: windows-2025
+    timeout-minutes: 8
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
+      - name: Download frozen QA archive and verify exact digests
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          if ($env:RUNNER_ENVIRONMENT -ne 'github-hosted') { throw 'Unexpected runner' }
+          $archive=Join-Path $env:RUNNER_TEMP 'libertylink-native-window-archive.zip'
+          curl.exe --fail --location --silent --show-error --max-time 180 --header "Authorization: Bearer $env:GH_TOKEN" --output $archive 'https://api.github.com/repos/thomasek983-maker/LibertyLink/actions/artifacts/17917741525/zip'
+          if ($LASTEXITCODE) { throw 'Frozen artifact download failed' }
+          python -X utf8 tests/windows_tauri_native_window.py $archive "$env:RUNNER_TEMP/ll-native-window"
+          if ($LASTEXITCODE) { throw 'Frozen artifact verification failed' }
+      - name: Actual native Windows launcher and WebView accessibility
+        shell: powershell
+        run: |
+          & ./tests/windows_tauri_native_window.ps1 -PortableDirectory "$env:RUNNER_TEMP/ll-native-window/portable"
