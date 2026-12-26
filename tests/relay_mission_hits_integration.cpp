@@ -39,11 +39,28 @@ int main(int argc,char** argv){
  assert(until([&](auto now){both(now,true);},[&](auto){return applied==1;}));
  pause=Clock::now()+std::chrono::milliseconds(500);while(Clock::now()<pause){both(Clock::now(),true);std::this_thread::sleep_for(std::chrono::milliseconds(25));}
  assert(applied==1);
+ // A host can receive an authorized hit in tick(), then suspend hit pumping
+ // while the gameplay frame/effect consumer is not running. Keep both real
+ // UDP peers, current story and actor snapshots alive during the pause.
+ assert(guest.queue_mission_hit(actor,20,Clock::now()));
+ pause=Clock::now()+std::chrono::milliseconds(350);while(Clock::now()<pause){both(Clock::now(),false);std::this_thread::sleep_for(std::chrono::milliseconds(25));}
+ host.pump_mission_hits(Clock::now(),[](const MissionHit&){assert(false&&"hit consumed before host poll");});
+ // Poll has requested the real relay's pending event. Receive it in tick,
+ // but do not consume it until after the relay's two-second expiry.
+ pause=Clock::now()+std::chrono::milliseconds(2350);while(Clock::now()<pause){both(Clock::now(),false);std::this_thread::sleep_for(std::chrono::milliseconds(25));}
+ assert(host.connected(Clock::now())&&guest.connected(Clock::now())&&host.story(Clock::now()).active);
+ host.pump_mission_hits(Clock::now(),[&](const MissionHit&){assert(false&&"expired locally queued mission hit applied after consumer pause");});
+ assert(applied==1);
+ // A newly observed hit in the same mission is still usable after expiry.
+ assert(guest.queue_mission_hit(actor,20,Clock::now()));
+ assert(until([&](auto now){both(now,true);},[&](auto){return applied==2;}));
+ pause=Clock::now()+std::chrono::milliseconds(500);while(Clock::now()<pause){both(Clock::now(),true);std::this_thread::sleep_for(std::chrono::milliseconds(25));}
+ assert(applied==2);
  // A distant peer may report an event locally, but the relay must deny it.
  gp={500,500,5,0};
- assert(until([&](auto now){both(now,true);},[&](auto){return guest.acknowledged.x==500&&applied==1;}));
+ assert(until([&](auto now){both(now,true);},[&](auto){return guest.acknowledged.x==500&&applied==2;}));
  assert(guest.queue_mission_hit(actor,20,Clock::now()));
  pause=Clock::now()+std::chrono::milliseconds(650);while(Clock::now()<pause){both(Clock::now(),true);std::this_thread::sleep_for(std::chrono::milliseconds(25));}
- assert(applied==1);
- std::cout<<"Guest mission gate, real C++/Go UDP hit receipt/host delivery/ack/dedup and distant denial passed\n";
+ assert(applied==2);
+ std::cout<<"Guest mission gate, real C++/Go UDP hit receipt/host delivery/ack/dedup, paused-consumer expiry and distant denial passed\n";
 }

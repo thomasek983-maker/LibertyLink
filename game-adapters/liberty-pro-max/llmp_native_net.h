@@ -1214,7 +1214,11 @@ class Client {
     const auto event=incoming_hit;incoming_hit={};
     auto it=hit_watermark.find(event.sender);
     if((it==hit_watermark.end()&&hit_watermark.size()<16)||(it!=hit_watermark.end()&&int32_t(event.seq-it->second)>0)){
-     hit_watermark[event.sender]=event.seq;apply(event); // mark before the engine call
+     // Consume even an expired delivery so a duplicate cannot become a
+     // new hit after the gameplay consumer resumes. Local queue lifetime
+     // follows the relay's bounded two-second pending observation lifetime.
+     hit_watermark[event.sender]=event.seq; // mark before the engine call
+     if(event.seen!=Clock::time_point{}&&now>=event.seen&&now-event.seen<std::chrono::seconds(2))apply(event);
     }
     send_hit_packet("LLS9ACK0",event); // retry acknowledgment even when already applied/rejected
    }
@@ -1479,7 +1483,12 @@ class Client {
    }
    if(n==static_cast<decltype(n)>(scene_camera_size)&&!std::memcmp(data.data(),"LLSCDN01",8)){SceneCamera v{};if(parse_scene_camera(data.data(),size_t(n),"LLSCDN01",v))accept_scene_camera(host_scene_camera,v,story(now),now);continue;}
    if(n==static_cast<decltype(n)>(mission_hit_size)&&!std::memcmp(data.data(),"LLS9EVT0",8)){
-    MissionHit v{};const auto h=story(now);if(parse_mission_hit(data.data(),size_t(n),"LLS9EVT0",v)&&!terminal_attempt(now)&&h.active&&h.id==own&&v.host==own&&v.epoch==h.epoch){sync_hits(h);incoming_hit=v;}continue;
+    MissionHit v{};const auto h=story(now);if(parse_mission_hit(data.data(),size_t(n),"LLS9EVT0",v)&&!terminal_attempt(now)&&h.active&&h.id==own&&v.host==own&&v.epoch==h.epoch){
+     sync_hits(h);
+     // An identical retry is not a newer local observation. Keep its
+     // first receipt time until consumed, acknowledged or retired.
+     if(!same_mission_hit(v,incoming_hit)){v.seen=now;incoming_hit=v;}
+    }continue;
    }
    if(n==static_cast<decltype(n)>(mission_hit_size)&&!std::memcmp(data.data(),"LLS9RCPT",8)){
     MissionHit v{};if(parse_mission_hit(data.data(),size_t(n),"LLS9RCPT",v)&&same_mission_hit(v,outgoing_hit))outgoing_hit={};continue;
