@@ -18,9 +18,10 @@
   const accountForm = $('#account-form'), adminForm = $('#admin-login'), settingsForm = $('#admin-settings');
   const accountStatus = $('#account-status'), serverStatus = $('#server-status'), adminStatus = $('#admin-status'), results = $('#server-results');
   const registerButton = accountForm.querySelector('button[value="register"]');
-  const logoutButton = $('[data-logout]');
+  const logoutButton = $('[data-logout]'), security = $('#security'), passwordForm = $('#password-form'), preferenceForm = $('#preference-form');
   let session = null, adminKey = null, verified = false, registrationOpen = false;
-  let generation = 0, authBusy = false, logoutBusy = false, adminBusy = false;
+  let generation = 0, authBusy = false, logoutBusy = false, adminBusy = false, accountBusy = false, accountVerified = false;
+  const modes = ['Freeroam','Jobs','Racing','Minigames'];
   const setStatus = (element,message,type='') => {
     element.textContent = message;
     element.classList.remove('error-text','success-text');
@@ -59,9 +60,13 @@
       signal:AbortSignal.timeout(8000)
     });
     if (!response.ok) {const error = new Error('http');error.status=response.status;throw error;}
-    const raw = await response.text();
-    if (raw.length > 32768) throw new Error('contract');
-    return JSON.parse(raw);
+    if (response.headers.get('content-type')?.split(';')[0].trim().toLowerCase() !== 'application/json' ||
+        Number(response.headers.get('content-length')) > 32768 || !response.body) throw new Error('contract');
+    const reader=response.body.getReader(), chunks=[];let size=0;
+    try{for(;;){const {done,value}=await reader.read();if(done)break;size+=value.byteLength;if(size>32768)throw new Error('contract');chunks.push(value);}}
+    finally{await reader.cancel().catch(()=>{});reader.releaseLock();}
+    const bytes=new Uint8Array(size);let offset=0;for(const chunk of chunks){bytes.set(chunk,offset);offset+=chunk.byteLength;}
+    try{return JSON.parse(new TextDecoder('utf-8',{fatal:true}).decode(bytes));}catch{throw new Error('contract');}
   }
   function authError(error) {
     if (error.status === 401) return lang('Invalid login or expired session.','Neplatné přihlášení nebo vypršelá relace.');
@@ -80,14 +85,17 @@
     info.textContent=[server.description,server.mode,server.online&&Number.isInteger(server.players)?server.players+'/'+server.maxPlayers:'',server.reason].filter(Boolean).join(' · ');
     desc.append(name,info);
     const status = document.createElement('span');status.className='state-pill muted-state';
-    status.textContent=server.online ? (server.joinable?lang('AVAILABLE','DOSTUPNÝ'):lang('ONLINE · CLOSED','ONLINE · UZAVŘENÝ')) : lang('OFFLINE','OFFLINE');
+    status.textContent=server.online===true ? (server.joinable?lang('AVAILABLE','DOSTUPNÝ'):lang('ONLINE · ENTRY CLOSED','ONLINE · VSTUP UZAVŘEN')) : server.online===false?lang('OFFLINE','OFFLINE'):lang('NOT VERIFIED','NEOVĚŘENO');
     if (server.online&&server.joinable) status.classList.add('success-text');
     article.append(icon,desc,status);return article;
   }
+  function accountReady(){return !!session&&verified&&accountVerified&&Date.now()<session.expiresAt&&!accountBusy&&!logoutBusy;}
   function controls() {
     lock(accountForm,!verified||authBusy||logoutBusy||!!session);
     registerButton.disabled = registerButton.disabled || !registrationOpen;
-    logoutButton.disabled = logoutBusy;
+    logoutButton.disabled = logoutBusy || accountBusy;
+    lock(preferenceForm,!accountReady());
+    lock(security,!accountReady());
     lock(adminForm,!verified||!localAdmin||adminBusy);
     lock(settingsForm,!verified||!localAdmin||!adminKey||adminBusy);
     settingsForm.elements.mode.disabled = true;
@@ -96,7 +104,7 @@
   function setReady(value,open=false) {
     verified=value;registrationOpen=value&&open;
     controls();
-    if (session&&!value) setStatus(accountStatus,lang('Directory verification is pending; this account has not been rechecked.','Ověřování služby probíhá; tento účet ještě nebyl znovu ověřen.'));
+    if (session&&!value) {accountVerified=false;setStatus(accountStatus,lang('Directory verification is pending; this account has not been rechecked.','Ověřování služby probíhá; tento účet ještě nebyl znovu ověřen.'));}
     if (!session&&!authBusy&&!logoutBusy) {
       if (!value) setStatus(accountStatus,lang('Public accounts unavailable. Hosting setup is pending.','Veřejné účty nejsou dostupné. Čeká se na hosting.'));
       else if (!registrationOpen) setStatus(accountStatus,lang('Registration is closed. Existing accounts can sign in.','Registrace je uzavřena. Stávající účty se mohou přihlásit.'));
@@ -105,9 +113,9 @@
   }
   async function refresh() {
     const request = ++generation;
-    results.replaceChildren();setReady(false);
+    results.replaceChildren();accountVerified=false;setReady(false);
     if (!origin) {
-      results.append(row({name:'LibertyLink Community',description:lang('Official community project; gameplay not hosted yet','Oficiální komunitní projekt; hra zatím není hostována'),online:false,joinable:false}));
+      results.append(row({name:'LibertyLink Community',description:lang('Official community project; gameplay not yet verified','Oficiální komunitní projekt; hra zatím nebyla ověřena')}));
       setStatus(serverStatus,lang('No public LibertyLink servers are confirmed online.','Žádný veřejný LibertyLink server není potvrzen online.'));
       return;
     }
@@ -128,11 +136,16 @@
         try {
           const profile=await call('/v1/me',{bearer:current.token});
           if(!profileMatches(profile,current))throw new Error('contract');
-          if(request===generation&&session===current)setStatus(accountStatus,lang('Signed in.','Přihlášeno.'),'success');
-        }catch {
           if(request===generation&&session===current){
-            forgetSession();
-            setStatus(accountStatus,lang('The session is no longer verified. Sign in again.','Relace již není ověřená. Přihlas se znovu.'),'error');
+            accountVerified=true;preferenceForm.elements.preferredMode.value=profile.preferredMode;controls();
+            setStatus(accountStatus,lang('Signed in.','Přihlášeno.'),'success');
+          }
+        }catch(error) {
+          if(request===generation&&session===current){
+            accountVerified=false;
+            if(error.status===401||error.message==='contract')forgetSession();else controls();
+            setStatus(accountStatus,session?lang('Account verification unavailable. Refresh to continue.','Ověření účtu nedostupné. Pro pokračování obnov seznam.'):
+              lang('The session is no longer verified. Sign in again.','Relace již není ověřená. Přihlas se znovu.'),'error');
           }
         }
       }
@@ -156,7 +169,8 @@
       ['Freeroam','Jobs','Racing','Minigames'].includes(profile.preferredMode)&&Date.now()<expected.expiresAt;
   }
   function forgetSession() {
-    session=null;$('#account-name').textContent='';$('#account-user').hidden=true;accountForm.hidden=false;controls();
+    session=null;accountVerified=false;passwordForm.reset();preferenceForm.reset();security.open=false;
+    $('#account-name').textContent='';$('#account-user').hidden=true;accountForm.hidden=false;controls();
   }
   accountForm.addEventListener('submit',async e=>{
     e.preventDefault();
@@ -171,22 +185,24 @@
     try {
       const data=await call(action==='login'?'/v1/login':'/v1/accounts',{method:'POST',body:{username,password}});
       const next=checkedSession(data,username);
+      let profile;
       if (request===generation&&verified) {
-        const profile=await call('/v1/me',{bearer:next.token});
+        profile=await call('/v1/me',{bearer:next.token});
         if (!profileMatches(profile,next)) throw new Error('contract');
       }
       if (request!==generation||!verified) {
         setStatus(accountStatus,lang('The verification changed. The request may have completed; verify again before retrying.','Ověření se změnilo. Požadavek mohl proběhnout; před opakováním znovu ověř službu.'),'error');
         return;
       }
-      session=next;$('#account-name').textContent=next.username;accountForm.hidden=true;$('#account-user').hidden=false;
+      session=next;accountVerified=true;preferenceForm.elements.preferredMode.value=profile.preferredMode;
+      $('#account-name').textContent=next.username;accountForm.hidden=true;$('#account-user').hidden=false;
       setStatus(accountStatus,lang('Signed in.','Přihlášeno.'),'success');
     } catch(error) {
       setStatus(accountStatus,authError(error),'error');
     } finally {accountForm.elements.password.value='';authBusy=false;controls();}
   });
   logoutButton.addEventListener('click',async()=>{
-    if (!session||logoutBusy) return;
+    if (!session||logoutBusy||accountBusy) return;
     const old=session;logoutBusy=true;forgetSession();
     try {
       const data=await call('/v1/logout',{method:'POST',bearer:old.token});
@@ -196,6 +212,42 @@
       setStatus(accountStatus,lang('Signed out on this page. Server revocation could not be confirmed.','Na této stránce jsi odhlášen. Zrušení relace na serveru se nepodařilo potvrdit.'),'error');
     } finally {logoutBusy=false;controls();}
   });
+  preferenceForm.addEventListener('submit',async e=>{
+    e.preventDefault();if(!accountReady()){controls();return;}
+    const preferredMode=preferenceForm.elements.preferredMode.value, current=session, request=generation;
+    if(!modes.includes(preferredMode))return;accountBusy=true;controls();
+    try{
+      const result=await call('/v1/me',{method:'PATCH',bearer:current.token,body:{preferredMode}});
+      if(!object(result)||result.preferredMode!==preferredMode||session!==current||request!==generation)throw new Error('contract');
+      setStatus(accountStatus,lang('Preference saved.','Aktivita uložena.'),'success');
+    }catch(error){
+      if(session===current){if(error.status===401)forgetSession();else accountVerified=false;}
+      setStatus(accountStatus,error.status===401?authError(error):lang('Preference not confirmed. Refresh before retrying.','Uložení aktivity nepotvrzeno. Před opakováním obnov seznam.'),'error');
+    }finally{accountBusy=false;controls();}
+  });
+  async function revokeAll(route,body){
+    if(!accountReady()){controls();return;}
+    const current=session;accountBusy=true;passwordForm.reset();controls();
+    try{
+      const result=await call('/v1/'+route,{method:'POST',bearer:current.token,body});
+      if(!object(result)||result.signedOut!==true)throw new Error('contract');
+      if(session===current)forgetSession();
+      setStatus(accountStatus,route==='password'?lang('Password changed. Sign in again.','Heslo změněno. Přihlas se znovu.'):lang('Signed out everywhere.','Odhlášeno na všech zařízeních.'),'success');
+    }catch(error){
+      const uncertain=route==='logout-all'||error.status===401||!error.status||error.status>=500;
+      if(uncertain&&session===current)forgetSession();
+      setStatus(accountStatus,route==='logout-all'?lang('Signed out locally. All-device revocation unconfirmed.','Místně odhlášeno. Ostatní zařízení nepotvrzena.'):
+        uncertain?lang('Password change unconfirmed. Sign in again.','Změna hesla nepotvrzena. Přihlas se znovu.'):authError(error),'error');
+    }finally{accountBusy=false;controls();}
+  }
+  passwordForm.addEventListener('submit',e=>{
+    e.preventDefault();const fields=Object.fromEntries(new FormData(passwordForm));passwordForm.reset();
+    if(!accountReady()){controls();return;}
+    const encoder=new TextEncoder();const wellFormed=value=>typeof value==='string'&&!Array.from(value).some(ch=>ch.length===1&&ch.charCodeAt(0)>=0xd800&&ch.charCodeAt(0)<=0xdfff);
+    if(typeof fields.currentPassword!=='string'||!fields.currentPassword||!wellFormed(fields.currentPassword)||encoder.encode(fields.currentPassword).length>128||!wellFormed(fields.newPassword)||fields.currentPassword===fields.newPassword||Array.from(fields.newPassword).length<12||encoder.encode(fields.newPassword).length>128){setStatus(accountStatus,lang('Check the password requirements.','Zkontroluj požadavky na heslo.'),'error');return;}
+    void revokeAll('password',{currentPassword:fields.currentPassword,newPassword:fields.newPassword});
+  });
+  $('[data-logout-all]').addEventListener('click',()=>void revokeAll('logout-all'));
   adminForm.addEventListener('submit',async e=>{
     e.preventDefault();if(!verified||!localAdmin||adminBusy)return;
     const entered=adminForm.elements.key.value;const request=generation;adminBusy=true;controls();
