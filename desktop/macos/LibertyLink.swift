@@ -3,6 +3,42 @@ import SwiftUI
 import AppKit
 import Foundation
 
+// BEGIN MacRelayLifetime (Foundation-only, compiled by the relay fixture)
+#if canImport(Darwin)
+import Darwin
+#else
+import Glibc
+#endif
+
+// Foundation's Process takes a Pipe as stdin and closes the parent's copy of
+// the child's reading end on launch. Only the launcher retains the writer;
+// mark it close-on-exec so neither relay nor subsequent game inherits it.
+// All calls are serialized by the Installer main actor.
+final class MacRelayLifetime {
+    private var writer: FileHandle?
+    init(process: Process) throws {
+        let pipe = Pipe()
+        let handle = pipe.fileHandleForWriting
+        let fd = handle.fileDescriptor
+        let flags = fcntl(fd, F_GETFD)
+        guard flags >= 0, fcntl(fd, F_SETFD, flags | FD_CLOEXEC) == 0 else {
+            let error = errno
+            try? handle.close()
+            try? pipe.fileHandleForReading.close()
+            throw NSError(domain: NSPOSIXErrorDomain, code: Int(error))
+        }
+        process.standardInput = pipe
+        writer = handle
+    }
+    func stop() {
+        let handle = writer
+        writer = nil
+        try? handle?.close()
+    }
+    deinit { stop() }
+}
+// END MacRelayLifetime
+
 // BEGIN MacNativeManifest (Foundation-only, compiled by version fixture)
 enum MacNativeManifest {
     static func matches(marker: String, expected: String) -> Bool {
@@ -143,6 +179,7 @@ struct NetworkDiagnostic: Decodable {
     @Published var log = "Select your own GTA IV 1.0.8.0 game folder.\n"
     @Published var status = "Not installed"
     private var server: Process?
+    private var serverLifetime: MacRelayLifetime?
     private var gameProcess: Process?
     private var playTask: Task<Void,Never>?
     @Published private(set) var serverEndpoint = ""
@@ -195,7 +232,7 @@ struct NetworkDiagnostic: Decodable {
         }
     }
     #endif
-    deinit { structuredReportTimer?.invalidate() }
+    deinit { structuredReportTimer?.invalidate(); serverLifetime?.stop() }
     private func refreshStructuredReportStatus() {
         structuredReportQueueCount = structuredReports.count
         structuredReportCliAvailable = shareDiagnostics && MacInstalledGhTransport.available
@@ -407,41 +444,51 @@ struct NetworkDiagnostic: Decodable {
             if serverEndpoint != address { append("Another local server is already running at \(serverEndpoint).\n") }
             return
         }
-        server = nil // any ended former process must not overwrite the new attempt
+        // A former relay may have exited just before its callback is delivered.
+        // Complete its identity-guarded cleanup before publishing a new attempt.
+        if let former = server { finishServer(former, code: former.terminationStatus) }
+        serverLifetime?.stop(); serverLifetime = nil
         let p = Process(), pipe = Pipe()
         p.executableURL = root.appendingPathComponent("bin/LibertyLink-Server")
-        p.arguments = ["--bind", ip, "--port", port]
+        p.arguments = ["--bind", ip, "--port", port, "--parent-pipe"]
         p.standardOutput = pipe; p.standardError = pipe
         pipe.fileHandleForReading.readabilityHandler = { handle in
             let data = handle.availableData
-            if let text = String(data: data, encoding: .utf8), !text.isEmpty { Task { @MainActor in self.append(text) } }
+            if let text = String(data: data, encoding: .utf8), !text.isEmpty { Task { @MainActor [weak self] in self?.append(text) } }
         }
-        p.terminationHandler = { process in
+        p.terminationHandler = { [weak self] process in
             pipe.fileHandleForReading.readabilityHandler = nil
             let code = process.terminationStatus
             Task { @MainActor in
-                guard self.server === process else { return }
-                let stopped = self.serverEndpoint
-                let deliberate = self.hostPhase == .stopping
-                self.server = nil; self.serverEndpoint = ""
-                self.hostPhase = deliberate || code == 0 ? .idle : .failed
-                if self.selectedServer == stopped { self.selectedServer = nil; self.selectionNeedsConfirmation = true }
-                self.servers.removeAll { $0.id == stopped }
-                self.append("Server stopped (\(code)).\n")
-                if !self.busy && !self.scanBusy && !self.gameRunning { self.networkMessage = "Local relay stopped" }
-                self.objectWillChange.send()
+                self?.finishServer(process, code: code)
             }
         }
         do {
+            let lifetime = try MacRelayLifetime(process: p)
+            serverLifetime = lifetime
             try p.run(); server = p; serverEndpoint = address; hostPhase = .verifying
             objectWillChange.send()
             if !busy && !scanBusy && !gameRunning { networkMessage = "Host started; verifying both UDP ports…" }
             Task { await self.verifyServer(ip, port, instance: p) }
         } catch {
             pipe.fileHandleForReading.readabilityHandler = nil
+            serverLifetime?.stop(); serverLifetime = nil
             hostPhase = .failed; serverEndpoint = ""
             reportError(.relayVerification); append("Server failed: \(error)\n")
         }
+    }
+    private func finishServer(_ process: Process, code: Int32) {
+        guard server === process else { return }
+        serverLifetime?.stop(); serverLifetime = nil
+        let stopped = serverEndpoint
+        let deliberate = hostPhase == .stopping
+        server = nil; serverEndpoint = ""
+        hostPhase = deliberate || code == 0 ? .idle : .failed
+        if selectedServer == stopped { selectedServer = nil; selectionNeedsConfirmation = true }
+        servers.removeAll { $0.id == stopped }
+        append("Server stopped (\(code)).\n")
+        if !busy && !scanBusy && !gameRunning { networkMessage = "Local relay stopped" }
+        objectWillChange.send()
     }
     func retryHostVerification() {
         guard !busy, let server, server.isRunning, hostPhase == .unverified else { return }
@@ -453,7 +500,10 @@ struct NetworkDiagnostic: Decodable {
     func stopServer() {
         guard let server, server.isRunning, hostPhase != .stopping else { return }
         hostPhase = .stopping
-        server.terminate()
+        // Only the relay reads this pipe. Never signal the game process.
+        serverLifetime?.stop()
+        append("Stopping local relay; releasing both UDP ports…\n")
+        if !busy && !scanBusy && !gameRunning { networkMessage = "Stopping local relay…" }
     }
     private func clearGameRequest() {
         requestTimer?.invalidate(); requestTimer = nil
