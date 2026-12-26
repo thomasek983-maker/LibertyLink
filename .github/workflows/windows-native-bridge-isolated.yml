@@ -25,15 +25,13 @@ jobs:
       - uses: actions/setup-dotnet@26b0ec14cb23fa6904739307f278c14f94c95bf1
         with:
           dotnet-version: '8.0.416'
-      - name: Install pinned Node ARM-independent Windows x64 tools
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
+        with:
+          node-version: '24.24.0'
+      - name: Verify pinned Node and OpenSSL
         shell: pwsh
         run: |
-          $nodeZip = Join-Path $env:RUNNER_TEMP 'node-v24.24.0-win-x64.zip'
-          curl.exe -fsSL --retry 2 https://nodejs.org/dist/v24.24.0/node-v24.24.0-win-x64.zip -o $nodeZip
-          if ($LASTEXITCODE) { throw 'Node download failed' }
-          if ((Get-FileHash $nodeZip -Algorithm SHA256).Hash.ToLowerInvariant() -ne '22ebf01fa7ef63ffb48a9cd23feec0d790d9e427d7b99166a49ec8ae5cb637cd') { throw 'Node checksum mismatch' }
-          Expand-Archive $nodeZip -DestinationPath $env:RUNNER_TEMP
-          Join-Path $env:RUNNER_TEMP 'node-v24.24.0-win-x64' | Out-File -Append -Encoding utf8 $env:GITHUB_PATH
+          if ((node --version) -ne 'v24.24.0') { throw 'Unexpected Node version' }
           if (-not (Get-Command openssl.exe -ErrorAction SilentlyContinue)) {
             $gitOpenSsl = 'C:\Program Files\Git\usr\bin'
             if (!(Test-Path (Join-Path $gitOpenSsl 'openssl.exe'))) { throw 'OpenSSL unavailable' }
