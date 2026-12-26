@@ -5,9 +5,11 @@
     <ImplicitUsings>enable</ImplicitUsings>
     <Nullable>enable</Nullable>
     <FileVersion>1.2.0.59</FileVersion>
+    <Version>0.4.0</Version>
   </PropertyGroup>
   <ItemGroup>
     <Compile Include="../../desktop/windows/GameInstall.cs" Link="GameInstall.cs" />
+    <Compile Include="../../desktop/windows/LauncherControls.cs" Link="LauncherControls.cs" />
     <Compile Include="../../desktop/windows/WindowsSaveBackup.cs" Link="WindowsSaveBackup.cs" />
   </ItemGroup>
 </Project>

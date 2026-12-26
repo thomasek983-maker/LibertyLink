@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
-import { AnimatePresence, motion } from "framer-motion";
+import { AnimatePresence, motion, useReducedMotion } from "framer-motion";
 import { CommunityPage } from "./CommunityPage";
 import { fetchCommunityDirectory, type DirectoryState } from "./community";
 import {
@@ -72,6 +72,7 @@ const titles: Record<Page, { title: string; eyebrow: string; description: string
 
 function App() {
   const [page, setPage] = useState<Page>("servers");
+  const prefersReducedMotion=useReducedMotion();
   const [settings, setSettings] = useState<Settings>(defaults);
   const [runtime, setRuntime] = useState<RuntimeInfo | null>(null);
   const [servers, setServers] = useState<ServerInfo[]>([]);
@@ -367,7 +368,7 @@ function App() {
     } catch (error) { notify("Folder selection failed: " + String(error)); }
   }
 
-  const reduced = settings.reducedMotion;
+  const reduced = settings.reducedMotion || !!prefersReducedMotion;
   const motionProps = reduced ? { initial: false, animate: { opacity: 1 } } : { initial: { opacity: 0, y: 10 }, animate: { opacity: 1, y: 0 }, transition: { duration: 0.22, ease: "easeOut" as const } };
 
   return (
@@ -562,8 +563,8 @@ function App() {
         </AnimatePresence>
       </main>
 
-      <AnimatePresence>{toast && <motion.div className="toast" initial={{ opacity: 0, y: 12 }} animate={{ opacity: 1, y: 0 }} exit={{ opacity: 0, y: 8 }}><CheckCircle2 size={16} />{toast}</motion.div>}</AnimatePresence>
-      <AnimatePresence>{hostOpen && <HostWizard settings={settings} interfaces={interfaces} patch={patch} onClose={() => setHostOpen(false)} onHost={() => void hostServer()} busy={busy === "host"} />}</AnimatePresence>
+      <AnimatePresence>{toast && <motion.div className="toast" initial={reduced?false:{ opacity: 0, y: 12 }} animate={{ opacity: 1, y: 0 }} exit={reduced?{opacity:1}:{ opacity: 0, y: 8 }} transition={{duration:reduced?0:.18}}><CheckCircle2 size={16} />{toast}</motion.div>}</AnimatePresence>
+      <AnimatePresence>{hostOpen && <HostWizard settings={settings} interfaces={interfaces} patch={patch} onClose={() => setHostOpen(false)} onHost={() => void hostServer()} busy={busy === "host"} reduced={reduced} />}</AnimatePresence>
     </div>
   );
 }
@@ -628,11 +629,11 @@ function ToggleRow({ title, detail, value, onChange }: { title: string; detail: 
 function AboutItem({ icon, label, value }: { icon: React.ReactNode; label: string; value: string }) {
   return <div className="about-item"><span>{icon}</span><small>{label}</small><strong>{value}</strong></div>;
 }
-function HostWizard({ settings, interfaces, patch, onClose, onHost, busy }: { settings: Settings; interfaces: InterfaceInfo[]; patch: (partial:Partial<Settings>)=>void; onClose: () => void; onHost: () => void; busy: boolean }) {
+function HostWizard({ settings, interfaces, patch, onClose, onHost, busy, reduced }: { settings: Settings; interfaces: InterfaceInfo[]; patch: (partial:Partial<Settings>)=>void; onClose: () => void; onHost: () => void; busy: boolean; reduced: boolean }) {
   const tr = (en:string,cs:string)=>settings.language==="cs"?cs:en;
   const ready=trustedLanAddress(settings.bindIp) && interfaces.some(item=>item.ip===settings.bindIp) && Number.isInteger(settings.port) && settings.port>=1024 && settings.port<=65535 && settings.port!==27891;
-  return <motion.div className="modal-backdrop" initial={{ opacity: 0 }} animate={{ opacity: 1 }} exit={{ opacity: 0 }} onMouseDown={event => { if (!busy && event.target === event.currentTarget) onClose(); }}>
-    <motion.div className="host-modal" role="dialog" aria-modal="true" aria-label={tr("Host LAN","Hostovat LAN")} initial={{ opacity: 0, y: 18, scale: .98 }} animate={{ opacity: 1, y: 0, scale: 1 }} exit={{ opacity: 0, y: 12, scale: .98 }}>
+  return <motion.div className="modal-backdrop" initial={reduced?false:{opacity:0}} animate={{opacity:1}} exit={reduced?{opacity:1}:{opacity:0}} transition={{duration:reduced?0:.18}} onMouseDown={event => { if (!busy && event.target === event.currentTarget) onClose(); }}>
+    <motion.div className="host-modal" role="dialog" aria-modal="true" aria-label={tr("Host LAN","Hostovat LAN")} initial={reduced?false:{opacity:0,y:18,scale:.98}} animate={{opacity:1,y:0,scale:1}} exit={reduced?{opacity:1}:{opacity:0,y:12,scale:.98}} transition={{duration:reduced?0:.18}}>
       <div className="modal-head"><div><div className="eyebrow">{tr("PRIVATE LAN ONLY","POUZE PRIVÁTNÍ LAN")}</div><h2>{tr("Host LAN server","Hostovat LAN server")}</h2><p>{tr("Start a local relay for friends. This is not a public Community server.","Spusť lokální server pro kamarády. Nejde o veřejný komunitní server.")}</p></div><button className="icon-button" disabled={busy} aria-label={tr("Close","Zavřít")} onClick={onClose}><X size={18}/></button></div>
       <div className="modal-body">
         <Field label={tr("PRIVATE NETWORK INTERFACE","PRIVÁTNÍ SÍŤOVÝ ADAPTÉR")}><select disabled={busy} value={settings.bindIp} onChange={event=>patch({bindIp:event.target.value})}><option value="">{tr("Choose interface","Vyber adaptér")}</option>{interfaces.filter(item=>trustedLanAddress(item.ip)).map(item=><option key={item.ip} value={item.ip}>{item.ip} — {item.name}</option>)}</select></Field>

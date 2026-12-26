@@ -50,6 +50,7 @@ def make_page(browser,width,height):
     expect(page.locator('.server-row-full')).to_be_disabled()
     assert page.evaluate('document.documentElement.scrollWidth <= innerWidth+1')
     page.evaluate('document.fonts.ready')
+    page.wait_for_function('getComputedStyle(document.querySelector(".page-wrap")).opacity==="1"')
     badge(page)
     return page
 
@@ -66,6 +67,7 @@ with sync_playwright() as p:
     desktop.get_by_role('button',name='Host LAN',exact=True).click()
     expect(desktop.get_by_role('dialog')).to_be_visible()
     expect(desktop.get_by_role('dialog')).to_contain_text('Host permissions · F10')
+    desktop.wait_for_function('getComputedStyle(document.querySelector(".host-modal")).opacity==="1"')
     desktop.screenshot(path=str(OUT/'host-en.png'))
     desktop.get_by_role('button',name='CANCEL',exact=True).click()
     desktop.get_by_role('button',name='Game Setup',exact=True).click()

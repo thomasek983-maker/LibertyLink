@@ -7,6 +7,6 @@
   </PropertyGroup>
   <ItemGroup>
     <Compile Include="../../desktop/windows/WindowsCommunityProfile.cs" Link="WindowsCommunityProfile.cs" />
-    <Compile Include="../../desktop/windows/GameInstall.cs" Link="GameInstall.cs" />
+    <Compile Include="../../desktop/windows/GameInstall.cs" Link="GameInstall.cs" /><Compile Include="../../desktop/windows/LauncherControls.cs" Link="LauncherControls.cs" />
   </ItemGroup>
 </Project>

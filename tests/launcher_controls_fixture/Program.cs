@@ -37,3 +37,6 @@ Check(LauncherRelease.MatchesManifest("LibertyLink="+LauncherRelease.Version+"\r
 Check(!LauncherRelease.MatchesManifest("LibertyLink="+LauncherRelease.Version+"-bad\nProtocol=LLN3"),"reject partial version");
 Check(!LauncherRelease.MatchesManifest("LibertyLink="+LauncherRelease.Version+"\nProtocol=LLN2"),"reject old protocol");
 Console.WriteLine("PASS: 15 launcher state and recovery paths, exact manifest matches");
+
+Check(!LauncherRelease.MatchesManifest("LibertyLink="+LauncherRelease.Version+"\nProtocol=LLN3\nProtocol=LLN2"),"reject contradictory protocol lines");
+Check(!LauncherRelease.MatchesManifest("LibertyLink="+LauncherRelease.Version+"\nLibertyLink=9.9.9\nProtocol=LLN3"),"reject contradictory version lines");

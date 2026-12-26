@@ -208,16 +208,21 @@ internal sealed partial class Launcher:Form {
         if(string.IsNullOrWhiteSpace(folder)){SetDashboardGameStatus("No verified install");RefreshControls();return;}
         try {
             var result=await Task.Run(()=>{
-                string hash=GameInstall.Check(folder);
-                string manifest=Path.Combine(payload,"LibertyLink-Version.txt");
-                string version=File.Exists(manifest)?File.ReadAllText(manifest):"";
-                bool protocolReady=LauncherRelease.MatchesManifest(version);
-                string message=GameInstall.Current(folder,payload)&&protocolReady?"Current module verified — LLN3":
-                    GameInstall.Installed(folder)?"Update required — old module/protocol":"Compatible game — install required";
+                string verified=WindowsDashboardBridge.InspectGame(folder,payload);
+                string message=verified switch {
+                    "current"=>"Current module verified — LLN3",
+                    "updateRequired"=>"Update required — old module",
+                    "installRequired"=>"Compatible game — install required",
+                    "unsupportedGame"=>"Unsupported GTA IV version",
+                    "repairRequired"=>"Repair required — installation changed",
+                    "bridgeUnavailable"=>"Launcher payload unavailable or invalid",
+                    _=>"No verified install"
+                };
+                string? hash=verified is "current" or "updateRequired" or "installRequired"?GameInstall.Check(folder):null;
                 return (hash,message);
             });
             if(closing||IsDisposed||generation!=refreshGeneration)return;
-            SetDashboardGameStatus(result.message);Append("GTAIV.exe SHA-256: "+result.hash);
+            SetDashboardGameStatus(result.message);if(result.hash is not null)Append("GTAIV.exe SHA-256: "+result.hash);
         } catch(Exception e){
             if(closing||IsDisposed||generation!=refreshGeneration)return;
             SetDashboardGameStatus("No verified install");Append(e.Message);
@@ -257,6 +262,7 @@ internal sealed partial class Launcher:Form {
         if(closing)return;
         if(serverStopping)throw new IOException("Local relay is still stopping; retry shortly.");
         if(IPAddress.IsLoopback(IPAddress.Parse(ip)))throw new IOException("Loopback cannot be used for Host LAN.");
+        if(n==27891)throw new IOException("Game port must be distinct from LAN discovery UDP 27891.");
         string address=$"{ip}:{n}";
         if(ServerRunning){if(serverEndpoint!=address)throw new IOException("Another local server is already running on "+serverEndpoint);return;}
         server?.Dispose();server=null;serverEndpoint="";
@@ -371,6 +377,7 @@ internal sealed partial class Launcher:Form {
             if(bind.SelectedItem is not InterfaceAddress local||!HasInterface)
                 throw new IOException("No eligible local IPv4 interface is selected. Refresh the interface list and retry.");
             string localBind=local.Ip;
+            WindowsDashboardBridge.VerifyPayloadManifest(payload);
             GameInstall.EnsureClosed();
             string folder=GameInstall.Normalize(game.Text);
             reportPhase = ReportPhase.ModuleMaintenance;
@@ -382,7 +389,7 @@ internal sealed partial class Launcher:Form {
             reportPhase = ReportPhase.Preflight;
             cancellationToken.ThrowIfCancellationRequested();
             WindowsDashboardBridge.VerifyPayloadManifest(payload);
-            Append("Verified GTA IV Steam 1.2.0.59 and current ASI payload.");
+            Append("Verified GTA IV 1.2.0.59 and current ASI payload.");
             var report=await Diagnose(ip,n,1200,cancellationToken);
             cancellationToken.ThrowIfCancellationRequested();
             ShowDiagnostics(report);

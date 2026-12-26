@@ -35,6 +35,9 @@ internal static class LauncherRelease
     internal static string Version => typeof(LauncherRelease).Assembly.GetName().Version!.ToString(3);
     internal static bool MatchesManifest(string value){
         var lines=value.Split(new[]{'\r','\n'},StringSplitOptions.RemoveEmptyEntries);
-        return lines.Contains("LibertyLink="+Version)&&lines.Contains("Protocol=LLN3");
+        if(lines.Length is not (2 or 3)||lines.Count(line=>line.StartsWith("LibertyLink=",StringComparison.Ordinal))!=1||
+           lines.Count(line=>line.StartsWith("Protocol=",StringComparison.Ordinal))!=1||
+           !lines.Contains("LibertyLink="+Version)||!lines.Contains("Protocol=LLN3"))return false;
+        return lines.Length==2||lines.Any(line=>System.Text.RegularExpressions.Regex.IsMatch(line,@"^AdapterRevision=[A-Za-z0-9._-]{1,80}$"));
     }
 }

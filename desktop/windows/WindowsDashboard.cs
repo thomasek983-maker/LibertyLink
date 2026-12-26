@@ -1011,6 +1011,9 @@ internal sealed partial class Launcher
             display = ready ? "Ověřený modul — LLN3" :
                 update ? "Je nutná aktualizace modulu" :
                 message.StartsWith("No verified install", StringComparison.OrdinalIgnoreCase) ? "Ověřená instalace nenalezena" :
+                message.StartsWith("Unsupported GTA IV", StringComparison.OrdinalIgnoreCase) ? "Nepodporovaná verze GTA IV" :
+                message.StartsWith("Repair required", StringComparison.OrdinalIgnoreCase) ? "Instalace změněna — nutná oprava" :
+                message.StartsWith("Launcher payload unavailable", StringComparison.OrdinalIgnoreCase) ? "Balíček launcheru nedostupný nebo neplatný" :
                 "Kompatibilní hra — instalace nutná";
         }
         state.Text = display;

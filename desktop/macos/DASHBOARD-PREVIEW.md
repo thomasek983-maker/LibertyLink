@@ -78,8 +78,13 @@ python3 tests/macos_community_account_test.py
 The preview renders the same real view via SwiftUI ImageRenderer (not a drawn
 mockup). Because macOS ImageRenderer omits AppKit-backed ScrollView subtrees,
 the compile-only preview uses the exact same page cards in a static clipped
-viewport at the proposed window width and height. Shipped ScrollView remains
-interactive and unchanged. It renders four labeled **SYNTHETIC PREVIEW** PNGs: normal English
+viewport at the proposed window width and height. AppKit TextField editing
+surfaces also appear as a saturated yellow forbidden-view marker in ImageRenderer;
+only the preview displays matching read-only field values from the same
+Binding<String> and existing field labels. Shipped TextField, Picker bindings,
+input behavior and interactive ScrollView remain unchanged. The screenshot
+banner explicitly says SYNTHETIC PREVIEW · STATIC FIELDS: these are not actual
+AppKit input-surface captures or evidence of working native interaction. It renders four labeled **SYNTHETIC PREVIEW** PNGs: normal English
 server layout, Czech setup-required layout, compact empty state, and Czech host
 state. The compile-only injection uses disposable data, no live discovery,
 no account network, no actual game/profile/save access, no diagnostic timer or
@@ -93,6 +98,10 @@ library Python verifier checks the same threshold and can inspect downloaded
 artifacts without Swift or AppKit. Its self-test rejects a uniform blank and
 a lone heading; it also rejected every actual blank PNG from the earlier
 ARM64 run 51959716334 (uniform RGB 28,30,34 in the central rectangle).
+The checker also refuses broad saturated #FFCC00 placeholder blocks, distinct
+from the launcher’s muted gold. Three actual previous captures from ARM64 run
+51960901527 contained such blocks (the compact empty viewport contained none);
+the updated checker rejects those three and accepts the compact capture.
 Both checks must pass; visual review still matters.
 
 Review the PNGs for text clipping, responsive layout, contrast, correct

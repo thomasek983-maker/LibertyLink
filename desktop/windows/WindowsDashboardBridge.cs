@@ -41,12 +41,7 @@ internal static class WindowsDashboardBridge
             throw new ArgumentException("Use a private LAN or virtual-LAN IPv4 address.");
         return ip.ToString();
     }
-    internal static void VerifyPayloadManifest(string payload)
-    {
-        string manifest=Path.Combine(payload,"LibertyLink-Version.txt");
-        if(!File.Exists(manifest)||!LauncherRelease.MatchesManifest(File.ReadAllText(manifest)))
-            throw new IOException("Launcher payload is missing the current LibertyLink LLN3 protocol manifest. Update the launcher package.");
-    }
+    internal static void VerifyPayloadManifest(string payload) => GameInstall.VerifyPayloadManifest(payload);
     // Observational only: never create a lock, receipt, config or profile.
     // The usual install/launch path independently rechecks all preconditions.
     internal static string InspectGame(string folder,string payload)

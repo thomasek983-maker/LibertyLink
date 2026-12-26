@@ -39,14 +39,28 @@ try {
     string save = Path.Combine(game,"fixture-SGTA412");
     File.WriteAllText(save,"synthetic save, preserve exactly");
     string saveHash = GameInstall.Hash(save);
+    string versionFile=Path.Combine(payload,"LibertyLink-Version.txt");
+    string currentManifest="LibertyLink=0.4.0\nProtocol=LLN3\n";
+    File.WriteAllText(Path.Combine(payload,"LOADER-SHA256.txt"),GameInstall.Hash(loader)+"  dinput8.dll\n");
+    File.WriteAllText(versionFile,"LibertyLink=0.4.0\nProtocol=LLN2\n");
+    ExpectFailure(()=>GameInstall.Install(game,payload),"Wrong protocol must refuse before any file change.");
+    Require(!Directory.Exists(Path.Combine(game,"plugins"))&&!File.Exists(Path.Combine(game,"dinput8.dll")),"Wrong-protocol install mutated game.");
+    File.WriteAllText(versionFile,currentManifest);
+    File.WriteAllText(Path.Combine(payload,"LOADER-SHA256.txt"),"invalid  dinput8.dll\n");
     ExpectFailure(()=>GameInstall.Install(game,payload),"Corrupt loader should refuse install.");
     Require(!File.Exists(Path.Combine(game,"plugins","iv-coop.asi")) && GameInstall.Read(game) is null,
             "Failed install left a module or receipt behind.");
     File.WriteAllText(Path.Combine(payload,"LOADER-SHA256.txt"),GameInstall.Hash(loader)+"  dinput8.dll\n");
     GameInstall.Install(game,payload);
     Require(GameInstall.Current(game,payload),"Installed module is not current.");
+    string installedAsi=Path.Combine(game,"plugins","iv-coop.asi");
+    string oldHash=GameInstall.Hash(installedAsi),oldReceipt=GameInstall.Hash(Path.Combine(game,GameInstall.ReceiptPath));
     File.WriteAllText(module,"test module upgrade");
     File.WriteAllText(Path.Combine(payload,"SHA256SUMS.txt"),GameInstall.Hash(module)+"  iv-coop.asi\n");
+    File.WriteAllText(versionFile,currentManifest+"Protocol=LLN2\n");
+    ExpectFailure(()=>GameInstall.Install(game,payload),"Contradictory manifest must refuse upgrade.");
+    Require(GameInstall.Hash(installedAsi)==oldHash&&GameInstall.Hash(Path.Combine(game,GameInstall.ReceiptPath))==oldReceipt,"Refused upgrade changed owned files.");
+    File.WriteAllText(versionFile,currentManifest);
     GameInstall.Install(game,payload);
     Require(GameInstall.Current(game,payload),"Verified upgrade did not install the new module.");
     GameInstall.Remove(game);

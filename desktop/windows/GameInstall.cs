@@ -115,8 +115,15 @@ internal static class GameInstall
                 && File.Exists(Path.Combine(folder,"dinput8.dll"));
         } catch { return false; }
     }
+    internal static void VerifyPayloadManifest(string payload) {
+        string manifest=Path.Combine(payload,"LibertyLink-Version.txt");
+        if(!File.Exists(manifest)||(File.GetAttributes(manifest)&FileAttributes.ReparsePoint)!=0||
+           new FileInfo(manifest).Length>4096||!LauncherRelease.MatchesManifest(File.ReadAllText(manifest)))
+            throw new IOException("Launcher payload is missing the exact current LibertyLink LLN3 protocol manifest. Update the launcher package.");
+    }
     internal static bool Current(string folder,string payload) {
         try {
+            VerifyPayloadManifest(payload);
             folder=Normalize(folder);
             return Installed(folder)&&Hash(Path.Combine(folder,"plugins/iv-coop.asi"))==VerifiedPayloadHash(payload);
         } catch { return false; }
@@ -129,6 +136,7 @@ internal static class GameInstall
         return actual;
     }
     internal static void Install(string folder, string payload) {
+        VerifyPayloadManifest(payload);
         EnsureClosed();
         folder=Normalize(folder);
         string sha=Check(folder);

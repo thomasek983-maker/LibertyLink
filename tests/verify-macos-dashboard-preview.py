@@ -101,15 +101,24 @@ def content_metrics(w,h,bpp,rows):
     total = squares = 0.0
     colors = set()
     bands = [0]*5
+    placeholder_yellow = longest_placeholder_run = 0
     for y,row in enumerate(rows):
         if not y0 <= y < y1 or (y-y0)%2:
             continue
+        yellow_run = 0
         for x in range(236,w-20,2):
             i=x*bpp
             r,g,b=row[i:i+3]
             if bpp == 4:
                 alpha=row[i+3]
                 r,g,b=(r*alpha//255,g*alpha//255,b*alpha//255)
+            # Saturated AppKit forbidden-view marker, not brand gold.
+            if r >= 253 and 202 <= g <= 206 and b <= 3:
+                placeholder_yellow += 1
+                yellow_run += 1
+                longest_placeholder_run = max(longest_placeholder_run,yellow_run)
+            else:
+                yellow_run = 0
             light=(r+g+b)/765.0
             n+=1
             total+=light
@@ -121,15 +130,16 @@ def content_metrics(w,h,bpp,rows):
     variance = max(0,squares/n-(total/n)**2) if n else 0
     populated=sum(c>=12 for c in bands)
     passed=(n>0 and bright>=max(60,n*15//10_000) and len(colors)>=12
-            and populated>=3 and variance>=.0008)
-    return passed,n,bright,len(colors),populated,variance
+            and populated>=3 and variance>=.0008
+            and (placeholder_yellow < 100 or longest_placeholder_run < 16))
+    return passed,n,bright,len(colors),populated,variance,placeholder_yellow,longest_placeholder_run
 
 def check(path):
     w,h,bpp,rows=png_rows(path)
     if path.name in EXPECTED and (w,h)!=EXPECTED[path.name]:
         raise ValueError(f'Expected {EXPECTED[path.name]}, got {(w,h)}')
-    okay,n,bright,colors,bands,var=content_metrics(w,h,bpp,rows)
-    print(f'{"PASS" if okay else "FAIL"} {path.name}: {bright}/{n} bright, {colors} color bins, {bands}/5 bands, variance {var:.6f}')
+    okay,n,bright,colors,bands,var,yellow,longest=content_metrics(w,h,bpp,rows)
+    print(f'{"PASS" if okay else "FAIL"} {path.name}: {bright}/{n} bright, {colors} color bins, {bands}/5 bands, variance {var:.6f}, placeholder yellow {yellow}, run {longest}')
     return okay
 
 def selftest():
@@ -155,7 +165,13 @@ def selftest():
                     row[x*4:x*4+3]=bytes([color]*3)
             yield row
     assert content_metrics(w,h,4,spread())[0], 'nonuniform distributed control rejected'
-    print('PASS checker controls: uniform blank and isolated heading refused; distributed detail accepted')
+    def forbidden():
+        for y,row in enumerate(spread()):
+            if 240<=y<268:
+                row[650*4:850*4]=bytes([255,204,0,255]*200)
+            yield row
+    assert not content_metrics(w,h,4,forbidden())[0], 'unsupported yellow field marker accepted'
+    print('PASS checker controls: uniform blank, isolated heading and yellow field marker refused; distributed detail accepted')
 
 def main():
     parser=argparse.ArgumentParser(description=__doc__)
