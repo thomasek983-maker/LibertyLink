@@ -6,6 +6,7 @@ using System.Net.Security;
 using System.Net.Sockets;
 using System.Security.Authentication;
 using System.Security.Cryptography;
+using System.Security.Cryptography.X509Certificates;
 using System.Text;
 
 namespace LibertyLink;
@@ -32,6 +33,7 @@ internal sealed partial class CommunityTransport : IAsyncDisposable
     private PeerKey selfKey;
     private bool pipeClaimed;
     private readonly bool sharedGeneration;
+    private readonly byte[]? stageLeafDer;
     private readonly SemaphoreSlim gate = new(1, 1);
     private TcpClient? tcp;
     private SslStream? tls;
@@ -45,13 +47,16 @@ internal sealed partial class CommunityTransport : IAsyncDisposable
     internal bool SupportsSharedDomainFixture => sharedGeneration && generationWire && !domainOnly;
 
     internal CommunityTransport(Func<string, string?, CancellationToken, Task<string>> issueTicket,
-        Func<bool>? identityCurrent = null, bool generationWire = false, bool domainOnly = false, bool sharedGeneration = false)
+        Func<bool>? identityCurrent = null, bool generationWire = false, bool domainOnly = false, bool sharedGeneration = false, byte[]? stageLeafDer = null)
     {
         this.issueTicket = issueTicket ?? throw new ArgumentNullException(nameof(issueTicket));
         this.identityCurrent = identityCurrent ?? (() => true); // synthetic fixtures only
         if (domainOnly && !generationWire) throw new ArgumentException("Domain requires explicit generation admission", nameof(domainOnly));
         if (sharedGeneration && (!generationWire || domainOnly || identityCurrent == null))
             throw new ArgumentException("A dedicated, identity-bound generation is required", nameof(sharedGeneration));
+        if (stageLeafDer != null && (!generationWire || !sharedGeneration || identityCurrent == null || stageLeafDer.Length is < 128 or > 16384))
+            throw new ArgumentException("Pinned certificate is restricted to explicit identity-bound staging", nameof(stageLeafDer));
+        this.stageLeafDer = stageLeafDer?.ToArray();
         this.sharedGeneration = sharedGeneration;
         this.generationWire = generationWire;
         this.domainOnly = domainOnly;
@@ -180,14 +185,28 @@ internal sealed partial class CommunityTransport : IAsyncDisposable
             {
                 handshake.CancelAfter(TimeSpan.FromSeconds(5));
                 await tcp.ConnectAsync(IPAddress.Loopback, port!.Value, handshake.Token).ConfigureAwait(false);
-                // No custom validation callback. System trust and exact IP SAN are mandatory.
+                // Normal fixtures use system trust; the explicit private-stage variant
+                // uses only its supplied leaf as the trust anchor. Exact IP SAN remains mandatory.
                 tls = new SslStream(tcp.GetStream(), leaveInnerStreamOpen: false);
-                await tls.AuthenticateAsClientAsync(new SslClientAuthenticationOptions
+                using var stagingCertificate = stageLeafDer == null ? null : new X509Certificate2(stageLeafDer);
+                var options = new SslClientAuthenticationOptions
                 {
                     TargetHost = IPAddress.Loopback.ToString(),
                     EnabledSslProtocols = SslProtocols.Tls13,
-                    CertificateRevocationCheckMode = System.Security.Cryptography.X509Certificates.X509RevocationMode.NoCheck
-                }, handshake.Token).ConfigureAwait(false);
+                    CertificateRevocationCheckMode = X509RevocationMode.NoCheck
+                };
+                if (stagingCertificate != null)
+                {
+                    // A single, explicitly supplied disposable stage certificate
+                    // is a connection-local trust anchor, never installed on the OS.
+                    // Standard hostname/validity/EKU checks still apply.
+                    options.CertificateChainPolicy = new X509ChainPolicy { TrustMode = X509ChainTrustMode.CustomRootTrust, RevocationMode = X509RevocationMode.NoCheck, DisableCertificateDownloads = true };
+                    options.CertificateChainPolicy.CustomTrustStore.Add(stagingCertificate);
+                    options.CertificateChainPolicy.ApplicationPolicy.Add(new Oid("1.3.6.1.5.5.7.3.1"));
+                }
+                await tls.AuthenticateAsClientAsync(options, handshake.Token).ConfigureAwait(false);
+                if (stageLeafDer != null && (tls.RemoteCertificate == null || !CryptographicOperations.FixedTimeEquals(tls.RemoteCertificate.GetRawCertData(), stageLeafDer)))
+                    throw new AuthenticationException("Exact private-stage TLS certificate required");
                 if (tls.SslProtocol != SslProtocols.Tls13) throw new AuthenticationException("TLS 1.3 required");
             }
             await ReadFull(tls, greeting, admission.Token).ConfigureAwait(false);

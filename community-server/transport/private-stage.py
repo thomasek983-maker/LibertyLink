@@ -1,0 +1,133 @@
+#!/usr/bin/env python3
+# SPDX-License-Identifier: GPL-3.0-only
+"""Run a disposable, loopback-only account + game-wire staging service.
+
+No existing DB, service, game, firewall or trust store is touched. Only
+owner-approved local/SSH-forwarded testers should use the ephemeral room.
+The transport is visual/virtual only. No native effects/rewards are enabled.
+"""
+from contextlib import ExitStack, contextmanager, closing
+from pathlib import Path
+import argparse, hashlib, http.client, http.server, json, os, queue, re, secrets
+import signal, socket, ssl, subprocess, tempfile, threading, time
+
+HOST='127.0.0.1'
+HERE=Path(__file__).resolve().parent
+ROUTES={('GET','/health'),('GET','/v1/servers'),('GET','/v1/me'),('POST','/v1/accounts'),('POST','/v1/login'),('POST','/v1/entry'),('POST','/v1/logout')}
+AUTH={('GET','/v1/me'),('POST','/v1/entry'),('POST','/v1/logout')}
+ISSUER=r'''
+import {createCommunity} from './server.mjs';
+const catalog={apartments:[{id:'stage-apartment',label:'Stage apartment'}],garages:[{id:'stage-garage',label:'Stage garage',capacity:2}],vehicleModels:[]};
+const server=createCommunity({database:process.env.STAGE_DB,adminKey:process.env.LL_COMMUNITY_ADMIN_KEY,entryKey:process.env.LL_COMMUNITY_ENTRY_KEY,
+ domainConfig:{key:process.env.LL_COMMUNITY_DOMAIN_KEY,catalog,routes:[],verifiedNativeAdapter:false}});
+server.listen(Number(process.env.STAGE_API),'127.0.0.1',()=>console.log('private stage issuer ready'));
+'''
+class Edge(http.server.BaseHTTPRequestHandler):
+    protocol_version='HTTP/1.1'
+    def log_message(self,*_): pass
+    def setup(self):
+        super().setup();self.connection.settimeout(5)
+    def do_GET(self): self.exchange()
+    def do_POST(self): self.exchange()
+    def exchange(self):
+        self.close_connection=True
+        route=(self.command,self.path)
+        if route not in ROUTES: self.send_error(404);return
+        auth=self.headers.get_all('Authorization',[]);lengths=self.headers.get_all('Content-Length',[])
+        if (route in AUTH and (len(auth)!=1 or not re.fullmatch(r'Bearer [A-Za-z0-9_-]{43}',auth[0]))) or (route not in AUTH and auth):self.send_error(403);return
+        if self.headers.get('Origin') is not None or self.headers.get('Transfer-Encoding') is not None or len(lengths)>1 or (lengths and not re.fullmatch(r'[0-9]{1,4}',lengths[0])):
+            self.send_error(400);return
+        count=int(lengths[0]) if lengths else 0
+        if count>4096 or (self.command=='GET' and count) or (self.command=='POST' and (not count or self.headers.get('Content-Type','').split(';')[0]!='application/json')):
+            self.send_error(400);return
+        try:
+            payload=self.rfile.read(count) if count else None
+            if payload is not None and len(payload)!=count: self.send_error(400);return
+            headers={'Accept':'application/json'}
+            if auth:headers['Authorization']=auth[0]
+            if count:headers['Content-Type']='application/json'
+            with closing(http.client.HTTPConnection(HOST,self.server.issuer,timeout=5)) as peer:
+                peer.request(self.command,self.path,payload,headers)
+                response=peer.getresponse();data=response.read(65537)
+                if len(data)>65536:raise ValueError('response limit')
+            self.send_response(response.status)
+            self.send_header('Content-Type','application/json');self.send_header('Content-Length',str(len(data)))
+            self.send_header('Cache-Control','no-store');self.send_header('Connection','close');self.end_headers();self.wfile.write(data)
+        except (OSError,ValueError,http.client.HTTPException):
+            # Never log incoming credentials or upstream reply text.
+            self.close_connection=True
+class BoundedEdge(http.server.ThreadingHTTPServer):
+    daemon_threads=True
+    def __init__(self,*args):self.slots=threading.BoundedSemaphore(12);super().__init__(*args)
+    def process_request(self,request,address):
+        if not self.slots.acquire(blocking=False):self.shutdown_request(request);return
+        try:super().process_request(request,address)
+        except BaseException:self.slots.release();raise
+    def process_request_thread(self,*args):
+        try:super().process_request_thread(*args)
+        finally:self.slots.release()
+    def handle_error(self,*_): pass
+
+def free_port():
+    with socket.socket() as sock:sock.bind((HOST,0));return sock.getsockname()[1]
+
+def stop(p):
+    if p.poll() is None:
+        p.terminate()
+        try:p.wait(timeout=4)
+        except subprocess.TimeoutExpired:p.kill();p.wait(timeout=4)
+    if p.stdout:p.stdout.close()
+
+def start(stack,args,env,expected,cwd=None):
+    proc=subprocess.Popen(args,env=env,cwd=cwd,stdout=subprocess.PIPE,stderr=subprocess.DEVNULL)
+    stack.callback(stop,proc);ready=queue.Queue(maxsize=1)
+    def read():
+        try:ready.put(proc.stdout.readline(1024))
+        except OSError:ready.put(b'')
+    threading.Thread(target=read,daemon=True).start()
+    if expected not in ready.get(timeout=15) or proc.poll() is not None:raise RuntimeError('Stage child unavailable')
+    return proc
+
+@contextmanager
+def stage(binary,api_port,relay_port):
+    if api_port==relay_port or not all(1024<=p<=65535 for p in (api_port,relay_port)):raise ValueError('Distinct loopback ports required')
+    with tempfile.TemporaryDirectory(prefix='ll-private-stage-') as work,ExitStack() as stack:
+        folder=Path(work);os.chmod(folder,0o700)
+        pem,key,der=[folder/x for x in ('public.pem','private.key','public.der')]
+        subprocess.run(['openssl','req','-x509','-newkey','rsa:2048','-nodes','-subj','/CN=LibertyLink private stage','-addext','subjectAltName=IP:127.0.0.1','-addext','basicConstraints=critical,CA:FALSE','-addext','keyUsage=critical,digitalSignature,keyEncipherment','-addext','extendedKeyUsage=serverAuth','-days','1','-keyout',str(key),'-out',str(pem)],check=True,stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL,timeout=20)
+        os.chmod(key,0o600);subprocess.run(['openssl','x509','-in',str(pem),'-outform','DER','-out',str(der)],check=True,timeout=10)
+        # Reserve HTTPS before discovering a private issuer port. No arbitrary bind host.
+        edge=BoundedEdge((HOST,api_port),Edge);stack.callback(edge.server_close)
+        issuer=free_port()
+        while issuer==relay_port:issuer=free_port()
+        env={**{k:os.environ[k] for k in ('PATH','SystemRoot','WINDIR','TEMP','TMP','COMSPEC','PATHEXT') if k in os.environ},'STAGE_DB':str(folder/'stage.sqlite'),'STAGE_API':str(issuer),**{k:secrets.token_urlsafe(32) for k in ('LL_COMMUNITY_ADMIN_KEY','LL_COMMUNITY_ENTRY_KEY','LL_COMMUNITY_DOMAIN_KEY')}}
+        node=start(stack,['node','--input-type=module','-e',ISSUER],env,b'private stage issuer ready',cwd=HERE.parent)
+        relay=start(stack,[str(binary),'-api',str(issuer),'-port',str(relay_port),'-cert',str(pem),'-key',str(key),'-domain'],env,b'LCT1 test listener ready on loopback')
+        ctx=ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER);ctx.minimum_version=ssl.TLSVersion.TLSv1_3;ctx.maximum_version=ssl.TLSVersion.TLSv1_3;ctx.load_cert_chain(pem,key)
+        # TLS wrap per accepted connection (bounded timeout), not a blocked accept loop.
+        accept=edge.get_request
+        def tls_accept():
+            sock,addr=accept();sock.settimeout(5)
+            try:return ctx.wrap_socket(sock,server_side=True),addr
+            except (OSError,ssl.SSLError):sock.close();raise
+        edge.get_request=tls_accept;edge.issuer=issuer
+        worker=threading.Thread(target=edge.serve_forever,daemon=True);worker.start()
+        def finish():edge.shutdown();worker.join(timeout=5)
+        stack.callback(finish)
+        yield {'api':api_port,'relay':relay_port,'pem':pem,'der':der,'sha256':hashlib.sha256(der.read_bytes()).hexdigest(),'node':node,'transport':relay}
+
+def main():
+    parser=argparse.ArgumentParser(description=__doc__);parser.add_argument('--go-binary',type=Path,required=True);parser.add_argument('--api-port',type=int,required=True);parser.add_argument('--transport-port',type=int,required=True);parser.add_argument('--minutes',type=int,default=10)
+    args=parser.parse_args()
+    if not 1<=args.minutes<=30:parser.error('Stage duration must be 1–30 minutes')
+    binary=args.go_binary.resolve(strict=True)
+    done=threading.Event()
+    for name in ('SIGTERM','SIGINT','SIGHUP'):
+        if hasattr(signal,name):signal.signal(getattr(signal,name),lambda *_:done.set())
+    with stage(binary,args.api_port,args.transport_port) as s:
+        print(json.dumps({'stage':'isolated visual/virtual only','api':s['api'],'transport':s['relay'],'publicCertificateDER':str(s['der']),'publicCertificateSHA256':s['sha256'],'expiresInMinutes':args.minutes},indent=2),flush=True)
+        deadline=time.monotonic()+args.minutes*60
+        while time.monotonic()<deadline and not done.wait(.5):
+            if s['node'].poll() is not None or s['transport'].poll() is not None:raise RuntimeError('Stage service stopped')
+    print('Private stage ended; ephemeral state removed.')
+if __name__=='__main__':main()
