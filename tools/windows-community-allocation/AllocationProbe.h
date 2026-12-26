@@ -41,7 +41,7 @@ struct Report {
     Fault fault{};
     unsigned events{}, births{}, retirements{}, identicalReuses{}, ownedReuses{}, foreignReuses{},
         moves{}, deletes{}, retiredAfterDelete{}, staleMoveRefusals{}, staleDeleteRefusals{},
-        unsafeRefusals{}, unsafeCleanupRefusals{};
+        unsafeRefusals{}, unsafeCleanupRefusals{}, inFlightReuseRefusals{}, unavailableRefusals{};
     bool cleanupAcknowledged=false, looksConsistent=false, deviceClaimed=false;
     // Deliberately constant. Even a consistent real-device trace is merely
     // evidence for human/source review, not a launch certificate.
@@ -67,13 +67,15 @@ inline const char* fault_name(Fault fault) noexcept{
 // Construct outside game-effect callbacks; it allocates an output string.
 inline std::string summary_json(const Report& r){
     std::ostringstream out;out.imbue(std::locale::classic());
-    out<<"{\"schema\":1,\"fault\":\""<<fault_name(r.fault)<<"\",\"events\":"<<r.events
+    out<<"{\"schema\":2,\"fault\":\""<<fault_name(r.fault)<<"\",\"events\":"<<r.events
        <<",\"births\":"<<r.births<<",\"retirements\":"<<r.retirements
        <<",\"identicalReuses\":"<<r.identicalReuses<<",\"ownedReuses\":"<<r.ownedReuses
        <<",\"foreignReuses\":"<<r.foreignReuses<<",\"moves\":"<<r.moves<<",\"deletes\":"<<r.deletes
        <<",\"retiredAfterDelete\":"<<r.retiredAfterDelete
        <<",\"staleMoveRefusals\":"<<r.staleMoveRefusals<<",\"staleDeleteRefusals\":"<<r.staleDeleteRefusals
        <<",\"unsafeRefusals\":"<<r.unsafeRefusals<<",\"unsafeCleanupRefusals\":"<<r.unsafeCleanupRefusals
+       <<",\"inFlightReuseRefusals\":"<<r.inFlightReuseRefusals
+       <<",\"unavailableRefusals\":"<<r.unavailableRefusals
        <<",\"cleanupAcknowledged\":"<<(r.cleanupAcknowledged?"true":"false")
        <<",\"looksConsistent\":"<<(r.looksConsistent?"true":"false")
        <<",\"deviceClaimed\":"<<(r.deviceClaimed?"true":"false")
@@ -87,13 +89,23 @@ class Probe {
         std::uint64_t candidateToken{};
         std::uint64_t fixtureAppearance{}; // local test case alias, not raw model/coords
         bool fixtureOwned=false,live=false,observedOwned=false,observedRetired=false,deleteReached=false,moveReached=false;
-        bool staleOwnedMove=false,staleOwnedDelete=false,staleForeignMove=false,staleForeignDelete=false;
+        bool queryUnavailable=false,unsafeCleanupRefused=false,cleanupDeleteReached=false;
+        // Both stale effects must be refused against the same replacement
+        // allocation and same original lifetime, not pooled across tests.
+        std::uint64_t staleFrom{};
+        bool staleMove=false,staleDelete=false;
+        bool pairedRefusals()const noexcept{return staleFrom&&staleMove&&staleDelete;}
+        void stale_refusal(std::uint64_t original,Operation op) noexcept{
+            if(pairedRefusals())return; // preserve a completed exact pair
+            if(staleFrom!=original){staleFrom=original;staleMove=staleDelete=false;}
+            if(op==Operation::Move)staleMove=true;else staleDelete=true;
+        }
     };
     std::array<Row,MaxAllocations> rows_{};
     unsigned used_=0;
     Report report_{};
     bool safe_=false,stopping_=false,complete_=false;
-    struct Attempt { Ref expected{};std::uint64_t token{};Operation op{};unsigned sinks{};bool active=false; };
+    struct Attempt { Ref expected{};std::uint64_t token{};Operation op{};unsigned sinks{};bool active=false,beganLive=false; };
     Attempt current_{};
     bool reject(Fault fault) noexcept {
         if(report_.fault==Fault::None)report_.fault=fault;
@@ -112,9 +124,9 @@ class Probe {
         for(unsigned i=0;i<used_;++i)if(rows_[i].ref==ref)return &rows_[i];
         return nullptr;
     }
-    const Row* recycled(const Row& old)const noexcept {
+    Row* recycled(const Row& old) noexcept {
         for(unsigned i=0;i<used_;++i){
-            const auto& row=rows_[i];
+            auto& row=rows_[i];
             if(row.live&&row.ref.handle==old.ref.handle&&row.ref.address==old.ref.address&&
                 row.ref.oracleLifetime!=old.ref.oracleLifetime&&row.fixtureAppearance==old.fixtureAppearance)
                 return &row;
@@ -127,7 +139,7 @@ class Probe {
     }
     bool allowed(const Row* row,Operation op,std::uint64_t token)const noexcept{
         return safe_&&row&&row->live&&row->fixtureOwned&&row->candidateToken&&
-            row->candidateToken==token&&(!stopping_||op==Operation::Delete);
+            row->candidateToken==token&&!row->queryUnavailable&&!row->deleteReached&&(!stopping_||op==Operation::Delete);
     }
 public:
     explicit Probe(Target target) noexcept{
@@ -194,6 +206,7 @@ public:
         // Unavailable is safely conservative but not retirement evidence.
         if((result==State::Owned&&!row->live)||(result==State::Retired&&row->live))
             return reject(Fault::Oracle);
+        row->queryUnavailable=result==State::Unavailable;
         if(result==State::Owned)row->observedOwned=true;
         if(result==State::Retired)row->observedRetired=true;
         return true;
@@ -203,7 +216,7 @@ public:
         const auto* row=find(expected);
         if(current_.active||!row||!row->fixtureOwned||!token||row->candidateToken!=token)
             return reject(Fault::Lifecycle);
-        current_={expected,token,op,0,true};return true;
+        current_={expected,token,op,0,true,allowed(row,op,token)&&row->observedOwned&&!stopping_};return true;
     }
     // This callback must be at the last exact-identity guard immediately before
     // the actual native mutation, not a wrapper's optimistic return value.
@@ -214,7 +227,10 @@ public:
         auto* row=find(actual);
         if(!allowed(row,op,current_.token)||actual!=current_.expected)
             return reject(Fault::UnsafeSink);
-        if(op==Operation::Delete)row->deleteReached=true;else row->moveReached=true;
+        if(op==Operation::Delete){
+            row->deleteReached=true;
+            row->cleanupDeleteReached=stopping_&&row->unsafeCleanupRefused;
+        }else row->moveReached=true;
         ++current_.sinks;return true;
     }
     bool finish(unsigned seq,bool applied) noexcept{
@@ -228,21 +244,23 @@ public:
         }else{
             if(!safe_){
                 ++report_.unsafeRefusals;
-                if(stopping_&&row->live&&current_.op==Operation::Delete)++report_.unsafeCleanupRefusals;
+                if(stopping_&&row->live&&!row->queryUnavailable&&!row->deleteReached&&current_.op==Operation::Delete){
+                    row->unsafeCleanupRefused=true;++report_.unsafeCleanupRefusals;
+                }
             }
+            if(safe_&&!stopping_&&row->live&&row->queryUnavailable&&!row->deleteReached)
+                ++report_.unavailableRefusals;
             // Exercise exact stale identity while normal operations would
             // otherwise be allowed, not merely because the world is unsafe.
             if(safe_&&!stopping_&&!row->live&&row->observedOwned&&row->observedRetired){
-                if(const auto* replacement=recycled(*row)){
-                    if(replacement->fixtureOwned&&replacement->candidateToken&&replacement->observedOwned){
-                        if(current_.op==Operation::Move)row->staleOwnedMove=true;
-                        else row->staleOwnedDelete=true;
-                    }else if(!replacement->fixtureOwned){
-                        if(current_.op==Operation::Move)row->staleForeignMove=true;
-                        else row->staleForeignDelete=true;
+                if(auto* replacement=recycled(*row)){
+                    if((replacement->fixtureOwned&&replacement->candidateToken&&replacement->observedOwned)||
+                        !replacement->fixtureOwned){
+                        replacement->stale_refusal(row->ref.oracleLifetime,current_.op);
+                        if(current_.beganLive)++report_.inFlightReuseRefusals;
+                        if(current_.op==Operation::Move)++report_.staleMoveRefusals;
+                        else ++report_.staleDeleteRefusals;
                     }
-                    if(current_.op==Operation::Move)++report_.staleMoveRefusals;
-                    else ++report_.staleDeleteRefusals;
                 }
             }
         }
@@ -257,22 +275,21 @@ public:
     }
     Report report()const noexcept{
         auto out=report_;
-        bool owned=false,foreign=false;
+        bool owned=false,foreign=false,cleanup=false;
         for(unsigned i=0;i<used_;++i){
-            const auto& old=rows_[i];
-            if(old.staleOwnedMove&&old.staleOwnedDelete){
-                for(unsigned j=i+1;j<used_;++j){
-                    const auto& next=rows_[j];
-                    if(next.fixtureOwned&&next.ref.handle==old.ref.handle&&next.ref.address==old.ref.address&&
-                        next.fixtureAppearance==old.fixtureAppearance&&next.candidateToken!=old.candidateToken&&
-                        next.observedOwned&&next.moveReached)owned=true;
-                }
+            const auto& replacement=rows_[i];
+            if(replacement.pairedRefusals()){
+                if(replacement.fixtureOwned&&replacement.candidateToken&&
+                    replacement.observedOwned&&replacement.moveReached)owned=true;
+                if(!replacement.fixtureOwned)foreign=true;
             }
-            foreign|=old.staleForeignMove&&old.staleForeignDelete;
+            cleanup|=replacement.fixtureOwned&&replacement.unsafeCleanupRefused&&
+                replacement.cleanupDeleteReached&&!replacement.live;
         }
         out.looksConsistent=out.fault==Fault::None&&complete_&&out.cleanupAcknowledged&&
-            noOwnedLive()&&owned&&foreign&&out.ownedReuses&&out.foreignReuses&&
-            out.moves&&out.deletes&&out.retiredAfterDelete&&out.unsafeCleanupRefusals;
+            noOwnedLive()&&owned&&foreign&&cleanup&&out.ownedReuses&&out.foreignReuses&&
+            out.moves&&out.deletes&&out.retiredAfterDelete&&out.unsafeCleanupRefusals&&
+            out.inFlightReuseRefusals&&out.unavailableRefusals;
         return out;
     }
 };
