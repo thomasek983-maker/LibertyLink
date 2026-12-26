@@ -1,0 +1,36 @@
+name: Website actual screenshot hero visual QA
+on:
+  push:
+    branches:
+      - validation/website-photo-hero-20261226
+permissions:
+  contents: read
+jobs:
+  visual:
+    if: github.repository == 'thomasek983-maker/LibertyLink' && github.event_name == 'push' && github.ref == 'refs/heads/validation/website-photo-hero-20261226' && github.actor == 'thomasek983-maker'
+    runs-on: ubuntu-latest
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
+      - name: Install pinned headless visual tool
+        run: |
+          set -euo pipefail
+          python3 -m venv "$RUNNER_TEMP/ll-visual"
+          "$RUNNER_TEMP/ll-visual/bin/pip" install 'playwright==1.62.0'
+          "$RUNNER_TEMP/ll-visual/bin/python" -m playwright install --with-deps chromium --only-shell
+      - name: Verify actual images, mobile layout and fallback
+        run: |
+          set -euo pipefail
+          python3 -m http.server 18743 --bind 127.0.0.1 --directory website > "$RUNNER_TEMP/ll-site.log" 2>&1 &
+          server=$!
+          trap 'kill "$server" 2>/dev/null || true' EXIT
+          for i in {1..20}; do curl -fsS http://127.0.0.1:18743/ >/dev/null && break; sleep .5; done
+          "$RUNNER_TEMP/ll-visual/bin/python" tests/website_hero_visual.py
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: website-hero-visual
+          path: hero-visual/
+          retention-days: 1
+          if-no-files-found: error
