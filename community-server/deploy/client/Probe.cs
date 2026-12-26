@@ -13,6 +13,12 @@ internal sealed partial class Launcher
         var user = new { username = "ClientTest", password = Guid.NewGuid().ToString("N") };
         var registration = await CommunityRequest(origin, "accounts", null, user);
         var token = registration.GetProperty("token").GetString();
+        var launcher = new Launcher { communitySession = token, communityEndpoint = origin };
+        var challenge = Convert.ToBase64String(System.Security.Cryptography.RandomNumberGenerator.GetBytes(32))
+            .TrimEnd('=').Replace('+','-').Replace('/','_');
+        string ticket = await launcher.RequestCommunityEntry(challenge, null);
+        if (ticket.Length != 43) throw new Exception("Bad ticket");
+        Console.WriteLine("Windows HTTPS entry passed");
         var directory = await CommunityRequest(origin, "servers", null, null);
         if (directory.GetProperty("servers")[0].GetProperty("joinable").GetBoolean())
             throw new Exception("Unexpected public join");

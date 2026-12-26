@@ -1,0 +1,129 @@
+// SPDX-License-Identifier: GPL-3.0-only
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import { once } from 'node:events';
+import { createCommunity } from './server.mjs';
+import { mkdtemp, rm } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+
+const adminKey='A'.repeat(43), entryKey='B'.repeat(43);
+const scope={version:1,server:'official-community',context:'Community',mode:'Freeroam'};
+const challenge=Buffer.alloc(32,1).toString('base64url');
+const next=Buffer.alloc(32,2).toString('base64url');
+const initial={...scope,challenge,previous:null};
+async function fixture(t,options={}) {
+  const s=createCommunity({adminKey,entryKey,...options});
+  s.listen(0,'127.0.0.1');
+  await once(s,'listening');
+  t.after(()=>new Promise(resolve=>s.close(resolve)));
+  const post=async(path,body,key,expected=200,headers={})=>{
+    const r=await fetch('http://127.0.0.1:'+s.address().port+path,{
+      method:'POST',headers:{'content-type':'application/json',authorization:'Bearer '+key,...headers},
+      body:JSON.stringify(body)
+    });
+    if(expected===null) { await r.json(); return r.status; }
+    assert.equal(r.status,expected,path);
+    return r.json();
+  };
+  const user=async(username,login=false)=>(await post(login?'/v1/login':'/v1/accounts',
+    {username,password:'only a test password'},'',login?200:201)).token;
+  const issue=async(key,data=initial,status=200)=>post('/v1/entry',data,key,status);
+  const redeem=(reply,status=200,key=entryKey)=>post('/internal/v1/redeem',
+    {ticket:reply.ticket,challenge:reply.challenge,previous:reply.previous,...scope},key,status);
+  const check=(g,status=200,op='check')=>post('/internal/v1/'+op,
+    {...scope,accountId:g.accountId,binding:g.binding},entryKey,status);
+  return {post,user,issue,redeem,check};
+}
+test('entry disabled by default and service key distinct from admin',async t=>{
+  assert.throws(()=>createCommunity({adminKey,entryKey:adminKey}));
+  const {issue,redeem}=await fixture(t,{entryKey:undefined});
+  await issue(adminKey,initial,404);
+  await redeem({},404);
+});
+test('strict scope, separate credentials, no browser, no client profile or permissions',async t=>{
+  const {user,issue,post,redeem}=await fixture(t);
+  const session=await user('Alpha');
+  await issue(adminKey,initial,401);
+  await post('/v1/entry',initial,session,403,{Origin:'https://portal.example'});
+  for(const bad of [{version:2},{server:'lan'},{context:'LAN'},{mode:'Story'},{host:true},
+      {profile:'../save'},{admin:true},{trainer:true},{challenge:'bad'}]){
+    await issue(session,{...initial,...bad},400);
+  }
+  const ticket=await issue(session);
+  await redeem(ticket,403,adminKey);
+  await redeem(ticket,403,session);
+  await redeem({...ticket,challenge:next},403);
+  await redeem(ticket,403);
+});
+test('single redemption even under concurrent requests, immutable reconnect, rotating lease',async t=>{
+  const {user,issue,post,redeem,check}=await fixture(t);
+  const a=await user('Alpha'), b=await user('Bravo');
+  const ticket=await issue(await user('Charlie'));
+  const race=await Promise.all([redeem(ticket,null),redeem(ticket,null)]);
+  assert.deepEqual(race.sort(),[200,403]);
+  const g=await redeem(await issue(a));
+  assert.deepEqual(g.permissions,{lanHost:false,trainer:false,admin:false,op:false,campaign:false});
+  assert.match(g.saveKey,/^community\/v1\/[0-9a-f]{32}\/world$/);
+  const reconnect={...initial,challenge:next,previous:g.binding};
+  await issue(a,initial,409);
+  await issue(a,{...initial,previous:g.binding},409);
+  await issue(b,reconnect,403);
+  await issue(await user('Alpha',true),reconnect,403);
+  await issue(a,{...reconnect,mode:'Story'},400);
+  const renewed=await issue(a,reconnect);
+  await post('/internal/v1/redeem',{...reconnect,context:'LAN',ticket:renewed.ticket},entryKey,400);
+  const h=await redeem(renewed);
+  assert.equal(g.saveKey,h.saveKey);
+  assert.notEqual(g.binding,h.binding);
+  await check(g,403);
+  assert.deepEqual(await check(h),h);
+  const other=await redeem(await issue(b));
+  assert.notEqual(other.profile,g.profile);
+  await check(h,200,'close');
+  await check(h,403);
+  await issue(a,reconnect,403);
+});
+test('expiry, logout and idle lease deny entry without fallback',async t=>{
+  let time=1;
+  const {user,issue,post,redeem,check}=await fixture(t,{now:()=>time});
+  const a=await user('Alpha');
+  const stale=await issue(a);
+  time+=30000;
+  await redeem(stale,403);
+  const g=await redeem(await issue(a));
+  time+=90000;
+  await check(g,403);
+  await issue(a,{...initial,previous:g.binding},403);
+  const h=await redeem(await issue(a));
+  const pending=await issue(a,{...initial,challenge:next,previous:h.binding});
+  await post('/v1/logout',{},a);
+  await check(h,403);
+  await redeem(pending,403);
+});
+test('restart retains profile only, drops tickets and leases',async t=>{
+  const dir=await mkdtemp(join(tmpdir(),'entry-'));
+  t.after(()=>rm(dir,{recursive:true,force:true}));
+  const database=join(dir,'community.sqlite');
+  const before=await fixture(t,{database});
+  const a=await before.user('Alpha');
+  const g=await before.redeem(await before.issue(a));
+  const ticket=await before.issue(a,{...initial,challenge:next,previous:g.binding});
+  const after=await fixture(t,{database});
+  await after.redeem(ticket,403);
+  await after.check(g,403);
+  assert.equal((await after.redeem(await after.issue(a))).profile,g.profile);
+});
+test('clock rollback cannot extend tickets or bindings',async t=>{
+  let wall=1000000, monotonic=0;
+  const {user,issue,redeem,check}=await fixture(t,{now:()=>wall,elapsed:()=>monotonic});
+  const a=await user('Alpha');
+  const ticket=await issue(a);
+  wall-=100000;
+  monotonic+=30000;
+  await redeem(ticket,403);
+  const grant=await redeem(await issue(a));
+  wall-=100000;
+  monotonic+=90000;
+  await check(grant,403);
+});

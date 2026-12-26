@@ -646,6 +646,50 @@ struct LibertyLinkDashboard: View {
 }
 
 
+// BEGIN CommunityEntryV1 (Foundation-only, also compiled by the staging probe)
+enum CommunityEntryV1 {
+    private static func valid(_ value: String) -> Bool {
+        value.utf8.count == 43 && value.utf8.allSatisfy {
+            (65...90).contains($0) || (97...122).contains($0) ||
+            (48...57).contains($0) || $0 == 45 || $0 == 95
+        }
+    }
+
+    static func issue(client: URLSession, origin: URL, session: String,
+                      challenge: String, previous: String?) async throws -> String {
+        guard origin.scheme == "https", origin.host?.isEmpty == false, origin.user == nil,
+              origin.password == nil, origin.path.isEmpty, origin.query == nil, origin.fragment == nil,
+              valid(session), valid(challenge), previous.map(valid) ?? true else {
+            throw URLError(.badURL)
+        }
+        let fields: [String:Any] = ["version":1, "server":"official-community",
+            "context":"Community", "mode":"Freeroam", "challenge":challenge,
+            "previous":previous as Any? ?? NSNull()]
+        var request = URLRequest(url: origin.appendingPathComponent("v1/entry"))
+        request.httpMethod = "POST"
+        request.setValue("Bearer " + session, forHTTPHeaderField:"Authorization")
+        request.setValue("application/json", forHTTPHeaderField:"Content-Type")
+        request.httpBody = try JSONSerialization.data(withJSONObject:fields)
+        let (data,response) = try await client.data(for:request)
+        struct Reply: Decodable {
+            let version, expiresInMs: Int
+            let server, context, mode, challenge, ticket: String
+            let previous: String?
+        }
+        guard (response as? HTTPURLResponse)?.statusCode == 200, data.count <= 4096,
+              let object = try JSONSerialization.jsonObject(with:data) as? [String:Any],
+              Set(object.keys) == Set(fields.keys).union(["ticket","expiresInMs"]) else {
+            throw URLError(.badServerResponse)
+        }
+        let reply = try JSONDecoder().decode(Reply.self,from:data)
+        guard reply.version == 1, reply.expiresInMs == 30000, reply.server == "official-community",
+              reply.context == "Community", reply.mode == "Freeroam", reply.challenge == challenge,
+              reply.previous == previous, valid(reply.ticket) else { throw URLError(.badServerResponse) }
+        return reply.ticket
+    }
+}
+// END CommunityEntryV1
+
 private final class NoCommunityRedirect: NSObject, URLSessionTaskDelegate {
     func urlSession(_ session: URLSession, task: URLSessionTask,
                     willPerformHTTPRedirection response: HTTPURLResponse,
@@ -655,7 +699,7 @@ private final class NoCommunityRedirect: NSObject, URLSessionTaskDelegate {
     }
 }
 
-@MainActor private final class CommunityAccount: ObservableObject {
+@MainActor final class CommunityAccount: ObservableObject {
     @Published var username = ""
     @Published var mode = "Freeroam"
     @Published var directory = ""
@@ -677,6 +721,13 @@ private final class NoCommunityRedirect: NSObject, URLSessionTaskDelegate {
         config.timeoutIntervalForResource = 8
         return URLSession(configuration: config, delegate: NoCommunityRedirect(), delegateQueue: nil)
     }()
+    func requestCommunityEntry(challenge: String, previous: String?) async throws -> String {
+        guard !busy, let origin, let session = token else { throw URLError(.userAuthenticationRequired) }
+        let ticket = try await CommunityEntryV1.issue(client: Self.client, origin: origin, session: session,
+                                                     challenge: challenge, previous: previous)
+        guard token == session, !busy else { throw URLError(.cancelled) }
+        return ticket
+    }
     private struct Login: Decodable {
         struct Identity: Decodable { let username: String }
         let account: Identity

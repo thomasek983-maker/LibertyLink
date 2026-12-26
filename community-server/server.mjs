@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-only
 import { isIP } from 'node:net';
+import { createEntry } from './entry.mjs';
 import { createRoom } from './room.mjs';
 import { createServer } from 'node:http';
 import { createHash, randomBytes, scrypt, timingSafeEqual } from 'node:crypto';
@@ -44,9 +45,11 @@ function validateSettings(input, existing) {
 }
 const assets = new Map([['index.html','text/html'],['community.html','text/html'],['getting-started.html','text/html'],['server-guide.html','text/html'],['styles.css','text/css'],['experience.css','text/css'],['app.js','text/javascript'],['experience.js','text/javascript'],['community.js','text/javascript'],['community-config.js','text/javascript'],['assets/liberty-city.svg','image/svg+xml']]);
 const webRoot=fileURLToPath(new URL('../website/',import.meta.url));
-export function createCommunity({database=':memory:', adminKey, now=Date.now, publicOrigin='', experimentalRoom=false, proxy=false}={}) {
+export function createCommunity({database=':memory:', adminKey, now=Date.now, publicOrigin='', experimentalRoom=false, proxy=false, entryKey, elapsed=()=>performance.now()}={}) {
   if(publicOrigin && (new URL(publicOrigin).protocol!=='https:' || new URL(publicOrigin).origin!==publicOrigin)) throw new Error('Public Origin must be an HTTPS origin');
   if(typeof adminKey!=='string'||adminKey.length<32) throw new Error('Provide a randomly generated admin key of at least 32 characters');
+  if(entryKey!==undefined && (typeof entryKey!=='string' || !/^[A-Za-z0-9_-]{43}$/.test(entryKey) || sameToken(entryKey,adminKey)))
+    throw new Error('Use a separate random 32-byte base64url entry key');
   if(database!==':memory:') mkdirSync(dirname(resolve(database)), {recursive:true, mode:0o700});
   const room=createRoom(now,reject);
   const db=new DatabaseSync(database);
@@ -59,6 +62,7 @@ export function createCommunity({database=':memory:', adminKey, now=Date.now, pu
     CREATE TABLE IF NOT EXISTS preferences (account_id TEXT PRIMARY KEY REFERENCES accounts(id) ON DELETE CASCADE, mode TEXT NOT NULL);
     CREATE TABLE IF NOT EXISTS settings (id INTEGER PRIMARY KEY CHECK(id=1), data TEXT NOT NULL);`);
   db.prepare('INSERT OR IGNORE INTO settings VALUES (1,?)').run(JSON.stringify({...defaultSettings,allowRegistration:!proxy}));
+  const entry=entryKey ? createEntry(db,now,reject,elapsed) : null;
   const settings=()=>JSON.parse(db.prepare('SELECT data FROM settings WHERE id=1').get().data);
   // This database stores only the official community listing and its account preferences.
   const previous=settings();
@@ -98,6 +102,8 @@ export function createCommunity({database=':memory:', adminKey, now=Date.now, pu
     try {
       const path=new URL(req.url,'http://localhost').pathname;
       const verb=req.method;
+      if(req.headers.origin!==undefined && (path==='/v1/entry'||path.startsWith('/internal/')))
+        reject(403,'Native clients only');
       if(proxy && req.headers.origin !== undefined &&
           (!publicOrigin || req.headers.origin !== publicOrigin || path.startsWith('/v1/admin/'))) {
         reject(403,'Origin not allowed');
@@ -122,6 +128,19 @@ export function createCommunity({database=':memory:', adminKey, now=Date.now, pu
         limit('player:'+session.account.id,25,1000);
         if(action==='join') limit('join:'+session.account.id,6,60000);
         return json(res,200,room.exchange(action,data,session,settings().maxPlayers));
+      }
+      if(entry && verb==='POST' && ['/v1/entry','/internal/v1/redeem','/internal/v1/check','/internal/v1/close'].includes(path)){
+        if(path==='/v1/entry'){
+          limit('entry:'+ip,60,60000);
+          const data=await body(req);
+          const session=getAccount(req);
+          limit('entry-user:'+session.account.id,10,60000);
+          return json(res,200,entry.issue(data,session));
+        }
+        if(req.socket.remoteAddress!=='127.0.0.1' || !sameToken(req.headers.authorization,'Bearer '+entryKey))
+          reject(403,'Game service required');
+        const data=await body(req);
+        return json(res,200,path==='/internal/v1/redeem'?entry.redeem(data):entry.verify(data,path==='/internal/v1/close'));
       }
       limit(`api:${ip}`,120,60000);
       if(verb==='GET'&&path==='/health') return json(res,200,{status:'ok',service:'libertylink-community',version:1});
@@ -158,7 +177,7 @@ export function createCommunity({database=':memory:', adminKey, now=Date.now, pu
         const {account}=getAccount(req);
         return json(res,200,{...account,preferredMode:preferredMode(account.id)});
       }
-      if(verb==='POST'&&path==='/v1/logout') {const {hashed}=getAccount(req);db.prepare('DELETE FROM sessions WHERE hash=?').run(hashed);room.revoke(hashed);return json(res,200,{ok:true});}
+      if(verb==='POST'&&path==='/v1/logout') {const {hashed}=getAccount(req);db.prepare('DELETE FROM sessions WHERE hash=?').run(hashed);room.revoke(hashed);entry?.revoke(hashed);return json(res,200,{ok:true});}
       if(path==='/v1/admin/settings') {
         requireAdmin(req);
         if(verb==='GET') return json(res,200,settings());
@@ -175,6 +194,6 @@ export function createCommunity({database=':memory:', adminKey, now=Date.now, pu
 if(process.argv[1]&&pathToFileURL(resolve(process.argv[1])).href===import.meta.url){
   const port=Number(process.env.LL_COMMUNITY_PORT??8080);
   if(!Number.isInteger(port)||port<1024||port>65535) throw new Error('Invalid port');
-  const server=createCommunity({database:process.env.LL_COMMUNITY_DATABASE??'./data/community.sqlite',adminKey:process.env.LL_COMMUNITY_ADMIN_KEY,proxy:process.env.LL_TRUST_LOCAL_PROXY==='1',publicOrigin:process.env.LL_COMMUNITY_PUBLIC_ORIGIN??''});
+  const server=createCommunity({database:process.env.LL_COMMUNITY_DATABASE??'./data/community.sqlite',adminKey:process.env.LL_COMMUNITY_ADMIN_KEY,entryKey:process.env.LL_COMMUNITY_ENTRY_KEY,proxy:process.env.LL_TRUST_LOCAL_PROXY==='1',publicOrigin:process.env.LL_COMMUNITY_PUBLIC_ORIGIN??''});
   server.listen(port,'127.0.0.1',()=>console.log(`LibertyLink community control plane on 127.0.0.1:${port}`));
 }

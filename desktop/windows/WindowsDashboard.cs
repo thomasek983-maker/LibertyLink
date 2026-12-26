@@ -682,7 +682,8 @@ internal sealed partial class Launcher
         var origin = CommunityOrigin();
         var community = Card(multiplayer, cz ? "ÚČET LIBERTYLINK" : "LIBERTYLINK ACCOUNT",
             origin?.Authority ?? (cz ? "Komunitní služba není nastavena." : "Community service is not configured."), 298);
-        string? session = null;
+        communitySession = null;
+        communityEndpoint = origin;
         var user = new TextBox { MaxLength = 24 };
         var password = new TextBox { MaxLength = 128, UseSystemPasswordChar = true };
         StyleField(user, cz ? "Uživatel" : "Username");
@@ -714,9 +715,9 @@ internal sealed partial class Launcher
         void SyncCommunity()
         {
             community.Enabled = origin != null;
-            authControls.Visible = password.Visible = session == null;
-            profileControls.Visible = session != null;
-            user.ReadOnly = session != null;
+            authControls.Visible = password.Visible = communitySession == null;
+            profileControls.Visible = communitySession != null;
+            user.ReadOnly = communitySession != null;
         }
         submit = route => _ = Send(route);
         SyncCommunity();
@@ -732,7 +733,7 @@ internal sealed partial class Launcher
                     _ => null
                 };
                 password.Clear();
-                var result = await CommunityRequest(origin, route, session, payload);
+                var result = await CommunityRequest(origin, route, communitySession, payload);
                 if (community.IsDisposed) return;
                 if (route == "servers")
                 {
@@ -745,7 +746,7 @@ internal sealed partial class Launcher
                 {
                     user.Text = result.GetProperty("account").GetProperty("username").GetString();
                     mode.SelectedItem = result.GetProperty("preferredMode").GetString();
-                    session = result.GetProperty("token").GetString();
+                    communitySession = result.GetProperty("token").GetString();
                 }
                 message.Text = route switch {
                     "logout" => cz ? "Odhlášeno" : "Signed out",
@@ -756,14 +757,14 @@ internal sealed partial class Launcher
             catch (Exception error)
             {
                 if (community.IsDisposed) return;
-                if (error is System.Net.Http.HttpRequestException { StatusCode: System.Net.HttpStatusCode.Unauthorized }) session = null;
+                if (error is System.Net.Http.HttpRequestException { StatusCode: System.Net.HttpStatusCode.Unauthorized }) communitySession = null;
                 if (route == "servers") directory.Text = cz ? "Seznam nedostupný" : "Directory unavailable";
                 message.Text = route == "logout" ? (cz ? "Odhlášeno pouze lokálně" : "Signed out locally only")
                     : (cz ? "Požadavek selhal. Zkontroluj údaje a připojení." : "Request failed. Check credentials and connection.");
             }
             finally
             {
-                if (route == "logout") session = null;
+                if (route == "logout") communitySession = null;
                 if (!community.IsDisposed) SyncCommunity();
             }
         }

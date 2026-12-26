@@ -31,4 +31,40 @@ internal sealed partial class Launcher
             throw new HttpRequestException(null, null, response.StatusCode);
         return await response.Content.ReadFromJsonAsync<JsonElement>();
     }
+
+    // Called only from an authenticated Community connection. Never route this through Play().
+    internal async Task<string> RequestCommunityEntry(string challenge, string? previous)
+    {
+        var origin = CommunityOrigin();
+        var session = communitySession;
+        if (origin == null || session == null || origin != communityEndpoint)
+            throw new InvalidOperationException("Community sign-in required");
+        var ticket = await IssueCommunityTicket(origin, session, challenge, previous);
+        if (session != communitySession) throw new InvalidOperationException("Session changed");
+        return ticket;
+    }
+
+    private string? communitySession;
+    private Uri? communityEndpoint;
+
+    private static async Task<string> IssueCommunityTicket(Uri origin, string session, string challenge, string? previous)
+    {
+        static bool Valid(string? s) => s is { Length: 43 } && s.All(c => char.IsAsciiLetterOrDigit(c) || c is '-' or '_');
+        if (origin != CommunityOrigin() || !Valid(session) || !Valid(challenge) || (previous != null && !Valid(previous)))
+            throw new InvalidOperationException("Invalid community connection");
+        var reply = await CommunityRequest(origin, "entry", session, new {
+            version = 1, server = "official-community", context = "Community", mode = "Freeroam",
+            challenge, previous
+        });
+        string? ticket = reply.GetProperty("ticket").GetString();
+        if (reply.EnumerateObject().Count() != 8 || reply.GetProperty("version").GetInt32() != 1 ||
+            reply.GetProperty("server").GetString() != "official-community" ||
+            reply.GetProperty("context").GetString() != "Community" ||
+            reply.GetProperty("mode").GetString() != "Freeroam" ||
+            reply.GetProperty("challenge").GetString() != challenge ||
+            reply.GetProperty("previous").GetString() != previous ||
+            reply.GetProperty("expiresInMs").GetInt32() != 30000 || !Valid(ticket))
+            throw new InvalidOperationException("Invalid community reply");
+        return ticket!;
+    }
 }

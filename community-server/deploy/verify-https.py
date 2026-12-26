@@ -6,6 +6,7 @@ import json
 import os
 import secrets
 import socket
+import shutil
 import ssl
 import subprocess
 import tempfile
@@ -56,7 +57,7 @@ with tempfile.TemporaryDirectory() as d, ExitStack() as stack:
     api = port()
     secret = secrets.token_urlsafe(32)
     node = stack.enter_context(subprocess.Popen(['node',root.parent/'server.mjs'],env=dict(env,
-        LL_TRUST_LOCAL_PROXY='1', LL_COMMUNITY_PORT=str(api), LL_COMMUNITY_ADMIN_KEY=secret,
+        LL_TRUST_LOCAL_PROXY='1', LL_COMMUNITY_ENTRY_KEY=secrets.token_urlsafe(32), LL_COMMUNITY_PORT=str(api), LL_COMMUNITY_ADMIN_KEY=secret,
         LL_COMMUNITY_DATABASE=str(local/'accounts.sqlite'), LL_COMMUNITY_PUBLIC_ORIGIN=portal)))
     stack.callback(node.terminate)
     wait_ready(node, api)
@@ -73,6 +74,8 @@ with tempfile.TemporaryDirectory() as d, ExitStack() as stack:
     check(public,'GET','/health',200,{'X-Real-IP':'invalid'})
     check(public,'GET','/v1/admin/settings',404)
     check(public,'POST','/v1/room/join',404)
+    for op in ['redeem','check','close']:
+        check(public,'POST','/internal/v1/'+op,404)
     check(public,'OPTIONS','/v1/accounts',403,{'Origin':'https://untrusted.example'})
     preflight = check(public,'OPTIONS','/v1/accounts',204,{'Origin':portal,'Access-Control-Request-Method':'POST'})
     if preflight.getheader('Access-Control-Allow-Origin') != portal:
@@ -83,6 +86,16 @@ with tempfile.TemporaryDirectory() as d, ExitStack() as stack:
     check(direct,'PATCH','/v1/admin/settings',200,{'X-Real-IP':'127.0.0.1',
         'Authorization':'Bearer '+secret,'Content-Type':'application/json'},'{"allowRegistration":true}')
     direct.close()
+    if shutil.which('swiftc'):
+        source = (root.parents[1]/'desktop/macos/LauncherDashboard.swift').read_text()
+        code = source[source.index('// BEGIN CommunityEntryV1'):source.index('@MainActor final class CommunityAccount')]
+        swift = local/'Client.swift'
+        swift.write_text('import Foundation\n#if canImport(FoundationNetworking)\nimport FoundationNetworking\n#endif\n'+code+(root/'client/EntryProbe.swift').read_text())
+        subprocess.run(['swiftc','-swift-version','5','-parse-as-library',swift,
+                        '-o',local/'swift-entry'],check=True)
+        subprocess.run([local/'swift-entry'],check=True,env=env)
+    else:
+        print('Swift probe skipped (swiftc unavailable)')
     public.close()
     subprocess.run(['dotnet','build',root/'client/Probe.csproj','--artifacts-path',local/'build'],
                    check=True,env=env)

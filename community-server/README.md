@@ -53,3 +53,5 @@ Staging on a dedicated Linux host with no untrusted local users:
 ## Experimental position exchange
 
 Only tests enable `createCommunity({experimentalRoom:true,...})`. The shipped entry point and proxy leave it inaccessible. Use one process per test room. Each POST requires the original account bearer and JSON. Join /v1/room/join with server official-community. Send the returned ticket, strictly increasing safe integer sequence and three finite coordinates in position to /v1/room/frame at up to 20 Hz. Leave via /v1/room/leave with ticket. A fresh join invalidates the previous ticket. Idle timeout is 10 seconds, ticket lifetime 60 seconds. Logout revokes membership. The server enforces identity, capacity, sequence, bounds and displacement. It cannot validate initial game placement or physics. This prototype has no native game adapter, public availability, load acceptance or compatibility claim. Never use real credentials over plaintext.
+
+The disabled-by-default Community entry interface, integration vectors and security review are in [ENTRY-V1.md](ENTRY-V1.md).
