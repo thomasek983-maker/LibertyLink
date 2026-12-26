@@ -1060,6 +1060,7 @@ template<uint8_t Kind> class AmbientVisuals {
  // records than the replica cap, the nearest ones win instead of map order.
  Pose focus_{};bool focus_known_=false;
  static constexpr float focus_hysteresis=20.f;
+ static constexpr float record_tolerance=3.f; // metres, as in the movers' readback
  std::optional<std::vector<uint64_t>> members_;
  // Failed allocations back off (0.3 s doubling to 4.8 s) and hold no capacity.
  // The entry bound exceeds the largest possible host cut, so it cannot starve.
@@ -1167,7 +1168,10 @@ public:
      if constexpr(std::is_same_v<std::invoke_result_t<Move,uint32_t,const WorldEntity&>,bool>)placed=move(replica.handle,frame);else move(replica.handle,frame);
     }
     // The handle can be lost during the move itself: prove identity again.
-    replica.verified=placed&&checked(replica);if(replica.verified)replica.applied=e; // the received record it was verified at
+    // The mover proves the interpolated frame; the receipt names the record.
+    // While the follower is still travelling the record is not yet applied.
+    const float lag=std::hypot(frame.x-e.x,frame.y-e.y,frame.z-e.z);
+    replica.verified=placed&&lag<=record_tolerance&&checked(replica);if(replica.verified)replica.applied=e; // the received record it was verified at
    }
   }
   for(auto it=replicas.begin();it!=replicas.end();){

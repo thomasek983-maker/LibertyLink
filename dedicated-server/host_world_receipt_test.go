@@ -161,3 +161,43 @@ func TestHostWorldReceiptBoundToRecipientSnapshot(t *testing.T) {
 		t.Fatal("receipt or binding survived an epoch change")
 	}
 }
+
+// Domi #8104620606: a valid empty cut is bound (zero members) and every round
+// ages older memberships, with and without a live host cut.
+func TestHostWorldEmptyCutBindingAndPrune(t *testing.T) {
+	now := time.Now()
+	h := storyHost{id: 1, epoch: 4, endpoint: "h", seen: now}
+	guest := peerAt(2, 2, 0, 0, 0, now)
+	peers := map[string]nativePeer{"g": guest, "h": peerAt(1, 1, 0, 0, 0, now)}
+	s := hostWorldAuthority{owner: 1, epoch: 4, endpoint: "h", seen: now, committed: 5}
+	ped := WorldEntity{ID: 10, Owner: 1, Kind: worldPed, Op: worldSpawn, Flags: worldHostVisualPed, Model: 1, X: 1, Seen: now}
+	s.active = map[uint64]WorldEntity{10: ped}
+	s.bindSnapshots(peers, map[uint64]WorldEntity{10: ped}, h, 100, 9, now)
+	ack := func(b []byte) bool {
+		v, ok := parseHostWorldAck(b)
+		return ok && s.acknowledge(guest, h, v, 9, now)
+	}
+	s.active, s.committed = map[uint64]WorldEntity{}, 6
+	b := s.bindSnapshots(peers, map[uint64]WorldEntity{}, h, 101, 9, now)["g"]
+	if len(b) != hostWorldBindingSize || binary.BigEndian.Uint32(b[40:44]) != 6 {
+		t.Fatalf("empty cut not bound: %x", b)
+	}
+	if !ack(ackWire(2, 9, 1, 4, 1, 101, 6, 0)) {
+		t.Fatal("receipt for an empty cut refused")
+	}
+	for round := uint32(102); round < 110; round++ {
+		s.bindSnapshots(peers, map[uint64]WorldEntity{}, h, round, 9, now)
+	}
+	if _, kept := s.bindings[2][100]; kept || len(s.bindings[2]) != hostWorldBindingKeep {
+		t.Fatalf("old membership kept: %d", len(s.bindings[2]))
+	}
+	stale := now.Add(hostWorldLease + time.Second)
+	for round := uint32(110); round < 120; round++ {
+		if out := s.bindSnapshots(peers, map[uint64]WorldEntity{}, h, round, 9, stale); len(out) != 0 {
+			t.Fatal("expired cut was bound")
+		}
+	}
+	if len(s.bindings[2]) != 0 {
+		t.Fatal("memberships survived an expired cut")
+	}
+}

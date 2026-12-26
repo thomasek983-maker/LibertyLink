@@ -106,5 +106,15 @@ int main(){
   auto t=[&](){v.tick(true,7,w,now,[&](const WorldEntity& e){hs[++n]=e.id;return n;},[&](uint32_t h,uint32_t){return hs.count(h)!=0;},[&](uint32_t,const WorldEntity&,AmbientFootMotion&){return true;},[&](uint32_t h,uint32_t){hs.erase(h);});};
   v.members(std::nullopt);t();assert(hs.size()==2);
   v.members(std::vector<uint64_t>{w[1].id});t();assert(hs.size()==1&&v.live_ids()==std::vector<uint64_t>{w[1].id});}
+ // Domi #8104642325: x10 -> x20 moves smoothly; the intermediate frame is
+ // correctly placed but is not the record, so it is not credited until reached.
+ {AmbientPedVisuals v;float placed=0;std::vector<WorldEntity> w{world[1]};w[0].x=10.f;w[0].seen=now;
+  auto t=[&](){v.tick(true,7,w,now,[&](const WorldEntity&){return 78u;},[&](uint32_t,uint32_t){return true;},
+   [&](uint32_t,const WorldEntity& f,AmbientFootMotion&){placed=f.x;return true;},[](uint32_t,uint32_t){});};
+  t();assert(v.verified_records().size()==1);
+  w[0].x=20.f;now+=std::chrono::milliseconds(16);w[0].seen=now;t();
+  assert(placed<17.f&&v.verified_records().empty());
+  for(int i=0;i<120;++i){now+=std::chrono::milliseconds(16);w[0].seen=now;t();}
+  assert(std::abs(placed-20.f)<=3.f&&v.verified_records().size()==1&&v.verified_records()[0].x==20.f);}
  std::puts("Guest replicas: nearest-first within cap, hysteresis, far handover, despawn and authority release PASS");
 }

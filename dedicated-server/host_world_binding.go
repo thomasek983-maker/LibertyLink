@@ -47,7 +47,9 @@ func marshalHostWorldBinding(recipient, inc, host uint64, epoch, snapshot, commi
 // snapshot carried. Returns the bindings to send (recipient address -> packet).
 func (s *hostWorldAuthority) bindSnapshots(peers map[string]nativePeer, world map[uint64]WorldEntity, h storyHost, snapshot uint32, inc uint64, now time.Time) map[string][]byte {
 	out := map[string][]byte{}
-	live := !h.active && h.id != 0 && s.owner == h.id && s.epoch == h.epoch && !s.seen.IsZero() && !now.Before(s.seen) && now.Sub(s.seen) <= hostWorldLease && len(s.active) > 0
+	// A valid empty cut is bound too (zero members): the guest must learn that
+	// everything was withdrawn, and older memberships must keep ageing out.
+	live := !h.active && h.id != 0 && s.owner == h.id && s.epoch == h.epoch && !s.seen.IsZero() && !now.Before(s.seen) && now.Sub(s.seen) <= hostWorldLease
 	if s.bindings == nil {
 		s.bindings = map[uint64]map[uint32]hostWorldSnapshotBinding{}
 	}
@@ -77,16 +79,18 @@ func (s *hostWorldAuthority) bindSnapshots(peers map[string]nativePeer, world ma
 			s.bindings[p.id] = ring
 		}
 		ring[snapshot] = hostWorldSnapshotBinding{s.committed, ids}
+		out[key] = marshalHostWorldBinding(p.id, inc, h.id, h.epoch, snapshot, s.committed, list)
+	}
+	// Age every ring each round, also for peers that got no binding this time.
+	for id, ring := range s.bindings {
+		if !present[id] {
+			delete(s.bindings, id)
+			continue
+		}
 		for old := range ring {
 			if int32(snapshot-old) >= hostWorldBindingKeep {
 				delete(ring, old)
 			}
-		}
-		out[key] = marshalHostWorldBinding(p.id, inc, h.id, h.epoch, snapshot, s.committed, list)
-	}
-	for id := range s.bindings {
-		if !present[id] {
-			delete(s.bindings, id)
 		}
 	}
 	for id := range s.ackMarks {
