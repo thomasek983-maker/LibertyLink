@@ -20,7 +20,7 @@ def scene(s,key):
 
 def main():
     parser=argparse.ArgumentParser(description=__doc__)
-    parser.add_argument('go',type=Path);args=parser.parse_args()
+    parser.add_argument('go',type=Path);parser.add_argument('--managed',type=Path);args=parser.parse_args()
     binary=args.go.resolve(strict=True)
     a,b=module.free_port(),module.free_port()
     while a==b:b=module.free_port()
@@ -81,4 +81,27 @@ def main():
         peer,_,_=shared.join(stack,ctx,a,b,tok)
         closed(peer,b'W')
     print('PASS: default stage refuses W; no public endpoint or native gameplay activated')
+    if args.managed:
+        with module.stage(binary,a,b,qa_users=2,pose_only=True,scene_clock=True) as stage,contextlib.ExitStack() as stack:
+            ap=shared.forward(stack,a);rp=shared.forward(stack,b)
+            credentials=[json.loads(p.read_bytes()) for p in stage['testers']]
+            argv=['dotnet',str(args.managed.resolve(strict=True)),str(ap),str(rp),str(stage['der']),stage['sha256'],'--scene-clock']
+            clients=[shared.child(stack,argv,x['username']+'\n'+x['password']+'\n','READY') for x in credentials]
+            def managed_scene(client,query="SCENE"):
+                label,tick,minute,weather=client(query).split()
+                tick,minute,weather=map(int,(tick,minute,weather))
+                assert label=='SCENE' and minute==(480+tick//2)%1440 and weather==(tick//360)%3
+                return tick,minute,weather
+            first=managed_scene(clients[0]);second=managed_scene(clients[1])
+            assert 0<=second[0]-first[0]<=1
+            if first[0]==second[0]:assert first==second
+            assert clients[0]('POSE')=='PEERS 0'
+            assert clients[1]('POSE')=='PEERS 1'
+            later=managed_scene(clients[0],'SCENEPOSE');assert later[0]>=first[0]
+            other=managed_scene(clients[1]);assert 0<=other[0]-later[0]<=1
+            assert clients[0]('POSE')=='PEERS 1'
+            assert clients[0]('PROFILE')=='PROFILE DISABLED'
+            assert clients[0]('QUIT')=='QUIT' and clients[1]('QUIT')=='QUIT'
+            print('PASS: two compiled managed Windows transport clients against actual Node/Go TLS; same scene clock, pose continuity and disabled rewards')
+
 if __name__=='__main__':main()

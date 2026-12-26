@@ -2,6 +2,8 @@
 // Explicit isolated stage client. No game launch, production credentials,
 // local save profile, machine-wide trust changes or public endpoint.
 using System.Net;
+using System.Buffers.Binary;
+using System.Diagnostics;
 using System.Net.Http.Json;
 using System.Net.Security;
 using System.Security.Authentication;
@@ -23,11 +25,44 @@ internal static class StagePeer
         return await response.Content.ReadFromJsonAsync<JsonElement>(cancellationToken:ct);
     }
     static int Port(string arg)=>int.TryParse(arg,out int p)&&p is >=1024 and <=65535?p:throw new InvalidDataException("Invalid stage port");
+    static void CheckSceneCodec()
+    {
+        static void Refuses(Action f)
+        {
+            try { f(); } catch (InvalidDataException) { return; }
+            throw new InvalidDataException("Scene codec accepted invalid input");
+        }
+        static byte[] Frame(CommunityTransport.PeerKey key, ulong tick)
+        {
+            var b=new byte[36]; b[0]=(byte)'w'; key.Epoch.TryWriteBytes(b.AsSpan(1,16));
+            BinaryPrimitives.WriteUInt64BigEndian(b.AsSpan(17),key.Generation);
+            BinaryPrimitives.WriteUInt64BigEndian(b.AsSpan(25),tick);
+            BinaryPrimitives.WriteUInt16BigEndian(b.AsSpan(33),(ushort)((480+(tick/2)%1440)%1440));
+            b[35]=(byte)((tick/360)%3); return b;
+        }
+        var k=new CommunityTransport.PeerKey(Guid.NewGuid(),1);
+        var next=new CommunityTransport.PeerKey(k.Epoch,2);
+        var scene=CommunityTransport.DecodeSceneFrame(Frame(k,360),k,null);
+        if (scene.Tick!=360 || scene.MinuteOfDay!=660 || scene.Weather!=CommunityTransport.SceneWeather.Overcast)
+            throw new InvalidDataException("Scene decode mismatch");
+        if (CommunityTransport.DecodeSceneFrame(Frame(next,360),next,scene)!=scene)
+            throw new InvalidDataException("Reconnect changed scene watermark");
+        Refuses(()=>CommunityTransport.DecodeSceneFrame(Frame(k,361),next,scene));
+        Refuses(()=>CommunityTransport.DecodeSceneFrame(Frame(next,359),next,scene));
+        Refuses(()=>CommunityTransport.DecodeSceneFrame(Frame(new(Guid.NewGuid(),2),361),next,scene));
+        var b=Frame(k,360);b[35]=255;Refuses(()=>CommunityTransport.DecodeSceneFrame(b,k,scene));
+        b=Frame(k,360);b[34]^=1;Refuses(()=>CommunityTransport.DecodeSceneFrame(b,k,scene));
+        Refuses(()=>CommunityTransport.DecodeSceneFrame(Frame(k,360).AsSpan(0,35),k,scene));
+        Refuses(()=>CommunityTransport.DecodeSceneFrame(Frame(k,ulong.MaxValue),k,scene));
+        Console.WriteLine("SCENE CODEC PASS");
+    }
     static async Task Main(string[] args)
     {
         try
         {
-            if(args.Length!=4)throw new InvalidDataException("Explicit API port, relay port, certificate DER and SHA256 required");
+            if(args.Length==1 && args[0]=="--scene-codec-self-test"){CheckSceneCodec();return;}
+            bool sceneClock=args.Length==5 && args[4]=="--scene-clock";
+            if(args.Length!=4&&!sceneClock)throw new InvalidDataException("Explicit API port, relay port, certificate DER and SHA256 required");
             int api=Port(args[0]),relay=Port(args[1]);if(api==relay)throw new InvalidDataException("Distinct stage endpoints required");
             byte[] der=File.ReadAllBytes(args[2]);if(der.Length is <128 or >16384||!Convert.ToHexString(SHA256.HashData(der)).Equals(args[3],StringComparison.OrdinalIgnoreCase))throw new AuthenticationException("Out-of-band pin mismatch");
             using var cert=new X509Certificate2(der);
@@ -45,10 +80,10 @@ internal static class StagePeer
             var health=await Request(http,HttpMethod.Get,new Uri(origin,"health"),null,null,ct);
             var list=await Request(http,HttpMethod.Get,new Uri(origin,"v1/servers"),null,null,ct);
             var directory=Launcher.ValidateCommunityDirectory(health,list);
-            if(!directory.RegistrationOpen||directory.Row.GetProperty("online").GetBoolean()||directory.Row.GetProperty("joinable").GetBoolean())throw new InvalidDataException("Expected isolated stage");
+            if(directory.RegistrationOpen==sceneClock||directory.Row.GetProperty("online").GetBoolean()||directory.Row.GetProperty("joinable").GetBoolean()||(sceneClock&&directory.Row.GetProperty("name").GetString()!="LibertyLink Private QA"))throw new InvalidDataException("Expected isolated stage");
             var name=Console.ReadLine();var password=Console.ReadLine(); // disposable stage test credentials on stdin only
             if(name==null||password==null)throw new InvalidDataException("Stage credentials required");
-            var auth=await Request(http,HttpMethod.Post,new Uri(origin,"v1/accounts"),new{username=name,password},null,ct);
+            var auth=await Request(http,HttpMethod.Post,new Uri(origin,sceneClock?"v1/login":"v1/accounts"),new{username=name,password},null,ct);
             string? bearer=auth.GetProperty("token").GetString();string? id=auth.GetProperty("account").GetProperty("id").GetString();
             if(bearer is not {Length:43}||id is not {Length:32})throw new InvalidDataException("Invalid stage account");
             bool active=true;
@@ -59,7 +94,7 @@ internal static class StagePeer
                 var reply=await Request(http,HttpMethod.Post,new Uri(origin,"v1/entry"),new{version=1,server="official-community",context="Community",mode="Freeroam",challenge,previous},bearer,cancel);
                 if(reply.GetProperty("challenge").GetString()!=challenge||reply.GetProperty("previous").GetString()!=previous||reply.GetProperty("server").GetString()!="official-community"||reply.GetProperty("context").GetString()!="Community"||reply.GetProperty("mode").GetString()!="Freeroam"||reply.GetProperty("version").GetInt32()!=1||reply.GetProperty("expiresInMs").GetInt32()!=30000)throw new InvalidDataException("Stage ticket scope mismatch");
                 return reply.GetProperty("ticket").GetString()??throw new InvalidDataException();
-            },()=>active,generationWire:true,sharedGeneration:true,stageLeafDer:der);
+            },()=>active,generationWire:true,sharedGeneration:true,stageLeafDer:der,stageSceneClock:sceneClock);
             await transport.JoinFixtureAsync(relay,ct);var key=await transport.ClaimPipeFixtureAsync(ct);
             Console.WriteLine("READY");Console.Out.Flush();
             for(int i=0;i<32;i++){
@@ -67,6 +102,18 @@ internal static class StagePeer
                 if(command=="POSE"){
                     var peers=await transport.ExchangeFixturePoseAsync(new CommunityTransport.Pose(1,2,3),ct,key);
                     Console.WriteLine("PEERS "+peers.Count);Console.Out.Flush();
+                }else if(command=="SCENE"&&sceneClock){
+                    var scene=await transport.ReadSceneFixtureAsync(key,ct);
+                    Console.WriteLine($"SCENE {scene.Tick} {scene.MinuteOfDay} {(byte)scene.Weather}");Console.Out.Flush();
+                }else if(command=="SCENEPOSE"&&sceneClock){
+                    // Force a paced scene poll; the ongoing pose must not wait
+                    // for the scene's one second request interval.
+                    var start=Stopwatch.GetTimestamp();
+                    var pending=transport.ReadSceneFixtureAsync(key,ct);
+                    var peers=await transport.ExchangeFixturePoseAsync(new CommunityTransport.Pose(1,2,3),ct,key);
+                    if(Stopwatch.GetElapsedTime(start)>TimeSpan.FromMilliseconds(750))throw new InvalidDataException("Scene query blocked pose");
+                    var scene=await pending;
+                    Console.WriteLine($"SCENE {scene.Tick} {scene.MinuteOfDay} {(byte)scene.Weather}");Console.Out.Flush();
                 }else if(command=="PROFILE"){
                     var p=await transport.ReadActivityProfileAsync(ct);
                     if(p.Status!=CommunityTransport.DomainStatus.Unavailable||p.Value!=null)throw new InvalidDataException("Stage activities must remain disabled");

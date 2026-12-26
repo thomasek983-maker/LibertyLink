@@ -25,6 +25,8 @@ internal sealed partial class CommunityTransport : IAsyncDisposable
         internal bool Valid => Epoch != Guid.Empty && Generation != 0;
     }
     internal readonly record struct PeerSample(byte Slot, uint Sequence, Pose Position, PeerKey Key = default);
+    internal enum SceneWeather : byte { Clear = 0, Overcast = 1, Rain = 2 }
+    internal readonly record struct SceneState(ulong Tick, ushort MinuteOfDay, SceneWeather Weather);
     internal enum ConnectionState { New, Connected, Interrupted, Closed }
 
     private readonly Func<string, string?, CancellationToken, Task<string>> issueTicket;
@@ -34,6 +36,10 @@ internal sealed partial class CommunityTransport : IAsyncDisposable
     private bool pipeClaimed;
     private readonly bool sharedGeneration;
     private readonly byte[]? stageLeafDer;
+    private readonly bool stageSceneClock;
+    private SceneState? lastScene;
+    private long sceneResponse;
+    private int scenePending;
     private readonly SemaphoreSlim gate = new(1, 1);
     private TcpClient? tcp;
     private SslStream? tls;
@@ -53,7 +59,7 @@ internal sealed partial class CommunityTransport : IAsyncDisposable
     internal bool SupportsSharedDomainFixture => sharedGeneration && generationWire && !domainOnly;
 
     internal CommunityTransport(Func<string, string?, CancellationToken, Task<string>> issueTicket,
-        Func<bool>? identityCurrent = null, bool generationWire = false, bool domainOnly = false, bool sharedGeneration = false, byte[]? stageLeafDer = null)
+        Func<bool>? identityCurrent = null, bool generationWire = false, bool domainOnly = false, bool sharedGeneration = false, byte[]? stageLeafDer = null, bool stageSceneClock = false)
     {
         this.issueTicket = issueTicket ?? throw new ArgumentNullException(nameof(issueTicket));
         this.identityCurrent = identityCurrent ?? (() => true); // synthetic fixtures only
@@ -62,6 +68,9 @@ internal sealed partial class CommunityTransport : IAsyncDisposable
             throw new ArgumentException("A dedicated, identity-bound generation is required", nameof(sharedGeneration));
         if (stageLeafDer != null && (!generationWire || !sharedGeneration || identityCurrent == null || stageLeafDer.Length is < 128 or > 16384))
             throw new ArgumentException("Pinned certificate is restricted to explicit identity-bound staging", nameof(stageLeafDer));
+        if (stageSceneClock && (stageLeafDer == null || !sharedGeneration || !generationWire || domainOnly))
+            throw new ArgumentException("Scene clock requires an explicitly pinned generation-only stage", nameof(stageSceneClock));
+        this.stageSceneClock = stageSceneClock;
         this.stageLeafDer = stageLeafDer?.ToArray();
         this.sharedGeneration = sharedGeneration;
         this.generationWire = generationWire;
@@ -362,6 +371,67 @@ internal sealed partial class CommunityTransport : IAsyncDisposable
             }
         }
         finally { gate.Release(); }
+    }
+
+    // Scene clock is issued by the dedicated server; never infer or send a
+    // player's local game clock. This receiver is private QA only.
+    internal static SceneState DecodeSceneFrame(ReadOnlySpan<byte> response, PeerKey expected, SceneState? previous)
+    {
+        if (response.Length != 36 || response[0] != (byte)'w' || !expected.Valid)
+            throw new InvalidDataException("Invalid Community scene frame");
+        var key = new PeerKey(new Guid(response.Slice(1,16)), BinaryPrimitives.ReadUInt64BigEndian(response.Slice(17,8)));
+        ulong tick = BinaryPrimitives.ReadUInt64BigEndian(response.Slice(25,8));
+        ushort minute = BinaryPrimitives.ReadUInt16BigEndian(response.Slice(33,2));
+        byte weather = response[35];
+        // Reduce before adding to avoid overflow on malformed extreme ticks.
+        if (key != expected || tick > 9_223_372_036UL || minute != (480 + (tick / 2) % 1440) % 1440 ||
+            weather != (tick / 360) % 3 || minute >= 1440 || weather > 2)
+            throw new InvalidDataException("Invalid Community scene identity or values");
+        var next = new SceneState(tick,minute,(SceneWeather)weather);
+        if (previous is { } old && (next.Tick < old.Tick || (next.Tick == old.Tick && next != old)))
+            throw new InvalidDataException("Stale Community scene frame");
+        return next;
+    }
+
+    internal async Task<SceneState> ReadSceneFixtureAsync(PeerKey expected, CancellationToken cancellationToken = default)
+    {
+        if (!stageSceneClock) throw new InvalidOperationException("Scene QA not enabled");
+        if (Interlocked.CompareExchange(ref scenePending, 1, 0) != 0)
+            throw new InvalidOperationException("A Community scene query is already pending");
+        try
+        {
+            // Rate pacing outside the shared gate: native P/T must not sit
+            // blocked for a full second behind an idle scene request.
+            if (sceneResponse != 0)
+            {
+                var wait = TimeSpan.FromSeconds(1) - Stopwatch.GetElapsedTime(sceneResponse);
+                if (wait > TimeSpan.Zero) await Task.Delay(wait,cancellationToken).ConfigureAwait(false);
+            }
+            await gate.WaitAsync(cancellationToken).ConfigureAwait(false);
+            try
+            {
+                RequireIdentity();
+                if (state != ConnectionState.Connected || tls == null || !pipeClaimed || expected != selfKey || !expected.Valid)
+                    throw new InvalidOperationException("Community scene requires the exact claimed admission");
+                using var timeout = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+                timeout.CancelAfter(TimeSpan.FromMilliseconds(500));
+                try
+                {
+                    RequireIdentity();
+                    await tls.WriteAsync(new byte[]{(byte)'W'}.AsMemory(),timeout.Token).ConfigureAwait(false);
+                    var frame = new byte[36];
+                    await ReadFull(tls,frame,timeout.Token).ConfigureAwait(false);
+                    RequireIdentity();
+                    var scene = DecodeSceneFrame(frame,expected,lastScene);
+                    lastScene = scene;
+                    sceneResponse = Stopwatch.GetTimestamp();
+                    return scene;
+                }
+                catch { Interrupted(); throw; }
+            }
+            finally { gate.Release(); }
+        }
+        finally { Interlocked.Exchange(ref scenePending,0); }
     }
 
     internal async Task LeaveAsync()
