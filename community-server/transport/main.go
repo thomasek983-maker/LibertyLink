@@ -32,9 +32,10 @@ type seat struct {
 type room struct {
 	sync.Mutex // atomically associate each issuer grant, exact socket and registry handle
 	verifier
-	reg    *actorregistry.Registry
-	seats  [4]*seat
-	domain *domainAdapter
+	reg            *actorregistry.Registry
+	seats          [4]*seat
+	domain         *domainAdapter
+	generationOnly bool // explicit private QA, never permit legacy slot admission
 }
 
 func newRoom(v verifier) (*room, error) {
@@ -303,6 +304,9 @@ func (r *room) serve(raw net.Conn, cfg *tls.Config) {
 	default:
 		return
 	}
+	if r.generationOnly && !generationWire {
+		return // no legacy ticket consumption or mode downgrade
+	}
 	ticket := read(c, 43)
 	if !opaque.MatchString(ticket) {
 		return
@@ -370,6 +374,7 @@ func main() {
 	cert := flag.String("cert", "", "test certificate path")
 	key := flag.String("key", "", "test private key path")
 	domainEnabled := flag.Bool("domain", false, "enable test-only account-bound domain commands")
+	generationOnly := flag.Bool("generation-only", false, "reject legacy uppercase admission in private QA")
 	flag.Parse()
 	pair, err := tls.LoadX509KeyPair(*cert, *key)
 	secret := os.Getenv("LL_COMMUNITY_ENTRY_KEY")
@@ -383,6 +388,7 @@ func main() {
 		fmt.Fprintln(os.Stderr, "invalid registry configuration")
 		os.Exit(2)
 	}
+	r.generationOnly = *generationOnly
 	if *domainEnabled {
 		r.domain = newDomainAdapter(r.verifier, os.Getenv("LL_COMMUNITY_DOMAIN_KEY"))
 		if r.domain == nil {
