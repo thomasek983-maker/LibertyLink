@@ -1,0 +1,169 @@
+name: LibertyLink QA installer and exact Mac manifest
+on:
+  push:
+    branches:
+      - validation/qa-installer-mac-manifest-20261226
+permissions:
+  contents: read
+  actions: read
+env:
+  SOURCE_SHA: e2afc21b1a01d18dd44b97ab39bf0a5efc4f58a3
+jobs:
+  windows-installer:
+    if: github.repository == 'thomasek983-maker/LibertyLink' && github.event_name == 'push' && github.ref == 'refs/heads/validation/qa-installer-mac-manifest-20261226' && github.actor == 'thomasek983-maker'
+    runs-on: windows-2025
+    timeout-minutes: 18
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
+          ref: ${{ env.SOURCE_SHA }}
+      - name: Require exact proven component source and artifact provenance
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          $ErrorActionPreference = 'Stop'
+          if ($env:RUNNER_ENVIRONMENT -ne 'github-hosted' -or (git rev-parse HEAD) -ne $env:SOURCE_SHA) { throw 'Unexpected runner or source' }
+          $items=@(
+            @{ id=17914238911; name='validation-windows-engine'; digest='sha256:0e4e0cffa94c3abc9512886abbefc0d29c06b2df7d74e6e9e4b0dfff10b7f9ac'; run=51953544184; workflow='affad17481f66d97ff325b3a355964972d606bfc'; source='6f8b7001847543a666b8914dcffb23336c9c2fc1' },
+            @{ id=17914555517; name='validation-windows-dashboard'; digest='sha256:353b5c5819963b71c35cc060dd5e4c2663511845dcd3998f86d71e2e9f55fe60'; run=51952831850; workflow='dbeecdf2547b1023925c0d56028d842b5ff3ab13'; source='0821689f04c5b89004bfce6b3648e94e5fdc16d1' }
+          )
+          foreach ($item in $items) {
+            $a=gh api "repos/$env:GITHUB_REPOSITORY/actions/artifacts/$($item.id)" | ConvertFrom-Json
+            if ($LASTEXITCODE -or $a.expired -or $a.digest -ne $item.digest -or $a.name -ne $item.name -or $a.workflow_run.id -ne [long]$item.run -or $a.workflow_run.head_sha -ne $item.workflow) { throw 'Unexpected artifact identity' }
+            git fetch --no-tags --depth=1 origin $item.source
+            if ($LASTEXITCODE) { throw 'Original exact source cannot be verified' }
+          }
+          $changedNative=@(git diff --name-only $items[0].source $env:SOURCE_SHA -- desktop/windows game-client game-adapters/liberty-pro-max tools/build-engine.ps1 tools/patch_engine.py tools/verify_upstream.py tools/upstream-lock.json VERSION)
+          if ($LASTEXITCODE) { throw 'Native source comparison failed' }
+          $unsupported=@($changedNative | Where-Object { $_ -notin @('desktop/windows/setup.iss','game-client/community_menu.h') })
+          if ($unsupported.Count) { throw "Native binary inputs changed: $unsupported" }
+          # The added Community menu header is instrumentation-only and not an upstream production input.
+          if ((Get-Content tools/patch_engine.py -Raw).Contains('community_menu.h')) { throw 'Native fixture header unexpectedly included' }
+          $changedDashboard=@(git diff --name-only $items[1].source $env:SOURCE_SHA -- desktop/launcher | Where-Object { $_ -notlike 'desktop/launcher/tests/*' })
+          if ($LASTEXITCODE -or $changedDashboard.Count) { throw 'Dashboard runtime source changed' }
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
+        with:
+          name: validation-windows-engine
+          path: dist-windows/portable
+          run-id: 51953544184
+          github-token: ${{ github.token }}
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
+        with:
+          name: validation-windows-dashboard
+          path: dashboard-input
+          run-id: 51952831850
+          github-token: ${{ github.token }}
+      - uses: actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16
+        with:
+          go-version: '1.26.12'
+          cache: false
+      - name: Rebuild latest LAN relay and integrate unchanged verified Windows binaries
+        shell: pwsh
+        run: |
+          $ErrorActionPreference='Stop'
+          Push-Location dedicated-server
+          go test -count=1 ./...
+          if ($LASTEXITCODE) { throw 'LAN tests failed' }
+          go build -trimpath -o ../dist-windows/portable/LibertyLink-Server.exe .
+          if ($LASTEXITCODE) { throw 'Relay build failed' }
+          Pop-Location
+          & ./desktop/windows/integrate-dashboard.ps1 -PortableDirectory dist-windows/portable -DashboardExecutable dashboard-input/libertylink-launcher.exe
+          Set-Content -Encoding ascii dist-windows/portable/QA-SOURCE.txt "$env:SOURCE_SHA"
+          Set-Content -Encoding ascii dist-windows/portable/COMPONENT-ORIGINS.txt @'
+          Native Windows ASI and managed launcher: verified unchanged runtime inputs from 6f8b7001847543a666b8914dcffb23336c9c2fc1 (run 51953544184).
+          Tauri dashboard: verified unchanged runtime inputs from 0821689f04c5b89004bfce6b3648e94e5fdc16d1 (run 51952831850).
+          Relay: rebuilt from QA-SOURCE.txt.
+          Internal development QA only, not a fully matched 1.0 release.
+          '@
+          Set-Content -Encoding ascii dist-windows/portable/START-HERE.txt @'
+          INTERNAL LAN QA ONLY; NOT A PUBLIC RELEASE
+          Start LibertyLink-Dashboard.exe or install with LibertyLink-Setup.exe.
+          Back up story saves before gameplay testing. Community still locked.
+          '@
+          Copy-Item docs/COMMUNITY-SHARED-IDENTITY.md dist-windows/portable/
+          python -X utf8 tests/windows_qa_installer_contract.py
+          if ($LASTEXITCODE) { throw 'Installer source contract failed' }
+      - name: Compile and actually install/uninstall internal installer on ephemeral Windows
+        shell: pwsh
+        run: |
+          $ErrorActionPreference='Stop'
+          & ./tools/windows-qa-installer.ps1 -SourceSHA $env:SOURCE_SHA
+          New-Item -ItemType Directory -Force qa-output | Out-Null
+          Copy-Item dist-windows/LibertyLink-Setup.exe qa-output/
+          Compress-Archive dist-windows/portable/* qa-output/LibertyLink-Windows-LAN-QA.zip
+          $lines=Get-ChildItem qa-output/*.exe,qa-output/*.zip | ForEach-Object { "$((Get-FileHash $_.FullName -Algorithm SHA256).Hash.ToLowerInvariant())  $($_.Name)" }
+          Set-Content -Encoding ascii qa-output/SHA256SUMS.txt $lines
+          Get-Content qa-output/SHA256SUMS.txt
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: LibertyLink-Windows-Installer-QA
+          path: qa-output/
+          retention-days: 1
+          compression-level: 0
+          if-no-files-found: error
+  mac-manifest:
+    if: github.repository == 'thomasek983-maker/LibertyLink' && github.event_name == 'push' && github.ref == 'refs/heads/validation/qa-installer-mac-manifest-20261226' && github.actor == 'thomasek983-maker'
+    runs-on: [self-hosted, macOS, ARM64, libertylink-mac-build]
+    timeout-minutes: 18
+    steps:
+      - name: Require authorized isolated nonpersonal Mac account
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$RUNNER_ENVIRONMENT" = self-hosted
+          test "$RUNNER_NAME" = LibertyBuild-Mac-persistent
+          test "$(uname -m)" = arm64
+          test "$(id -un)" = libertybuild
+          test "$(id -u)" -ne 0
+          test "$HOME" = /Users/libertybuild
+          if id -Gn | tr ' ' '\n' | grep -qx admin; then exit 1; fi
+          for home in /Users/*; do
+            case "$home" in /Users/libertybuild|/Users/Shared) continue ;; esac
+            test ! -d "$home" || test ! -x "$home" || exit 1
+          done
+          for path in "$RUNNER_TEMP" "$GITHUB_WORKSPACE"; do
+            canonical="$(cd -P -- "$path" && pwd -P)"
+            case "$canonical" in /Users/libertybuild/*) ;; *) exit 1 ;; esac
+          done
+          test "$(uname -s)" = Darwin
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
+          ref: ${{ env.SOURCE_SHA }}
+      - name: Prepare isolated tool cache
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$SOURCE_SHA"
+          mkdir -p "$RUNNER_TEMP/ll-qa-toolcache"
+          echo "RUNNER_TOOL_CACHE=$RUNNER_TEMP/ll-qa-toolcache" >> "$GITHUB_ENV"
+      - uses: actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16
+        with:
+          go-version: '1.26.12'
+          cache: false
+      - name: Exercise exact native manifest and package current Mac LAN QA app
+        shell: bash
+        run: |
+          set -euo pipefail
+          python3 tests/macos_native_manifest_test.py
+          python3 tests/macos_community_account_test.py
+          (cd dedicated-server && go test -count=1 ./...)
+          bash desktop/macos/package.sh
+          project="dist-mac/LibertyLink.app/Contents/Resources/project"
+          python3 "$project/tools/macos-native-manifest.py" "$project" > "$RUNNER_TEMP/manifest-check"
+          cmp "$project/NATIVE-MANIFEST" "$RUNNER_TEMP/manifest-check"
+          mkdir mac-qa
+          cp dist-mac/LibertyLink-macOS-arm64.zip mac-qa/LibertyLink-macOS-LAN-QA.zip
+          cp "$project/NATIVE-MANIFEST" mac-qa/NATIVE-MANIFEST
+          printf '%s\n' "$SOURCE_SHA" > mac-qa/QA-SOURCE.txt
+          printf '%s\n' 'INTERNAL LAN QA ONLY; NOT A PUBLIC RELEASE.' 'Back up story saves first; updated native game rebuild is required in Game setup.' > mac-qa/START-HERE.txt
+          (cd mac-qa && shasum -a 256 LibertyLink-macOS-LAN-QA.zip > SHA256SUMS.txt)
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: LibertyLink-macOS-Manifest-QA
+          path: mac-qa/
+          retention-days: 1
+          compression-level: 0
+          if-no-files-found: error
