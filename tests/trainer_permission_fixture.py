@@ -31,6 +31,7 @@ mac_test=r'''
 #include <unordered_map>
 #include <algorithm>
 #include <cmath>
+#include <cstring>
 namespace llmp_native {
  inline bool trainer_network_active=true;
  inline uint16_t trainer_session_rights=0;inline uint32_t trainer_local_vehicle=0;
@@ -46,6 +47,16 @@ static uint32_t car=11,driver=9,output=0,missing=0;
 static bool mission=false,vehicle_exists=true,ped_exists=true,dead=false,fade=false;static uint32_t interior=0;
 constexpr uint32_t IS_CHAR_IN_ANY_CAR=0x71184DA3,GET_CAR_CHAR_IS_USING=0x21CC647F,GET_PLAYER_CHAR=0x511454A9,IS_MODEL_IN_CDIMAGE=0x771C2838,HAS_MODEL_LOADED=0x4E61480A;
 static std::vector<uint32_t> reads;
+// Symbols the current generated policy section references (Community gate,
+// minigame gate, dirt native, float bit casts). Inert in this fixture.
+namespace llmp_community {static bool requested(){return false;}}
+static bool minigame_active(){return false;}
+constexpr uint32_t SET_VEHICLE_DIRT_LEVEL=0x02A57428u;
+static uint32_t Bits(float f){uint32_t b;std::memcpy(&b,&f,4);return b;}
+static float Float(uint32_t b){float f;std::memcpy(&f,&b,4);return f;}
+constexpr uint32_t CHANGE_CAR_COLOUR=0x06441EAFu;
+static uint32_t car_id(uint32_t model){return model?1u:0u;}
+static void Say(const std::string&);
 namespace natives {static bool Find(int&,uint32_t h){return h!=missing;}}
 static uint32_t CurrentCar(){return car;}
 static bool B(uint32_t h,std::initializer_list<uint32_t>){
@@ -132,7 +143,12 @@ namespace n {
  uint32_t CreateCar(uint32_t,Vector3){return car;}
  void WarpCharIntoCar(uint32_t,uint32_t){}
  void MarkModelAsNoLongerNeeded(uint32_t){mutations.push_back(0xf000);}
+ // Colour/cleaning actions of the current generated trainer; recorded as mutations.
+ void GetCarColours(uint32_t,int32_t& a,int32_t& b){a=b=0;}
+ void ChangeCarColour(uint32_t,int32_t,int32_t){mutations.push_back(0x06441EAFu);}
 }
+static bool llmp_community_requested(){return false;}
+static bool minigame_active(){return false;}
 ''' + trainer + r'''
 using namespace llmp_native;
 int main(){
