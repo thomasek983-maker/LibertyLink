@@ -144,6 +144,7 @@ internal sealed partial class Launcher
 
     static async Task Main(string[] args)
     {
+        if (args.Length != 0 && args[0] == "--domain") { await ExerciseDomainAsync(args); return; }
         if (args.Length != 0 && args[0] == "--generation") { await ExerciseGenerationAsync(args); return; }
         Check(args.Length is 8 or 9 && args.Take(7).All(s => int.TryParse(s, out _)), "Expected loopback fixture ports");
         int port = int.Parse(args[0]), untrustedPort = int.Parse(args[1]), wrongEndpointPort = int.Parse(args[2]), tls12Port = int.Parse(args[3]), malformedPort = int.Parse(args[4]);

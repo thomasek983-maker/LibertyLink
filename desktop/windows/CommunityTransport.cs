@@ -12,7 +12,7 @@ namespace LibertyLink;
 
 // The LCT1 server is a disposable, loopback-only transport. This is deliberately
 // separate from the LAN client and all game/save operations. No bearer crosses it.
-internal sealed class CommunityTransport : IAsyncDisposable
+internal sealed partial class CommunityTransport : IAsyncDisposable
 {
     internal readonly record struct Pose(float X, float Y, float Z)
     {
@@ -43,11 +43,13 @@ internal sealed class CommunityTransport : IAsyncDisposable
     internal ConnectionState State => state;
 
     internal CommunityTransport(Func<string, string?, CancellationToken, Task<string>> issueTicket,
-        Func<bool>? identityCurrent = null, bool generationWire = false)
+        Func<bool>? identityCurrent = null, bool generationWire = false, bool domainOnly = false)
     {
         this.issueTicket = issueTicket ?? throw new ArgumentNullException(nameof(issueTicket));
         this.identityCurrent = identityCurrent ?? (() => true); // synthetic fixtures only
+        if (domainOnly && !generationWire) throw new ArgumentException("Domain requires explicit generation admission", nameof(domainOnly));
         this.generationWire = generationWire;
+        this.domainOnly = domainOnly;
     }
 
     // Called with gate ownership. Identity changes are terminal, not reconnectable.
@@ -81,7 +83,7 @@ internal sealed class CommunityTransport : IAsyncDisposable
         try
         {
             RequireIdentity();
-            if (pipeClaimed || state != ConnectionState.Connected || tls == null ||
+            if (domainOnly || pipeClaimed || state != ConnectionState.Connected || tls == null ||
                 (generationWire && !selfKey.Valid))
                 throw new InvalidOperationException("Community native pipe admission unavailable");
             pipeClaimed = true;
@@ -213,6 +215,7 @@ internal sealed class CommunityTransport : IAsyncDisposable
                 slot = response[1];
             }
             binding = next;
+            ResetDomainViews(); // a new admission must read durable state before mutation
             sequence = 0;
             lastResponse = 0;
             state = ConnectionState.Connected;
@@ -238,6 +241,7 @@ internal sealed class CommunityTransport : IAsyncDisposable
     internal async Task<IReadOnlyList<PeerSample>> ExchangeFixturePoseAsync(Pose pose,
         CancellationToken cancellationToken = default, PeerKey? expected = null)
     {
+        if (domainOnly) throw new InvalidOperationException("Domain-only fixture cannot exchange player poses");
         if (!pose.Valid) throw new ArgumentException("Invalid synthetic position", nameof(pose));
         await gate.WaitAsync(cancellationToken).ConfigureAwait(false);
         try
@@ -331,7 +335,13 @@ internal sealed partial class Launcher
 {
     // This factory captures the current signed-in identity. Changing user or origin
     // invalidates all later admissions, including reconnect. No UI/Play() fallback.
-    internal CommunityTransport CreateCommunityTransportFixture(bool generationWire = false)
+    internal CommunityTransport CreateCommunityTransportFixture(bool generationWire = false) =>
+        CaptureCommunityTransportFixture(generationWire, false);
+
+    // Explicit, loopback-only domain reader/writer; never a game or pipe session.
+    internal CommunityTransport CreateCommunityDomainFixture() => CaptureCommunityTransportFixture(true, true);
+
+    private CommunityTransport CaptureCommunityTransportFixture(bool generationWire, bool domainOnly)
     {
         var captured = CaptureCommunityIdentity();
         if (captured.Session == null || captured.Endpoint == null || !IsCommunityIdentityCurrent(captured))
@@ -345,6 +355,6 @@ internal sealed partial class Launcher
             if (!IsCommunityIdentityCurrent(captured))
                 throw new InvalidOperationException("Community account changed");
             return ticket;
-        }, () => IsCommunityIdentityCurrent(captured), generationWire);
+        }, () => IsCommunityIdentityCurrent(captured), generationWire, domainOnly);
     }
 }

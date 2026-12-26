@@ -7,6 +7,7 @@
   </PropertyGroup>
   <ItemGroup>
     <Compile Include="../../desktop/windows/CommunityPanel.cs" Link="CommunityPanel.cs" />
+    <Compile Include="../../desktop/windows/CommunityDomain.cs" Link="CommunityDomain.cs" />
     <Compile Include="../../desktop/windows/CommunityTransport.cs" Link="CommunityTransport.cs" />
     <Compile Include="../../desktop/windows/CommunityNativePipe.cs" Link="CommunityNativePipe.cs" />
   </ItemGroup>
