@@ -35,7 +35,7 @@ private:
     struct Row {
         PeerKey key{};std::uint32_t sequence{},appliedSequence{};
         Pose goal{},applied{};Entity entity{};std::uint32_t model{};
-        Moment lastApply{};bool deleteIssued=false;
+        Moment lastApply{};bool deleteIssued=false,deleteBlocked=false;
     };
     std::array<Row,3> rows_{};
     PeerKey self_{};
@@ -51,7 +51,7 @@ private:
         float x=a.x-b.x,y=a.y-b.y,z=a.z-b.z;
         return a.valid()&&b.valid()&&x*x+y*y+z*z<=range*range;
     }
-    template<class Ops> static bool remove_handle(Row& r,Ops& ops) {
+    template<class Ops> bool remove_handle(Row& r,Ops& ops) {
         if(r.entity){
             if constexpr(!exact_backend<Ops>)return false;
             else {
@@ -60,7 +60,13 @@ private:
                 // uncertain destructive effect; await independent retirement.
                 auto state=ops.allocation_state(r.entity);
                 if(state!=AllocationState::Retired){
-                    if(state==AllocationState::Owned&&!r.deleteIssued&&ops.owns(r.entity,r.model,r.applied)){
+                    // Different exact lifetimes can transiently refer to
+                    // the same raw handle. A destructive call is allowed
+                    // only when every other tracked lifetime of that raw
+                    // handle is independently retired. Unknown is not gone.
+                    for(const auto& other:rows_)if(&other!=&r&&other.entity.handle==r.entity.handle&&
+                        ops.allocation_state(other.entity)!=AllocationState::Retired)return false;
+                    if(state==AllocationState::Owned&&!r.deleteIssued&&!r.deleteBlocked&&ops.owns(r.entity,r.model,r.applied)){
                         r.deleteIssued=true;
                         (void)ops.remove_owned(r.entity,r.model,r.applied);
                         state=ops.allocation_state(r.entity);
@@ -69,7 +75,7 @@ private:
                 }
             }
         }
-        r.entity={};r.model=0;r.appliedSequence=0;r.lastApply={};r.deleteIssued=false;
+        r.entity={};r.model=0;r.appliedSequence=0;r.lastApply={};r.deleteIssued=r.deleteBlocked=false;
         return true;
     }
     template<class Ops> bool remove(Row& r,Ops& ops){
@@ -137,7 +143,7 @@ private:
             auto& r=*row;
             r.key=s.key;r.sequence=s.sequence;r.goal=s.pose;
             if(r.entity&&(ops.allocation_state(r.entity)!=AllocationState::Owned||
-                !ops.owns(r.entity,r.model,r.applied)||r.deleteIssued))return bad();
+                !ops.owns(r.entity,r.model,r.applied)||r.deleteIssued||r.deleteBlocked))return bad();
             if(!nearby(local,r.goal,120.f)){if(!remove_handle(r,ops))return stop();continue;}
             if(r.entity&&r.model!=fixedModel&&!remove_handle(r,ops))return stop();
             if(!r.entity){
@@ -146,11 +152,26 @@ private:
                 const auto created=ops.create_owned(fixedModel,r.goal);
                 if(!created.handle&&!created.lifetime)continue; // model still loading
                 if(!created){uncertainCreation_=true;return bad();}
-                // Store the obligation before validation, even when the exact
-                // identity cannot currently be resolved. A duplicate handle
-                // must never be adopted as another peer's entity.
+                // A create returning an already tracked handle+lifetime is
+                // not proof of a new allocation. Keep a single record for
+                // the previously known lifetime; the new effect cannot be
+                // attributed. Quarantine and never send a destructive
+                // operation to this now-ambiguous raw handle. Independent
+                // retirement of the known record is still not proof that
+                // no unidentified create occurred.
                 bool duplicate=false;
-                for(const auto& other:rows_)if(other.entity.handle==created.handle)duplicate=true;
+                for(auto& other:rows_)if(other.entity.handle==created.handle){
+                    if(other.entity.lifetime==created.lifetime){
+                        uncertainCreation_=true;
+                        other.deleteBlocked=true;
+                        return bad();
+                    }
+                    duplicate=true;
+                }
+                // Same raw handle with different exact lifetime: retain
+                // both obligations. Never adopt the new allocation while
+                // the original row is still tracked. Cleanup must first
+                // independently observe retirement of the old lifetime.
                 r.entity=created;r.model=fixedModel;r.applied=r.goal;
                 r.appliedSequence=r.sequence;r.lastApply=now;
                 if(duplicate||ops.allocation_state(created)!=AllocationState::Owned||

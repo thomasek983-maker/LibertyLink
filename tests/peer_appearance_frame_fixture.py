@@ -43,7 +43,7 @@ using Ped=int;using Vehicle=int;struct Vector3{float x,y,z;};
 bool handler(uint32_t){return native_ready;}bool DoesCharExist(Ped h){return live.count(uint32_t(h));}uint32_t GetCharModel(Ped h){return live.at(uint32_t(h)).model;}bool IsCharInAnyCar(Ped h){return !live.at(uint32_t(h)).foot;}
 bool IsModelInCdimage(uint32_t){return available;}bool IsThisModelAPed(uint32_t){return available;}bool HasModelLoaded(uint32_t){return loaded;}
 void RequestModel(uint32_t){++requested;}void MarkModelAsNoLongerNeeded(uint32_t h){release_model(h);}void DeleteChar(Ped& h){erase_model(uint32_t(h));h=0;}
-void SetBlockingOfNonTemporaryEvents(Ped,bool){++configured;}void FreezeCharPosition(Ped,bool){++configured;}void SetCharCollision(Ped,bool){++configured;}void SetCharInvincible(Ped,bool){++configured;}
+void SetBlockingOfNonTemporaryEvents(Ped,bool){++configured;}void FreezeCharPosition(Ped,bool){++configured;}void SetCharCollision(Ped,bool){++configured;}void SetCharInvincible(Ped,bool){++configured;}void SetCharDefaultComponentVariation(Ped){++configured;}
 template<class T>T invoke(uint32_t h,Ped p){assert(h==0x37C85316u);return T(live.at(uint32_t(p)).human);}
 void invoke(uint32_t h,Ped p,float* x,float* y,float* z){assert(h==0x2B5C06E6u);auto at=live.at(uint32_t(p)).pos;*x=at.x;*y=at.y;*z=at.z;}
 void invoke(uint32_t h,int type,uint32_t model,float,float,float,Ped* result,bool network){assert(h==0x4A673763&&type==4&&!network);*result=Ped(spawn(model));}
@@ -58,7 +58,7 @@ for platform,path,decl in [('Mac','game-adapters/liberty-pro-max/llmp_native_fra
  actual_swap=part('const bool replacing=a.ped&&a.model!=remote_model;','if(!a.ped||!ours(a))continue;')
  if platform=='Windows':actual_swap=actual_swap.replace('log::info(', 'fixture_log::info(')
  actual_finish=part('avatar_models.finish(','if(!menu.active()&&std::none_of')
- model_line=part('const uint32_t remote_model=','\n')+'\n' if platform=='Mac' else 'const uint32_t remote_model=meta->model;'
+ model_line=part('const uint32_t remote_model=','\n')+'\n' if platform=='Mac' else part('const uint32_t remote_model=','float dx=')
  configured_count='6' if platform=='Mac' else '4'
  fallback_test=r'''
  connected=true;loaded=true;e.model=protagonist_player_model;available=false;returned=10;

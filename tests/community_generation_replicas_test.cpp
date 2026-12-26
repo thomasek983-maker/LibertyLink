@@ -11,7 +11,7 @@ struct MockOps {
     using AllocationState=ReplicaSet::AllocationState;
     struct Entity{std::uint32_t model;Pose pose;std::uint64_t lifetime;};
     bool reuseDuringMove=false,reuseDuringDelete=false;
-    bool lookupUnavailable=false,deferredDelete=false,malformedCreation=false;
+    bool lookupUnavailable=false,deferredDelete=false,malformedCreation=false,aliasedCreation=false,recycledCreation=false,claimsBothOwned=false;
     unsigned deleteAttempts{};
     std::map<std::uint32_t,Entity> entities;
     std::uint32_t next=100;
@@ -19,14 +19,20 @@ struct MockOps {
     AllocationState allocation_state(Ticket e){
         if(lookupUnavailable)return AllocationState::Unavailable;
         auto it=entities.find(e.handle);
-        return it!=entities.end()&&it->second.lifetime==e.lifetime?AllocationState::Owned:AllocationState::Retired;
+        return it!=entities.end()&&(it->second.lifetime==e.lifetime||claimsBothOwned)?AllocationState::Owned:AllocationState::Retired;
     }
     bool owns(Ticket e,std::uint32_t m,Pose p){
         auto it=entities.find(e.handle);
-        return it!=entities.end()&&it->second.lifetime==e.lifetime&&it->second.model==m&&it->second.pose.x==p.x&&it->second.pose.y==p.y&&it->second.pose.z==p.z;
+        return it!=entities.end()&&(it->second.lifetime==e.lifetime||claimsBothOwned)&&it->second.model==m&&it->second.pose.x==p.x&&it->second.pose.y==p.y&&it->second.pose.z==p.z;
     }
     Ticket create_owned(std::uint32_t m,Pose p){
-        ++creates;entities.emplace(++next,Entity{m,p,creates});
+        ++creates;
+        if((aliasedCreation||recycledCreation)&&!entities.empty()){
+            auto it=entities.begin();
+            if(recycledCreation)it->second=Entity{m,p,creates};
+            return {it->first,it->second.lifetime};
+        }
+        entities.emplace(++next,Entity{m,p,creates});
         return {next,malformedCreation?0u:creates};
     }
     bool move_owned(Ticket e,std::uint32_t m,Pose old,Pose p){
@@ -180,6 +186,71 @@ int main(){
     ops.entities.clear(); // independent mocked engine destruction
     assert(replicas.clear(ops)&&replicas.cleanup_complete());
     ops.deferredDelete=false;
+
+    // Provider contract violation: create returned an already tracked exact
+    // handle+lifetime, not a fresh identity. Neither duplicate row nor its
+    // apparent success may permit repeated destructive operations.
+    {
+        ReplicaSet duplicateReplicas;MockOps duplicateOps;
+        Snapshot pair=snapshot;pair.count=2;
+        pair.samples[1]=pair.samples[0];pair.samples[1].key=key(900);
+        auto duplicateFrame=[&](std::chrono::milliseconds t){
+            return duplicateReplicas.frame(&pair,time+t,time+t,{0,0,0},123,duplicateOps);
+        };
+        assert(duplicateFrame(3500ms)&&duplicateOps.creates==1);
+        duplicateOps.aliasedCreation=true;duplicateOps.deferredDelete=true;
+        assert(!duplicateFrame(3600ms)&&duplicateOps.creates==2);
+        assert(duplicateOps.deleteAttempts==0&&!duplicateReplicas.cleanup_complete());
+        assert(!duplicateReplicas.clear(duplicateOps)&&duplicateOps.deleteAttempts==0);
+        duplicateOps.lookupUnavailable=true;
+        assert(!duplicateFrame(3700ms)&&duplicateOps.deleteAttempts==0&&duplicateOps.creates==2);
+        duplicateOps.lookupUnavailable=false;duplicateOps.entities.clear();
+        assert(!duplicateReplicas.clear(duplicateOps)&&!duplicateReplicas.cleanup_complete());
+        // The failed create might have allocated an unidentified entity:
+        // even known retirement is not proof all allocations retired.
+        duplicateOps.aliasedCreation=false;
+        assert(!duplicateFrame(3800ms)&&duplicateOps.creates==2);
+    }
+    // Same raw handle with a *different* exact lifetime is not an aliased
+    // token: old retirement and new retirement remain separate obligations.
+    {
+        ReplicaSet recycledReplicas;MockOps recycledOps;
+        Snapshot pair=snapshot;pair.count=2;
+        pair.samples[1]=pair.samples[0];pair.samples[1].key=key(901);
+        auto recycledFrame=[&](std::chrono::milliseconds t){
+            return recycledReplicas.frame(&pair,time+t,time+t,{0,0,0},123,recycledOps);
+        };
+        assert(recycledFrame(3900ms)&&recycledOps.creates==1);
+        recycledOps.recycledCreation=true;recycledOps.deferredDelete=true;
+        assert(!recycledFrame(4000ms)&&recycledOps.creates==2&&recycledOps.deleteAttempts==1);
+        assert(!recycledReplicas.clear(recycledOps)&&recycledOps.deleteAttempts==1);
+        recycledOps.entities.clear();
+        assert(recycledReplicas.clear(recycledOps)&&recycledReplicas.cleanup_complete());
+    }
+
+    // Neither of two conflicting lifetime claims for the same raw handle
+    // can authorize a native delete. Wait until independent retirement of
+    // one of the exact lifetimes establishes which allocation may be owned.
+    {
+        ReplicaSet conflictingReplicas;MockOps conflictingOps;
+        Snapshot pair=snapshot;pair.count=2;
+        pair.samples[1]=pair.samples[0];pair.samples[1].key=key(902);
+        auto conflictingFrame=[&](std::chrono::milliseconds t){
+            return conflictingReplicas.frame(&pair,time+t,time+t,{0,0,0},123,conflictingOps);
+        };
+        assert(conflictingFrame(4100ms)&&conflictingOps.creates==1);
+        conflictingOps.recycledCreation=true;conflictingOps.claimsBothOwned=true;
+        conflictingOps.deferredDelete=true;
+        assert(!conflictingFrame(4200ms)&&conflictingOps.deleteAttempts==0);
+        assert(!conflictingReplicas.clear(conflictingOps)&&conflictingOps.deleteAttempts==0);
+        conflictingOps.lookupUnavailable=true;
+        assert(!conflictingReplicas.clear(conflictingOps)&&conflictingOps.deleteAttempts==0);
+        conflictingOps.lookupUnavailable=false;conflictingOps.claimsBothOwned=false;
+        assert(!conflictingReplicas.clear(conflictingOps)&&conflictingOps.deleteAttempts==1);
+        assert(!conflictingReplicas.clear(conflictingOps)&&conflictingOps.deleteAttempts==1);
+        conflictingOps.entities.clear();
+        assert(conflictingReplicas.clear(conflictingOps)&&conflictingReplicas.cleanup_complete());
+    }
 
     // Partial creation is irrecoverable without an out-of-process teardown
     // witness; no further create and no dishonest cleanup acknowledgement.

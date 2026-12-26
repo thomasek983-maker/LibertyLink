@@ -42,6 +42,15 @@ using Clock=std::chrono::steady_clock;
 // register with GTA IV's separate built-in multiplayer/network-object system.
 inline constexpr bool replica_register_with_gta_network=false;
 inline constexpr std::array<const char*,12> car_models={"admiral","banshee","comet","dukes","futo","infernus","sultan","taxi","police","sentinel","washington","buffalo"};
+// Pinned Win32 iv-coop player_slots.h / Puppet::ensure: only player
+// slots may wear joaat("player") (Niko, Johnny, Luis); ordinary CREATE_CHAR
+// on that model is known to crash. Our local-only replica path never creates
+// player slots. Preserve the wire appearance but use upstream's ordinary
+// default multiplayer puppet model, checked for local availability.
+inline constexpr uint32_t protagonist_avatar_model=0x6F0783F5u;
+inline constexpr uint32_t stock_remote_avatar_model=0x879495E2u; // joaat("m_y_multiplayer")
+inline constexpr bool ordinary_ped_model_allowed(uint32_t model){return model&&model!=protagonist_avatar_model;}
+inline constexpr uint32_t remote_avatar_model(uint32_t advertised){return advertised==protagonist_avatar_model?stock_remote_avatar_model:advertised;}
 inline uint32_t model_hash(const char* s){uint32_t h=0;for(;*s;++s){h+=static_cast<unsigned char>(*s);h+=h<<10;h^=h>>6;}h+=h<<3;h^=h>>11;h+=h<<15;return h;}
 inline uint32_t car_id(uint32_t hash){for(size_t i=0;i<car_models.size();++i)if(model_hash(car_models[i])==hash)return uint32_t(i+1);return 0;}
 inline uint32_t car_hash(uint32_t id){return id&&id<=car_models.size()?model_hash(car_models[id-1]):0;}
@@ -240,7 +249,7 @@ class RemoteAvatarModels {
 // the existing visual until new model and position readback are verified.
 template<class Exists,class Model,class Known,class Human,class Foot,class Position>
 inline bool remote_avatar_candidate(uint32_t ped,uint32_t local,uint32_t model,Pose expected,Exists exists,Model get_model,Known known,Human human,Foot foot,Position position){
- if(!ped||ped==local||!model||known(ped)||!exists(ped)||human(ped)||!foot(ped)||get_model(ped)!=model)return false;
+ if(!ped||ped==local||!ordinary_ped_model_allowed(model)||known(ped)||!exists(ped)||human(ped)||!foot(ped)||get_model(ped)!=model)return false;
  const auto at=position(ped);if(!valid(at)||!valid(expected))return false;
  const float dx=at.x-expected.x,dy=at.y-expected.y,dz=at.z-expected.z;
  return dx*dx+dy*dy+dz*dz<=36.f;
