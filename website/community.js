@@ -56,10 +56,12 @@
     if (!origin) throw new Error('configuration');
     const response = await fetch(origin+path,{
       method,headers:{...(body===undefined?{}:{'Content-Type':'application/json'}),...(bearer?{Authorization:'Bearer '+bearer}:{})},
-      body:body===undefined?undefined:JSON.stringify(body),credentials:'omit',redirect:'error',cache:'no-store',
+      body:body===undefined?undefined:JSON.stringify(body),credentials:'omit',redirect:'error',cache:'no-store',referrerPolicy:'no-referrer',
       signal:AbortSignal.timeout(8000)
     });
     if (!response.ok) {const error = new Error('http');error.status=response.status;throw error;}
+    // Never accept a cacheable response containing account state or a session.
+    if (path !== '/health' && path !== '/v1/servers' && !response.headers.get('cache-control')?.split(',').some(v => v.trim().toLowerCase() === 'no-store')) throw new Error('contract');
     if (response.headers.get('content-type')?.split(';')[0].trim().toLowerCase() !== 'application/json' ||
         Number(response.headers.get('content-length')) > 32768 || !response.body) throw new Error('contract');
     const reader=response.body.getReader(), chunks=[];let size=0;

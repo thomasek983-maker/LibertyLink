@@ -1,0 +1,25 @@
+# Pages account rollout (not an upload or automatic deployment)
+
+Prepared against website main `9ab41be1` and account API `d346ea4`. No backend source changes. The main and prerelease checkouts have different portal code. Apply **only** the reviewed website changes to main after the checks below. Do not merge the game branch into main.
+
+## Required before publication
+
+- The API origin is an account endpoint; it receives real passwords. The candidate uses `https://144.24.204.196`. Keep the portal disabled while this address can be reassigned to somebody else (e.g. releasing an ephemeral IP on instance replacement). Before rollout confirm durable control of the address in OCI or replace it with an operator-controlled HTTPS hostname, re-test and update the reviewed origin in both the portal and its probes. Remove published references *before* relinquishing an address/domain. Do not enable wildcard CORS or HTTP, skip TLS validation, add credentials to GitHub, or start a public game listener.
+- CORS grants an **origin**, not a repository path: all Pages projects served at `https://thomasek983-maker.github.io` share browser origin. Only use this origin for trusted content. The client also restricts its configuration to the exact official account page; this client-side check is not a security boundary against other same-origin content.
+- Use only the known service, private root-controlled config, previously verified encrypted backup/restore and approved public registration. Do not copy the backend environment, account database, token or password into chat or a GitHub issue. Fix SSH as the owner first. Confirm the short private pilot and its cleanup have completed. Save service/config backups and a fresh encrypted account backup. Do not delete accounts when rolling back.
+
+## Minimal backend change
+
+If the approved permanent public-registration script **has not run**, make one change in its dedicated new EnvironmentFile: add `LL_COMMUNITY_PUBLIC_ORIGIN=https://thomasek983-maker.github.io` on a separate line after `LL_ENABLE_REGISTRATION=1`. Retain the original source/version checks, pre-change encrypted backup, root-owned mode, public-registration PATCH, health check, disabled gameplay verification and automatic rollback. No additional public route is needed beyond the exact HTTPS account allowlist.
+
+If public signup is **already confirmed**, do not repeat or overwrite that script. Create a distinct root-owned `92-pages-origin.conf` systemd drop-in containing `[Service]` then `EnvironmentFile=/etc/libertylink/pages-origin.env`; create that new mode-0600 env file with **only** the exact `LL_COMMUNITY_PUBLIC_ORIGIN` line. Verify neither new path already exists before writing. Run `systemctl daemon-reload` and restart just `libertylink-community.service`. Do not change previous environment files, game service authorization, firewall or proxy header rules. A previous 401 from `/v1/me` without a bearer is expected; a 404 for the same path means the proxy route is still wrong.
+
+Run `python3 tools/verify-pages-public.py` from an **independent external network** with the candidate checkout. This only tests public system-trusted HTTPS, exact CORS headers on actual responses and OPTIONS, refusal of unrelated origins, signup availability, directory state and route hiding. A previously observed owner-only `registrationOpen:true`, a loopback probe, fixture, or a CLI registration alone is insufficient. A timeout does not establish that the account service is down. Check OCI subnet security list and instance firewall allow intended public HTTPS TCP/443, not all ports. Do not broaden SSH or game access.
+
+## Publish and acceptance
+
+Only after a successful independent readiness probe, publish the reviewed, website-only candidate through the existing Pages workflow. Confirm the exact deployed commit and URL, then open the HTTPS account page in a normal browser from outside the owner's network. With the operator's approval create a disposable test account via the form, verify the expected profile, sign out, sign in again, update the preferred mode and sign out everywhere. Never post raw browser traffic, bearer tokens or passwords. The endpoint may later close new registrations; existing account login must still work. Record server and browser test results separately. Gameplay and forgotten-password recovery remain closed.
+
+## Rollback
+
+Restore the previous empty `website/community-config.js` and redeploy Pages. Stop public account exposure immediately by closing registration with the trusted operator tool before removing changes; a previous open policy must not silently reopen from a persisted setting. Remove only the new drop-in and env file created by this rollout (if combined with a fresh enablement, roll back that combined enablement); reload systemd and restart the account service. Restore previous CORS/public-registration policy as appropriate for the verified pre-change state. Recheck health, closed registration if applicable, protected game/admin routes and unrelated origins. Preserve encrypted backups and all account records.
