@@ -36,3 +36,17 @@ saveKey is a **logical SQLite path**, never an OS filename. The API allocates a 
 The server keeps only a digest of each ticket, bound to account, session, challenge and prior binding. The synchronous consume step precedes grant creation. Invalid scope is rejected before lookup. A wrong challenge after lookup burns the ticket. Same-process replay, cross-account reconnect, revoked sessions, expired bindings and invalid fields fail closed. A stolen live bearer or compromised verifier remains a risk. TLS, endpoint trust, challenge freshness and protected local IPC are essential. Logout invalidates server state immediately, but an already admitted game sees revocation on its next check. Do not run multiple issuers behind a load balancer. Clock integrity, key rotation, crash recovery, load, native sandbox and adversarial cross-platform checks remain deployment gates.
 
 Run node --test entry.test.mjs and python3 deploy/verify-https.py from community-server/. The Node vectors use fixed challenge bytes 01 and 02 and disposable credentials. Expect one 200 and one 403 on simultaneous redemption, 400 on Story/LAN/extra fields, 403 on cross-session or wrong-challenge redemption, 403 at exactly 30000 ms and 90000 ms respectively, and the same profile after reopening SQLite. The staging probe runs real Caddy TLS for the linked Windows client. With swiftc installed it also compiles the Swift entry source and exercises a synthetic URLProtocol fixture, including a mismatched Story response. This does not certify macOS TLS, SwiftUI or gameplay.
+
+
+### Authoritative room capacity
+
+Fresh ticket redemption reserves an account binding atomically in the single
+issuer, using the current operator `maxPlayers` value (1–4). The relay's fixed
+physical four-slot ceiling is unchanged. Reserved disconnected bindings count
+until close, logout or expiry; a lower capacity never evicts current players
+and their exact reconnect remains allowed. Fresh redemption at the capacity
+limit is denied and the consumed ticket is not reusable. The reserved count
+is internal only: the public directory stays offline with unknown player count
+until actual gameplay acceptance. Test with `node --test entry.test.mjs` and
+`LL_VERIFY_CAPACITY=1 python3 transport/verify.py /path/to/compiled/lct1` from
+`community-server/`.

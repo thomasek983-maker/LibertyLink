@@ -34,7 +34,13 @@ async function fixture(t,options={}) {
     {ticket:reply.ticket,challenge:reply.challenge,previous:reply.previous,...scope},key,status);
   const check=(g,status=200,op='check')=>post('/internal/v1/'+op,
     {...scope,accountId:g.accountId,binding:g.binding},entryKey,status);
-  return {post,user,issue,redeem,check,close};
+  const setCapacity=async maxPlayers=>{
+    const r=await fetch('http://127.0.0.1:'+s.address().port+'/v1/admin/settings',{
+      method:'PATCH',headers:{'content-type':'application/json',authorization:'Bearer '+adminKey},
+      body:JSON.stringify({maxPlayers})});
+    assert.equal(r.status,200);assert.equal((await r.json()).maxPlayers,maxPlayers);
+  };
+  return {post,user,issue,redeem,check,close,setCapacity};
 }
 test('entry disabled by default and service key distinct from admin',async t=>{
   assert.throws(()=>createCommunity({adminKey,entryKey:adminKey}));
@@ -157,4 +163,32 @@ test('passive inspect checks the full grant but cannot renew idle leases',async 
   await check(idle,403,'inspect'); await check(idle,403);
   assert.deepEqual(await check(active,200,'inspect'),active);
   assert.equal((await redeem(await issue(a))).profile,idle.profile);
+});
+
+
+test('issuer atomically enforces operator capacity across fresh admissions and preserves exact reconnect',async t=>{
+  const {user,issue,redeem,check,post,setCapacity}=await fixture(t);
+  const a=await user('LimitAlpha'), b=await user('LimitBravo'), c=await user('LimitCharlie');
+  await setCapacity(1);
+  const [ta,tb]=await Promise.all([issue(a),issue(b)]);
+  const race=await Promise.all([redeem(ta,null),redeem(tb,null)]);
+  assert.deepEqual([...race].sort(),[200,409]);
+  const reserved=race[0]===200?a:b;
+  const blocked=race[0]===200?b:a;
+  // Capacity denial consumes the ticket; no stale request can enter later.
+  await redeem(race[0]===409?ta:tb,403);
+  await redeem(await issue(c),409);
+  await setCapacity(2);
+  const g=await redeem(await issue(blocked));
+  await setCapacity(1);
+  const h=await redeem(await issue(blocked,{...initial,challenge:next,previous:g.binding}));
+  assert.equal(h.profile,g.profile);assert.notEqual(h.binding,g.binding);
+  await check(h,200,'inspect');
+  await redeem(await issue(c),409);
+  // Revoking one of two existing sessions while the cap is 1 is still full.
+  await post('/v1/logout',{},reserved);
+  await redeem(await issue(c),409);
+  await check(h,200,'close');
+  const admitted=await redeem(await issue(c));
+  assert.notEqual(admitted.accountId,h.accountId);
 });

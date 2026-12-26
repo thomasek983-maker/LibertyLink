@@ -8,7 +8,8 @@ const digest = value => createHash('sha256').update(value).digest('hex');
 const opaque = value => typeof value === 'string' && /^[a-zA-Z0-9_-]{43}$/.test(value);
 const sameFields = (data,keys) => Object.keys(data).length === keys.length && keys.every(k=>Object.hasOwn(data,k));
 
-export function createEntry(db, now, reject, elapsed) {
+export function createEntry(db, now, reject, elapsed, maxPlayers = () => 4) {
+  if(typeof maxPlayers!=='function') throw new TypeError('Authoritative capacity provider required');
   db.exec(`CREATE TABLE IF NOT EXISTS community_profiles (
     account_id TEXT PRIMARY KEY REFERENCES accounts(id) ON DELETE CASCADE,
     profile TEXT UNIQUE NOT NULL, world_state BLOB
@@ -66,6 +67,13 @@ export function createEntry(db, now, reject, elapsed) {
     pending.delete(key);
     if(item.challenge!==data.challenge || item.previous!==data.previous) reject(403,'Connection mismatch');
     requireBinding(item,data.previous,time);
+    // Admission capacity belongs to the single authoritative issuer, not a
+    // particular relay. Count reserved live bindings, including disconnected
+    // players until close/expiry. A reduction does not eject active players
+    // or prevent their exact reconnect, but blocks every fresh admission.
+    const capacity=maxPlayers();
+    if(!Number.isInteger(capacity)||capacity<1||capacity>4) reject(503,'Invalid community capacity');
+    if(data.previous===null&&live.size>=capacity) reject(409,'Community capacity reached');
     insert.run(item.id,randomBytes(16).toString('hex'));
     const profile=lookup.get(item.id).profile;
     if(!/^[0-9a-f]{32}$/.test(profile)) reject(500,'Invalid profile');

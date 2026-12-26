@@ -184,9 +184,10 @@ with contextlib.ExitStack() as stack:
                     "-days", "1", "-keyout", key, "-out", cert], check=True, stderr=subprocess.DEVNULL)
     ctx = ssl.create_default_context(cafile=str(cert))
     env = dict(PATH=os.environ["PATH"], LL_COMMUNITY_ENTRY_KEY=secrets.token_urlsafe(32))
+    admin_key = secrets.token_urlsafe(32)
     issuer = start(["node", str(Path(__file__).resolve().parent.parent / "server.mjs")],
                    dict(env, LL_COMMUNITY_DATABASE=":memory:", LL_COMMUNITY_PORT=str(api),
-                        LL_COMMUNITY_ADMIN_KEY=secrets.token_urlsafe(32)))
+                        LL_COMMUNITY_ADMIN_KEY=admin_key))
     start((sys.argv[1:] or ["./community-transport"]) +
           ["-api", str(api), "-port", str(port), "-cert", cert, "-key", key], env)
     with socket.create_connection((host, port), timeout=5) as raw:
@@ -216,6 +217,34 @@ with contextlib.ExitStack() as stack:
         run_mac_mailbox(os.environ["LLMP_MAC_MAILBOX_FIXTURE"], accounts, join, post, exact, pose, closed)
         raise SystemExit(0)  # ExitStack still stops both disposable services.
     a, b, c, d, e = accounts
+    if os.environ.get("LL_VERIFY_CAPACITY") == "1":
+        def capacity(n):
+            with contextlib.closing(http.client.HTTPConnection(host,api,timeout=4)) as connection:
+                connection.request("PATCH","/v1/admin/settings",json.dumps({"maxPlayers":n}),
+                    {"Content-Type":"application/json","Authorization":"Bearer "+admin_key})
+                result=connection.getresponse();assert result.status==200
+                assert json.loads(result.read())["maxPlayers"]==n
+        def refused(token):
+            client, challenge=connect()
+            closed(client,b"j"+issue(token,challenge).encode())
+        capacity(1)
+        left,first,old=join_generation(a)
+        refused(b)
+        capacity(2)
+        right,second,_=join_generation(b)
+        capacity(1)
+        again,rotated,_=join_generation(a,old)
+        assert rotated!=first and rotated[:16]==second[:16]
+        closed(left)
+        refused(c)
+        closed(again,b"Q")
+        refused(c)  # one reservation still fills the lowered limit
+        closed(right,b"Q")
+        last,_,_=join_generation(c)
+        assert snapshot(last,1)=={}
+        closed(last,b"Q")
+        print("PASS actual TLS capacity changes, exact reconnect, no eviction and release")
+        sys.exit(0)
     if os.environ.get("LL_VERIFY_GENERATIONS") == "1":
         generation_checks(a, b, c)
         sys.exit(0)

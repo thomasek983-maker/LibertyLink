@@ -1,6 +1,6 @@
 # LCT1 | loopback Community transport
 
-TCP/TLS Community boundary for [Entry v1](../ENTRY-V1.md), with a server-owned actor registry for generation-safe visual replication. No independently verified native GTA state, public listener, LAN compatibility, world simulation, save operations, activity reward evidence or directory updates. The four seats remain a fixed test capacity, independent of operator settings. Never forward or proxy this port. Use an isolated machine or network namespace with trusted local processes only.
+TCP/TLS Community boundary for [Entry v1](../ENTRY-V1.md), with a server-owned actor registry for generation-safe visual replication. No independently verified native GTA state, public listener, LAN compatibility, world simulation, save operations, activity reward evidence or directory updates. The four seats remain a hard test ceiling; the issuer now enforces the operator's 1–4 capacity at fresh ticket redemption, without evicting current sessions. Never forward or proxy this port. Use an isolated machine or network namespace with trusted local processes only.
 
 ## Linux ARM64
 

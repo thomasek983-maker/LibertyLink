@@ -66,7 +66,7 @@ export function createCommunity({database=':memory:', adminKey, now=Date.now, pu
     CREATE TABLE IF NOT EXISTS preferences (account_id TEXT PRIMARY KEY REFERENCES accounts(id) ON DELETE CASCADE, mode TEXT NOT NULL);
     CREATE TABLE IF NOT EXISTS settings (id INTEGER PRIMARY KEY CHECK(id=1), data TEXT NOT NULL);`);
   db.prepare('INSERT OR IGNORE INTO settings VALUES (1,?)').run(JSON.stringify({...defaultSettings,allowRegistration:!proxy}));
-  const entry=entryKey ? createEntry(db,now,reject,elapsed) : null;
+  const entry=entryKey ? createEntry(db,now,reject,elapsed,()=>settings().maxPlayers) : null;
   const domainKey=domainConfig?.key;
   let domain=null;
   try { if(domainConfig!==undefined)domain=createDomain(db,entry,domainConfig,{now,elapsed,reject}); }
