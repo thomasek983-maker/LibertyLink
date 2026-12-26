@@ -1,0 +1,78 @@
+name: LibertyLink optional Apple mouse runtime dylib link validation
+on:
+  push:
+    branches:
+      - validation/mac-mouse-dylib-link-20261226
+permissions:
+  contents: read
+env:
+  SOURCE_SHA: 3e8e17f8fa9522d0baef9b2a029591430977c644
+jobs:
+  apple-mouse-source:
+    if: github.repository == 'thomasek983-maker/LibertyLink' && github.event_name == 'push' && github.ref == 'refs/heads/validation/mac-mouse-dylib-link-20261226' && github.actor == 'thomasek983-maker'
+    runs-on: [self-hosted, macOS, ARM64, libertylink-mac-build]
+    timeout-minutes: 23
+    steps:
+      - name: Require authorized isolated nonpersonal Mac account
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$RUNNER_ENVIRONMENT" = self-hosted
+          test "$RUNNER_NAME" = LibertyBuild-Mac-persistent
+          test "$(uname -m)" = arm64
+          test "$(id -un)" = libertybuild
+          test "$(id -u)" -ne 0
+          test "$HOME" = /Users/libertybuild
+          if id -Gn | tr ' ' '\n' | grep -qx admin; then exit 1; fi
+          for home in /Users/*; do
+            case "$home" in /Users/libertybuild|/Users/Shared) continue ;; esac
+            test ! -d "$home" || test ! -x "$home" || exit 1
+          done
+          for path in "$RUNNER_TEMP" "$GITHUB_WORKSPACE"; do
+            canonical="$(cd -P -- "$path" && pwd -P)"
+            case "$canonical" in /Users/libertybuild/*) ;; *) exit 1 ;; esac
+          done
+          test "$(uname -s)" = Darwin
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
+          ref: ${{ env.SOURCE_SHA }}
+      - name: Exact pinned public runtime dependencies and actual Apple dylib link
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$SOURCE_SHA"
+          command -v brew >/dev/null
+          export SDL3_PREFIX="$(brew --prefix sdl3)"
+          export GLSLANG_PREFIX="$(brew --prefix glslang)"
+          export SPIRV_CROSS_PREFIX="$(brew --prefix spirv-cross)"
+          export LLVM_PREFIX="$(brew --prefix llvm@22)"
+          test -f "$SDL3_PREFIX/include/SDL3/SDL.h" || { echo 'Approved SDL3 headers unavailable'; exit 1; }
+          test -x "$GLSLANG_PREFIX/bin/glslangValidator" || { echo 'Approved glslang tool unavailable'; exit 1; }
+          test -x "$SPIRV_CROSS_PREFIX/bin/spirv-cross" || { echo 'Approved spirv-cross tool unavailable'; exit 1; }
+          test -f "$LLVM_PREFIX/lib/libLLVMDemangle.a" || { echo 'Approved LLVM22 demangler unavailable'; exit 1; }
+          command -v cmake >/dev/null; command -v ninja >/dev/null; command -v pkg-config >/dev/null
+          stage="$(mktemp -d "$RUNNER_TEMP/ll-mouse-link.XXXXXX")"
+          trap 'rm -rf "$stage"' EXIT
+          fetch_pin() {
+            git init "$1"
+            git -C "$1" remote add origin "$2"
+            git -C "$1" fetch --no-tags --depth=1 origin "$3"
+            git -C "$1" checkout --detach FETCH_HEAD
+            test "$(git -C "$1" rev-parse HEAD)" = "$3"
+          }
+          fetch_pin "$stage/runtime" https://github.com/Awis13/x86recomp.git 81f4bd71c2bf61ebb39fc3ec361c2be406ad91e3
+          fetch_pin "$stage/softfloat" https://github.com/ucb-bar/berkeley-softfloat-3.git 5c06db33fc1e2130f67c045327b0ec949032df1d
+          fetch_pin "$stage/coremath" https://gitlab.inria.fr/core-math/core-math.git 74fcd1094a316164c94481f40f5c9658439bee63
+          fetch_pin "$stage/zydis" https://github.com/zyantific/zydis.git a2278f1d254e492f6a6b39f6cb5d1f5d515659dc
+          git -C "$stage/zydis" submodule update --init --depth 1 dependencies/zycore
+          export SOFTFLOAT_SRC="$stage/softfloat" COREMATH_SRC="$stage/coremath" ZYDIS_SRC="$stage/zydis"
+          mkdir mouse-link-evidence
+          bash experiments/mac-trainer-mouse/validate_apple.sh link "$stage/runtime" "$stage/out" | tee mouse-link-evidence/validation.txt
+          cp "$stage/out/window-symbols.txt" "$stage/out/input-symbols.txt" "$stage/out/dinput-imports.txt" "$stage/out/runtime-exports.txt" "$stage/out/dinput-dylib-imports.txt" "$stage/out/dinput-linkage.txt" mouse-link-evidence/
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: mac-mouse-source-dylib-link-evidence
+          path: mouse-link-evidence/
+          retention-days: 1
+          if-no-files-found: error
