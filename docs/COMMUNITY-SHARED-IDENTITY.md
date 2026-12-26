@@ -52,6 +52,19 @@ access; native admission and profile/ownership acceptance are independent gates.
 - `python3 tests/windows_community_account_contract.py` and
   `python3 tests/macos_dashboard_contract.py`: source regression contracts for
   isolated directory and account state; native desktop acceptance remains separate.
+- `python3 tests/macos_community_account_test.py` on Apple Silicon compiles the
+  exact Swift account class and exercises a local intercepted URLSession
+  (no network): registration gate, identity verification, directory errors,
+  preference and per-device/global revocation/password. Actual certified
+  network/installed UI acceptance remains separate.
+- `node --test desktop/launcher/tests/community-portal-identity.test.mjs` with
+  launcher dependencies installed runs the actual website account form and
+  preferred-activity controls in a DOM fixture with the real disposable Node
+  API, emulating the configured browser Origin on loopback. It verifies the
+  same immutable identity, preference persistence, foreign/incompatible
+  directory rejection, logout-all and absence of persisted tokens.
+  The Tauri account HTTPS fixture separately exercises real native TLS.
+
 
 For staging, both users must be able to create and use the exact same account
 through the real website and installed launchers at the certified configured

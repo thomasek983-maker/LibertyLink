@@ -42,6 +42,7 @@ internal sealed partial class CommunityTransport : IAsyncDisposable
     private int? port;
     private volatile ConnectionState state;
     internal ConnectionState State => state;
+    internal bool SupportsSharedDomainFixture => sharedGeneration && generationWire && !domainOnly;
 
     internal CommunityTransport(Func<string, string?, CancellationToken, Task<string>> issueTicket,
         Func<bool>? identityCurrent = null, bool generationWire = false, bool domainOnly = false, bool sharedGeneration = false)

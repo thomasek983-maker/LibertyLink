@@ -602,7 +602,7 @@ void llmp_native_tick() {
   trainer_session_rights=0; // discard cached menu display state until a playable frame is validated
   static bool ever_joined=false;
   if(menu.active())ever_joined=true;
-  struct Avatar {uint64_t id=0;n::Ped ped=0;n::Vehicle car=0;uint32_t car_kind=0;Pose current{};Clock::time_point applied{};uint32_t model=0,weapon=0;Clock::time_point last_task{};uint32_t blip=0; RemotePassengerHold seat_hold;RemoteTaskCadence motion;uint32_t car_serial=0;};
+  struct Avatar {uint64_t id=0;n::Ped ped=0;n::Vehicle car=0;uint32_t car_kind=0;Pose current{};Clock::time_point applied{};uint32_t model=0,weapon=0;Clock::time_point last_task{};uint32_t blip=0; RemotePassengerHold seat_hold;RemoteTaskCadence motion;uint32_t car_serial=0;Clock::time_point driver_attempt{};};
   static std::array<Avatar,3> avatars{};
   static MissionActorReplicas objective_visuals;
   static DriverSeatPublisher driver_seats;
@@ -613,7 +613,10 @@ void llmp_native_tick() {
   static Clock::time_point last_ambient_scan{};
   static uint64_t riding=0;static Clock::time_point ride_since{};static bool ride_key=true;
   static std::array<bool,12> car_requested{};
-  static bool last_connected=false,model_requested=false;
+  static bool last_connected=false;
+  // Track requests by hash, independently of successful ped creation. A
+  // despawn during streaming has no avatar.model from which to recover it.
+  static std::array<uint32_t,3> pending_ped_models{};
   static bool ready=false;
   static Clock::time_point last_probe{};
   if(!ready){const auto probe_now=Clock::now();if(last_probe!=Clock::time_point{}&&probe_now-last_probe<std::chrono::seconds(2))return;last_probe=probe_now;}
@@ -682,6 +685,14 @@ void llmp_native_tick() {
     if(!radar_native||!blip_natives||!tag_native)log::warn("LLMP: some player HUD natives are unavailable; retrying");
   }
   if(menu.active()&&radar_native)n::invoke(0x17920FA7,true);
+  auto ours=[&](const Avatar& a){return a.ped&&a.ped!=me&&n::DoesCharExist(a.ped)&&n::GetCharModel(a.ped)==a.model;};
+  auto car_ours=[&](const Avatar& a){return car_natives&&a.car&&n::DoesVehicleExist(a.car)&&n::GetCarModel(a.car)==car_hash(a.car_kind);};
+  // A successful spawn or a void warp call proves neither seat occupancy nor
+  // that the ped is still in this particular vehicle on a later frame.
+  auto driver_attached=[&](const Avatar& a){
+    return car_ours(a)&&ours(a)&&n::GetDriverOfCar(a.car)==a.ped&&
+      n::IsCharInAnyCar(a.ped)&&n::StoreCarCharIsInNoSave(a.ped)==a.car;
+  };
   auto seat_of=[&](n::Vehicle v,n::Ped p)->uint32_t{
     if(!v||!n::DoesVehicleExist(v))return 0;
     for(uint32_t s=0;s<std::min(n::GetMaximumNumberOfPassengers(v),8u);++s)
@@ -689,7 +700,7 @@ void llmp_native_tick() {
     return 0;
   };
   if(cars_ready&&local_car){
-    for(const auto& a:avatars)if(a.car==local_car&&a.id&&n::DoesVehicleExist(a.car)){
+    for(const auto& a:avatars)if(a.car==local_car&&a.id&&driver_attached(a)){
       const uint32_t seat=seat_of(a.car,me);
       if(seat){auto v=n::GetCarCoordinates(a.car);own={v.x,v.y,v.z,n::GetCarHeading(a.car),a.car_kind,a.id,seat};}
       break;
@@ -963,17 +974,22 @@ void llmp_native_tick() {
    [&](uint32_t h,const Pose& p){n::invoke(0x3D91564E,h,p.x,p.y,p.z);},
    [&](uint32_t h){n::invoke(0x7BBF3625,h);},
    [&](uint32_t h){return h&&n::invoke<bool>(0x590A6FF4,h);});
-  auto ours=[&](const Avatar& a){return a.ped&&a.ped!=me&&n::DoesCharExist(a.ped)&&n::GetCharModel(a.ped)==a.model;};
-  auto car_ours=[&](const Avatar& a){return car_natives&&a.car&&n::DoesVehicleExist(a.car)&&n::GetCarModel(a.car)==car_hash(a.car_kind);};
   auto release_car=[&](Avatar& a){if(car_ours(a)){
-    if(n::IsCharInAnyCar(me)&&n::StoreCarCharIsInNoSave(me)==a.car){auto v=n::GetCarCoordinates(a.car);n::WarpCharFromCarToCoord(me,{v.x+2.5f,v.y,v.z+0.2f});}
+    // A local driver has taken control. Do not eject them as a passenger.
+    if(n::GetDriverOfCar(a.car)!=me&&n::IsCharInAnyCar(me)&&n::StoreCarCharIsInNoSave(me)==a.car){auto v=n::GetCarCoordinates(a.car);n::WarpCharFromCarToCoord(me,{v.x+2.5f,v.y,v.z+0.2f});}
     for(auto& q:avatars)if(ours(q)&&n::IsCharInAnyCar(q.ped)&&n::StoreCarCharIsInNoSave(q.ped)==a.car){auto v=n::GetCarCoordinates(a.car);n::WarpCharFromCarToCoord(q.ped,{v.x,v.y,v.z});}
-    if(!n::IsCharInAnyCar(me)||n::StoreCarCharIsInNoSave(me)!=a.car)n::DeleteCar(a.car);
-    else {n::FreezeCarPosition(a.car,false);n::SetCarCollision(a.car,true);n::SetCarCanBeDamaged(a.car,true);}
-  }a.car=0;a.car_kind=0;a.car_serial=0;};
+    // Warp-out can fail or complete later. Never delete a driver, an NPC
+    // passenger or a vehicle whose seats cannot all be inspected.
+    if(car_ours(a)){
+      if((!n::IsCharInAnyCar(me)||n::StoreCarCharIsInNoSave(me)!=a.car)&&
+          n::GetMaximumNumberOfPassengers(a.car)<=8u&&!occupied_car(a.car))n::DeleteCar(a.car);
+      else {n::FreezeCarPosition(a.car,false);n::SetCarCollision(a.car,true);n::SetCarCanBeDamaged(a.car,true);}
+    }
+  }a.car=0;a.car_kind=0;a.car_serial=0;a.driver_attempt={};};
   auto remove_blip=[&](Avatar& a){if(a.blip){if(blip_natives)n::invoke(0x7BBF3625,a.blip);a.blip=0;}};
   auto remove=[&](Avatar& a){remove_blip(a);release_car(a);if(ours(a))n::DeleteChar(a.ped);a={};};
-  bool needs_model=false;std::array<bool,12> car_needed{};
+  std::array<uint32_t,3> needed_ped_models{};
+  std::array<bool,12> car_needed{};
   for(size_t i=0;i<avatars.size();++i){auto& a=avatars[i];const auto& r=client.peers[i];
     const auto* meta=client.world_entity(r.id);
     if(!meta||meta->kind!=WorldPlayer||meta->op==WorldDespawn){remove(a);continue;}
@@ -988,8 +1004,11 @@ void llmp_native_tick() {
     if(a.car&&(retire_vehicle_replica(cars_ready,r.goal,a.car_kind,car_ours(a))||
       (a.car_serial&&remote_seats.serial&&a.car_serial!=remote_seats.serial)))release_car(a);
     if(a.car&&remote_seats.serial)a.car_serial=remote_seats.serial;
-    if(!a.ped){needs_model=true;if(!n::IsModelInCdimage(remote_model)||!n::IsThisModelAPed(remote_model))continue;
-      n::RequestModel(remote_model);model_requested=true;if(!n::HasModelLoaded(remote_model))continue;
+    if(!a.ped){if(!remote_model||!n::IsModelInCdimage(remote_model)||!n::IsThisModelAPed(remote_model))continue;
+      if(std::find(needed_ped_models.begin(),needed_ped_models.end(),remote_model)==needed_ped_models.end())
+        n::RequestModel(remote_model);
+      needed_ped_models[i]=remote_model;
+      if(!n::HasModelLoaded(remote_model))continue;
       n::Ped ped=0;n::invoke(0x4A673763,4,remote_model,r.goal.x,r.goal.y,r.goal.z,&ped,replica_register_with_gta_network);
       if(!ped||ped==me||!n::DoesCharExist(ped)||n::GetCharModel(ped)!=remote_model)continue;
       a={r.id,ped,0,0,r.goal,now,remote_model,0,{}};
@@ -1041,6 +1060,21 @@ void llmp_native_tick() {
     }
     if(r.goal.car)a.motion.reset();
     if(cars_ready&&driving(r.goal)){
+      // A passenger may become a driver while the new model streams.
+      // Detach only the remote ped, and wait for the old seat to clear.
+      const auto retry_due=[&]{return a.driver_attempt==Clock::time_point{}||
+          now<a.driver_attempt||now-a.driver_attempt>=std::chrono::milliseconds(250);};
+      if(car_ours(a)){
+        const auto driver=n::GetDriverOfCar(a.car);
+        if(driver&&driver!=a.ped){release_car(a);continue;}
+      }
+      if(n::IsCharInAnyCar(a.ped)&&!driver_attached(a)){
+        if(!retry_due())continue;
+        a.driver_attempt=now;
+        n::WarpCharFromCarToCoord(a.ped,{a.current.x,a.current.y,a.current.z});
+        if(n::IsCharInAnyCar(a.ped))continue;
+        a.driver_attempt={};
+      }
       const auto hash=car_hash(r.goal.car);
       if(!a.car&&n::IsModelInCdimage(hash)){
         car_needed[r.goal.car-1]=true;car_requested[r.goal.car-1]=true;n::RequestModel(hash);
@@ -1048,11 +1082,22 @@ void llmp_native_tick() {
           n::Vehicle created_car=0;
           n::invoke(0x2F1D6843,hash,a.current.x,a.current.y,a.current.z,&created_car,replica_register_with_gta_network);
           a.car=created_car;a.car_kind=r.goal.car;a.car_serial=remote_seats.serial;
-          if(car_ours(a)){n::FreezeCarPosition(a.car,true);n::SetCarCollision(a.car,false);n::SetCarCanBeDamaged(a.car,false);n::FreezeCharPosition(a.ped,false);n::WarpCharIntoCar(a.ped,a.car);log::info("LLMP: remote driver replica created");}
+          if(car_ours(a)){n::FreezeCarPosition(a.car,true);n::SetCarCollision(a.car,false);n::SetCarCanBeDamaged(a.car,false);n::FreezeCharPosition(a.ped,false);log::info("LLMP: remote vehicle replica created");}
           else {a.car=0;a.car_kind=0;a.car_serial=0;}
         }
       }
-      if(car_ours(a)){n::SetCarCoordinatesNoOffset(a.car,{a.current.x,a.current.y,a.current.z});n::invoke(0x75E40528,a.car,a.current.h);continue;}
+      if(car_ours(a)){
+        if(!driver_attached(a)&&!n::GetDriverOfCar(a.car)&&retry_due()){
+          a.driver_attempt=now;
+          n::WarpCharIntoCar(a.ped,a.car);
+        }
+        if(driver_attached(a)){
+          a.driver_attempt={};
+          n::SetCarCoordinatesNoOffset(a.car,{a.current.x,a.current.y,a.current.z});
+          n::invoke(0x75E40528,a.car,a.current.h);
+        }
+      }
+      continue;
     }
     if(!r.goal.car){
       if(cars_ready&&n::IsCharInAnyCar(a.ped))n::WarpCharFromCarToCoord(a.ped,{a.current.x,a.current.y,a.current.z});
@@ -1173,7 +1218,7 @@ void llmp_native_tick() {
       if(!a.id||a.id!=r.id||!ours(a)||!r.goal.seat)continue;
       n::Vehicle target=0;
       if(r.goal.owner==client.identity()&&local_car&&driving(own)&&own.car==r.goal.car)target=local_car;
-      for(const auto& d:avatars)if(d.id==r.goal.owner&&car_ours(d)&&d.car_kind==r.goal.car)target=d.car;
+      for(const auto& d:avatars)if(d.id==r.goal.owner&&driver_attached(d)&&d.car_kind==r.goal.car)target=d.car;
       const auto hold=[&](bool waiting){a.seat_hold.set(waiting,[&](bool value){n::FreezeCharPosition(a.ped,value);});};
       const uint32_t seat=r.goal.seat-1;
       if(target&&n::DoesVehicleExist(target)&&seat<n::GetMaximumNumberOfPassengers(target)){
@@ -1189,7 +1234,7 @@ void llmp_native_tick() {
     if(input::pressed(VK_F12,ride_key)&&connected&&!menu.open()){
       if(own.seat)n::WarpCharFromCarToCoord(me,{own.x+2.5f,own.y,own.z+0.2f});
       else if(!local_car){
-        for(const auto& d:avatars)if(car_ours(d)){
+        for(const auto& d:avatars)if(driver_attached(d)){
           const auto v=n::GetCarCoordinates(d.car);const float dx=v.x-own.x,dy=v.y-own.y,dz=v.z-own.z;
           if(dx*dx+dy*dy+dz*dz>25.f)continue;
           const auto* meta=client.world_entity(d.id);Pose remote_car{};remote_car.car=d.car_kind;
@@ -1205,6 +1250,11 @@ void llmp_native_tick() {
     }
   }
   for(size_t i=0;i<car_requested.size();++i)if(car_requested[i]&&!car_needed[i]){n::MarkModelAsNoLongerNeeded(car_hash(uint32_t(i+1)));car_requested[i]=false;}
-  if(!needs_model&&model_requested){for(const auto& a:avatars)if(a.model)n::MarkModelAsNoLongerNeeded(a.model);model_requested=false;}
+  for(auto it=pending_ped_models.begin();it!=pending_ped_models.end();++it){
+    if(*it&&std::find(pending_ped_models.begin(),it,*it)==it&&
+        std::find(needed_ped_models.begin(),needed_ped_models.end(),*it)==needed_ped_models.end())
+      n::MarkModelAsNoLongerNeeded(*it);
+  }
+  pending_ped_models=needed_ped_models;
   if(!menu.active())ever_joined=false;
 }

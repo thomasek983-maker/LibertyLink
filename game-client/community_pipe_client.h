@@ -6,6 +6,9 @@
 #include <cstdint>
 #include <span>
 #include <string_view>
+#ifdef LLCT1_NATIVE_DOMAIN_FIXTURE
+#include "community_native_domain.h"
+#endif
 
 namespace llct1 {
 struct Pose {
@@ -119,6 +122,7 @@ class PipeClient {
     inline static std::atomic_bool io_quarantined_{false};
     PeerKey self_{};
     bool generation_wire_=false;
+    bool domain_fixture_=false;
     struct PendingIo {
         OVERLAPPED ov{};
         std::array<std::uint8_t,122> bytes{};
@@ -178,8 +182,12 @@ public:
     void close() noexcept {
         if(pipe_!=INVALID_HANDLE_VALUE) {CloseHandle(pipe_);pipe_=INVALID_HANDLE_VALUE;}
     }
-    bool connect(std::wstring_view name,DWORD launcherPid,bool generation_wire=false) {
-        close();self_={};generation_wire_=generation_wire;
+    bool connect(std::wstring_view name,DWORD launcherPid,bool generation_wire=false,bool domain_fixture=false) {
+        close();self_={};generation_wire_=generation_wire;domain_fixture_=domain_fixture;
+        if(domain_fixture_&&!generation_wire_)return false;
+#ifndef LLCT1_NATIVE_DOMAIN_FIXTURE
+        if(domain_fixture_)return false; // never admit CID2 in the production adapter
+#endif
         if(stopping()||io_quarantined_.load()||!valid_pipe_name(name)||!launcherPid) return false;
         const std::wstring full=L"\\\\.\\pipe\\"+std::wstring(name);
         if(!WaitNamedPipeW(full.c_str(),2000)||stopping()) return false;
@@ -190,7 +198,7 @@ public:
         std::array<std::uint8_t,4> tag{};
         if(!GetNamedPipeServerProcessId(pipe_,&pid)||pid!=launcherPid||
             !exact(tag.data(),DWORD(tag.size()),false,GetTickCount64()+3000)||
-            tag!=std::array<std::uint8_t,4>{'C','I','P',static_cast<std::uint8_t>(generation_wire?'2':'1')}) {close();return false;}
+            tag!=std::array<std::uint8_t,4>{'C','I',static_cast<std::uint8_t>(domain_fixture?'D':'P'),static_cast<std::uint8_t>(generation_wire?'2':'1')}) {close();return false;}
         if(generation_wire_){
             std::array<std::uint8_t,24> key{};
             if(!exact(key.data(),DWORD(key.size()),false,GetTickCount64()+3000)){close();return false;}
@@ -216,6 +224,32 @@ public:
         }
         return true;
     }
+#ifdef LLCT1_NATIVE_DOMAIN_FIXTURE
+    // Dedicated CID2 worker fixture only. A generation-pinned stream has
+    // one response at a time; never replay a failed or uncertain command.
+    bool domain_exchange(const domain::Command& command,domain::MenuState& menu,domain::Status& status) noexcept {
+        domain::WireCommand wire{};
+        const domain::Key key{self_.epoch,self_.generation};
+        if(pipe_==INVALID_HANDLE_VALUE||!generation_wire_||!domain_fixture_||!menu.matches(key)){
+            menu.close();return false;
+        }
+        if(!domain::encode(command,wire)||!menu.begin(command))return false;
+        const auto until=GetTickCount64()+3000;
+        std::array<std::uint8_t,domain::HeaderSize+domain::MaxBody> response{};
+        std::size_t n=0;domain::Status received{};
+        auto failed=[&]{menu.close();close();return false;};
+        if(!exact(wire.bytes.data(),DWORD(wire.size),true,until)||
+            !exact(response.data(),DWORD(domain::HeaderSize),false,until)||
+            !domain::header(std::span<const std::uint8_t>(response.data(),domain::HeaderSize),key,command.op,n,received))return failed();
+        for(std::size_t i=0;i<n;){
+            const DWORD chunk=DWORD((n-i)>122?122:(n-i));
+            if(!exact(response.data()+domain::HeaderSize+i,chunk,false,until))return failed();
+            i+=chunk;
+        }
+        if(!menu.accept(std::span<const std::uint8_t>(response.data(),domain::HeaderSize+n),status))return failed();
+        return true;
+    }
+#endif
     void leave() noexcept {
         if(pipe_!=INVALID_HANDLE_VALUE) {
             std::uint8_t op='Q';
