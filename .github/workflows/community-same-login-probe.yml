@@ -29,7 +29,7 @@ jobs:
           $dir = Join-Path $env:RUNNER_TEMP 'll-clean-build'
           New-Item -ItemType Directory -Path $dir -ErrorAction Stop | Out-Null
           $pins = @{
-            'Program.cs' = 'da9131f7c9d1ac5dd9d9b20705cdbaee5e27860e14f70854ef80029644d4300e'
+            'Program.cs' = 'f645f85e31116d0737b9228b72939bde4000eee0640ff96a7e42cf1ef1e0aa8d'
             'Probe.csproj' = 'd5af7eff0f90dc1d8bc5fc08a7bf0359e426610dd18a1dc421c6e99e7c25bbaa'
           }
           foreach ($n in $pins.Keys) {
@@ -81,7 +81,7 @@ jobs:
             $proc.Refresh()
             $line = [IO.File]::ReadAllText($out).Trim()
             if ($proc.ExitCode -ne 0 -or $line -ne 'PASS: synthetic same-login AppContainer file boundary only; real GTA/cloud/IPC not verified; gameplay closed.') {
-              if ($line -match '^INCONCLUSIVE: [A-Za-z0-9]+; code=[0-9A-F]{8}\. No gameplay authorization\.$') { Write-Host $line }
+              if ($line -match '^INCONCLUSIVE: stage=[A-Za-z]{1,24}; hresult=[0-9A-F]{8}; win32=(NA|-?[0-9]{1,10})\. No gameplay authorization\.$') { Write-Host $line }
               throw 'Boundary not established: no gameplay authorization'
             }
             Write-Host $line

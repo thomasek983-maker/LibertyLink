@@ -31,12 +31,20 @@ internal static class Program
         } catch {exit 17}
         """;
 
+    // Stage names are fixed at compile time. Never log system error messages,
+    // paths, Windows user names, SIDs, command lines or environment contents.
+    private enum Stage { Preflight, CreateProfile, CreateScratch, FixtureAcl, IntegrityLabel,
+        AttributeSize, AttributeList, SecurityCapabilities, CreateChild, OpenChildToken,
+        ChildIdentity, TokenIsContainer, TokenContainerSid, ResumeChild, WaitChild, ChildExit,
+        VerifyCanary, RemoveProfile }
+    private static Stage stage=Stage.Preflight;
     public static int Main(string[] args)
     {
         if(args.Length!=0){Console.WriteLine("Usage: Probe (no arguments)");return 2;}
         if(!OperatingSystem.IsWindows()){Console.WriteLine("NOT RUN: Windows kernel required. No gameplay authorization.");return 3;}
         try { Run(); Console.WriteLine("PASS: synthetic same-login AppContainer file boundary only; real GTA/cloud/IPC not verified; gameplay closed.");return 0; }
-        catch(Exception e) { Console.WriteLine($"INCONCLUSIVE: {e.GetType().Name}; code={e.HResult:X8}. No gameplay authorization.");return 2; }
+        catch(Exception e) { string native=e is Win32Exception w ? w.NativeErrorCode.ToString(System.Globalization.CultureInfo.InvariantCulture) : "NA";
+            Console.WriteLine($"INCONCLUSIVE: stage={stage}; hresult={e.HResult:X8}; win32={native}. No gameplay authorization.");return 2; }
     }
 
     [SupportedOSPlatform("windows")]
@@ -53,6 +61,7 @@ internal static class Program
         var sys=new SecurityIdentifier(WellKnownSidType.LocalSystemSid,null);
         var ps=Path.Combine(Environment.SystemDirectory,"WindowsPowerShell","v1.0","powershell.exe");
         if(!File.Exists(ps))throw new FileNotFoundException();
+        stage=Stage.CreateProfile;
         int hr=CreateAppContainerProfile(n,n,"Disposable LibertyLink synthetic boundary probe",IntPtr.Zero,0,out var ptr);
         if(hr!=0)Marshal.ThrowExceptionForHR(hr);
         bool created=false;
@@ -66,8 +75,10 @@ internal static class Program
                 a.AddAccessRule(new FileSystemAccessRule(sid,granted,all,PropagationFlags.None,AccessControlType.Allow));
                 return a;
             }
+            stage=Stage.CreateScratch;
             if(!CreateDirectoryW(root,IntPtr.Zero))throw Err();
             created=true;
+            stage=Stage.FixtureAcl;
             new DirectoryInfo(root).SetAccessControl(Acl(FileSystemRights.ReadAndExecute));
             string deny=Path.Combine(root,"protected.canary"),marker=Guid.NewGuid().ToString("N");
             File.WriteAllText(deny,marker);
@@ -78,12 +89,14 @@ internal static class Program
             File.WriteAllText(Path.Combine(root,"read.canary"),"read-control");
             var own=new DirectoryInfo(Path.Combine(root,"own"));own.Create(Acl(FileSystemRights.Modify));
             // Low integrity must be allowed to write ONLY to the synthetic mutable sandbox folder.
+            stage=Stage.IntegrityLabel;
             var il=System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo(Path.Combine(Environment.SystemDirectory,"icacls.exe")){
                 UseShellExecute=false,CreateNoWindow=true,RedirectStandardOutput=true,RedirectStandardError=true,
                 ArgumentList={own.FullName,"/setintegritylevel","(OI)(CI)L"}
             })??throw new IOException();
             using(il){if(!il.WaitForExit(5000)||il.ExitCode!=0)throw new IOException();}
             LaunchCheck(ps,root,ptr,sid);
+            stage=Stage.VerifyCanary;
             if(File.ReadAllText(deny)!=marker||File.ReadAllText(Path.Combine(own.FullName,"save.canary"))!="own-write")throw new IOException();
         } finally {
             // Fixed names only: never recursively traverse a child-created tree.
@@ -98,13 +111,14 @@ internal static class Program
                 foreach(string s in new[]{"read.canary","protected.canary"})File.Delete(Path.Combine(root,s));
                 Directory.Delete(root);
                 }
-            } finally { FreeSid(ptr); Marshal.ThrowExceptionForHR(DeleteAppContainerProfile(n)); }
+            } finally { FreeSid(ptr); int cleanup=DeleteAppContainerProfile(n); if(cleanup<0){stage=Stage.RemoveProfile;Marshal.ThrowExceptionForHR(cleanup);} }
         }
     }
 
     [SupportedOSPlatform("windows")]
     static void LaunchCheck(string exe,string cwd,IntPtr sid,SecurityIdentifier expected)
     {
+        stage=Stage.AttributeSize;
         nuint bytes=0;InitializeProcThreadAttributeList(IntPtr.Zero,1,0,ref bytes);
         if(bytes==0)throw Err();
         IntPtr list=Marshal.AllocHGlobal(checked((int)bytes)),cap=Marshal.AllocHGlobal(Marshal.SizeOf<Caps>());
@@ -115,28 +129,39 @@ internal static class Program
         string env="SystemRoot="+win+'\0'+"TEMP="+Path.Combine(cwd,"own")+'\0'+"TMP="+Path.Combine(cwd,"own")+'\0'+"windir="+win+'\0'+'\0';
         IntPtr envBlock=Marshal.StringToHGlobalUni(env);
         try {
+            stage=Stage.AttributeList;
             if(!InitializeProcThreadAttributeList(list,1,0,ref bytes))throw Err();initialized=true;
             Marshal.StructureToPtr(new Caps{sid=sid},cap,false);
+            stage=Stage.SecurityCapabilities;
             if(!UpdateProcThreadAttribute(list,0,(IntPtr)0x20009,cap,(nuint)Marshal.SizeOf<Caps>(),IntPtr.Zero,IntPtr.Zero))throw Err();
             var si=new Startup{size=Marshal.SizeOf<Startup>(),attributes=list};
             var cmd=new StringBuilder("\""+exe+"\" -NoLogo -NoProfile -NonInteractive -EncodedCommand "+Convert.ToBase64String(Encoding.Unicode.GetBytes(Script)));
+            stage=Stage.CreateChild;
             if(!CreateProcessW(exe,cmd,IntPtr.Zero,IntPtr.Zero,false,0x00080000|0x08000000|0x4|0x400,envBlock,cwd,ref si,out var pi))throw Err();
             bool done=false;
             try {
+                stage=Stage.OpenChildToken;
                 if(!OpenProcessToken(pi.process,8,out var tok))throw Err();
                 using(tok) {
+                    stage=Stage.ChildIdentity;
                     using var childId=new WindowsIdentity(tok.DangerousGetHandle());
                     using var parentId=WindowsIdentity.GetCurrent();
                     if(childId.User==null||childId.User!=parentId.User)throw new IOException();
                     var q=Marshal.AllocHGlobal(128);
                     try {
+                        stage=Stage.TokenIsContainer;
                         if(!GetTokenInformation(tok,29,q,128,out _)||Marshal.ReadInt32(q)!=1)throw new IOException();
+                        stage=Stage.TokenContainerSid;
                         if(!GetTokenInformation(tok,31,q,128,out _))throw Err();
                         if(!new SecurityIdentifier(Marshal.ReadIntPtr(q)).Equals(expected))throw new IOException();
                     }finally{Marshal.FreeHGlobal(q);}
                 }
-                if(ResumeThread(pi.thread)!=1||WaitForSingleObject(pi.process,15000)!=0)throw new IOException();
+                stage=Stage.ResumeChild;
+                if(ResumeThread(pi.thread)!=1)throw new IOException();
+                stage=Stage.WaitChild;
+                if(WaitForSingleObject(pi.process,15000)!=0)throw new IOException();
                 done=true;
+                stage=Stage.ChildExit;
                 if(!GetExitCodeProcess(pi.process,out uint code)||code!=0)throw new IOException();
             } finally {
                 if(!done){TerminateProcess(pi.process,2);WaitForSingleObject(pi.process,5000);}
