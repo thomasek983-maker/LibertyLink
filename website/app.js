@@ -14,6 +14,7 @@
       languageButton.setAttribute("aria-label", language === "en" ? "Switch to Czech" : "Switch to English");
     }
     try { localStorage.setItem("libertylink-language", language); } catch (_) {}
+    document.dispatchEvent(new Event("libertylink-language"));
   }
 
   let savedLanguage = "en";
