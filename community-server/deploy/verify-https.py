@@ -70,6 +70,17 @@ with tempfile.TemporaryDirectory() as d, ExitStack() as stack:
     stack.callback(proxy.terminate)
     wait_ready(proxy, edge)
     context = ssl.create_default_context(cafile=str(cert))
+    # Reuse the read-only public readiness checker while TLS trust is scoped
+    # to this exact disposable fixture certificate.
+    import importlib.util
+    spec=importlib.util.spec_from_file_location('public_check',root/'check-public.py')
+    checker=importlib.util.module_from_spec(spec);spec.loader.exec_module(checker)
+    observed=checker.verification(f'https://127.0.0.1:{edge}',portal,context=context)
+    assert observed['https']=='verified' and observed['portalCORS']=='verified'
+    assert observed['registrationOpen'] is False and observed['gameplayJoinable'] is False
+    assert observed['publicAdminRoutes']=='hidden' and observed['actualGameplayVerified'] is False
+    print('Public HTTPS readiness checker passed without sending any credential.')
+
     public = http.client.HTTPSConnection('127.0.0.1',edge,context=context,timeout=5)
     check(public,'GET','/health',200,{'X-Real-IP':'invalid'})
     check(public,'GET','/v1/admin/settings',404)
