@@ -28,6 +28,15 @@ def run(relay, fixture):
                         data, sender = proxy.recvfrom(2048)
                     except socket.timeout:
                         continue
+                    except ConnectionResetError as error:
+                        # Winsock reports ICMP Port Unreachable for an earlier
+                        # UDP send as WSAECONNRESET on the next recvfrom. The
+                        # fixture closes its ephemeral client before the proxy
+                        # stops, so keep forwarding just like unconnected UDP
+                        # on Linux. All protocol assertions still must pass.
+                        if sys.platform == "win32" and getattr(error, "winerror", None) == 10054:
+                            continue
+                        raise
                     if sender == addr:
                         if host is None:
                             continue
