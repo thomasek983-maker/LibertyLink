@@ -34,13 +34,13 @@ struct Vector3{ float x,y,z; };
 int local=0,driver=0,warps=0,writes=0,deletes=0,detaches=0,inside=0,restores=0;
 int remoteSeat=-1,passengerWarps=0,unsafePassengerWarps=0,unsafePedWrites=0,unsafePedDeletes=0,pedDeletes=0;
 unsigned maxPassengers=3;
-bool pedAlive=true,pedDeleteStuck=false,nativesReady=true;
+bool pedAlive=true,pedDeleteStuck=false,nativesReady=true,vehicleAlive=true,carDeleteStuck=false,carModelChanged=false;
 bool deny=false,loaded=true,passenger=false,stuck=false,blockAfterDetach=false;
 bool handler(unsigned){return nativesReady;}
 bool DoesCharExist(int p){return p==2&&pedAlive;}
 uint32_t GetCharModel(int){return 123;}
-bool DoesVehicleExist(int c){return c==20;}
-uint32_t GetCarModel(int){return car_hash(1);}
+bool DoesVehicleExist(int c){return c==20&&vehicleAlive;}
+uint32_t GetCarModel(int){return car_hash(carModelChanged?2:1);}
 bool IsCharInAnyCar(int p){return p==1 ? local!=0 : p==2 && inside;}
 int StoreCarCharIsInNoSave(int p){return p==1?local:inside;}
 int GetDriverOfCar(int){return driver;}
@@ -49,7 +49,7 @@ bool IsCarPassengerSeatFree(int c,unsigned seat){return (!passenger||seat!=1)&&!
 int GetCharInCarPassengerSeat(int c,unsigned seat){return inside==c&&driver!=2&&remoteSeat==int(seat)?2:passenger&&seat==1?33:0;}
 Vector3 GetCarCoordinates(int){return {};}
 void WarpCharFromCarToCoord(int p,Vector3){if(p==1){local=0;driver=0;return;}++detaches;if(!stuck){inside=0;remoteSeat=-1;if(driver==2)driver=0;if(blockAfterDetach)passenger=true;}}
-void DeleteCar(int& c){++deletes;c=0;}
+void DeleteCar(int& c){++deletes;if(!carDeleteStuck)vehicleAlive=false;c=0;}
 void DeleteChar(int& p){++pedDeletes;if(IsCharInAnyCar(p))++unsafePedDeletes;if(!pedDeleteStuck)pedAlive=false;p=0;}
 void FreezeCarPosition(int,bool frozen){if(!frozen)++restores;}
 void SetCarCollision(int,bool){}
@@ -59,7 +59,7 @@ std::vector<uint32_t> released;
 void MarkModelAsNoLongerNeeded(uint32_t m){released.push_back(m);}
 void RequestModel(uint32_t){}
 bool HasModelLoaded(uint32_t){return loaded;}
-void invoke(unsigned,int,float,float,float,int* out,bool){*out=20;}
+void invoke(unsigned,int,float,float,float,int* out,bool){vehicleAlive=true;*out=20;}
 void invoke(unsigned,int,float){}
 void invoke(unsigned,int){}
 void FreezeCharPosition(int,bool){}
@@ -214,9 +214,61 @@ int main(){
     check(!remove(a)&&a.ped==2&&n::pedDeletes==2,"unavailable seat readback refuses deletion");
     n::nativesReady=true;
     check(remove(a)&&n::pedDeletes==3,"verified on-foot retirement recovers");
-    n::inside=0;n::driver=0;n::maxPassengers=9;n::passenger=false;
+    n::inside=0;n::driver=0;n::maxPassengers=9;n::passenger=false;n::vehicleAlive=true;
     check(occupied_car(20),"unknown seats above wire limit cannot prove an empty car");
     n::maxPassengers=3;
+
+    // Reproduce the void DeleteCar result that invalidates its out-argument
+    // while the native object is still visible and its old script handle
+    // continues to resolve. The same generated peer slot must not offer a
+    // replacement vehicle or retry deletion in that interval.
+    a={};a.id=99;a.ped=2;a.model=123;a.car=20;a.car_kind=1;a.car_serial=12;
+    n::vehicleAlive=true;n::carDeleteStuck=true;n::local=0;n::driver=0;n::inside=0;
+    carDeletes=n::deletes;now+=300ms;
+    check(!release_car(a)&&a.car==20&&n::deletes==carDeletes+1,
+          "uncertain car delete retains original handle");
+    int usableFrames=0;
+    auto can_process_avatar=[&]{for(int once=0;once<1;++once){
+""" + block("    if(a.retiring&&!remove(a))continue;", "    const auto* meta=client.world_entity(r.id);") + r"""
+      ++usableFrames;
+    }};
+    now+=300ms;can_process_avatar();
+    check(usableFrames==0&&a.car==20&&n::deletes==carDeletes+1,
+          "pending car retirement blocks replacement avatar frame and duplicate delete");
+    check(a.car_retiring&&a.car_delete_issued&&a.car_serial==12,"pending serial and retirement intent preserved");
+    // A changed pose cannot route the old avatar into a different passenger
+    // seat while the previous driver car is still awaiting deletion.
+    n::pedAlive=true;n::local=20;local_car=20;n::driver=me;n::inside=0;
+    client.peers[0].id=99;client.peers[0].goal={5,6,7,0,1,1,1};
+    int beforePassengerWarps=n::passengerWarps;
+    passenger_tick();
+    check(n::passengerWarps==beforePassengerWarps&&!a.passenger_target,"pending old car suppresses passenger attachment");
+    n::local=0;local_car=0;
+    // A same-model object resolving at the same handle is not evidence of
+    // retirement. Keep it out of driver/seat operations.
+    n::pedAlive=true;n::driver=2;n::inside=20;
+    int beforeDetaches=n::detaches,beforeRestores=n::restores;
+    check(!release_car(a)&&n::deletes==carDeletes+1&&n::detaches==beforeDetaches&&n::restores==beforeRestores&&
+          !driver_attached(a),"uncertain car lifetime queried only, never drive or warp");
+    check(!remote_on_foot(a,a.current)&&n::detaches==beforeDetaches,"pending car delete cannot detach its old ped");
+    const auto beforePedDeletes=n::pedDeletes;
+    check(!remove(a)&&a.retiring&&n::pedDeletes==beforePedDeletes,
+          "peer departure waits for pending car deletion before ped deletion");
+    ever_joined=true;finish_frame();check(ever_joined,"leave retains car deletion obligation");
+    n::vehicleAlive=false;n::carDeleteStuck=false;n::driver=0;n::inside=0;
+    check(release_car(a)&&!a.car&&!a.car_serial&&n::deletes==carDeletes+1,"observed car absence releases pending record");
+    can_process_avatar();check(usableFrames==1&&n::pedDeletes==beforePedDeletes+1,
+          "replacement allowed after observed car absence and ped retirement");
+    // A reused handle with a different model is not our old car. Clear the
+    // pending observation without another destructive native call.
+    a={};a.id=99;a.ped=2;a.model=123;a.car=20;a.car_kind=1;
+    n::pedAlive=true;n::vehicleAlive=true;n::carDeleteStuck=true;
+    now+=300ms;carDeletes=n::deletes;
+    check(!release_car(a)&&n::deletes==carDeletes+1,"second uncertain car retirement recorded");
+    n::carModelChanged=true;
+    check(release_car(a)&&!a.car&&n::deletes==carDeletes+1,"different model reuse clears without another delete");
+    n::carModelChanged=false;n::carDeleteStuck=false;
+
     // A slow request must not pin unrelated models. Duplicated requests
     // remain live across peer-slot reorder and retire only once.
     std::array<uint32_t,3> pending_ped_models{};

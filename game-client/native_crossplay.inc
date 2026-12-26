@@ -602,7 +602,7 @@ void llmp_native_tick() {
   trainer_session_rights=0; // discard cached menu display state until a playable frame is validated
   static bool ever_joined=false;
   if(menu.active())ever_joined=true;
-  struct Avatar {uint64_t id=0;n::Ped ped=0;n::Vehicle car=0;uint32_t car_kind=0;Pose current{};Clock::time_point applied{};uint32_t model=0,weapon=0;Clock::time_point last_task{};uint32_t blip=0; RemotePassengerHold seat_hold;RemoteTaskCadence motion;uint32_t car_serial=0;Clock::time_point driver_attempt{},exit_attempt{},passenger_attempt{};bool retiring=false,retire_delete_issued=false;n::Vehicle passenger_target=0;};
+  struct Avatar {uint64_t id=0;n::Ped ped=0;n::Vehicle car=0;uint32_t car_kind=0;Pose current{};Clock::time_point applied{};uint32_t model=0,weapon=0;Clock::time_point last_task{};uint32_t blip=0; RemotePassengerHold seat_hold;RemoteTaskCadence motion;uint32_t car_serial=0;Clock::time_point driver_attempt{},exit_attempt{},passenger_attempt{};bool retiring=false,retire_delete_issued=false;n::Vehicle passenger_target=0;bool car_retiring=false,car_delete_issued=false;};
   static std::array<Avatar,3> avatars{};
   static MissionActorReplicas objective_visuals;
   static DriverSeatPublisher driver_seats;
@@ -700,7 +700,7 @@ void llmp_native_tick() {
   // observed. Do not cut short an unconfirmed recent entry; throttle retry
   // so a stuck engine transition is not spammed.
   auto remote_on_foot=[&](Avatar& a,Pose target){
-    if(a.retire_delete_issued||enter_pending(a)||!ours(a)||!n::handler(0x71184DA3u))return false;
+    if(a.retire_delete_issued||a.car_delete_issued||enter_pending(a)||!ours(a)||!n::handler(0x71184DA3u))return false;
     if(!n::IsCharInAnyCar(a.ped)){a.exit_attempt={};return true;}
     if(!valid(target)||!n::handler(0x6A77506Au))return false;
     if(recent_attempt(a.exit_attempt))return false;
@@ -710,7 +710,7 @@ void llmp_native_tick() {
     a.exit_attempt={};return true;
   };
   auto driver_attached=[&](const Avatar& a){
-    return !a.retiring&&car_ours(a)&&ours(a)&&n::GetDriverOfCar(a.car)==a.ped&&
+    return !a.retiring&&!a.car_retiring&&car_ours(a)&&ours(a)&&n::GetDriverOfCar(a.car)==a.ped&&
       n::IsCharInAnyCar(a.ped)&&n::StoreCarCharIsInNoSave(a.ped)==a.car;
   };
   auto seat_of=[&](n::Vehicle v,n::Ped p)->uint32_t{
@@ -897,7 +897,7 @@ void llmp_native_tick() {
       if(n::IsCarPassengerSeatFree(local_car,seat))return false;
       const uint32_t occupant=n::GetCharInCarPassengerSeat(local_car,seat);
       for(size_t i=0;i<avatars.size();++i){const auto& a=avatars[i];const auto& r=client.peers[i];
-        if(occupant&&!a.retiring&&a.ped==occupant&&a.id&&a.id==r.id&&r.goal.owner==client.identity()&&r.goal.car==own.car&&r.goal.seat==seat+1)return false;}
+        if(occupant&&!a.retiring&&!a.car_retiring&&a.ped==occupant&&a.id&&a.id==r.id&&r.goal.owner==client.identity()&&r.goal.car==own.car&&r.goal.seat==seat+1)return false;}
       return true;
     });
     add_driver_seat_map(self,seats);
@@ -999,25 +999,48 @@ void llmp_native_tick() {
    [&](uint32_t h){n::invoke(0x7BBF3625,h);},
    [&](uint32_t h){return h&&n::invoke<bool>(0x590A6FF4,h);});
   auto release_car=[&](Avatar& a){
+    auto clear_record=[&]{
+      a.car=0;a.car_kind=0;a.car_serial=0;a.driver_attempt={};
+      a.car_retiring=false;a.car_delete_issued=false;return true;
+    };
+    if(a.car_delete_issued){
+      // DeleteCar is void and may clear its out-argument before the old
+      // handle stops resolving. Query only: never reissue the destructive
+      // call, restore physics, eject occupants, or replace the old record
+      // while it still matches. This is a LAN readback guard, not an exact
+      // engine allocation-lifetime witness.
+      if(!a.car||!car_natives||car_ours(a))return false;
+      return clear_record();
+    }
+    if(a.car)a.car_retiring=true;
     // A just-issued entry may not yet appear in the engine's seat table.
     // Preserve the target car until the bounded observation window clears.
     if(enter_pending(a)||(a.car&&std::any_of(avatars.begin(),avatars.end(),[&](const Avatar& q){
          return q.passenger_target==a.car&&recent_attempt(q.passenger_attempt);
        })))return false;
+    if(a.car&&!car_natives)return false;
     if(car_ours(a)){
-    // A local driver has taken control. Do not eject them as a passenger.
-    if(n::GetDriverOfCar(a.car)!=me&&n::IsCharInAnyCar(me)&&n::StoreCarCharIsInNoSave(me)==a.car){auto v=n::GetCarCoordinates(a.car);n::WarpCharFromCarToCoord(me,{v.x+2.5f,v.y,v.z+0.2f});}
-    for(auto& q:avatars)if(ours(q)&&n::IsCharInAnyCar(q.ped)&&n::StoreCarCharIsInNoSave(q.ped)==a.car){
-      auto v=n::GetCarCoordinates(a.car);(void)remote_on_foot(q,{v.x,v.y,v.z,0});
+      // A local driver has taken control. Do not eject them as a passenger.
+      if(n::GetDriverOfCar(a.car)!=me&&n::IsCharInAnyCar(me)&&n::StoreCarCharIsInNoSave(me)==a.car){auto v=n::GetCarCoordinates(a.car);n::WarpCharFromCarToCoord(me,{v.x+2.5f,v.y,v.z+0.2f});}
+      for(auto& q:avatars)if(ours(q)&&n::IsCharInAnyCar(q.ped)&&n::StoreCarCharIsInNoSave(q.ped)==a.car){
+        auto v=n::GetCarCoordinates(a.car);(void)remote_on_foot(q,{v.x,v.y,v.z,0});
+      }
+      // Warp-out can fail or complete later. Never delete a driver, an NPC
+      // passenger or a vehicle whose seats cannot all be inspected.
+      if(car_ours(a)){
+        if((!n::IsCharInAnyCar(me)||n::StoreCarCharIsInNoSave(me)!=a.car)&&
+            n::GetMaximumNumberOfPassengers(a.car)<=8u&&!occupied_car(a.car)){
+          auto handle=a.car;a.car_delete_issued=true;n::DeleteCar(handle);
+          if(car_ours(a))return false;
+        }else {
+          // An occupied car is relinquished, not destroyed. Do not retain
+          // ownership of a vehicle used by the local player or other peds.
+          n::FreezeCarPosition(a.car,false);n::SetCarCollision(a.car,true);n::SetCarCanBeDamaged(a.car,true);
+        }
+      }
     }
-    // Warp-out can fail or complete later. Never delete a driver, an NPC
-    // passenger or a vehicle whose seats cannot all be inspected.
-    if(car_ours(a)){
-      if((!n::IsCharInAnyCar(me)||n::StoreCarCharIsInNoSave(me)!=a.car)&&
-          n::GetMaximumNumberOfPassengers(a.car)<=8u&&!occupied_car(a.car))n::DeleteCar(a.car);
-      else {n::FreezeCarPosition(a.car,false);n::SetCarCollision(a.car,true);n::SetCarCanBeDamaged(a.car,true);}
-    }
-  }a.car=0;a.car_kind=0;a.car_serial=0;a.driver_attempt={};return true;};
+    return clear_record();
+  };
   auto remove_blip=[&](Avatar& a){if(a.blip){if(blip_natives)n::invoke(0x7BBF3625,a.blip);a.blip=0;}};
   auto remove=[&](Avatar& a){
     a.retiring=true;remove_blip(a);
@@ -1038,6 +1061,7 @@ void llmp_native_tick() {
   std::array<bool,12> car_needed{};
   for(size_t i=0;i<avatars.size();++i){auto& a=avatars[i];const auto& r=client.peers[i];
     if(a.retiring&&!remove(a))continue; // reconnect cannot adopt a pending old ped
+    if(a.car_retiring&&!release_car(a))continue; // a changed/repeated peer pose cannot cancel retirement
     const auto* meta=client.world_entity(r.id);
     if(!meta||meta->kind!=WorldPlayer||meta->op==WorldDespawn){remove(a);continue;}
     const uint32_t remote_model=meta->model;
@@ -1264,7 +1288,7 @@ void llmp_native_tick() {
   if(cars_ready){
     for(size_t i=0;i<avatars.size();++i){
       auto& a=avatars[i];const auto& r=client.peers[i];
-      if(!a.id||a.retiring||a.id!=r.id||!ours(a)||!r.goal.seat)continue;
+      if(!a.id||a.retiring||a.car_retiring||a.id!=r.id||!ours(a)||!r.goal.seat)continue;
       auto target_for=[&]()->n::Vehicle{
         n::Vehicle target=0;
         if(r.goal.owner==client.identity()&&local_car&&driving(own)&&own.car==r.goal.car&&
@@ -1330,5 +1354,5 @@ void llmp_native_tick() {
   // A menu leave may have interrupted a seated/async ped retirement.
   // Keep polling only existing cleanup obligations on later safe frames.
   if(!menu.active()&&std::none_of(avatars.begin(),avatars.end(),
-       [](const Avatar& a){return a.retiring||a.ped||a.car;}))ever_joined=false;
+       [](const Avatar& a){return a.retiring||a.car_retiring||a.car_delete_issued||a.ped||a.car;}))ever_joined=false;
 }
