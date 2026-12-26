@@ -1,0 +1,74 @@
+// SPDX-License-Identifier: GPL-3.0-only
+// Adversarial publisher cases against a scripted relay view (no sockets, no game):
+// status gating before enumeration, bounded attempts, lost first confirmation,
+// stale commit correlation, frozen radius, unknown reads.
+#include "../game-adapters/liberty-pro-max/llmp_host_world.h"
+#include <cassert>
+#include <cstdio>
+#include <map>
+using namespace llmp_native;
+using namespace std::chrono_literals;
+struct FakeClient {
+ uint64_t own=0x1234000000000001ull;uint32_t next=1,upload=0;HostStoryState host{own,3,false,{}};HostWorldObservation status{};bool has_status=true,accept=true;
+ std::vector<std::vector<WorldEntity>> sent;
+ uint64_t identity()const{return own;}
+ bool connected(Clock::time_point)const{return true;}
+ HostStoryState story(Clock::time_point)const{return host;}
+ HostWorldObservation host_world_status(Clock::time_point)const{return has_status?status:HostWorldObservation{};}
+ uint64_t reserve_entity_id(){return (own&0xffffffff00000000ull)|next++;}
+ bool send_host_world(uint16_t,const std::vector<WorldEntity>& r,Clock::time_point){++upload;if(!accept)return false;sent.push_back(r);return true;}
+ uint32_t host_world_upload_sequence()const{return upload;}
+ void relay_committed(uint32_t seq){status.observation=true;status.committed=seq;status.flags=host_world_all;}
+};
+struct Entity {Pose p;bool readable=true;};
+int main(){
+ auto now=Clock::now();FakeClient c;c.status.incarnation=7;c.status.host=c.own;c.status.epoch=3;
+ std::map<uint32_t,Entity> peds;for(uint32_t i=0;i<5;++i)peds[(i+1)<<8|1]={{float(i*10),0,0,0}};
+ unsigned enumerations=0;
+ auto cut=[&](){++enumerations;EntityPoolCut x;x.failure=PoolFailure::None;for(auto& [h,e]:peds)x.handles.push_back(h);return x;};
+ auto none=[&](){++enumerations;return EntityPoolCut{};};
+ auto read=[&](uint8_t,uint32_t h,WorldEntity& e){const auto& x=peds.at(h);if(!x.readable)return HostRead::Unreadable;e.model=5;e.x=x.p.x;e.y=x.p.y;e.z=x.p.z;e.flags=world_host_visual_ped;return HostRead::Eligible;};
+ auto same=[](uint8_t,const EntityPoolCut&){return true;};
+ HostWorldPublisher pub;const Pose centre{0,0,0,0};
+ auto step=[&](auto dt){now+=dt;return pub.publish(c,centre,host_world_peds,now,cut,none,read,same);};
+ // 1. No relay status: no enumeration at all, and attempts are throttled.
+ c.has_status=false;
+ for(int i=0;i<100;++i)assert(step(10ms)==HostCut::NoStatus||pub.stats().last==HostCut::NoStatus);
+ assert(enumerations==0&&c.upload==0);
+ c.has_status=true;
+ // Attempts are bounded to one per interval even while every attempt fails.
+ c.accept=false;const auto before=c.upload;for(int i=0;i<100;++i)step(10ms);
+ assert(c.upload-before<=6&&enumerations<=6);c.accept=true;enumerations=0;
+ // 2. First sends; the relay commits but every positive status is lost.
+ pub.reset();c.status.observation=false;c.status.committed=0;c.sent.clear();
+ std::vector<uint64_t> first;
+ assert(step(200ms)==HostCut::Sent);for(auto& e:c.sent.back())first.push_back(e.id);assert(first.size()==5);
+ for(int i=0;i<6;++i)step(200ms);               // 1.2 s: still the same IDs
+ assert(c.sent.back()[0].id==first[0]&&pub.stats().renewed==0);
+ for(int i=0;i<3;++i)step(200ms);               // > 1.5 s without confirmation
+ assert(pub.stats().renewed==1&&c.sent.back()[0].id!=first[0]);
+ // Renewal is bounded: at most once per window, not every attempt.
+ for(int i=0;i<20;++i)step(200ms);              // 4 s
+ assert(pub.stats().renewed<=1+3);
+ // 3. A stale positive status (commit from before the last renewal) does not
+ // confirm the new IDs; a commit inside the current window does.
+ const auto renewed=pub.stats().renewed;c.relay_committed(1);
+ for(int i=0;i<9;++i)step(200ms);
+ assert(pub.stats().renewed>renewed&&!pub.stats().confirmed);
+ c.relay_committed(c.upload);const auto stable=c.sent.back()[0].id;const auto r2=pub.stats().renewed;
+ for(int i=0;i<20;++i){step(200ms);c.relay_committed(c.upload);}
+ assert(pub.stats().confirmed&&pub.stats().renewed==r2&&c.sent.back()[0].id!=0);(void)stable;
+ // 4. One unreadable entity: nothing is sent.
+ const auto uploads=c.upload;peds[(3)<<8|1].readable=false;assert(step(200ms)==HostCut::EntityUnreadable&&c.upload==uploads);
+ peds[(3)<<8|1].readable=true;
+ // 5. Frozen radius: an entity just outside is not taken into this cut even
+ // though the next radius grows; the reported radius is the one used.
+ pub.reset();c.relay_committed(1);
+ peds.clear();peds[1<<8|1]={{0,0,0,0}};peds[2<<8|1]={{112,0,0,0}};
+ step(200ms);assert(pub.stats().radius==HostWorldPublisher::max_radius&&c.sent.back().size()==1);
+ // 6. A pool slot that vanished is counted as left_pool, never as "destroyed".
+ peds.erase(1<<8|1);step(200ms);assert(pub.stats().left_pool==1&&pub.stats().withdrawn==0);
+ // 7. Authority loss resets; mission host never enumerates.
+ c.host.active=true;const auto e0=enumerations;assert(step(200ms)==HostCut::Idle&&enumerations==e0);
+ std::puts("Publisher: status gating before enumeration, bounded attempts, lost confirmation recovery, stale commit, unknown read, frozen radius PASS");
+}

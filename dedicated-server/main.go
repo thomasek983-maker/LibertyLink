@@ -618,8 +618,8 @@ func nativeServeCount(c *net.UDPConn,count *atomic.Int32)error{
    continue
   }
   if n>=hostWorldAckSize&&string(buf[:8])==hostWorldAck{
-   p,ok:=peers[a.String()];guest,inc,host,epoch,ids,received,valid:=parseHostWorldAck(buf[:n]);if !ok||!valid{continue}
-   _=hostWorld.acknowledge(p,hostStory,guest,inc,host,epoch,ids,received,incarnation,now);continue
+   p,ok:=peers[a.String()];guest,inc,host,epoch,committed,ids,received,valid:=parseHostWorldAck(buf[:n]);if !ok||!valid{continue}
+   _=hostWorld.acknowledge(p,hostStory,guest,inc,host,epoch,committed,ids,received,incarnation,now);continue
   }
   // LLW1 carries bounded, owner-authenticated snapshots of original-world entities.
   if n>=worldHeaderSize&&string(buf[:8])==worldMagic{

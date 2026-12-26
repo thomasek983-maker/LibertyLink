@@ -50,6 +50,25 @@ int main(){
  // A new pool allocation (other header) is a different pool: witness again.
  c=reader.enumerate(read,all,{me});assert(c.complete());p.header=0x05000000;p.sync();
  assert(reader.enumerate(read,all,{}).failure==PoolFailure::WitnessUnseen);assert(reader.enumerate(read,all,{me}).complete());
+ // No game native before the witness holds: an unwitnessed or contradicted
+ // pool never reaches DOES_*_EXIST with an arbitrary handle.
+ {EntityPoolReader fresh(p.var);unsigned natives=0;auto counting=[&](uint32_t){++natives;return true;};
+  assert(fresh.enumerate(read,counting,{}).failure==PoolFailure::WitnessUnseen&&natives==0);
+  assert(fresh.enumerate(read,counting,{0x0A00|9}).failure==PoolFailure::WitnessMissing&&natives==0);
+  p.used_override=1;p.sync();assert(fresh.enumerate(read,counting,{me}).failure==PoolFailure::UsedCount&&natives==0);p.used_override=0xffffffffu;p.sync();
+  assert(fresh.enumerate(read,counting,{me}).complete()&&natives>0);}
+ // Same pool and flag pointers but another object base, stride or capacity is
+ // another layout: the earlier witness does not carry over.
+ for(int change=0;change<3;++change){
+  EntityPoolReader r(p.var);assert(r.enumerate(read,all,{me}).complete());
+  if(change==0)p.objects=0x06000000;else if(change==1)p.entry=0x900;else{p.count=20;p.slots.resize(20,0x81);}
+  p.sync();unsigned natives=0;
+  assert(r.enumerate(read,[&](uint32_t){++natives;return true;},{}).failure==PoolFailure::WitnessUnseen&&natives==0);
+  assert(r.enumerate(read,all,{me}).complete());
+  p.objects=0x03000000;p.entry=0x800;p.count=16;p.slots.resize(16);p.sync();
+ }
+ // An object range that would wrap the 32-bit space is not a pool.
+ p.objects=0xfffff000u;p.sync();assert(reader.enumerate(read,all,{me}).failure==PoolFailure::Header);p.objects=0x03000000;p.sync();
  for(auto f:{PoolFailure::None,PoolFailure::Changed})assert(pool_failure_name(f)[0]);
  std::puts("Engine pool enumeration: completeness, witness, generation, recheck and fail-closed cases PASS");
 }

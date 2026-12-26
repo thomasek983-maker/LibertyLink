@@ -145,7 +145,7 @@ actually holds and how many records it received for the host's current epoch:
 
 | Message | Fields after magic |
 |---|---|
-| `LLW2AK00` (40 + 8n B, guest to relay, n <= 112) | guest u64, relay incarnation u64, host u64, epoch u32, n u16, received u16, then the n network IDs of replicas the guest actually holds |
+| `LLW2AK00` (44 + 8n B, guest to relay, n <= 112) | guest u64, relay incarnation u64, host u64, epoch u32, committed sequence the guest applied u32, n u16, received u16, then the n network IDs of replicas verified in the guest's latest tick |
 | `LLW2RC00` (28 + 18n B, relay to host only, n <= 8) | recipient u64, incarnation u64, epoch u32; per guest: guest u64, relay committed sequence u32, applied u16, received u16, age ms u16 |
 
 The relay accepts a receipt only from a fresh registered non-host peer for the
@@ -153,6 +153,34 @@ current host, epoch and incarnation while a committed cut exists, stamps it
 with its own committed sequence, sends receipts only to the host (after the
 host's LLW2 poll), expires them after 1.5 s and drops them on any epoch change.
 Old relays ignore `LLW2AK00`; old clients ignore `LLW2RC00`. The relay
-counts only listed IDs that are in its current committed cut (an ID names one
-entity generation of one epoch), so stale or invented IDs never count. A
+keeps the ID sets of its last 8 commits and counts the listed IDs only against
+the commit the guest names (an ID names one entity generation of one epoch);
+an unknown or expired commit, or one older than the guest's last accepted
+receipt, is refused, so a stale receipt is never credited to a newer cut.
+"Verified" means the replica passed the identity check (exists, same model)
+and was moved to its record in that tick; its rendered pose is not read back. A
 receipt is never permission to suppress anything.
+
+## Review corrections (Domi #8102950508, #8102964142, #8102971168)
+
+- Pool reader: header, slots, used count and witness membership are checked
+  from memory first; no existence native is called before a witness holds.
+  The witness is bound to the full layout (pool, object base, flags, capacity,
+  stride); an object range that wraps 32 bits is refused.
+- Thread affinity (argued, not proven in game): the cut and its natives run in
+  one tick of the game's main script thread, where script creation and
+  population streaming/deletion also run, so slots are not freed between the
+  slot read and the existence natives; the generation byte check of those
+  natives and the unchanged() recheck are additional guards.
+- Unknown is not excluded: vehicle occupancy is tri-state (failed or sentinel
+  read aborts the cut); the player's own current car must be read to exclude it.
+- `destroyed` is now `left_pool`: leaving the pool is not proof of destruction.
+- The publisher gates on authority and relay status before enumerating, and
+  every attempt (also refused ones) consumes the 200 ms interval.
+- Commit correlation: the relay's committed sequence must name one of our
+  uploads since the current IDs were first sent; without that for 1.5 s the
+  IDs are renewed, at most once per window. Covers a lost first positive
+  status (actual relay + fault proxy test) and expiry.
+- The radius of a cut is frozen before selection; the next radius is derived
+  afterwards. Logs separate attempted counts, sent sequence, relay committed
+  sequence and guest-verified receipts.

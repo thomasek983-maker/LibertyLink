@@ -90,6 +90,7 @@ type hostWorldAuthority struct {
 	active    map[uint64]WorldEntity
 	retired   map[uint64]bool
 	receipts  map[uint64]hostWorldReceipt
+	history   map[uint32]map[uint64]bool
 }
 
 func (s *hostWorldAuthority) retire(world map[uint64]WorldEntity, now time.Time) bool {
@@ -105,6 +106,7 @@ func (s *hostWorldAuthority) retire(world map[uint64]WorldEntity, now time.Time)
 	}
 	s.active = nil
 	s.receipts = nil
+	s.history = nil
 	s.seen = time.Time{}
 	s.flags = 0
 	return changed
@@ -259,6 +261,7 @@ func (s *hostWorldAuthority) apply(world map[uint64]WorldEntity, peers map[strin
 	s.flags = pending.flags
 	s.seen = now
 	s.committed = pending.seq
+	s.rememberCommit(pending.seq, next)
 	return true
 }
 func (s *hostWorldAuthority) status(recipient, inc uint64, h storyHost, request uint32, now time.Time) []byte {

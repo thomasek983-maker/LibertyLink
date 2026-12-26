@@ -8,12 +8,12 @@
 // Nothing here trusts an address or a layout by itself. A cut is complete only
 // if the engine's independent facts agree in the same script frame:
 //   1. the header is plausible and its used counter equals the live slots,
-//   2. the game's own DOES_*_EXIST accepts every enumerated handle,
-//   3. handles obtained WITHOUT the pool (local player, own/closest car) are
-//      members of it, and at least one such witness has been seen,
+//   2. handles obtained WITHOUT the pool (local player, own/closest car) are
+//      members of it, and one was seen for this exact pool layout,
+//   3. only then: the game's own DOES_*_EXIST accepts every enumerated handle,
 //   4. header and slot bytes are unchanged after all entities were read.
 // Any disagreement yields no cut (never an empty one). No entity memory is
-// read, and nothing is ever written.
+// read, nothing is ever written, and no native is called before 1 and 2 hold.
 #include <algorithm>
 #include <cstdint>
 #include <vector>
@@ -46,10 +46,21 @@ struct EntityPoolCut {
  bool complete()const{return failure==PoolFailure::None;}
  bool contains(uint32_t h)const{return std::binary_search(handles.begin(),handles.end(),h);}
 };
-// Engine pools are created once per process, but a witness only vouches for the
-// allocation it was seen in.
+// Threading: both adapters run this, and every native the cut uses, inside one
+// tick of the game's main script thread (the WAIT hook). Script entity creation
+// and population streaming/deletion run on that same main thread between
+// script ticks, so slots cannot be freed or reused between the slot read and
+// the existence natives of one call. The existence natives themselves check
+// the slot's generation byte, and are only given in-range handles. The
+// unchanged() recheck is a second, independent guard, not the primary one.
+struct EntityPoolLayout {
+ uint32_t pool=0,objects=0,flags=0,count=0,entry=0;
+ friend bool operator==(const EntityPoolLayout&,const EntityPoolLayout&)=default;
+};
+// A witness (an entity handle obtained without the pool) vouches only for the
+// exact allocation and layout it was seen in.
 class EntityPoolReader {
- uint32_t variable_=0,witnessed_pool_=0,witnessed_flags_=0;
+ uint32_t variable_=0;EntityPoolLayout witnessed_{};
  static constexpr uint32_t max_slots=1024,min_entry=0x100,max_entry=0x10000,header_size=24;
  template<class Read> static bool word(Read& read,uint32_t at,uint32_t& out){
   uint8_t b[4]{};if(!read(at,b,uint32_t(4)))return false;
@@ -62,34 +73,36 @@ class EntityPoolReader {
   uint32_t* fields[]={&c.objects,&c.flags,&c.count,&c.entry};
   for(uint32_t i=0;i<4;++i)if(!word(read,c.pool+4*i,*fields[i]))return PoolFailure::Memory;
   if(!word(read,c.pool+0x14,c.used))return PoolFailure::Memory;
-  if(c.objects<0x10000u||c.flags<0x10000u||!c.count||c.count>max_slots||c.entry<min_entry||c.entry>max_entry||(c.entry&3u)||c.used>c.count||c.flags>0xffffffffu-c.count)return PoolFailure::Header;
+  if(c.objects<0x10000u||c.flags<0x10000u||!c.count||c.count>max_slots||c.entry<min_entry||c.entry>max_entry||(c.entry&3u)||c.used>c.count||c.flags>0xffffffffu-c.count||
+     uint64_t(c.objects)+uint64_t(c.count)*c.entry>0x100000000ull)return PoolFailure::Header;
   c.slots.assign(c.count,0);return read(c.flags,c.slots.data(),c.count)?PoolFailure::None:PoolFailure::Memory;
  }
+ static EntityPoolLayout layout(const EntityPoolCut& c){return {c.pool,c.objects,c.flags,c.count,c.entry};}
 public:
  explicit EntityPoolReader(uint32_t variable=0):variable_(variable){}
  // read(address,destination,size)->bool; exists(handle)->bool is the game's
- // native. It is only ever called with in-range slots: the engine's own lookup
- // does not bounds-check. Witnesses are nonzero handles from other natives.
+ // native. Witnesses are nonzero handles from other natives. Order: header,
+ // slots, used count and witness membership come from memory alone; the
+ // existence native is called only after all of them hold.
  template<class Read,class Exists>
  EntityPoolCut enumerate(Read read,Exists exists,const std::vector<uint32_t>& witnesses){
   EntityPoolCut c;c.failure=load(read,variable_,c);if(!c.complete())return c;
+  const auto fail=[&](PoolFailure f){c.failure=f;c.handles.clear();return c;};
   for(uint32_t slot=0;slot<c.count;++slot){
    const uint8_t flag=c.slots[slot];if(flag&0x80)continue;
-   if(!flag){c.failure=PoolFailure::Generation;c.handles.clear();return c;}
+   if(!flag)return fail(PoolFailure::Generation);
    c.handles.push_back(slot<<8|flag); // ascending by construction
   }
-  const auto fail=[&](PoolFailure f){c.failure=f;c.handles.clear();return c;};
   if(c.handles.size()!=c.used)return fail(PoolFailure::UsedCount);
-  for(uint32_t h:c.handles)if(!exists(h))return fail(PoolFailure::Existence);
   bool seen=false;
-  for(uint32_t h:witnesses)if(h&&h!=0xffffffffu){if(!c.contains(h)){witnessed_pool_=0;return fail(PoolFailure::WitnessMissing);}seen=true;}
-  if(seen){witnessed_pool_=c.pool;witnessed_flags_=c.flags;}
-  if(witnessed_pool_!=c.pool||witnessed_flags_!=c.flags)return fail(PoolFailure::WitnessUnseen);
+  for(uint32_t h:witnesses)if(h&&h!=0xffffffffu){if(!c.contains(h)){witnessed_={};return fail(PoolFailure::WitnessMissing);}seen=true;}
+  if(seen)witnessed_=layout(c);
+  if(!(witnessed_==layout(c))||!witnessed_.pool)return fail(PoolFailure::WitnessUnseen);
+  for(uint32_t h:c.handles)if(!exists(h))return fail(PoolFailure::Existence);
   return c;
  }
  template<class Read> bool unchanged(Read read,const EntityPoolCut& c)const{
-  EntityPoolCut again;return c.complete()&&load(read,variable_,again)==PoolFailure::None&&again.pool==c.pool&&again.objects==c.objects&&
-   again.flags==c.flags&&again.count==c.count&&again.entry==c.entry&&again.used==c.used&&again.slots==c.slots;
+  EntityPoolCut again;return c.complete()&&load(read,variable_,again)==PoolFailure::None&&layout(again)==layout(c)&&again.used==c.used&&again.slots==c.slots;
  }
 };
 }

@@ -638,14 +638,23 @@ void LLMPNativeFrame(bool trainer_toggle) {
       else if(host_world.due(now)){
         auto known_ped=[&](uint32_t h){return ambient_peds.uses(h)||objective_visuals.uses_ped(h)||online_zombie_wave().owns(h)||std::any_of(avatars.begin(),avatars.end(),[&](const auto& a){return a.ped==h;});};
         auto known_car=[&](uint32_t h){return parked_visuals.uses(h)||objective_visuals.uses_vehicle(h)||std::any_of(avatars.begin(),avatars.end(),[&](const auto& a){return a.car==h;});};
-        std::vector<uint32_t> car_witness;if(local_car)car_witness.push_back(local_car);
-        if(host_world_scope&host_world_vehicles){Wr32(Out(6),0);N(0x0A7E36E5,{Bits(own.x),Bits(own.y),Bits(own.z),Bits(60.f),0,0,Out(6)});if(OutVal(6))car_witness.push_back(OutVal(6));}
-        const auto ped_cut=(host_world_scope&host_world_peds)?host_ped_pool.enumerate(LLMPGuestRead,[&](uint32_t h){return B(exists,{h});},{g.ped}):EntityPoolCut{};
-        const auto car_cut=(host_world_scope&host_world_vehicles)?host_car_pool.enumerate(LLMPGuestRead,[&](uint32_t h){return B(car_exists,{h});},car_witness):EntityPoolCut{};
         auto read_pose=[&](uint32_t pos_native,uint32_t heading_native,uint32_t h,WorldEntity& e){
           for(int j=0;j<4;++j)Wr32(Out(j),0x7fc00000u);N(pos_native,{h,Out(0),Out(1),Out(2)});N(heading_native,{h,Out(3)});
           e.x=Float(OutVal(0));e.y=Float(OutVal(1));e.z=Float(OutVal(2));e.heading=Float(OutVal(3));};
-        const auto result=host_world.publish(client,own,host_world_scope,ped_cut,car_cut,now,[&](uint8_t kind,uint32_t h,WorldEntity& e)->HostRead{
+        // Tri-state: a failed or sentinel read is unknown, never "occupied".
+        enum class Seats {Empty,Occupied,Unknown};
+        auto occupancy=[&](uint32_t h){
+          if(!natives::Find(*g_c,driver)||!natives::Find(*g_c,0x554014F1u)||!natives::Find(*g_c,0x1BDA0DA5u))return Seats::Unknown;
+          Wr32(Out(6),0xffffffffu);N(driver,{h,Out(6)});const uint32_t d=OutVal(6);if(d==0xffffffffu)return Seats::Unknown;if(d)return Seats::Occupied;
+          const uint32_t capacity=raw_seats(h);if(capacity>8u)return Seats::Unknown;
+          for(uint32_t seat=0;seat<capacity;++seat)if(!seat_free(h,seat))return Seats::Occupied;
+          return Seats::Empty;};
+        const auto result=host_world.publish(client,own,host_world_scope,now,
+          [&](){return host_ped_pool.enumerate(LLMPGuestRead,[&](uint32_t h){return B(exists,{h});},{g.ped});},
+          [&](){std::vector<uint32_t> witness;if(local_car)witness.push_back(local_car);
+            Wr32(Out(6),0);N(0x0A7E36E5,{Bits(own.x),Bits(own.y),Bits(own.z),Bits(60.f),0,0,Out(6)});if(OutVal(6))witness.push_back(OutVal(6));
+            return host_car_pool.enumerate(LLMPGuestRead,[&](uint32_t h){return B(car_exists,{h});},witness);},
+          [&](uint8_t kind,uint32_t h,WorldEntity& e)->HostRead{
           if(kind==WorldPed){
             if(h==g.ped||known_ped(h)||B(0x6A6B4F18u,{h})||B(IS_CHAR_IN_ANY_CAR,{h})||B(0x05801768u,{h})||B(0x37C85316u,{h}))return HostRead::Excluded;
             Wr32(Out(5),0);N(get_model,{h,Out(5)});e.model=OutVal(5);if(!e.model)return HostRead::Unreadable;if(!ordinary_ped_model_allowed(e.model))return HostRead::Excluded;
@@ -653,16 +662,19 @@ void LLMPNativeFrame(bool trainer_toggle) {
             for(int j=0;j<3;++j)Wr32(Out(j),0x7fc00000u);N(0x3B977FD4,{h,Out(0),Out(1),Out(2)});e.vx=Float(OutVal(0));e.vy=Float(OutVal(1));e.vz=Float(OutVal(2));
             e.flags=world_host_visual_ped;return HostRead::Eligible;
           }
-          if(h==local_car||h==CurrentCar()||known_car(h)||B(0x7A422E14,{h})||B(0x2AAB340A,{h})||occupied_car(h))return HostRead::Excluded;
+          // The player's own current car must be known to be excluded.
+          const uint32_t current=CurrentCar();if(B(IS_CHAR_IN_ANY_CAR,{g.ped})&&!current)return HostRead::Unreadable;
+          if(h==local_car||h==current||known_car(h)||B(0x7A422E14,{h})||B(0x2AAB340A,{h}))return HostRead::Excluded;
+          const auto seats=occupancy(h);if(seats==Seats::Unknown)return HostRead::Unreadable;if(seats==Seats::Occupied)return HostRead::Excluded;
           e.model=get_car_model(h);if(!e.model)return HostRead::Unreadable;if(!car_id(e.model))return HostRead::Excluded;
           read_pose(car_coords,car_heading,h,e);e.vx=e.vy=e.vz=0;e.flags=0;return HostRead::Eligible;
         },[&](uint8_t kind,const EntityPoolCut& c){return (kind==WorldPed?host_ped_pool:host_car_pool).unchanged(LLMPGuestRead,c);});
         static Clock::time_point host_world_notice{};static HostCut host_world_noted=HostCut::Idle;
         if(result!=host_world_noted||host_world_notice==Clock::time_point{}||now<host_world_notice||now-host_world_notice>=std::chrono::seconds(5)){
           host_world_notice=now;host_world_noted=result;const auto& st=host_world.stats();
-          WarnF("LLMP: host world cut %s (pool %s); live peds=%u vehicles=%u; published peds=%u vehicles=%u radius=%.0f; destroyed=%llu withdrawn=%llu renewed=%llu; guest receipts=%zu\n",
-            host_cut_name(result),pool_failure_name(st.pool),st.live_peds,st.live_cars,st.peds,st.cars,double(st.radius),
-            (unsigned long long)st.destroyed,(unsigned long long)st.withdrawn,(unsigned long long)st.renewed,client.host_world_receipts(now).size());
+          WarnF("LLMP: host world cut %s (pool %s); live peds=%u vehicles=%u; attempted peds=%u vehicles=%u radius=%.0f; sent seq=%u relay committed=%u confirmed=%d; left pool=%llu withdrawn=%llu renewed=%llu; guest receipts=%zu\n",
+            host_cut_name(result),pool_failure_name(st.pool),st.live_peds,st.live_cars,st.peds,st.cars,double(st.radius),st.sent_seq,st.relay_committed,int(st.confirmed),
+            (unsigned long long)st.left_pool,(unsigned long long)st.withdrawn,(unsigned long long)st.renewed,client.host_world_receipts(now).size());
           for(const auto& g:client.host_world_receipts(now))WarnF("LLMP: guest holds %u of %u host records (cut %u)\n",unsigned(g.applied),unsigned(g.received),g.committed);
         }
       }

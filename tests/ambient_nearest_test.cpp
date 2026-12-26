@@ -25,6 +25,14 @@ int main(){
  // Far move: the other end of the line takes over.
  peds.focus({200,0,0,0});for(int i=0;i<8;++i){now+=std::chrono::milliseconds(350);for(auto& e:world)e.seen=now;tick();}
  want.clear();for(uint64_t i=0;i<9;++i)want.push_back(1000+i);assert(ids()==want);
+ // Held is not applied: a replica whose identity check fails is not reported.
+ {AmbientPedVisuals v;std::map<uint32_t,uint64_t> hs;uint32_t n=500;bool ok=true;
+  std::vector<WorldEntity> w{world[5]};
+  auto t=[&](){v.tick(true,7,w,now,[&](const WorldEntity& e){hs[++n]=e.id;return n;},[&](uint32_t h,uint32_t){return ok&&hs.count(h);},[&](uint32_t,const WorldEntity&,AmbientFootMotion&){},[&](uint32_t h,uint32_t){hs.erase(h);});};
+  t();assert(v.live_ids().size()==1&&v.stats().live==1);
+  ok=false;t();assert(v.live_ids().empty()&&v.stats().live==0);
+  // A record no longer received is not reported either, even if still held.
+  ok=true;v=AmbientPedVisuals{};hs.clear();t();assert(v.live_ids().size()==1);w.clear();t();assert(v.live_ids().empty());}
  // Despawn still releases immediately; authority loss releases all.
  world[0].op=WorldDespawn;tick();assert(handles.size()==8);
  peds.tick(false,7,world,now,[&](const WorldEntity&){return 0u;},[&](uint32_t,uint32_t){return true;},[&](uint32_t,const WorldEntity&,AmbientFootMotion&){},[&](uint32_t h,uint32_t){handles.erase(h);});

@@ -25,10 +25,9 @@ int main(int argc,char** argv){if(argc!=2)return 2;const unsigned port=unsigned(
  sync();
  HostCut last=HostCut::Idle;bool mission=false;
  auto frame=[&](auto now){host.tick(hp,now,"127.0.0.1",port);host.send_story_sample(mission,now);guest.tick(gp,now,"127.0.0.1",port);guest.send_story_sample(false,now);
-  if(!pub.due(now))return;
-  const auto pc=peds.enumerate(read,[&](uint32_t h){return live.count(h)&&live[h].kind==WorldPed;},{me});
-  const auto cc=cars.enumerate(read,[&](uint32_t h){return live.count(h)&&live[h].kind==WorldVehicle;},{uint32_t(20<<8|1)});
-  last=pub.publish(host,hp,host_world_all,pc,cc,now,[&](uint8_t,uint32_t h,WorldEntity& e){const auto& x=live.at(h);if(!x.eligible)return HostRead::Excluded;if(!x.readable)return HostRead::Unreadable;
+  last=pub.publish(host,hp,host_world_all,now,
+   [&](){return peds.enumerate(read,[&](uint32_t h){return live.count(h)&&live[h].kind==WorldPed;},{me});},
+   [&](){return cars.enumerate(read,[&](uint32_t h){return live.count(h)&&live[h].kind==WorldVehicle;},{uint32_t(20<<8|1)});},[&](uint8_t,uint32_t h,WorldEntity& e){const auto& x=live.at(h);if(!x.eligible)return HostRead::Excluded;if(!x.readable)return HostRead::Unreadable;
     e.model=x.model;e.x=x.p.x;e.y=x.p.y;e.z=x.p.z;e.heading=x.p.h;e.flags=x.kind==WorldPed?world_host_visual_ped:0;return HostRead::Eligible;},
    [&](uint8_t kind,const EntityPoolCut& c){return (kind==WorldPed?peds:cars).unchanged(read,c);});};
  auto until=[&](auto predicate,int seconds=6){const auto end=Clock::now()+std::chrono::seconds(seconds);while(Clock::now()<end){auto now=Clock::now();frame(now);if(predicate(now))return true;std::this_thread::sleep_for(std::chrono::milliseconds(20));}return false;};
@@ -36,20 +35,20 @@ int main(int argc,char** argv){if(argc!=2)return 2;const unsigned port=unsigned(
  auto guest_has=[&](uint64_t id){const auto* e=guest.world_entity(id);return e&&e->op!=WorldDespawn;};
  assert(until([&](auto now){auto s=guest.host_world_status(now);return s.observation&&s.peds==10&&s.cars==3&&guest_live(WorldPed)==10&&guest_live(WorldVehicle)==3;}));
  assert(last==HostCut::Sent&&pub.stats().live_peds==11&&pub.stats().live_cars==3);
- // Guest receipt reaches only the host, stamped with the relay's committed cut.
+ // Guest receipt reaches only the host, carrying the commit the guest applied (never a newer one).
  // Only IDs of the current cut count: a made-up ID is ignored by the relay.
  assert(until([&](auto now){std::vector<uint64_t> ids;for(const auto& e:guest.world_entities)if(e.owner==host.identity()&&e.op!=WorldDespawn&&e.kind==WorldPed)ids.push_back(e.id);
   ids.push_back((host.identity()&0xffffffff00000000ull)|0xfffffff0u);guest.send_host_world_receipt(ids,uint16_t(guest_live(WorldPed)+guest_live(WorldVehicle)),now);
-  const auto r=host.host_world_receipts(now);return r.size()==1&&r[0].guest==guest.identity()&&r[0].applied==10&&r[0].received==13&&r[0].committed==host.host_world_status(now).committed;}));
+  const auto r=host.host_world_receipts(now);return r.size()==1&&r[0].guest==guest.identity()&&r[0].applied==10&&r[0].received==13&&r[0].committed&&int32_t(host.host_world_status(now).committed-r[0].committed)>=0&&int32_t(host.host_world_status(now).committed-r[0].committed)<8;}));
  assert(guest.host_world_receipts().empty()&&!host.send_host_world_receipt({},1));
- // Destruction: the slot is freed in the pool. Exactly that record retires.
+ // The slot is freed in the pool (destroyed or streamed out by the engine). Exactly that record retires.
  auto id_of=[&](Pose p){for(const auto& e:guest.world_entities)if(e.owner==host.identity()&&e.op!=WorldDespawn&&e.x==p.x&&e.y==p.y)return e.id;return uint64_t(0);};
  const uint64_t killed=id_of(live[11<<8|1].p);assert(killed);
  live.erase(11<<8|1);sync();
- assert(until([&](auto){return !guest_has(killed)&&guest_live(WorldPed)==9;}));assert(pub.stats().destroyed==1&&pub.stats().withdrawn==0);
+ assert(until([&](auto){return !guest_has(killed)&&guest_live(WorldPed)==9;}));assert(pub.stats().left_pool==1&&pub.stats().withdrawn==0);
  // Streaming: still live but leaves the region. Withdrawn, never counted as destroyed.
  const uint64_t walker=id_of(live[12<<8|1].p);assert(walker);live[12<<8|1].p.x+=400;
- assert(until([&](auto){return !guest_has(walker)&&guest_live(WorldPed)==8;}));assert(pub.stats().destroyed==1&&pub.stats().withdrawn==1);
+ assert(until([&](auto){return !guest_has(walker)&&guest_live(WorldPed)==8;}));assert(pub.stats().left_pool==1&&pub.stats().withdrawn==1);
  // Coming back gets a fresh network ID: the relay keeps the old one retired.
  live[12<<8|1].p.x-=400;assert(until([&](auto){return guest_live(WorldPed)==9;}));assert(!guest_has(walker));
  // Slot reused (new generation) by a different person: a new identity too.
