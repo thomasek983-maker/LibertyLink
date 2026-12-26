@@ -62,7 +62,12 @@ int main(int argc,char** argv){
  // the two observations so an unacknowledged edge cannot be overwritten.
  const auto prior_heartbeat=host.story(Clock::now()).seen;
  assert(until([&](auto now){tick_host(now,true);tick_guest(guest,now);tick_guest(late,now);},[&](auto now){return host.story(now).seen>prior_heartbeat;}));
- host.send_story_sample(false,Clock::now());
+ // Model the real native frame: local mission state is positively inactive.
+ // A relay epoch alone is not a witness of a new local engine attempt.
+ const auto inactive_sample=Clock::now();
+ host.send_story_sample(false,inactive_sample);
+ mission_result_observation().frame(host.identity(),host.story(inactive_sample),host.connected(inactive_sample),false,inactive_sample,0);
+ assert(!mission_result_observation().local_attempt_terminal());
  std::this_thread::sleep_for(std::chrono::milliseconds(30));
  host.send_story_sample(true,Clock::now());
  assert(until([&](auto now){tick_host(now,true);tick_guest(guest,now);tick_guest(late,now);},[&](auto now){return guest.story(now).active&&guest.story(now).epoch==next_story_epoch(next_story_epoch(first))&&!guest.terminal_attempt(now)&&!late.terminal_attempt(now)&&guest.mission_actors(now).actors.size()==1&&guest.mission_route(now).present&&guest.scene_camera(now).candidate==1;}));
