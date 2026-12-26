@@ -471,12 +471,14 @@ func TestPassengerCachedClaimsClearedOnDriverExitOrExpiry(t *testing.T) {
  cleared:=peers["old"]
  if car,owner,seat:=vehicle(cleared.data[:]);car!=0||owner!=0||seat!=0{t.Fatal("orphan cache retained")}
  if cleared.seq!=oldPassenger.seq||!bytes.Equal(cleared.data[:36],oldPassenger.data[:36]){t.Fatal("relay rewrote player pose or sequence")}
+ if !cleared.seatResetRequired||cleared.seatOwner!=1{t.Fatal("orphan not retired until passenger reset")}
  peers["driver"]=driver
  newcomer:=frame(3,1,2,1);acceptPassenger(&newcomer,peers)
  if _,_,seat:=vehicle(newcomer.data[:]);seat!=1{t.Fatal("new legitimate seat denied after exit/re-entry")}
  peers["new"]=newcomer
  delete(peers,"driver");clearOrphanPassengerClaims(peers)
  p:=peers["new"];if car,_,seat:=vehicle(p.data[:]);car!=0||seat!=0{t.Fatal("expired driver retained passenger")}
+ if !p.seatResetRequired||p.seatOwner!=1{t.Fatal("expired driver did not retire seat claim")}
  other:=peers["otherPassenger"];if _,_,seat:=vehicle(other.data[:]);seat!=2{t.Fatal("unrelated car was affected")}
 }
 
@@ -515,9 +517,21 @@ func TestPassengerSeatReclaimedAfterObservedDriverExitUDP(t *testing.T) {
  sendWait(driver,pose(1,2,0,0,0),0)
  time.Sleep(25*time.Millisecond)
  sendWait(driver,pose(1,3,2,1,0),0)
+ // A delayed observation from the old guest's stale replica must not reclaim
+ // an identically modeled replacement vehicle before the guest has stepped out.
+ sendWait(oldGuest,pose(2,2,2,1,1),0)
  // The old guest is still registered (nativeTTL is 3 sec) but its previous
  // seat was invalidated by the driver's exit. The new guest can claim it.
  sendWait(newGuest,pose(3,1,2,1,1),1)
+ time.Sleep(25*time.Millisecond)
+ sendWait(newGuest,pose(3,2,0,0,0),0)
+ // No on-foot observation from the old guest yet: even when the seat is free,
+ // the old replica cannot turn an orphaned claim into real boarding.
+ sendWait(oldGuest,pose(2,3,2,1,1),0)
+ time.Sleep(25*time.Millisecond)
+ sendWait(oldGuest,pose(2,4,0,0,0),0)
+ time.Sleep(25*time.Millisecond)
+ sendWait(oldGuest,pose(2,5,2,1,1),1)
 }
 
 func TestMissionCueHostAuthorityAcrossMissionEnd(t *testing.T) {
