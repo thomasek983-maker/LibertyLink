@@ -6,6 +6,8 @@ import { dirname, join, resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
 
 export async function snapshot(source, target) {
+  // This operator utility relies on POSIX ownership and permission semantics.
+  if(typeof process.getuid!=='function') throw new Error('Snapshot requires POSIX ownership and permissions');
   const parent=dirname(resolve(target));
   const dir=lstatSync(parent);
   if(!dir.isDirectory() || (dir.mode & 0o077) || dir.uid!==process.getuid()) {

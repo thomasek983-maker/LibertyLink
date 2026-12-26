@@ -2,7 +2,7 @@ name: Isolated Windows native bridge validation
 on:
   push:
     branches: ['validation/windows-native-bridge-20261226']
-    paths: ['.github/workflows/windows-native-bridge-isolated.yml']
+    paths: ['.github/workflows/windows-native-bridge-isolated.yml', 'community-server/**', 'desktop/windows/**', 'game-client/community_pipe_client.h', 'tests/community*', 'tests/windows_community_pipe_fixture.cpp']
 permissions:
   contents: read
 jobs:

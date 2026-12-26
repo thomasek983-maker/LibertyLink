@@ -1,7 +1,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { once } from 'node:events';
-import { mkdtemp, rm } from 'node:fs/promises';
+import { access, chmod, mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { cleanup, trackServer } from './fixture-cleanup.mjs';
@@ -200,7 +200,9 @@ test('only one simultaneous password change can commit',async t=>{
   assert.deepEqual(results.map(([status])=>status).sort(),[200,401]);
 });
 
-test('live WAL snapshot restores preferences but no sessions or open registration',async t=>{
+const supportsPosixSnapshot=typeof process.getuid==='function';
+test(supportsPosixSnapshot ? 'live WAL snapshot restores preferences but no sessions or open registration' :
+  'snapshot rejects non-POSIX host without writing an output',async t=>{
   const {snapshot}=await import('./deploy/snapshot.mjs');
   const dir=await mkdtemp(join(tmpdir(),'ll-restore-'));
   cleanup(t,()=>rm(dir,{recursive:true,force:true}));
@@ -208,6 +210,17 @@ test('live WAL snapshot restores preferences but no sessions or open registratio
   const original=await api(t,{database});
   const [,a]=await original('/v1/accounts',{method:'POST',body:creds});
   assert.equal((await original('/v1/me',{method:'PATCH',bearer:a.token,body:{preferredMode:'Jobs'}}))[0],200);
+  if(!supportsPosixSnapshot) {
+    await assert.rejects(snapshot(database,target),/requires POSIX ownership and permissions/);
+    await assert.rejects(access(target),{code:'ENOENT'});
+    assert.equal((await original('/v1/me',{bearer:a.token}))[0],200);
+    return;
+  }
+  await chmod(dir,0o755);
+  try {
+    await assert.rejects(snapshot(database,target),/private output directory/);
+    await assert.rejects(access(target),{code:'ENOENT'});
+  } finally { await chmod(dir,0o700); }
   await snapshot(database,target);
   await assert.rejects(snapshot(database,target),{code:'EEXIST'});
   const restored=await api(t,{database:target});
