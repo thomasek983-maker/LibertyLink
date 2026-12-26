@@ -112,16 +112,17 @@ test("integrated dashboard uses only explicit native LAN Play/Install and never 
     Object.defineProperty(globalThis,name,{value,configurable:true,writable:true});
   }
   w.matchMedia=()=>({matches:true,addListener(){},removeListener(){},addEventListener(){},removeEventListener(){}});
-  let active=false, installComplete=false, hosting=false, repairRequired=false, deferStatus=false, finishOldStatus;
+  let active=false, installComplete=false, hosting=false, repairRequired=false, deferStatus=false, finishOldStatus, copiedInvite;
+  Object.defineProperty(w.navigator,"clipboard",{value:{writeText:async(value)=>{copiedInvite=value;}}});
   w.__TAURI_INTERNALS__={invoke:async(name,args)=>{
     calls.push({name,args});
     switch(name){
       case "load_settings": return {language:"en",reducedMotion:true,gamePath:"C:\\Games\\GTAIV",host:"192.168.10.3",port:27890,bindIp:"192.168.10.2",nickname:"Player"};
       case "runtime_info": return {os:"windows",arch:"x64"};
       case "lan_bridge_available": return true;
-      case "poll_lan_bridge": return {active,messages:[],server:{running:hosting,pid:hosting?123:null}};
+      case "poll_lan_bridge": return {active,messages:[],server:{running:hosting,pid:hosting?123:null,endpoint:hosting?"192.168.10.2:27890":null}};
       case "list_interfaces": return [{name:"Test adapter",ip:"192.168.10.2"}];
-      case "server_status": return {running:hosting,pid:hosting?123:null};
+      case "server_status": return {running:hosting,pid:hosting?123:null,endpoint:hosting?"192.168.10.2:27890":null};
       case "host_server": hosting=true;return {pid:123,endpoint:"192.168.10.2:27890",rulesEnforced:false};
       case "stop_server": hosting=false;return null;
       case "discover_servers": return [
@@ -168,6 +169,12 @@ test("integrated dashboard uses only explicit native LAN Play/Install and never 
     const hostCall=calls.find(x=>x.name==="host_server");
     assert.equal(hostCall.args.rules.public,false);
     assert.equal(hostCall.args.bindIp,"192.168.10.2");
+    const invite=await waitFor(()=>w.document.querySelector('input[readonly][value="192.168.10.2:27890"]'));
+    assert.equal(invite.value,"192.168.10.2:27890");
+    (await waitFor(()=>w.document.querySelector(".server-row:not(.server-row-full)"))).click();
+    (await waitFor(()=>button("Copy address"))).click();
+    await waitFor(()=>copiedInvite==="192.168.10.2:27890");
+    assert.equal(invite.value,"192.168.10.2:27890","local invite never changes to selected remote address");
     (await waitFor(()=>button("STOP LAN SERVER"))).click();
     await waitFor(()=>calls.some(x=>x.name==="stop_server"));
     button("Account & details").click();

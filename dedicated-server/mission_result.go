@@ -90,11 +90,13 @@ func missionAttemptTerminal(r hostMissionResult, h storyHost) bool {
 	return h.active && h.id != 0 && r.id == h.id && r.epoch == h.epoch && r.status != 0
 }
 
-// Keep terminal evidence for late joiners even after the visible result ages
-// out. LLS7DN01 contains the same event, explicitly without a fresh UI cue.
+// Retain the event's replay barrier for late joiners while its attempt is
+// current, including the immediately following inactive epoch. LLS7DN01
+// contains the same event without a fresh UI cue. Returning an empty packet
+// after expiry would let a delayed LLS7DN00 appear new to a rejoining client.
 func missionResultPacketForStory(r hostMissionResult, h storyHost, now time.Time) []byte {
 	b := missionResultPacket(r, now)
-	if b[25] != 0 || !missionAttemptTerminal(r, h) {
+	if b[25] != 0 || r.status == 0 || r.id != h.id || !resultEpochMatches(h, r.epoch) {
 		return b
 	}
 	copy(b, "LLS7DN01")

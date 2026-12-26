@@ -30,7 +30,7 @@ type GameInstallState = "missingGame" | "unsupportedGame" | "installRequired" | 
 type GameStatus = { state: GameInstallState; gameDetected: boolean; executableExists: boolean; multiplayerInstalled: boolean; details: string };
 type RuntimeInfo = { os: string; arch: string; version: string; protocol: string };
 type HostResult = { endpoint: string; pid: number; rulesEnforced: boolean };
-type ServerStatus = { running: boolean; pid: number | null };
+type ServerStatus = { running: boolean; pid: number | null; endpoint?:string|null };
 type NativeLanStatus = { active: boolean; messages: string[]; server: ServerStatus };
 
 const defaults: Settings = {
@@ -82,6 +82,9 @@ function App() {
   const gameGeneration = useRef(0);
   const gamePathRef = useRef(defaults.gamePath);
   const [serverStatus, setServerStatus] = useState<ServerStatus>({ running: false, pid: null });
+  const [serverStatusKnown,setServerStatusKnown]=useState(false);
+  const relayGeneration=useRef(0);
+  const localRelay=serverStatusKnown&&serverStatus.running ? privateEndpoint(serverStatus.endpoint) : null;
   const [diagnosticRun, setDiagnosticRun] = useState<{host:string;port:number;result:Diagnostic} | null>(null);
   const diagnostic = diagnosticRun?.host === settings.host && diagnosticRun.port === settings.port ? diagnosticRun.result : null;
   const [nativeLanReady, setNativeLanReady] = useState(false);
@@ -174,7 +177,11 @@ function App() {
       setInterfaces(values);
       if (values.length) setSettings(current => ({ ...current, bindIp: current.bindIp || values[0].ip }));
     } catch (error) { setInterfaces([]); log("Network interfaces: " + String(error)); }
-    try { setServerStatus(await invoke<ServerStatus>("server_status")); } catch (error) { log("Server status: " + String(error)); }
+    const serial=++relayGeneration.current;
+    try {
+      const current=await invoke<ServerStatus>("server_status");
+      if(serial===relayGeneration.current){setServerStatus(current);setServerStatusKnown(true);}
+    } catch { if(serial===relayGeneration.current)setServerStatusKnown(false); }
     await discoverLan(target || "");
   }
 
@@ -193,26 +200,32 @@ function App() {
     if (generation === gameGeneration.current && path===gamePathRef.current) setGameCheck({path,status:result});
   }
 
-  useEffect(() => { void load(); void refreshDirectory(); return () => { ++directoryGeneration.current; ++lanGeneration.current; ++gameGeneration.current; }; }, [refreshDirectory]);
+  useEffect(() => { void load(); void refreshDirectory(); return () => { ++directoryGeneration.current; ++lanGeneration.current; ++gameGeneration.current; ++relayGeneration.current; }; }, [refreshDirectory]);
   useEffect(() => {
-    if (!nativeLanReady || busy === "launch" || busy === "install") return;
+    if (busy) return;
     let pending = false, disposed = false;
     const poll = async () => {
       if (pending) return;
       pending = true;
+      const serial=++relayGeneration.current;
       try {
-        const status = await invoke<NativeLanStatus>("poll_lan_bridge");
-        if (disposed) return;
-        setNativeGameActive(status.active);
-        setServerStatus(status.server);
-        for (const message of status.messages) log(message);
-      } catch (error) { if (!disposed) log("Native LAN status: " + String(error)); }
-      finally { pending = false; }
+        let current:ServerStatus;
+        if(nativeLanReady) {
+          const status=await invoke<NativeLanStatus>("poll_lan_bridge");
+          if(disposed)return;
+          setNativeGameActive(status.active);
+          for(const message of status.messages)log(message);
+          current=status.server;
+        } else current=await invoke<ServerStatus>("server_status");
+        if(!disposed&&serial===relayGeneration.current){setServerStatus(current);setServerStatusKnown(true);}
+      } catch {
+        if(!disposed&&serial===relayGeneration.current)setServerStatusKnown(false);
+      } finally {pending=false;}
     };
     void poll();
-    const timer = window.setInterval(() => void poll(), 1000);
-    return () => { disposed = true; window.clearInterval(timer); };
-  }, [nativeLanReady, busy]);
+    const timer=window.setInterval(()=>void poll(),1000);
+    return ()=>{disposed=true;window.clearInterval(timer);};
+  }, [nativeLanReady,busy]);
 
   useEffect(() => {
     if (!capture) return;
@@ -326,8 +339,8 @@ function App() {
   }
 
   async function hostServer() {
-    if (busy || serverStatus.running || !trustedLanAddress(settings.bindIp) || !interfaces.some(item=>item.ip===settings.bindIp) || !Number.isInteger(settings.port) || settings.port < 1024 || settings.port > 65535 || settings.port === 27891) return;
-    setBusy("host");
+    if (busy || !serverStatusKnown || serverStatus.running || !trustedLanAddress(settings.bindIp) || !interfaces.some(item=>item.ip===settings.bindIp) || !Number.isInteger(settings.port) || settings.port < 1024 || settings.port > 65535 || settings.port === 27891) return;
+    ++relayGeneration.current;setBusy("host");
     try {
       const result = await invoke<HostResult>("host_server", {
         name: defaults.serverRules.serverName,
@@ -335,7 +348,7 @@ function App() {
         port: settings.port,
         rules: { ...defaults.serverRules, public:false }
       });
-      setServerStatus({ running: true, pid: result.pid });
+      setServerStatus({ running: true, pid: result.pid, endpoint:result.endpoint });setServerStatusKnown(true);
       setSelectedLan(null);
       void save({...settings,host:settings.bindIp});
       log("LAN relay started at " + result.endpoint);
@@ -343,17 +356,34 @@ function App() {
       setHostOpen(false);
       await discoverLan(settings.bindIp);
       if (!result.rulesEnforced) log("LAN started. Host gameplay permissions are managed in F10.");
-    } catch (error) { log("Host failed: " + String(error)); notify("Could not host: " + String(error)); }
+    } catch (error) {setServerStatusKnown(false);log("Host failed: " + String(error)); notify("Could not host: " + String(error)); }
     finally { setBusy(""); }
   }
 
+  async function copyLocalInvite() {
+    if(!localRelay)return;
+    try {
+      if(!navigator.clipboard)throw new Error("clipboard");
+      await navigator.clipboard.writeText(localRelay.endpoint);
+      notify(tr("Private LAN address copied","Privátní LAN adresa zkopírována"));
+    } catch { notify(tr("Select and copy the displayed private address","Označ a zkopíruj zobrazenou privátní adresu")); }
+  }
+  function useLocalRelay() {
+    if(!localRelay)return;
+    setSelectedLan(null);
+    void save({...settings,host:localRelay.host,port:localRelay.port});
+  }
+
   async function stopServer() {
+    if(busy)return;
+    ++relayGeneration.current;setBusy("stop");
     try {
       await invoke("stop_server");
-      setServerStatus({ running: false, pid: null });
+      setServerStatus({ running:false,pid:null,endpoint:null });setServerStatusKnown(true);
       log("Local LAN relay stopped.");
       notify("Server stopped");
-    } catch (error) { notify("Stop failed: " + String(error)); }
+    } catch (error) {setServerStatusKnown(false);notify("Stop failed: " + String(error));}
+    finally {setBusy("");}
   }
 
   async function chooseGameFolder() {
@@ -381,7 +411,7 @@ function App() {
         <div className="sidebar-status"><span className="status-dot" /> DESKTOP CLIENT <span className="version-tag">DEV</span></div>
         <nav className="nav-group primary-nav" aria-label={tr("Main navigation", "Hlavní navigace")}>
           <button className={"nav-item " + (page === "servers" || page === "community" ? "active" : "")} aria-current={page === "servers" ? "page" : undefined} onClick={() => setPage("servers")}><Server size={19}/><span>{tr("Servers","Servery")}</span>{page === "servers" && <ChevronRight className="nav-chevron" size={14}/>}</button>
-          <button className="nav-item" onClick={() => setHostOpen(true)} disabled={serverStatus.running || !!busy}><Plus size={19}/><span>{tr("Host LAN","Hostovat LAN")}</span></button>
+          <button className="nav-item" onClick={() => serverStatus.running?setPage("servers"):setHostOpen(true)} disabled={!!busy||!serverStatusKnown}><Plus size={19}/><span>{serverStatus.running?tr("Local server","Lokální server"):tr("Host LAN","Hostovat LAN")}</span></button>
           <button className={"nav-item " + (settingsSection ? "active" : "")} aria-current={page === "settings" ? "page" : undefined} onClick={() => setPage("settings")}><SettingsIcon size={19}/><span>{tr("Settings","Nastavení")}</span>{settingsSection && <ChevronRight className="nav-chevron" size={14}/>}</button>
         </nav>
         {settingsSection && <nav className="nav-group advanced-nav" aria-label={tr("Settings sections","Sekce nastavení")}>
@@ -415,7 +445,7 @@ function App() {
             <div className="page-heading">
               <div><div className="eyebrow">{page === "servers" ? tr("LIBERTY CITY / MULTIPLAYER","LIBERTY CITY / MULTIPLAYER") : pageInfo.eyebrow}</div><h1>{page === "servers" ? tr("Servers","Servery") : label(page,pageInfo.title)}</h1><p>{page === "servers" ? tr("Choose a server or connect directly to a friend.","Vyber server nebo se připoj přímo ke kamarádovi.") : pageInfo.description}</p></div>
               <div className="heading-actions">
-                <div className={"connection-pill " + (serverStatus.running ? "is-live" : "")}><span />{serverStatus.running ? tr("LOCAL LAN RELAY RUNNING","LOKÁLNÍ LAN BĚŽÍ") : tr("NO LOCAL LAN RELAY","BEZ LOKÁLNÍHO LAN")}</div>
+                <div className={"connection-pill " + (serverStatusKnown&&serverStatus.running ? "is-live" : "")}><span />{!serverStatusKnown?tr("LOCAL RELAY STATUS UNKNOWN","STAV LOKÁLNÍHO SERVERU NEZNÁMÝ"):serverStatus.running?tr("LOCAL LAN RELAY RUNNING","LOKÁLNÍ LAN BĚŽÍ"):tr("NO LOCAL LAN RELAY","BEZ LOKÁLNÍHO LAN")}</div>
               </div>
             </div>
 
@@ -461,10 +491,17 @@ function App() {
                   <button className="button button-secondary server-connect-button" disabled={!!busy || !trustedLanAddress(settings.host) || settings.port < 1024 || settings.port > 65535 || settings.port===27891 || !Number.isInteger(settings.port)} onClick={() => void runDiagnostics()}><Activity size={15}/>{tr("TEST CONNECTION","OTESTOVAT SPOJENÍ")}</button>
                   {diagnostic && <span className={"server-test-result " + (diagnostic.success ? "good-text":"bad-text")}>{diagnostic.success ? tr("LLN3 preflight passed","LLN3 kontrola prošla") : tr("Preflight failed","Kontrola selhala")}</span>}
                 </Panel>
+                {serverStatus.running && <Panel>
+                  <PanelTitle title={tr("YOUR LAN SERVER","TVŮJ LAN SERVER")} detail={tr("LOCAL RELAY · NO PUBLIC GAMEPLAY","LOKÁLNÍ LAN · BEZ VEŘEJNÉ HRY")} />
+                  {localRelay ? <><Field label={tr("PRIVATE INVITE ADDRESS","PRIVÁTNÍ POZVÁNKA")}><input value={localRelay.endpoint} readOnly onFocus={event=>event.target.select()}/></Field>
+                    <div className="local-relay-actions"><button className="button button-secondary" onClick={()=>void copyLocalInvite()}><Clipboard size={15}/>{tr("Copy address","Kopírovat adresu")}</button><button className="button button-secondary" onClick={useLocalRelay}><ArrowRight size={15}/>{tr("Use address","Použít adresu")}</button></div>
+                    <p className="server-browser-note">{tr("Share with trusted LAN/VPN friends only. Set host permissions in F10 after joining.","Sdílej jen s přáteli v důvěryhodné LAN/VPN. Oprávnění nastav po připojení v F10.")}</p></>
+                    : <p className="server-browser-note">{tr("Running relay address unavailable. Refresh status.","Adresa běžícího serveru není dostupná. Obnov stav.")}</p>}
+                  <button className="button button-secondary server-connect-button" disabled={!!busy} onClick={() => void stopServer()}><Power size={15}/>{tr("STOP LAN SERVER","ZASTAVIT LAN SERVER")}</button>
+                </Panel>}
                 <Panel>
                   <PanelTitle title={tr("GAME SETUP","NASTAVENÍ HRY")} detail={moduleLabel} />
                   <button className="button button-secondary server-connect-button" onClick={() => setPage("gameSetup")}><FolderOpen size={16}/>{tr("Game Setup","Nastavení hry")}</button>
-                  {serverStatus.running && <button className="button button-secondary server-connect-button" onClick={() => void stopServer()}><Power size={15}/>{tr("STOP LAN SERVER","ZASTAVIT LAN SERVER")}</button>}
                 </Panel>
               </div>
             </section>}
@@ -502,7 +539,7 @@ function App() {
                 <PanelTitle title="LIBERTYLINK CORE" detail="INSTALLED COMPONENTS" />
                 <ModuleRow icon={<Gamepad2 size={18} />} title="Game integration" detail="ASI / native Liberty Pro Max adapter" state={moduleLabel} good={moduleReady} />
                 <ModuleRow icon={<Network size={18} />} title="LLN3 networking" detail="UDP transport, discovery and relay" state="AVAILABLE" good />
-                <ModuleRow icon={<Server size={18} />} title="Dedicated relay" detail="Bundled LAN server sidecar" state="CHECKING" good={serverStatus.running} />
+                <ModuleRow icon={<Server size={18} />} title="Dedicated relay" detail="Bundled LAN server sidecar" state={!serverStatusKnown?"UNVERIFIED":serverStatus.running?"RUNNING":"STOPPED"} good={serverStatusKnown&&serverStatus.running} />
                 <ModuleRow icon={<Activity size={18} />} title="World synchronization" detail="Player and initial ambient entity replication" state="EXPERIMENTAL" />
               </Panel>
               <Panel>
@@ -564,7 +601,7 @@ function App() {
       </main>
 
       <AnimatePresence>{toast && <motion.div className="toast" initial={reduced?false:{ opacity: 0, y: 12 }} animate={{ opacity: 1, y: 0 }} exit={reduced?{opacity:1}:{ opacity: 0, y: 8 }} transition={{duration:reduced?0:.18}}><CheckCircle2 size={16} />{toast}</motion.div>}</AnimatePresence>
-      <AnimatePresence>{hostOpen && <HostWizard settings={settings} interfaces={interfaces} patch={patch} onClose={() => setHostOpen(false)} onHost={() => void hostServer()} busy={busy === "host"} reduced={reduced} />}</AnimatePresence>
+      <AnimatePresence>{hostOpen && <HostWizard settings={settings} interfaces={interfaces} patch={patch} onClose={() => setHostOpen(false)} onHost={() => void hostServer()} busy={busy === "host"} reduced={reduced} statusKnown={serverStatusKnown} />}</AnimatePresence>
     </div>
   );
 }
@@ -586,6 +623,13 @@ function trustedLanAddress(value: string) {
   if (octets.length !== 4 || octets.some(part => !/^(0|[1-9][0-9]{0,2})$/.test(part) || Number(part) > 255)) return false;
   const [a,b] = octets.map(Number);
   return a === 10 || (a === 172 && b >= 16 && b <= 31) || (a === 192 && b === 168) || (a === 100 && b >= 64 && b <= 127);
+}
+function privateEndpoint(value:unknown):{host:string;port:number;endpoint:string}|null {
+  if(typeof value!=="string")return null;
+  const [host,portText,extra]=value.split(":");
+  if(extra!==undefined||!trustedLanAddress(host)||!portText||!/^([1-9][0-9]{3,4})$/.test(portText))return null;
+  const port=Number(portText);
+  return port>=1024&&port<=65535&&port!==27891?{host,port,endpoint:value}:null;
 }
 function validLanNickname(value:string):boolean {return value.length<=24&&!value.startsWith(" ")&&!value.endsWith(" ")&&/^[A-Za-z0-9 _-]*$/.test(value);}
 function checkedLanRows(value:unknown):ServerInfo[] {
@@ -629,9 +673,9 @@ function ToggleRow({ title, detail, value, onChange }: { title: string; detail: 
 function AboutItem({ icon, label, value }: { icon: React.ReactNode; label: string; value: string }) {
   return <div className="about-item"><span>{icon}</span><small>{label}</small><strong>{value}</strong></div>;
 }
-function HostWizard({ settings, interfaces, patch, onClose, onHost, busy, reduced }: { settings: Settings; interfaces: InterfaceInfo[]; patch: (partial:Partial<Settings>)=>void; onClose: () => void; onHost: () => void; busy: boolean; reduced: boolean }) {
+function HostWizard({ settings, interfaces, patch, onClose, onHost, busy, reduced, statusKnown }: { settings: Settings; interfaces: InterfaceInfo[]; patch: (partial:Partial<Settings>)=>void; onClose: () => void; onHost: () => void; busy: boolean; reduced: boolean; statusKnown:boolean }) {
   const tr = (en:string,cs:string)=>settings.language==="cs"?cs:en;
-  const ready=trustedLanAddress(settings.bindIp) && interfaces.some(item=>item.ip===settings.bindIp) && Number.isInteger(settings.port) && settings.port>=1024 && settings.port<=65535 && settings.port!==27891;
+  const ready=statusKnown&&trustedLanAddress(settings.bindIp) && interfaces.some(item=>item.ip===settings.bindIp) && Number.isInteger(settings.port) && settings.port>=1024 && settings.port<=65535 && settings.port!==27891;
   return <motion.div className="modal-backdrop" initial={reduced?false:{opacity:0}} animate={{opacity:1}} exit={reduced?{opacity:1}:{opacity:0}} transition={{duration:reduced?0:.18}} onMouseDown={event => { if (!busy && event.target === event.currentTarget) onClose(); }}>
     <motion.div className="host-modal" role="dialog" aria-modal="true" aria-label={tr("Host LAN","Hostovat LAN")} initial={reduced?false:{opacity:0,y:18,scale:.98}} animate={{opacity:1,y:0,scale:1}} exit={reduced?{opacity:1}:{opacity:0,y:12,scale:.98}} transition={{duration:reduced?0:.18}}>
       <div className="modal-head"><div><div className="eyebrow">{tr("PRIVATE LAN ONLY","POUZE PRIVÁTNÍ LAN")}</div><h2>{tr("Host LAN server","Hostovat LAN server")}</h2><p>{tr("Start a local relay for friends. This is not a public Community server.","Spusť lokální server pro kamarády. Nejde o veřejný komunitní server.")}</p></div><button className="icon-button" disabled={busy} aria-label={tr("Close","Zavřít")} onClick={onClose}><X size={18}/></button></div>

@@ -143,7 +143,7 @@ int main(int argc,char** argv){
     TestChannel channel;
     if(!channel.adopt(int(*fd),pid_t(*parent),generation))return (mode=="wrong-parent"||mode=="bad-greeting")?0:13;
     if(mode=="bad-profile"||mode=="wrong-parent"||mode=="bad-greeting")return 14;
-    if(mode!="normal"&&mode!="cancel"&&mode!="suspend"&&mode!="revoked"&&mode!="malformed")return 15;
+    if(mode!="normal"&&mode!="cancel"&&mode!="suspend"&&mode!="revoked"&&mode!="malformed"&&mode!="stalled")return 15;
     FrameMailbox mailbox;
     MailboxPump pump(mailbox);
     std::thread worker([&]{(void)pump.run_fixture(channel,1,channel.self());});
@@ -156,9 +156,11 @@ int main(int argc,char** argv){
     while(pump.state()!=MailboxPump::State::Live&&pump.state()!=MailboxPump::State::Closed&&Clock::now()<admission_until)
         std::this_thread::sleep_for(2ms);
     const auto live=pump.state()==MailboxPump::State::Live;
-    if(live)for(unsigned frame=0;frame<121;++frame)mailbox.frame({1,2,3},Clock::now());
+    constexpr SceneWitness fixtureScene{123,0,0,SceneRole::OutsideCar};
+    const auto warmStart=Clock::now()-121us;
+    if(live)for(unsigned frame=0;frame<121;++frame)mailbox.frame({1,2,3},warmStart+frame*1us,fixtureScene);
     while(live&&pump.state()==MailboxPump::State::Live&&!channel.sent.load()&&Clock::now()<admission_until){
-        mailbox.frame({1,2,3},Clock::now());
+        mailbox.frame({1,2,3},Clock::now(),fixtureScene);
         std::this_thread::sleep_for(2ms);
     }
     const auto until=Clock::now()+4s;
@@ -168,6 +170,8 @@ int main(int argc,char** argv){
     if(mode=="cancel")pump.request_stop();
     if(mode=="suspend")mailbox.suspend(); // game-frame safety, not a worker callback
     while(pump.state()!=MailboxPump::State::Closed&&Clock::now()<until){
+        if(mode=="normal"||mode=="revoked"||mode=="malformed")
+            mailbox.frame({1,2,3},Clock::now(),fixtureScene);
         if(mode=="normal"){
             auto s=mailbox.peers(Clock::now());
             if(s&&s->count==1&&s->rows[0].position.x==7.f&&s->rows[0].position.y==2.f&&s->rows[0].position.z==3.f&&

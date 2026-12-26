@@ -11,16 +11,17 @@ from playwright.sync_api import sync_playwright,expect
 INIT=r"""
 (() => {
   const calls=[];
-  window.__llPreviewCalls=calls;window.__llInstallState="current";
+  window.__llPreviewCalls=calls;window.__llInstallState="current";window.__llHostRunning=false;
+  const relay=()=>window.__llHostRunning?{running:true,pid:1001,endpoint:"192.168.10.2:28000"}:{running:false,pid:null,endpoint:null};
   window.__TAURI_INTERNALS__={invoke:async(name,args)=>{
     calls.push(name);
     switch(name){
       case "load_settings": return {language:"en",reducedMotion:true,gamePath:"C:\\Fixture\\GTAIV",host:"192.168.10.3",port:27890,bindIp:"192.168.10.2",nickname:"FixturePlayer"};
       case "runtime_info": return {os:"windows",arch:"x64",version:"0.5.0-dev",protocol:"LLN3"};
       case "lan_bridge_available": return true;
-      case "poll_lan_bridge": return {active:false,messages:[],server:{running:false,pid:null}};
+      case "poll_lan_bridge": return {active:false,messages:[],server:relay()};
       case "list_interfaces": return [{name:"Synthetic LAN adapter",ip:"192.168.10.2"}];
-      case "server_status": return {running:false,pid:null};
+      case "server_status": return relay();
       case "discover_servers": return [{ip:"192.168.10.3",port:27890,players:1,cap:4,pingMs:8},{ip:"192.168.10.4",port:27890,players:4,cap:4,pingMs:12},{ip:"192.168.10.5",port:27890,players:2,cap:4,pingMs:28}];
       case "save_settings": return args.settings;
       case "game_status": return {state:window.__llInstallState,gameDetected:window.__llInstallState==="current",executableExists:true,multiplayerInstalled:window.__llInstallState==="current",details:window.__llInstallState==="current"?"Exact current fixture module verified.":"Fixture install cannot be safely verified."};
@@ -77,9 +78,16 @@ with sync_playwright() as p:
     expect(desktop.get_by_text('REPAIR REQUIRED',exact=True).first).to_be_visible()
     expect(desktop.get_by_role('button',name='INSTALL MODULE')).to_be_disabled()
     desktop.screenshot(path=str(OUT/'game-setup-damaged-en.png'))
+    active=make_page(browser,1440,1080)
+    active.evaluate('window.__llHostRunning=true')
+    expect(active.get_by_text('YOUR LAN SERVER',exact=True)).to_be_visible(timeout=5000)
+    expect(active.locator('input[readonly]')).to_have_value('192.168.10.2:28000')
+    active.get_by_role('button',name='Use address',exact=True).click()
+    expect(active.get_by_placeholder('192.168.1.10')).to_have_value('192.168.10.2')
+    active.screenshot(path=str(OUT/'active-local-relay-en.png'),full_page=True)
     compact=make_page(browser,1080,700)
     compact.screenshot(path=str(OUT/'server-browser-compact-en.png'))
-    for page in (desktop,compact):
+    for page in (desktop,compact,active):
         assert page.evaluate('window.__llPreviewCalls.every(c=>!["lan_play","lan_install","host_server"].includes(c))')
     browser.close()
 print('PASS actual built frontend server list, full-row and stale selection, host/repair UX, desktop and compact screenshots. No game.')

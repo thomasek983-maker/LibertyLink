@@ -75,7 +75,7 @@ impl Default for Settings {
 
 #[derive(Default)]
 struct AppState {
-    server: Mutex<Option<Child>>,
+    server: Mutex<Option<LocalRelay>>,
     game: Mutex<Option<Child>>,
     native_lan: Mutex<Option<NativeLanSession>>,
     settings: Mutex<Settings>,
@@ -125,7 +125,9 @@ struct HostResult { endpoint: String, pid: u32, rules_enforced: bool }
 
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
-struct ServerStatus { running: bool, pid: Option<u32> }
+struct ServerStatus { running: bool, pid: Option<u32>, endpoint: Option<String> }
+
+struct LocalRelay { child:Child, endpoint:String }
 
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -408,8 +410,8 @@ fn host_server_impl(app: &AppHandle, state: State<'_, AppState>, name: String, b
     let ip=valid_local_ip(&bind)?;
     if port < 1024 || port==27891 { return Err("Choose a game port between 1024 and 65535 distinct from discovery port 27891.".into()); }
     let mut slot = state.server.lock().map_err(|e| e.to_string())?;
-    if let Some(child) = slot.as_mut() {
-        if child.try_wait().map_err(|e| e.to_string())?.is_none() {
+    if let Some(relay) = slot.as_mut() {
+        if relay.child.try_wait().map_err(|e| e.to_string())?.is_none() {
             return Err("A local server is already running.".into());
         }
     }
@@ -426,8 +428,9 @@ fn host_server_impl(app: &AppHandle, state: State<'_, AppState>, name: String, b
     })();
     if let Err(error)=saved {lan_process::stop(&mut child);return Err(error);}
     let pid=child.id();
-    *slot=Some(child);
-    Ok(HostResult { endpoint: format!("{}:{}",ip,port),pid,rules_enforced:false })
+    let endpoint=format!("{}:{}",ip,port);
+    *slot=Some(LocalRelay{child,endpoint:endpoint.clone()});
+    Ok(HostResult { endpoint,pid,rules_enforced:false })
 }
 
 #[tauri::command]
@@ -439,9 +442,8 @@ async fn host_server(app: AppHandle,name: String,bind_ip: String,port: u16,rules
 #[tauri::command]
 fn stop_server(state: State<'_, AppState>) -> Result<(), String> {
     let mut slot = state.server.lock().map_err(|e| e.to_string())?;
-    if let Some(mut child) = slot.take() {
-        let _ = child.kill();
-        let _ = child.wait();
+    if let Some(mut relay) = slot.take() {
+        lan_process::stop(&mut relay.child);
     }
     Ok(())
 }
@@ -449,13 +451,13 @@ fn stop_server(state: State<'_, AppState>) -> Result<(), String> {
 #[tauri::command]
 fn server_status(state: State<'_, AppState>) -> Result<ServerStatus, String> {
     let mut slot = state.server.lock().map_err(|e| e.to_string())?;
-    if let Some(child) = slot.as_mut() {
-        match child.try_wait().map_err(|e| e.to_string())? {
-            None => return Ok(ServerStatus { running: true, pid: Some(child.id()) }),
+    if let Some(relay) = slot.as_mut() {
+        match relay.child.try_wait().map_err(|e| e.to_string())? {
+            None => return Ok(ServerStatus { running:true,pid:Some(relay.child.id()),endpoint:Some(relay.endpoint.clone()) }),
             Some(_) => { *slot = None; }
         }
     }
-    Ok(ServerStatus { running: false, pid: None })
+    Ok(ServerStatus { running:false,pid:None,endpoint:None })
 }
 
 #[tauri::command]
