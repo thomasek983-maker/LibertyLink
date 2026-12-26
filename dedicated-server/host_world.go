@@ -92,7 +92,7 @@ type hostWorldAuthority struct {
 	// in O(1) memory and without a lifetime cap (host IDs are monotonic).
 	maxID    uint64
 	receipts map[uint64]hostWorldReceipt
-	history  map[uint32]map[uint64]WorldEntity
+	bindings map[uint64]map[uint32]hostWorldSnapshotBinding // per guest: snapshot seq -> membership
 }
 
 func (s *hostWorldAuthority) retire(world map[uint64]WorldEntity, now time.Time) bool {
@@ -107,7 +107,7 @@ func (s *hostWorldAuthority) retire(world map[uint64]WorldEntity, now time.Time)
 	}
 	s.active = nil
 	s.receipts = nil
-	s.history = nil
+	s.bindings = nil
 	s.seen = time.Time{}
 	s.flags = 0
 	return changed
@@ -260,7 +260,6 @@ func (s *hostWorldAuthority) apply(world map[uint64]WorldEntity, peers map[strin
 			s.maxID = id
 		}
 	}
-	s.rememberCommit(pending.seq, next)
 	return true
 }
 func (s *hostWorldAuthority) status(recipient, inc uint64, h storyHost, request uint32, now time.Time) []byte {

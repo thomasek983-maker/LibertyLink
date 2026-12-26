@@ -39,7 +39,7 @@ NETWORK=(
     'relay_waypoint_lifecycle_integration','f10_permission_visibility_test','f10_permission_visibility_test_cs','relay_host_world_integration','relay_host_world_cut_integration',
 )
 # The fault proxy uses POSIX sockets; on Windows it is not built (and not reported as passed).
-if os.name!='nt':NETWORK+=('relay_host_world_status_loss_integration',)
+if os.name!='nt':NETWORK+=('relay_host_world_status_loss_integration','relay_host_world_snapshot_loss_integration')
 RESTART=("relay_acl_restart_integration","relay_acl_epoch_recovery_integration")
 TESTS=PURE+NETWORK+RESTART
 PORT_LOCK=threading.Lock()

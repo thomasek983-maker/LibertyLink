@@ -3,41 +3,40 @@ package main
 
 import (
 	"encoding/binary"
-	"math"
 	"sort"
 	"time"
 )
 
-// LLW2 guest receipts. A guest names the committed cut it applied and the
-// network IDs of the replicas it verified in its latest tick. The relay counts
-// only IDs of that exact commit that were inside the guest's own interest
-// (what the relay actually sends it), against the positions of that commit,
-// and reports applied/eligible to the host only. Receipts are sequenced per
-// guest; duplicates, replays and reorders are refused. A receipt is an
-// observation, never permission to suppress or delete anything.
+// LLW2 guest receipts. A guest names one LLW1 snapshot it received completely
+// (all chunks), together with that snapshot's binding (commit, member count),
+// and the network IDs of the replicas it verified at exactly that snapshot's
+// records in its latest tick. The relay credits only IDs that were in that
+// guest's own snapshot of that round, reports applied/eligible to the host
+// only, and refuses replays, reorders and unknown or expired snapshots. A
+// receipt is an observation, never permission to suppress or delete anything.
 const (
 	hostWorldAck           = "LLW2AK00"
-	hostWorldAckSize       = 48
+	hostWorldAckSize       = 52
 	hostWorldReceipts      = "LLW2RC00"
 	hostWorldReceiptHeader = 28
 	hostWorldReceiptRecord = 18
 	hostWorldReceiptMax    = 8
 	hostWorldReceiptTTL    = 1500 * time.Millisecond
-	hostWorldCommitHistory = 8
 )
 
 type hostWorldReceipt struct {
 	guest             uint64
-	seq, committed    uint32
+	seq, snapshot     uint32
+	committed         uint32
 	applied, eligible uint16
 	seen              time.Time
 }
 
 type hostWorldAckWire struct {
-	guest, inc, host      uint64
-	epoch, seq, committed uint32
-	ids                   []uint64
-	received              uint16
+	guest, inc, host                uint64
+	epoch, seq, snapshot, committed uint32
+	ids                             []uint64
+	received                        uint16
 }
 
 func parseHostWorldAck(b []byte) (v hostWorldAckWire, ok bool) {
@@ -49,33 +48,26 @@ func parseHostWorldAck(b []byte) (v hostWorldAckWire, ok bool) {
 	v.host = binary.BigEndian.Uint64(b[24:32])
 	v.epoch = binary.BigEndian.Uint32(b[32:36])
 	v.seq = binary.BigEndian.Uint32(b[36:40])
-	v.committed = binary.BigEndian.Uint32(b[40:44])
-	n := binary.BigEndian.Uint16(b[44:46])
-	v.received = binary.BigEndian.Uint16(b[46:48])
+	v.snapshot = binary.BigEndian.Uint32(b[40:44])
+	v.committed = binary.BigEndian.Uint32(b[44:48])
+	n := binary.BigEndian.Uint16(b[48:50])
+	v.received = binary.BigEndian.Uint16(b[50:52])
 	for o := hostWorldAckSize; o < len(b); o += 8 {
 		v.ids = append(v.ids, binary.BigEndian.Uint64(b[o:o+8]))
 	}
-	ok = v.guest != 0 && v.inc != 0 && v.host != 0 && v.epoch != 0 && v.seq != 0 && v.committed != 0 && v.guest != v.host && int(n) == len(v.ids) && n <= v.received && v.received <= hostWorldMax
+	ok = v.guest != 0 && v.inc != 0 && v.host != 0 && v.epoch != 0 && v.seq != 0 && v.snapshot != 0 && v.committed != 0 && v.guest != v.host && int(n) == len(v.ids) && n <= v.received && v.received <= hostWorldMax
 	return
 }
 
-func peerPosition(p nativePeer) (x, y, z float64, ok bool) {
-	x = float64(math.Float32frombits(binary.BigEndian.Uint32(p.data[20:24])))
-	y = float64(math.Float32frombits(binary.BigEndian.Uint32(p.data[24:28])))
-	z = float64(math.Float32frombits(binary.BigEndian.Uint32(p.data[28:32])))
-	return x, y, z, !math.IsNaN(x) && !math.IsNaN(y) && !math.IsNaN(z)
-}
-
-// Accept only for the current host epoch and incarnation, from the named,
-// registered, fresh non-host guest, while a committed observation exists, for
-// a commit still in history, with a receipt sequence newer than the last.
 func (s *hostWorldAuthority) acknowledge(p nativePeer, h storyHost, v hostWorldAckWire, relayInc uint64, now time.Time) bool {
 	if p.id != v.guest || p.id == h.id || v.inc != relayInc || v.host != h.id || v.epoch != h.epoch || h.active || s.owner != h.id || s.epoch != h.epoch ||
 		s.seen.IsZero() || now.Before(s.seen) || now.Sub(s.seen) > hostWorldLease || now.Before(p.seen) || now.Sub(p.seen) > nativeTTL {
 		return false
 	}
-	set, known := s.history[v.committed]
-	if !known {
+	binding, known := s.bindings[v.guest][v.snapshot]
+	// The snapshot must have been sent to this guest, carrying exactly the
+	// named commit and the member count the guest reports having received.
+	if !known || binding.commit != v.committed || int(v.received) != len(binding.ids) {
 		return false
 	}
 	if s.receipts == nil {
@@ -85,32 +77,18 @@ func (s *hostWorldAuthority) acknowledge(p nativePeer, h storyHost, v hostWorldA
 	if !had && len(s.receipts) >= hostWorldReceiptMax {
 		return false
 	}
-	if had && (int32(v.seq-old.seq) <= 0 || int32(v.committed-old.committed) < 0) {
+	if had && (int32(v.seq-old.seq) <= 0 || int32(v.snapshot-old.snapshot) < 0) {
 		return false // duplicate, replay or reorder
-	}
-	gx, gy, gz, ok := peerPosition(p)
-	if !ok {
-		return false
-	}
-	inside := func(e WorldEntity) bool {
-		dx, dy, dz := float64(e.X)-gx, float64(e.Y)-gy, float64(e.Z)-gz
-		return dx*dx+dy*dy+dz*dz <= worldInterestRadius*worldInterestRadius
-	}
-	eligible := uint16(0)
-	for _, e := range set {
-		if inside(e) {
-			eligible++
-		}
 	}
 	applied := uint16(0)
 	seen := map[uint64]bool{}
 	for _, id := range v.ids {
-		if e, member := set[id]; member && inside(e) && !seen[id] {
+		if binding.ids[id] && !seen[id] {
 			seen[id] = true
 			applied++
 		}
 	}
-	s.receipts[v.guest] = hostWorldReceipt{v.guest, v.seq, v.committed, applied, eligible, now}
+	s.receipts[v.guest] = hostWorldReceipt{v.guest, v.seq, v.snapshot, v.committed, applied, uint16(len(binding.ids)), now}
 	return true
 }
 
@@ -142,21 +120,4 @@ func (s *hostWorldAuthority) receiptPacket(recipient, inc uint64, h storyHost, p
 		binary.BigEndian.PutUint16(b[o+16:o+18], uint16(age))
 	}
 	return b
-}
-
-// Called with each newly committed cut: its records and positions.
-func (s *hostWorldAuthority) rememberCommit(seq uint32, records map[uint64]WorldEntity) {
-	if s.history == nil {
-		s.history = map[uint32]map[uint64]WorldEntity{}
-	}
-	set := make(map[uint64]WorldEntity, len(records))
-	for id, e := range records {
-		set[id] = e
-	}
-	s.history[seq] = set
-	for old := range s.history {
-		if int32(seq-old) >= hostWorldCommitHistory {
-			delete(s.history, old)
-		}
-	}
 }

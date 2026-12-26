@@ -36,11 +36,12 @@ int main(int argc,char** argv){if(argc!=2)return 2;const unsigned port=unsigned(
  assert(until([&](auto now){auto s=guest.host_world_status(now);return s.observation&&s.peds==10&&s.cars==3&&guest_live(WorldPed)==10&&guest_live(WorldVehicle)==3;}));
  assert(last==HostCut::Sent&&pub.stats().live_peds==11&&pub.stats().live_cars==3);
  // Guest receipt reaches only the host, carrying the commit the guest applied (never a newer one).
- // Only IDs of the current cut count: a made-up ID is ignored by the relay.
- assert(until([&](auto now){std::vector<uint64_t> ids;for(const auto& e:guest.world_entities)if(e.owner==host.identity()&&e.op!=WorldDespawn&&e.kind==WorldPed)ids.push_back(e.id);
-  ids.push_back((host.identity()&0xffffffff00000000ull)|0xfffffff0u);guest.send_host_world_receipt(ids,uint16_t(guest_live(WorldPed)+guest_live(WorldVehicle)),now);
+ // Only records of the guest's own complete, bound snapshot count: a made-up
+ // record is ignored, and the guest names the snapshot's own commit.
+ assert(until([&](auto now){std::vector<WorldEntity> applied;for(const auto& e:guest.world_entities)if(e.owner==host.identity()&&e.op!=WorldDespawn&&e.kind==WorldPed)applied.push_back(e);
+  WorldEntity fake=applied.front();fake.id=(host.identity()&0xffffffff00000000ull)|0xfffffff0u;applied.push_back(fake);guest.send_host_world_receipt(applied,now);
   const auto r=host.host_world_receipts(now);return r.size()==1&&r[0].guest==guest.identity()&&r[0].applied==10&&r[0].eligible==13&&r[0].committed&&int32_t(host.host_world_status(now).committed-r[0].committed)>=0&&int32_t(host.host_world_status(now).committed-r[0].committed)<8;}));
- assert(guest.host_world_receipts().empty()&&!host.send_host_world_receipt({},1));
+ assert(guest.host_world_receipts().empty()&&!host.send_host_world_receipt({}));
  // The slot is freed in the pool (destroyed or streamed out by the engine). Exactly that record retires.
  auto id_of=[&](Pose p){for(const auto& e:guest.world_entities)if(e.owner==host.identity()&&e.op!=WorldDespawn&&e.x==p.x&&e.y==p.y)return e.id;return uint64_t(0);};
  const uint64_t killed=id_of(live[11<<8|1].p);assert(killed);

@@ -353,12 +353,12 @@ func nativeServeCount(c *net.UDPConn,count *atomic.Int32)error{
  peers:=map[string]nativePeer{}
  world:=map[uint64]WorldEntity{}
  var worldSnapshotSequence uint32
- var snapshotClock worldSnapshotClock
- flushWorld:=func(now time.Time){
-  if snapshotClock.take(now){sendWorldSnapshots(c,peers,world,&worldSnapshotSequence)}
- }
  var hostStory storyHost
  var hostWorld hostWorldAuthority
+ var snapshotClock worldSnapshotClock
+ flushWorld:=func(now time.Time){
+  if snapshotClock.take(now){sendWorldSnapshots(c,peers,world,&worldSnapshotSequence);sendHostWorldBindings(c,peers,hostWorld.bindSnapshots(peers,world,hostStory,worldSnapshotSequence,incarnation,now))}
+ }
  var missionCandidate hostMissionCandidate
  var missionCue hostMissionCue
  var hits missionHitState

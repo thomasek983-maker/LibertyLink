@@ -4,11 +4,12 @@ package main
 import (
 	"encoding/binary"
 	"math"
+	"net"
 	"testing"
 	"time"
 )
 
-func ackWire(guest, inc, host uint64, epoch, seq, committed uint32, received uint16, ids ...uint64) []byte {
+func ackWire(guest, inc, host uint64, epoch, seq, snapshot, committed uint32, received uint16, ids ...uint64) []byte {
 	b := make([]byte, hostWorldAckSize+8*len(ids))
 	copy(b, hostWorldAck)
 	binary.BigEndian.PutUint64(b[8:16], guest)
@@ -16,9 +17,10 @@ func ackWire(guest, inc, host uint64, epoch, seq, committed uint32, received uin
 	binary.BigEndian.PutUint64(b[24:32], host)
 	binary.BigEndian.PutUint32(b[32:36], epoch)
 	binary.BigEndian.PutUint32(b[36:40], seq)
-	binary.BigEndian.PutUint32(b[40:44], committed)
-	binary.BigEndian.PutUint16(b[44:46], uint16(len(ids)))
-	binary.BigEndian.PutUint16(b[46:48], received)
+	binary.BigEndian.PutUint32(b[40:44], snapshot)
+	binary.BigEndian.PutUint32(b[44:48], committed)
+	binary.BigEndian.PutUint16(b[48:50], uint16(len(ids)))
+	binary.BigEndian.PutUint16(b[50:52], received)
 	for i, id := range ids {
 		binary.BigEndian.PutUint64(b[hostWorldAckSize+8*i:], id)
 	}
@@ -38,51 +40,50 @@ func receiptOf(t *testing.T, b []byte, guest uint64) (committed uint32, applied,
 	return
 }
 
-func peerAt(id uint64, x, y, z float32, now time.Time) nativePeer {
-	p := nativePeer{id: id, seen: now}
+func peerAt(id uint64, port int, x, y, z float32, now time.Time) nativePeer {
+	p := nativePeer{id: id, seen: now, address: &net.UDPAddr{IP: net.IPv4(127, 0, 0, 1), Port: port}}
 	for i, v := range []float32{x, y, z} {
 		binary.BigEndian.PutUint32(p.data[20+4*i:24+4*i], math.Float32bits(v))
 	}
 	return p
 }
 
-func TestHostWorldReceiptScope(t *testing.T) {
+func TestHostWorldReceiptBoundToRecipientSnapshot(t *testing.T) {
 	now := time.Now()
 	h := storyHost{id: 1, epoch: 4, endpoint: "h", seen: now}
-	guest := peerAt(2, 0, 0, 0, now)
-	peers := map[string]nativePeer{"g": guest, "h": {id: 1, seen: now}}
+	guest := peerAt(2, 2, 0, 0, 0, now)
+	peers := map[string]nativePeer{"g": guest, "h": peerAt(1, 1, 0, 0, 0, now)}
 	s := hostWorldAuthority{owner: 1, epoch: 4, endpoint: "h"}
 	ack := func(p nativePeer, b []byte) bool {
 		v, ok := parseHostWorldAck(b)
 		return ok && s.acknowledge(p, h, v, 9, now)
 	}
-	cut := map[uint64]WorldEntity{10: {X: 10}, 11: {X: 20}, 12: {X: 30}, 13: {X: 400}} // 13 is outside the guest's interest
-	if ack(guest, ackWire(2, 9, 1, 4, 1, 77, 5, 10, 11)) {
-		t.Fatal("receipt accepted without a committed observation")
+	ped := func(id uint64, x float32) WorldEntity {
+		return WorldEntity{ID: id, Owner: 1, Kind: worldPed, Op: worldSpawn, Flags: worldHostVisualPed, Model: 1, X: x, Seen: now}
 	}
-	s.seen, s.committed, s.active = now, 77, cut
-	s.rememberCommit(77, cut)
+	world := map[uint64]WorldEntity{10: ped(10, 10), 11: ped(11, 20), 12: ped(12, 30), 13: ped(13, 400)} // 13 outside the guest's interest
+	s.seen, s.committed = now, 77
+	s.active = map[uint64]WorldEntity{10: world[10], 11: world[11], 12: world[12], 13: world[13]}
+	if b := s.bindSnapshots(peers, world, h, 500, 9, now); len(b) != 1 || len(b["g"]) != hostWorldBindingSize+3*8 || binary.BigEndian.Uint16(b["g"][44:46]) != 3 {
+		t.Fatalf("binding wrong: %v", b)
+	}
 	for _, bad := range [][]byte{
-		ackWire(2, 8, 1, 4, 1, 77, 5, 10),     // other relay incarnation
-		ackWire(2, 9, 3, 4, 1, 77, 5, 10),     // other host
-		ackWire(2, 9, 1, 5, 1, 77, 5, 10),     // other epoch
-		ackWire(2, 9, 1, 4, 1, 77, 1, 10, 11), // more applied than received
-		ackWire(3, 9, 1, 4, 1, 77, 5, 10),     // sender is not the named guest
-		ackWire(2, 9, 1, 4, 1, 76, 5, 10),     // a sequence the relay never committed
-		ackWire(2, 9, 1, 4, 1, 0, 5, 10),      // no commit
-		ackWire(2, 9, 1, 4, 0, 77, 5, 10),     // no receipt sequence
-		ackWire(2, 9, 1, 4, 1, 77, 5, 10)[:hostWorldAckSize+4],
+		ackWire(2, 8, 1, 4, 1, 500, 77, 3, 10),     // other relay incarnation
+		ackWire(2, 9, 3, 4, 1, 500, 77, 3, 10),     // other host
+		ackWire(2, 9, 1, 5, 1, 500, 77, 3, 10),     // other epoch
+		ackWire(2, 9, 1, 4, 1, 501, 77, 3, 10),     // a snapshot never sent to this guest
+		ackWire(2, 9, 1, 4, 1, 500, 78, 3, 10),     // the snapshot carried another commit
+		ackWire(2, 9, 1, 4, 1, 500, 77, 2, 10),     // incomplete membership received
+		ackWire(3, 9, 1, 4, 1, 500, 77, 3, 10),     // sender is not the named guest
+		ackWire(2, 9, 1, 4, 0, 500, 77, 3, 10),     // no receipt sequence
+		ackWire(2, 9, 1, 4, 1, 500, 77, 1, 10, 11), // more applied than received
 	} {
 		if ack(guest, bad) {
 			t.Fatalf("receipt outside scope accepted: %x", bad)
 		}
 	}
-	if ack(peerAt(1, 0, 0, 0, now), ackWire(1, 9, 1, 4, 1, 77, 5, 10)) {
-		t.Fatal("host acknowledged its own cut")
-	}
-	// Only IDs of that commit and inside the guest's interest count; the
-	// host is told how many of that commit the guest was eligible for.
-	if !ack(guest, ackWire(2, 9, 1, 4, 1, 77, 5, 10, 10, 13, 99)) {
+	// 13 was never in this guest's snapshot; duplicates and invented IDs never count.
+	if !ack(guest, ackWire(2, 9, 1, 4, 1, 500, 77, 3, 10, 10, 13)) {
 		t.Fatal("valid receipt refused")
 	}
 	if s.receiptPacket(2, 9, h, peers, now) != nil {
@@ -91,64 +92,50 @@ func TestHostWorldReceiptScope(t *testing.T) {
 	if c, applied, eligible, ok := receiptOf(t, s.receiptPacket(1, 9, h, peers, now), 2); !ok || c != 77 || applied != 1 || eligible != 3 {
 		t.Fatalf("bad receipt c=%d applied=%d eligible=%d", c, applied, eligible)
 	}
-	// Domi #8103285126: a fresh zero report, then a byte-identical replay of
-	// the older full report. The replay must not overwrite the newer one.
-	full := ackWire(2, 9, 1, 4, 2, 77, 5, 10, 11, 12)
-	if !ack(guest, full) || !ack(guest, ackWire(2, 9, 1, 4, 3, 77, 5)) {
+	// Domi #8103743909: the host commits 78 (entity 10 moved), but this
+	// guest's snapshot 501 is lost. It can only acknowledge 500, which stays
+	// labelled as commit 77, never 78.
+	world[10] = ped(10, 150)
+	s.committed = 78
+	s.active[10] = world[10]
+	s.bindSnapshots(peers, world, h, 501, 9, now)
+	if ack(guest, ackWire(2, 9, 1, 4, 2, 500, 78, 3, 10, 11, 12)) {
+		t.Fatal("old snapshot credited as the newer commit")
+	}
+	if !ack(guest, ackWire(2, 9, 1, 4, 3, 500, 77, 3, 10, 11, 12)) {
+		t.Fatal("receipt for the received snapshot refused")
+	}
+	if c, applied, _, _ := receiptOf(t, s.receiptPacket(1, 9, h, peers, now), 2); c != 77 || applied != 3 {
+		t.Fatalf("receipt c=%d applied=%d", c, applied)
+	}
+	// Replays and reorders are refused.
+	full := ackWire(2, 9, 1, 4, 4, 501, 78, 3, 10, 11, 12)
+	if !ack(guest, full) || !ack(guest, ackWire(2, 9, 1, 4, 5, 501, 78, 3)) {
 		t.Fatal("sequenced receipts refused")
 	}
-	if ack(guest, full) {
-		t.Fatal("replayed receipt accepted")
+	if ack(guest, full) || ack(guest, ackWire(2, 9, 1, 4, 6, 500, 77, 3, 10)) {
+		t.Fatal("replay or older snapshot accepted")
 	}
-	if _, applied, _, _ := receiptOf(t, s.receiptPacket(1, 9, h, peers, now), 2); applied != 0 {
-		t.Fatalf("replay credited %d", applied)
+	if c, applied, _, _ := receiptOf(t, s.receiptPacket(1, 9, h, peers, now), 2); c != 78 || applied != 0 {
+		t.Fatalf("replay credited: c=%d applied=%d", c, applied)
 	}
-	// A newer commit removes 11. A late receipt for 77 keeps 77 and its own
-	// positions; it is never restamped as the newer commit.
-	cut2 := map[uint64]WorldEntity{10: {X: 10}, 12: {X: 30}}
-	s.committed, s.active = 78, cut2
-	s.rememberCommit(78, cut2)
-	if !ack(guest, ackWire(2, 9, 1, 4, 4, 77, 5, 10, 11)) {
-		t.Fatal("receipt for a recent commit refused")
+	// Bindings expire after the kept rounds; departed peers are forgotten.
+	for seq := uint32(502); seq < 502+hostWorldBindingKeep; seq++ {
+		s.bindSnapshots(peers, world, h, seq, 9, now)
 	}
-	if c, applied, _, _ := receiptOf(t, s.receiptPacket(1, 9, h, peers, now), 2); c != 77 || applied != 2 {
-		t.Fatalf("receipt attributed to commit %d with %d", c, applied)
+	if _, kept := s.bindings[2][501]; kept || len(s.bindings[2]) > hostWorldBindingKeep {
+		t.Fatal("bindings unbounded")
 	}
-	if !ack(guest, ackWire(2, 9, 1, 4, 5, 78, 5, 10, 11)) {
-		t.Fatal("current receipt refused")
-	}
-	if c, applied, eligible, _ := receiptOf(t, s.receiptPacket(1, 9, h, peers, now), 2); c != 78 || applied != 1 || eligible != 2 {
-		t.Fatalf("current receipt c=%d applied=%d eligible=%d", c, applied, eligible)
-	}
-	// A newer sequence naming an older commit than the last accepted is refused.
-	if ack(guest, ackWire(2, 9, 1, 4, 6, 77, 5, 10)) {
-		t.Fatal("older commit replaced a newer one")
-	}
-	// The guest moves away: same IDs, no longer in its interest, no credit.
-	far := peerAt(2, 2000, 0, 0, now)
-	if !ack(far, ackWire(2, 9, 1, 4, 7, 78, 5, 10, 12)) {
-		t.Fatal("receipt from moved guest refused")
-	}
-	if _, applied, eligible, _ := receiptOf(t, s.receiptPacket(1, 9, h, peers, now), 2); applied != 0 || eligible != 0 {
-		t.Fatal("credit outside the guest's interest")
-	}
-	// Commits older than the history window are refused.
-	for seq := uint32(79); seq < 79+hostWorldCommitHistory; seq++ {
-		s.committed = seq
-		s.rememberCommit(seq, cut2)
-	}
-	if len(s.history) > hostWorldCommitHistory {
-		t.Fatalf("history unbounded: %d", len(s.history))
-	}
-	if ack(peerAt(5, 0, 0, 0, now), ackWire(5, 9, 1, 4, 1, 78, 5, 10)) {
-		t.Fatal("expired commit accepted")
+	delete(peers, "g")
+	s.bindSnapshots(peers, world, h, 600, 9, now)
+	if _, kept := s.bindings[2]; kept {
+		t.Fatal("binding of a departed peer kept")
 	}
 	if b := s.receiptPacket(1, 9, h, peers, now.Add(2*time.Second)); len(b) != hostWorldReceiptHeader {
 		t.Fatal("stale receipt reported")
 	}
-	world := map[uint64]WorldEntity{}
 	s.receipts = map[uint64]hostWorldReceipt{2: {guest: 2, seen: now}}
-	if s.sync(world, storyHost{id: 1, epoch: 5, endpoint: "h"}, now); len(s.receipts) != 0 || len(s.history) != 0 {
-		t.Fatal("receipt or commit history survived an epoch change")
+	if s.sync(world, storyHost{id: 1, epoch: 5, endpoint: "h"}, now); len(s.receipts) != 0 || len(s.bindings) != 0 {
+		t.Fatal("receipt or binding survived an epoch change")
 	}
 }

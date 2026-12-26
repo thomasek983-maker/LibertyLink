@@ -145,7 +145,8 @@ actually holds and how many records it received for the host's current epoch:
 
 | Message | Fields after magic |
 |---|---|
-| `LLW2AK00` (48 + 8n B, guest to relay, n <= 112) | guest u64, relay incarnation u64, host u64, epoch u32, receipt sequence u32 (fresh per send), committed sequence the guest applied u32, n u16, received u16, then the n network IDs of replicas verified in the guest's latest tick |
+| `LLW2SN00` (48 + 8n B, relay to each guest after every LLW1 snapshot round) | recipient u64, incarnation u64, host u64, epoch u32, LLW1 snapshot sequence u32, commit it carries u32, n u16, 2 zero bytes, then the n sorted host-cut IDs in that recipient's snapshot |
+| `LLW2AK00` (52 + 8n B, guest to relay, n <= 112) | guest u64, relay incarnation u64, host u64, epoch u32, receipt sequence u32 (fresh per send), LLW1 snapshot sequence u32, that snapshot's bound commit u32, n u16, bound member count u16, then the n IDs whose verified record equals that snapshot's record |
 | `LLW2RC00` (28 + 18n B, relay to host only, n <= 8) | recipient u64, incarnation u64, epoch u32; per guest: guest u64, commit the guest applied u32, applied u16, eligible u16, age ms u16 |
 
 The relay accepts a receipt only from a fresh registered non-host peer for the
@@ -206,3 +207,18 @@ receipt is never permission to suppress anything.
   back to the game, not deleted). Same-model recycled ordinary peds remain a
   source-level hazard that only a live test can rule out. Vehicle-only guests send
   receipts.
+
+## Receipts bound to the data channel (Domi #8103743909)
+
+The status channel alone cannot prove what a guest applied. The relay now
+sends, after each LLW1 snapshot round, a binding naming the snapshot sequence,
+the host commit it carries and the exact host-cut IDs in that recipient's
+snapshot (kept per recipient for 8 rounds). A guest acknowledges only a
+snapshot it received completely (all chunks) whose binding is fresh and whose
+records include every bound ID, listing only replicas verified in its latest
+tick at exactly that snapshot's record (model, kind, position). The relay
+credits only IDs in that recipient's binding, requires the bound commit and
+member count, and reports the snapshot's own commit. Actual UDP test: guest
+snapshots dropped after the host moved its entity (x110 to x150) while status
+flowed; no receipt named the newer commit; after recovery the x150 record is
+acknowledged.
