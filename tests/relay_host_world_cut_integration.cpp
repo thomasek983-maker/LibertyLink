@@ -36,6 +36,10 @@ int main(int argc,char** argv){if(argc!=2)return 2;const unsigned port=unsigned(
  auto guest_has=[&](uint64_t id){const auto* e=guest.world_entity(id);return e&&e->op!=WorldDespawn;};
  assert(until([&](auto now){auto s=guest.host_world_status(now);return s.observation&&s.peds==10&&s.cars==3&&guest_live(WorldPed)==10&&guest_live(WorldVehicle)==3;}));
  assert(last==HostCut::Sent&&pub.stats().live_peds==11&&pub.stats().live_cars==3);
+ // Guest receipt reaches only the host, stamped with the relay's committed cut.
+ assert(until([&](auto now){guest.send_host_world_receipt(uint16_t(guest_live(WorldPed)),uint16_t(guest_live(WorldPed)+guest_live(WorldVehicle)),now);
+  const auto r=host.host_world_receipts(now);return r.size()==1&&r[0].guest==guest.identity()&&r[0].applied==10&&r[0].received==13&&r[0].committed==host.host_world_status(now).committed;}));
+ assert(guest.host_world_receipts().empty()&&!host.send_host_world_receipt(1,1));
  // Destruction: the slot is freed in the pool. Exactly that record retires.
  auto id_of=[&](Pose p){for(const auto& e:guest.world_entities)if(e.owner==host.identity()&&e.op!=WorldDespawn&&e.x==p.x&&e.y==p.y)return e.id;return uint64_t(0);};
  const uint64_t killed=id_of(live[11<<8|1].p);assert(killed);
@@ -71,6 +75,8 @@ int main(int argc,char** argv){if(argc!=2)return 2;const unsigned port=unsigned(
   while(Clock::now()<end){auto now=Clock::now();host.tick(hp,now,"127.0.0.1",port);host.send_story_sample(false,now);guest.tick(gp,now,"127.0.0.1",port);guest.send_story_sample(false,now);std::this_thread::sleep_for(std::chrono::milliseconds(20));}
   assert(until([&](auto now){auto s=guest.host_world_status(now);return pub.stats().renewed>renewed&&s.observation&&s.peds>60;}));
   for(uint64_t id:old)assert(!guest_has(id));}
+ // A guest that stops reporting disappears from the host's receipts.
+ assert(until([&](auto now){return host.host_world_receipts(now).empty();}));
  // Mission start: authority ends; relay retires all host cut records.
  mission=true;assert(until([&](auto now){auto s=guest.host_world_status(now);return guest.story(now).active&&!s.observation&&guest_live(WorldPed)==0;}));assert(until([&](auto){return last==HostCut::Idle;}));
  std::puts("Actual C++ host/guest with Go relay: complete pool cut, destruction vs streaming, ID renewal, refusal, reconnect, crowding and mission retirement PASS");

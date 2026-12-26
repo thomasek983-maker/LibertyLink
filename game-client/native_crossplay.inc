@@ -1295,8 +1295,9 @@ void llmp_native_tick() {
       static Clock::time_point host_world_notice{};static HostCut host_world_noted=HostCut::Idle;
       if(result!=host_world_noted||host_world_notice==Clock::time_point{}||now<host_world_notice||now-host_world_notice>=std::chrono::seconds(5)){
         host_world_notice=now;host_world_noted=result;const auto& st=host_world.stats();
-        log::info("LLMP: host world cut {} (pool {}); live peds={} vehicles={}; published peds={} vehicles={} radius={:.0f}; destroyed={} withdrawn={} renewed={}",
-          host_cut_name(result),pool_failure_name(st.pool),st.live_peds,st.live_cars,st.peds,st.cars,st.radius,st.destroyed,st.withdrawn,st.renewed);
+        log::info("LLMP: host world cut {} (pool {}); live peds={} vehicles={}; published peds={} vehicles={} radius={:.0f}; destroyed={} withdrawn={} renewed={}; guest receipts={}",
+          host_cut_name(result),pool_failure_name(st.pool),st.live_peds,st.live_cars,st.peds,st.cars,st.radius,st.destroyed,st.withdrawn,st.renewed,client.host_world_receipts(now).size());
+        for(const auto& g:client.host_world_receipts(now))log::info("LLMP: guest holds {} of {} host records (cut {})",g.applied,g.received,g.committed);
       }
     }
     const bool ambient_authorized=(scan_peds||scan_parked)&&!host_world_scope;
@@ -1721,6 +1722,11 @@ void llmp_native_tick() {
   },true);
   const bool ambient_ped_guest=ambient_vehicle_guest_allowed(peds_allowed&&connected,client.identity(),parked_story);
   const bool ambient_ped_motion_safe=ambient_ped_guest&&LLMPMiniAccess(false,me)==MiniAccess::Ready;
+  ambient_peds.focus(own);
+  parked_visuals.focus(own);
+  {static Clock::time_point guest_world_notice{};if(ambient_ped_guest&&(guest_world_notice==Clock::time_point{}||now<guest_world_notice||now-guest_world_notice>=std::chrono::seconds(5))){guest_world_notice=now;const auto ps=ambient_peds.stats();const auto vs=parked_visuals.stats();
+   log::info("LLMP: guest host-world replicas peds {}/{} vehicles {}/{} (live/received), nearest-first evictions {}",ps.live,ps.candidates,vs.live,vs.candidates,ps.evicted+vs.evicted);}}
+  if(ambient_ped_guest){const auto ps=ambient_peds.stats();const auto vs=parked_visuals.stats();client.send_host_world_receipt(uint16_t(std::min<size_t>(ps.live+vs.live,host_world_max)),uint16_t(std::min<size_t>(ps.candidates+vs.candidates,host_world_max)),now);}
   ambient_peds.tick(ambient_ped_guest,parked_story.id,client.world_entities,now,
     [&](const WorldEntity& e)->uint32_t{
       if(!ordinary_ped_model_allowed(e.model)||!n::IsModelInCdimage(e.model)||!n::IsThisModelAPed(e.model))return 0;

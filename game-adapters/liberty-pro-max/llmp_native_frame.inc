@@ -660,9 +660,10 @@ void LLMPNativeFrame(bool trainer_toggle) {
         static Clock::time_point host_world_notice{};static HostCut host_world_noted=HostCut::Idle;
         if(result!=host_world_noted||host_world_notice==Clock::time_point{}||now<host_world_notice||now-host_world_notice>=std::chrono::seconds(5)){
           host_world_notice=now;host_world_noted=result;const auto& st=host_world.stats();
-          WarnF("LLMP: host world cut %s (pool %s); live peds=%u vehicles=%u; published peds=%u vehicles=%u radius=%.0f; destroyed=%llu withdrawn=%llu renewed=%llu\n",
+          WarnF("LLMP: host world cut %s (pool %s); live peds=%u vehicles=%u; published peds=%u vehicles=%u radius=%.0f; destroyed=%llu withdrawn=%llu renewed=%llu; guest receipts=%zu\n",
             host_cut_name(result),pool_failure_name(st.pool),st.live_peds,st.live_cars,st.peds,st.cars,double(st.radius),
-            (unsigned long long)st.destroyed,(unsigned long long)st.withdrawn,(unsigned long long)st.renewed);
+            (unsigned long long)st.destroyed,(unsigned long long)st.withdrawn,(unsigned long long)st.renewed,client.host_world_receipts(now).size());
+          for(const auto& g:client.host_world_receipts(now))WarnF("LLMP: guest holds %u of %u host records (cut %u)\n",unsigned(g.applied),unsigned(g.received),g.committed);
         }
       }
       const bool ambient_authorized=(scan_peds||scan_parked)&&!host_world_scope;
@@ -1110,6 +1111,11 @@ void LLMPNativeFrame(bool trainer_toggle) {
     // Existing frozen visual fallback remains available; task locomotion is
     // limited to an additionally checked outdoor, playable free-roam frame.
     const bool ambient_ped_motion_safe=ambient_ped_guest&&LLMPMiniAccess(false)==MiniAccess::Ready;
+    ambient_peds.focus(own);
+    parked_visuals.focus(own);
+    {static Clock::time_point guest_world_notice{};if(ambient_ped_guest&&(guest_world_notice==Clock::time_point{}||now<guest_world_notice||now-guest_world_notice>=std::chrono::seconds(5))){guest_world_notice=now;const auto ps=ambient_peds.stats();const auto vs=parked_visuals.stats();
+     WarnF("LLMP: guest host-world replicas peds %zu/%zu vehicles %zu/%zu (live/received), nearest-first evictions %zu\n",ps.live,ps.candidates,vs.live,vs.candidates,ps.evicted+vs.evicted);}}
+    if(ambient_ped_guest){const auto ps=ambient_peds.stats();const auto vs=parked_visuals.stats();client.send_host_world_receipt(uint16_t(std::min<size_t>(ps.live+vs.live,host_world_max)),uint16_t(std::min<size_t>(ps.candidates+vs.candidates,host_world_max)),now);}
     ambient_peds.tick(ambient_ped_guest,parked_story.id,client.world_entities,now,
       [&](const WorldEntity& e)->uint32_t{
         if(!B(IS_MODEL_IN_CDIMAGE,{e.model})||!B(is_ped,{e.model}))return 0;

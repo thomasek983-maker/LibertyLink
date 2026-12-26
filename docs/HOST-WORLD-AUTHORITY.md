@@ -135,3 +135,22 @@ epoch; a long free-roam session can exhaust that and needs a new epoch.
 Tests: `native_entity_pool_test` (synthetic memory) and
 `relay_host_world_cut_integration` (actual C++ host/guest, actual Go relay).
 No GTA runtime was available.
+
+## Guest application and receipts (LLW2AK00 / LLW2RC00)
+
+Guest replicas are chosen nearest-first (20 m hysteresis) when the host sends
+more records than the guest replica cap (still 9 per kind, a crash guard).
+Each guest reports, at most twice a second, how many replicas it actually
+holds and how many records it received for the host's current epoch:
+
+| Message | Fields after magic |
+|---|---|
+| `LLW2AK00` (40 B, guest to relay) | guest u64, relay incarnation u64, host u64, epoch u32, applied u16, received u16 |
+| `LLW2RC00` (28 + 18n B, relay to host only, n <= 8) | recipient u64, incarnation u64, epoch u32; per guest: guest u64, relay committed sequence u32, applied u16, received u16, age ms u16 |
+
+The relay accepts a receipt only from a fresh registered non-host peer for the
+current host, epoch and incarnation while a committed cut exists, stamps it
+with its own committed sequence, sends receipts only to the host (after the
+host's LLW2 poll), expires them after 1.5 s and drops them on any epoch change.
+Old relays ignore `LLW2AK00`; old clients ignore `LLW2RC00`. A receipt is a
+count, not per-entity proof and never permission to suppress anything.

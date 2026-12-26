@@ -89,6 +89,7 @@ type hostWorldAuthority struct {
 	committed uint32
 	active    map[uint64]WorldEntity
 	retired   map[uint64]bool
+	receipts  map[uint64]hostWorldReceipt
 }
 
 func (s *hostWorldAuthority) retire(world map[uint64]WorldEntity, now time.Time) bool {
@@ -103,6 +104,7 @@ func (s *hostWorldAuthority) retire(world map[uint64]WorldEntity, now time.Time)
 		s.retired[id] = true
 	}
 	s.active = nil
+	s.receipts = nil
 	s.seen = time.Time{}
 	s.flags = 0
 	return changed

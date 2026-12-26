@@ -658,6 +658,21 @@ inline std::vector<std::vector<uint8_t>> host_world_upload(uint64_t host,uint64_
  const size_t chunks=std::max<size_t>(1,(records.size()+world_max_records-1)/world_max_records);std::vector<std::vector<uint8_t>> out;
  for(size_t chunk=0;chunk<chunks;++chunk){const size_t start=chunk*world_max_records,end=std::min(start+world_max_records,records.size());std::vector<uint8_t> b(host_world_header+(end-start)*world_record_size);std::memcpy(b.data(),"LLW2UP00",8);put64(b.data()+8,host);put64(b.data()+16,inc);host_world_put32(b.data()+24,epoch);host_world_put32(b.data()+28,seq);put16(b.data()+32,flags);put16(b.data()+34,uint16_t(end-start));put16(b.data()+36,uint16_t(chunk));put16(b.data()+38,uint16_t(chunks));for(size_t i=start;i<end;++i)encode_world_record(b.data()+host_world_header+(i-start)*world_record_size,records[i]);out.push_back(std::move(b));}return out;
 }
+// LLW2 guest receipt: what a guest holds of the host's current cut. Only the
+// host receives the relay's collected receipts; they never authorize deletion.
+inline constexpr size_t host_world_ack_size=40,host_world_receipt_header=28,host_world_receipt_record=18,host_world_receipt_max=8;
+struct HostWorldReceipt{uint64_t guest=0;uint32_t committed=0;uint16_t applied=0,received=0,age_ms=0;};
+struct HostWorldReceipts{uint64_t incarnation=0;uint32_t epoch=0;std::vector<HostWorldReceipt> guests;Clock::time_point seen{};};
+inline std::array<uint8_t,host_world_ack_size> host_world_ack(uint64_t guest,uint64_t inc,uint64_t host,uint32_t epoch,uint16_t applied,uint16_t received){
+ std::array<uint8_t,host_world_ack_size> b{};std::memcpy(b.data(),"LLW2AK00",8);put64(b.data()+8,guest);put64(b.data()+16,inc);put64(b.data()+24,host);host_world_put32(b.data()+32,epoch);put16(b.data()+36,applied);put16(b.data()+38,received);return b;
+}
+inline bool parse_host_world_receipts(const uint8_t* b,size_t n,uint64_t own,HostWorldReceipts& out){
+ if(n<host_world_receipt_header||std::memcmp(b,"LLW2RC00",8)||(n-host_world_receipt_header)%host_world_receipt_record||(n-host_world_receipt_header)/host_world_receipt_record>host_world_receipt_max||get64(b+8)!=own||!own)return false;
+ HostWorldReceipts r{};r.incarnation=get64(b+16);r.epoch=host_world_u32(b+24);if(!r.incarnation||!r.epoch)return false;
+ for(size_t o=host_world_receipt_header;o<n;o+=host_world_receipt_record){HostWorldReceipt g{get64(b+o),host_world_u32(b+o+8),get16(b+o+12),get16(b+o+14),get16(b+o+16)};
+  if(!g.guest||g.guest==own||g.applied>g.received||g.received>host_world_max)return false;r.guests.push_back(g);}
+ out=std::move(r);return true;
+}
 // Acknowledged local host active-state edges (public collaboration origin
 // 20c5e2e27cb86b6c7c4407ff52bffce383e76abf). Keep new mission effects
 // suspended until an actual relay epoch acknowledges queued transitions.
@@ -1022,8 +1037,17 @@ template<uint8_t Kind> class AmbientVisuals {
  std::unordered_map<uint64_t,Replica> replicas;
  uint64_t authority=0;
  static constexpr size_t cap=9;
+ // The guest player's own position, if known this frame. With more host
+ // records than the replica cap, the nearest ones win instead of map order.
+ Pose focus_{};bool focus_known_=false;
+ static constexpr float focus_hysteresis=20.f;
+ float distance(const WorldEntity& e)const{const float x=e.x-focus_.x,y=e.y-focus_.y,z=e.z-focus_.z;return std::sqrt(x*x+y*y+z*z);}
 public:
+ struct Stats {size_t candidates=0,live=0,evicted=0;};
  bool uses(uint32_t handle)const{for(const auto& item:replicas)if(item.second.handle==handle&&handle)return true;return false;}
+ // Call once per frame before tick(); an invalid pose keeps legacy order.
+ void focus(Pose p){focus_=p;focus_known_=valid(p);}
+ const Stats& stats()const{return stats_;}
  template<class Create,class Usable,class Move,class Release>
  void tick(bool allowed,uint64_t host,const std::vector<WorldEntity>& world,Clock::time_point now,Create create,Usable usable,Move move,Release release){
   const auto discard=[&](Replica& r){if(r.handle){
@@ -1035,11 +1059,28 @@ public:
    else return usable(r.handle,r.model);
   };
   if(!allowed||!host||authority!=host){for(auto& item:replicas)discard(item.second);replicas.clear();authority=allowed?host:0;}
-  if(!allowed||!host)return;
-  for(const auto& e:world){
-   if(e.kind!=Kind||e.owner!=host||!e.id)continue;
-   if constexpr(Kind==WorldPed){if(e.flags!=world_host_visual_ped)continue;}
-   if constexpr(Kind==WorldVehicle){if(moving_traffic_record(e)&&(!moving_traffic_sync_enabled()||!moving_traffic_visual_test_enabled()))continue;}
+  if(!allowed||!host){stats_={};return;}
+  const auto relevant=[&](const WorldEntity& e){
+   if(e.kind!=Kind||e.owner!=host||!e.id)return false;
+   if constexpr(Kind==WorldPed){if(e.flags!=world_host_visual_ped)return false;}
+   if constexpr(Kind==WorldVehicle){if(moving_traffic_record(e)&&(!moving_traffic_sync_enabled()||!moving_traffic_visual_test_enabled()))return false;}
+   return true;};
+  const auto live_candidate=[&](const WorldEntity& e){return e.op!=WorldDespawn&&valid_world(e)&&(Kind!=WorldVehicle||car_id(e.model))&&e.seen!=Clock::time_point{}&&now>=e.seen&&now-e.seen<std::chrono::seconds(3);};
+  std::vector<const WorldEntity*> order;order.reserve(world.size());
+  for(const auto& e:world)if(relevant(e))order.push_back(&e);
+  stats_.candidates=size_t(std::count_if(order.begin(),order.end(),[&](const auto* e){return live_candidate(*e);}));
+  if(focus_known_){
+   std::stable_sort(order.begin(),order.end(),[&](const auto* a,const auto* b){const bool la=live_candidate(*a),lb=live_candidate(*b);if(la!=lb)return la;return distance(*a)<distance(*b);});
+   // Release a far replica (ours only) when a clearly nearer record has no slot.
+   size_t rank=0;float cutoff=-1.f;
+   for(const auto* e:order){if(!live_candidate(*e))break;if(++rank==cap){cutoff=distance(*e);break;}}
+   if(cutoff>=0.f&&replicas.size()>=cap)for(auto it=replicas.begin();it!=replicas.end();){
+    const auto at=std::find_if(order.begin(),order.end(),[&](const auto* e){return e->id==it->first;});
+    if(at!=order.end()&&live_candidate(**at)&&distance(**at)>cutoff+focus_hysteresis){discard(it->second);it=replicas.erase(it);++stats_.evicted;}else ++it;
+   }
+  }
+  for(const auto* entry:order){
+   const auto& e=*entry;
    auto found=replicas.find(e.id);
    if(e.op==WorldDespawn){if(found!=replicas.end()){discard(found->second);replicas.erase(found);}continue;}
    if(!valid_world(e)||(Kind==WorldVehicle&&!car_id(e.model))||e.seen==Clock::time_point{}||now<e.seen||now-e.seen>=std::chrono::seconds(3))continue;
@@ -1073,7 +1114,10 @@ public:
   for(auto it=replicas.begin();it!=replicas.end();){
    if(now>=it->second.seen&&now-it->second.seen>=std::chrono::seconds(3)){discard(it->second);it=replicas.erase(it);}else ++it;
   }
+  stats_.live=size_t(std::count_if(replicas.begin(),replicas.end(),[](const auto& r){return r.second.handle!=0;}));
  }
+private:
+ Stats stats_{};
 };
 using AmbientVehicleVisuals=AmbientVisuals<WorldVehicle>;
 using AmbientPedVisuals=AmbientVisuals<WorldPed>;
@@ -2238,6 +2282,7 @@ class Client {
  WorldChunkWindow snapshot_window;Clock::time_point parked_appearance_cap_seen{};bool parked_appearance_cap_batch=false;
  HostStoryState host_story{};StorySampleQueue story_samples_{};RelayIncarnation relay_incarnation_{};
  HostWorldObservation host_world_{};uint32_t host_world_request_=0,host_world_upload_seq_=0;Clock::time_point host_world_polled_{},host_world_uploaded_{};
+ HostWorldReceipts host_world_receipts_{};Clock::time_point host_world_acked_{};
  HostMissionCandidate host_mission_candidate{},result_candidate_witness{};uint32_t mission_seq=0;
  HostMissionCue host_mission_cue{};uint32_t cue_seq=0;Clock::time_point cue_sent{};
  HostWaypoint host_waypoint{};uint32_t waypoint_seq=0;
@@ -2625,7 +2670,7 @@ class Client {
   }
   chat_.reset();social_.reset();
   kicked_=false;kick_pending_={};kick_confirmed_={};kick_sent_=kick_confirmed_at_={};kick_sequence_=0;
-  own=0;seq=ack_seq=world_seq=story_seq=0;sent=attempt=ack=world_sent=nickname_sent=mission_sent=waypoint_sent=environment_sent=environment_requested={};host_environment={};environment_seq=0;environment_published=false;observed_wanted={};wanted_seq=0;wanted_sent={};wanted_published=false;modules_={};modules_seq=0;modules_sent={};cargo_handle_=cargo_model_=cargo_generation_=cargo_sent_seq_=0;cargo_announced_=false;taxi_generation_.reset();taxi_sent_seq_=0;human_previous_={};human_sent_seq_=0;acl_={};acl_write_={};acl_seq=0;acl_sent={};host_story={};story_samples_={};relay_incarnation_={};host_world_={};host_world_request_=host_world_upload_seq_=0;host_world_polled_=host_world_uploaded_={};host_mission_candidate={};result_candidate_witness={};mission_seq=0;host_mission_cue={};cue_seq=0;cue_sent={};host_waypoint={};waypoint_seq=0;host_route={};route_seq=0;route_sent={};host_coordinates={};coordinate_seq=0;coordinate_sent={};host_checkpoints={};checkpoint_seq=0;checkpoint_sent={};host_result={};result_sent={};verified_result_epoch_sent_=verified_result_seq_sent_=0;host_actors={};actors_sent={};actors_seq=0;reset_hits();host_scene_camera={};scene_camera_seq=0;scene_camera_sent={};peers={};world_map.clear();snapshot_window={};parked_appearance_cap_seen={};parked_appearance_cap_batch=false;world_entities.clear();local_tracks.clear();local_entity_sequence=1;acknowledged={};acknowledged_at=seat_revoked_at={};history={};rtt=-1;
+  own=0;seq=ack_seq=world_seq=story_seq=0;sent=attempt=ack=world_sent=nickname_sent=mission_sent=waypoint_sent=environment_sent=environment_requested={};host_environment={};environment_seq=0;environment_published=false;observed_wanted={};wanted_seq=0;wanted_sent={};wanted_published=false;modules_={};modules_seq=0;modules_sent={};cargo_handle_=cargo_model_=cargo_generation_=cargo_sent_seq_=0;cargo_announced_=false;taxi_generation_.reset();taxi_sent_seq_=0;human_previous_={};human_sent_seq_=0;acl_={};acl_write_={};acl_seq=0;acl_sent={};host_story={};story_samples_={};relay_incarnation_={};host_world_={};host_world_receipts_={};host_world_acked_={};host_world_request_=host_world_upload_seq_=0;host_world_polled_=host_world_uploaded_={};host_mission_candidate={};result_candidate_witness={};mission_seq=0;host_mission_cue={};cue_seq=0;cue_sent={};host_waypoint={};waypoint_seq=0;host_route={};route_seq=0;route_sent={};host_coordinates={};coordinate_seq=0;coordinate_sent={};host_checkpoints={};checkpoint_seq=0;checkpoint_sent={};host_result={};result_sent={};verified_result_epoch_sent_=verified_result_seq_sent_=0;host_actors={};actors_sent={};actors_seq=0;reset_hits();host_scene_camera={};scene_camera_seq=0;scene_camera_sent={};peers={};world_map.clear();snapshot_window={};parked_appearance_cap_seen={};parked_appearance_cap_batch=false;world_entities.clear();local_tracks.clear();local_entity_sequence=1;acknowledged={};acknowledged_at=seat_revoked_at={};history={};rtt=-1;
  }
  Client()=default;Client(const Client&)=delete;Client& operator=(const Client&)=delete;
  ~Client(){if(fd!=invalid)close_socket(fd);
@@ -2652,6 +2697,21 @@ class Client {
  bool send_host_world(uint16_t flags,const std::vector<WorldEntity>& records,Clock::time_point now=Clock::now()){
   const auto h=story(now);const auto inc=relay_incarnation_.value();if(!connected(now)||fd==invalid||!inc||host_world_status(now).incarnation!=inc||h.id!=own||h.active||!h.epoch||(host_world_uploaded_!=Clock::time_point{}&&(now<host_world_uploaded_||now-host_world_uploaded_<std::chrono::milliseconds(100))))return false;
   auto batch=host_world_upload(own,inc,h.epoch,host_world_upload_seq_+1,flags,records);if(batch.empty())return false;++host_world_upload_seq_;host_world_uploaded_=now;bool ok=true;for(const auto& b:batch)if(send(fd,reinterpret_cast<const char*>(b.data()),static_cast<int>(b.size()),0)!=static_cast<int>(b.size()))ok=false;return ok;
+ }
+ // Guest: report what this machine holds of the current host cut (<=2 Hz).
+ bool send_host_world_receipt(uint16_t applied,uint16_t received,Clock::time_point now=Clock::now()){
+  const auto o=host_world_status(now);const auto h=story(now);
+  if(fd==invalid||!own||!o.observation||!o.host||o.host==own||h.id!=o.host||h.active||applied>received||received>host_world_max||
+     (host_world_acked_!=Clock::time_point{}&&now>=host_world_acked_&&now-host_world_acked_<std::chrono::milliseconds(500)))return false;
+  const auto b=host_world_ack(own,o.incarnation,o.host,o.epoch,applied,received);
+  if(send(fd,reinterpret_cast<const char*>(b.data()),static_cast<int>(b.size()),0)!=static_cast<int>(b.size()))return false;
+  host_world_acked_=now;return true;
+ }
+ // Host: fresh receipts for its own current epoch, else empty.
+ std::vector<HostWorldReceipt> host_world_receipts(Clock::time_point now=Clock::now())const{
+  const auto h=story(now);const auto& r=host_world_receipts_;
+  if(!connected(now)||h.id!=own||h.active||r.epoch!=h.epoch||!r.incarnation||r.incarnation!=relay_incarnation_.value()||r.seen==Clock::time_point{}||now<r.seen||now-r.seen>std::chrono::milliseconds(600))return {};
+  return r.guests;
  }
  bool parked_appearance_capable(Clock::time_point now)const{return connected(now)&&parked_appearance_cap_seen!=Clock::time_point{}&&now>=parked_appearance_cap_seen&&now-parked_appearance_cap_seen<=std::chrono::milliseconds(600);}
  const WorldEntity* world_entity(uint64_t entity)const{
@@ -2754,6 +2814,9 @@ class Client {
   if(acl_sent==Clock::time_point{}||now-acl_sent>=milliseconds(500))send_acl(ACLCommand::Poll,now);
   for(int i=0;i<32;++i){std::array<uint8_t,1200> data{};auto n=recv(fd,reinterpret_cast<char*>(data.data()),static_cast<int>(data.size()),0);if(n<0)break;
    if(n>=4&&!std::memcmp(data.data(),"LLC1",4)){if(connected(now)){if(n>=6&&data[5]>=8&&data[5]<=13){if(chat_ready(now))social_.accept(data.data(),size_t(n),now);}else chat_.accept(data.data(),size_t(n),own,now);}continue;}
+   if(n>=static_cast<decltype(n)>(host_world_receipt_header)&&!std::memcmp(data.data(),"LLW2RC00",8)){
+    HostWorldReceipts r{};if(connected(now)&&parse_host_world_receipts(data.data(),size_t(n),own,r)){r.seen=now;host_world_receipts_=std::move(r);}continue;
+   }
    if(n==static_cast<decltype(n)>(host_world_status_size)&&!std::memcmp(data.data(),"LLW2DN00",8)){
     HostWorldObservation o{};if(connected(now)&&parse_host_world_observation(data.data(),size_t(n),o)&&o.request==host_world_request_&&host_world_.request!=o.request&&host_world_polled_!=Clock::time_point{}&&now>=host_world_polled_&&now-host_world_polled_<=milliseconds(600)){o.seen=now;if(host_world_scope(o,story(now),own,relay_incarnation_.value(),now))host_world_=o;}continue;
    }
