@@ -28,6 +28,9 @@ xcrun swiftc -disable-sandbox -swift-version 5 -parse-as-library -O -target arm6
 (cd dedicated-server && go build -trimpath -o "$app/Contents/Resources/project/bin/LibertyLink-Server" .)
 cp -R tools game-adapters "$app/Contents/Resources/project/"
 cp LICENSE VERSION "$app/Contents/Resources/project/"
+python3 "$app/Contents/Resources/project/tools/macos-native-manifest.py" "$app/Contents/Resources/project" > "$app/Contents/Resources/project/NATIVE-MANIFEST"
+release_version=$(sed -n 's/^LibertyLink=//p' "$ROOT/VERSION")
+/usr/libexec/PlistBuddy -c "Set :CFBundleShortVersionString $release_version" "$app/Contents/Info.plist"
 codesign --force --sign - "$app/Contents/Resources/project/bin/LibertyLink-Server"
 codesign --force --sign - "$app"
 codesign --verify --strict "$app"

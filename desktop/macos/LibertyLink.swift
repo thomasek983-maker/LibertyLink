@@ -3,6 +3,18 @@ import SwiftUI
 import AppKit
 import Foundation
 
+// BEGIN MacNativeManifest (Foundation-only, compiled by version fixture)
+enum MacNativeManifest {
+    static func matches(marker: String, expected: String) -> Bool {
+        let lines = expected.split(whereSeparator: { $0.isNewline }).map(String.init)
+        guard lines.count == 4, lines[0].range(of: "^LibertyLink=[0-9]+\\.[0-9]+\\.[0-9]+$", options: .regularExpression) != nil,
+              lines[1] == "Protocol=LLN3", lines[2].range(of: "^AdapterRevision=[A-Za-z0-9._-]{1,80}$", options: .regularExpression) != nil,
+              lines[3].range(of: "^MacAdapterSHA256=[a-f0-9]{64}$", options: .regularExpression) != nil else { return false }
+        return marker == expected && expected == lines.joined(separator:"\n") + "\n"
+    }
+}
+// END MacNativeManifest
+
 struct LANServer: Codable, Identifiable, Hashable {
     let ip: String; let port: Int; let players: Int; let cap: Int; let pingMs: Int
     var id: String { "\(ip):\(port)" }
@@ -117,10 +129,8 @@ struct NetworkDiagnostic: Decodable {
     var installed: Bool { nativeApp != nil }
     var currentNativeRevision: Bool {
         guard let app = nativeApp, let marker = try? String(contentsOf: app.appendingPathComponent("Contents/Resources/LibertyLink-Version.txt"), encoding: .utf8) else { return false }
-        guard let expected = try? String(contentsOf: root.appendingPathComponent("VERSION"), encoding: .utf8),
-              let revision = expected.split(whereSeparator: { $0.isNewline }).first(where: { $0.hasPrefix("AdapterRevision=") }),
-              revision.count > "AdapterRevision=".count else { return false }
-        return marker.split(whereSeparator: { $0.isNewline }).contains(revision)
+        guard let expected = try? String(contentsOf: root.appendingPathComponent("NATIVE-MANIFEST"), encoding: .utf8) else { return false }
+        return MacNativeManifest.matches(marker: marker, expected: expected)
     }
     var gameRunning: Bool { gameProcess?.isRunning == true }
     var serverRunning: Bool { server?.isRunning == true }
@@ -346,9 +356,7 @@ struct NetworkDiagnostic: Decodable {
                     guard digest == self.expectedGameSHA else {
                         throw NSError(domain: "LibertyLink.Install", code: 2, userInfo: [NSLocalizedDescriptionKey: "Unsupported or modified GTA IV executable. This native build requires the verified 1.0.8.0 executable."])
                     }
-                    let manifest = app.appendingPathComponent("Contents/Resources/LibertyLink-Version.txt")
-                    let version = (try? String(contentsOf: manifest, encoding: .utf8)) ?? ""
-                    guard version.split(whereSeparator: { $0.isNewline }).contains("LibertyLink=0.4.0"), version.split(whereSeparator: { $0.isNewline }).contains("Protocol=LLN3"), self.currentNativeRevision else {
+                    guard self.currentNativeRevision else {
                         throw NSError(domain: "LibertyLink.Install", code: 3, userInfo: [NSLocalizedDescriptionKey: "The installed native build is outdated. Rebuild Liberty Pro Max from Game setup before joining."])
                     }
                     let report = try await self.runDiagnostics(self.host, self.port)

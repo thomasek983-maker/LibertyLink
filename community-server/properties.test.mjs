@@ -228,3 +228,87 @@ test('vehicle entitlement and consumed award persist across database reopen; acc
     assert.throws(()=>f.properties.view(fresh),status(403));
   } finally {if(db) db.close(); rmSync(dir,{recursive:true,force:true});}
 });
+
+test('retired garage with entitlements can be transferred atomically without losing ownership or replay protection',()=>{
+  const dir=mkdtempSync(join(tmpdir(),'ll-garage-transfer-'));
+  const path=join(dir,'community.sqlite');
+  const awards=new Map();
+  const verifyAward=request=>awards.get(request.awardId);
+  const changedCatalog={...catalog,garages:[
+    {id:'garage-b',label:'Too-small replacement',capacity:1},
+    {id:'garage-c',label:'Occupied replacement',capacity:2},
+    {id:'garage-d',label:'Suitable replacement',capacity:3},
+  ]};
+  let db;
+  try {
+    db=database(path);
+    let f=createFixture(db,{verifyAward}),p=f.properties,g=f.admit(),a=actor(g);
+    const first='a'.repeat(32),second='b'.repeat(32),third='c'.repeat(32);
+    for(const awardId of [first,second,third])
+      awards.set(awardId,{awardId,accountId:g.accountId,profile:g.profile,modelId:'model-a'});
+    const owned=p.command(a,'claimGarage',claim(0,'garage-a')).garage;
+    p.awardVehicle(a,{revision:1,awardId:first});
+    const two=p.awardVehicle(a,{revision:2,awardId:second});
+    const oldVehicles=two.vehicles;
+    const ledgerRows=db.prepare('SELECT * FROM community_property_vehicles ORDER BY vehicle_id').all();
+    // Simulate the service/catalog restart which retires the owner's garage.
+    db.close(); db=null;
+    db=database(path); f=createFixture(db,{catalog:changedCatalog,verifyAward}); p=f.properties;
+    assert.throws(()=>p.view(a),status(403));
+    g=f.admit(); a=actor(g);
+    const b=actor(f.admit(accountB));
+    const occupied=p.command(b,'claimGarage',claim(0,'garage-c')).garage;
+    const unavailable=p.view(a);
+    assert.equal(unavailable.garage.available,false);
+    assert.equal(unavailable.garage.ownershipId,owned.ownershipId);
+    assert.deepEqual(unavailable.vehicles,oldVehicles);
+    // Ordinary claim/release/award cannot recover a nonempty retired garage.
+    assert.throws(()=>p.command(a,'claimGarage',claim(3,'garage-d')),status(409));
+    assert.throws(()=>p.command(a,'releaseGarage',release(3,owned.ownershipId)),status(409));
+    assert.throws(()=>p.awardVehicle(a,{revision:3,awardId:third}),status(409));
+    const move=(revision,ownershipId,catalogId)=>({revision,ownershipId,catalogId});
+    // Invalid attempts leave the revision, both private owners and rewards
+    // unchanged: no implicit release, destructive move or stolen garage.
+    assert.throws(()=>p.command(a,'transferGarage',move(2,owned.ownershipId,'garage-d')),status(409));
+    assert.throws(()=>p.command(a,'transferGarage',move(3,owned.ownershipId,'garage-b')),status(409));
+    assert.throws(()=>p.command(a,'transferGarage',move(3,owned.ownershipId,'garage-c')),status(409));
+    assert.throws(()=>p.command(a,'transferGarage',move(3,owned.ownershipId,'missing-garage')),status(404));
+    assert.throws(()=>p.command(b,'transferGarage',move(1,owned.ownershipId,'garage-d')),status(403));
+    assert.throws(()=>p.command(a,'transferGarage',move(3,occupied.ownershipId,'garage-d')),status(403));
+    assert.throws(()=>p.command(a,'transferGarage',{...move(3,owned.ownershipId,'garage-d'),accountId:accountB}),status(400));
+    assert.equal(p.view(b).garage.ownershipId,occupied.ownershipId);
+    assert.deepEqual(p.view(a),unavailable);
+    const moved=p.command(a,'transferGarage',move(3,owned.ownershipId,'garage-d'));
+    assert.equal(moved.revision,4);
+    assert.equal(moved.garage.id,'garage-d');
+    assert.notEqual(moved.garage.ownershipId,owned.ownershipId);
+    assert.deepEqual(moved.vehicles,oldVehicles);
+    assert.deepEqual(db.prepare('SELECT * FROM community_property_vehicles ORDER BY vehicle_id').all(),ledgerRows);
+    assert.equal(moved.nativeEffects,false);
+    assert.equal(p.view(b).garage.ownershipId,occupied.ownershipId);
+    assert.throws(()=>p.command(a,'transferGarage',move(3,owned.ownershipId,'garage-b')),status(409));
+    assert.throws(()=>p.command(a,'transferGarage',move(4,owned.ownershipId,'garage-b')),status(403));
+    assert.throws(()=>p.command(a,'transferGarage',move(4,moved.garage.ownershipId,'garage-d')),status(409));
+    assert.throws(()=>p.command(a,'releaseGarage',release(4,owned.ownershipId)),status(403));
+    const revised=f.admit(accountA,g.binding),current=actor(revised);
+    assert.throws(()=>p.command(a,'transferGarage',move(4,moved.garage.ownershipId,'garage-b')),status(403));
+    assert.deepEqual(p.view(current),moved);
+    assert.throws(()=>p.awardVehicle(current,{revision:4,awardId:first}),status(409));
+    const three=p.awardVehicle(current,{revision:4,awardId:third});
+    assert.equal(three.vehicles.length,3);
+    assert.throws(()=>p.command(b,'transferGarage',move(1,occupied.ownershipId,'garage-d')),status(409));
+    f.entry.revoke(hashA);
+    assert.throws(()=>p.command(current,'transferGarage',move(5,moved.garage.ownershipId,'garage-b')),status(403));
+    // Reopen with old garage reintroduced: it is free, all account-owned
+    // entitlements survive unchanged, and consumed award IDs remain blocked.
+    db.close(); db=null;
+    db=database(path); f=createFixture(db,{catalog:{...changedCatalog,garages:[catalog.garages[0],...changedCatalog.garages]},verifyAward}); p=f.properties;
+    const fresh=actor(f.admit()),freshOther=actor(f.admit(accountB));
+    assert.deepEqual(p.view(fresh),three);
+    assert.equal(p.view(freshOther).garage.ownershipId,occupied.ownershipId);
+    assert.equal(p.catalog(freshOther).garages.find(item=>item.id==='garage-a').available,true);
+    assert.throws(()=>p.awardVehicle(fresh,{revision:5,awardId:second}),status(409));
+    assert.throws(()=>p.command(fresh,'transferGarage',move(5,moved.garage.ownershipId,'garage-a')),status(409));
+    assert.deepEqual(p.view(fresh),three);
+  } finally {if(db) db.close(); rmSync(dir,{recursive:true,force:true});}
+});

@@ -26,7 +26,15 @@ base="$HOME/Library/Application Support/LibertyLink"
 mkdir -p "$base/builds"
 lock="$base/install.lock"
 mkdir "$lock" || { echo "Another install is active, or previous install was interrupted. Check $lock."; exit 1; }
-trap 'rmdir "$lock"' EXIT
+manifest_before=""
+manifest_after=""
+trap '[[ -z "$manifest_before" ]] || rm -f -- "$manifest_before"; [[ -z "$manifest_after" ]] || rm -f -- "$manifest_after"; rmdir "$lock"' EXIT
+manifest_before=$(mktemp "$base/native-manifest.XXXXXXXX")
+manifest_after=$(mktemp "$base/native-manifest.XXXXXXXX")
+python3 "$ROOT/tools/macos-native-manifest.py" "$ROOT" > "$manifest_before"
+if [[ -f "$ROOT/NATIVE-MANIFEST" ]]; then
+  cmp -s "$ROOT/NATIVE-MANIFEST" "$manifest_before" || { echo "Bundled adapter source changed; reinstall LibertyLink."; exit 1; }
+fi
 repo=$(mktemp -d "$base/builds/native.XXXXXXXX")
 pin=9bc800e54577fe1d6b11d122e1e016a362473b6e
 git init "$repo"
@@ -37,7 +45,9 @@ bash "$ROOT/tools/build-native-mac.sh" "$repo" "$pin" "$game"
 app="$repo/out/build/release/Liberty Pro Max.app"
 test -x "$app/Contents/MacOS/gtaiv"
 mkdir -p "$app/Contents/Resources"
-cp "$ROOT/VERSION" "$app/Contents/Resources/LibertyLink-Version.txt"
+python3 "$ROOT/tools/macos-native-manifest.py" "$ROOT" > "$manifest_after"
+cmp -s "$manifest_before" "$manifest_after" || { echo "Adapter sources changed during build; old build retained."; exit 1; }
+cp "$manifest_before" "$app/Contents/Resources/LibertyLink-Version.txt"
 codesign --force --sign - "$app"
 codesign --verify --strict "$app"
 file "$app/Contents/MacOS/gtaiv" | grep -i arm64
