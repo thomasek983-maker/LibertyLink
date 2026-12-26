@@ -231,6 +231,9 @@ void f_00625750(Ctx& c) {''')
     s=once(s,'if (!Strings()) return;','if (!Strings()) { LLMPEnvironmentSuspend(); return; }')
     s=once(s,'if (!B(IS_PAUSE_MENU_ACTIVE, {})) Frame();','if (!B(IS_PAUSE_MENU_ACTIVE, {})) Frame(); else LLMPEnvironmentSuspend();')
     s=once(s,'PutString(at, s, kLineSize);','PutString(at, llmp_native::ui_text(s), kLineSize);')
+    # Mac action notices use the same LibertyLink translator as menu/HUD text.
+    # Keep English diagnostic logging unchanged; only the displayed toast differs.
+    s=once(s,'const uint32_t msg = PutString(g_strings + 16, text, kMessageSize);','const uint32_t msg = PutString(g_strings + 16, llmp_native::ui_text(text), kMessageSize);')
     # Avatar choice is cosmetic on other peers; never replace the actual story ped.
     s=once(s,'kVehicleGroup0 = 100','kAvatar, kVehicleGroup0 = 100')
     s=once(s,'case kMain: return "TRAINER";','case kMain: return "TRAINER";\n    case kAvatar: return "Avatar";')
