@@ -128,8 +128,39 @@ inline OnlineRaceMarker& online_race_marker(){static OnlineRaceMarker marker;ret
 
 struct MiniGameKeyFrame {
  std::array<bool,256> hit{};
- template<class Edge> void sample(Edge edge){hit.fill(false);for(int vk:{0x72,0x26,0x28,0x0d,0x08})hit[vk]=edge(vk);}
+ template<class Edge> void sample(Edge edge){hit.fill(false);for(int vk:{0x72,0x25,0x26,0x27,0x28,0x0d,0x08})hit[vk]=edge(vk);}
  bool pressed(int k)const{return k>=0&&k<int(hit.size())&&hit[k];}
+};
+// Phone-inspired Events app rendered with the existing native HUD. No game
+// phone script hooks, extra assets, input injection, or server commands.
+struct EventsPhone {
+ static constexpr float width=.39f,height=.88f;
+ static constexpr std::array<size_t,8> starts{0,3,8,15,19,22,29,30};
+ static constexpr size_t tabs=7;
+ static size_t tab(size_t row){size_t i=0;while(i+1<tabs&&row>=starts[i+1])++i;return i;}
+ static size_t jump(size_t row,bool right){return starts[(tab(row)+(right?1:tabs-1))%tabs];}
+ static std::string title(size_t i){
+  switch(i){case 0:return mini_label("Session setup","Nastaveni relace");case 1:return mini_label("Cops & Robbers","Policajti a lupici");case 2:return mini_label("Racing & party","Zavody a party");case 3:return mini_label("VIP convoy","VIP konvoj");case 4:return mini_label("Zombie survival","Zombie rezim");case 5:return mini_label("Taxi jobs","Taxi zakazky");default:return mini_label("Exit Events","Zavrit Events");}
+ }
+ template<class Rect> static void shell(Rect rect,float x,float y,float a){
+  auto alpha=[&](float v){return unsigned(std::clamp(v*a,0.f,255.f));};
+  rect(x-.008f,y-.008f,width+.016f,height+.016f,0,0,0,alpha(140));
+  rect(x,y,width,height,16,19,22,alpha(254));
+  rect(x+.012f,y+.014f,width-.024f,height-.028f,24,30,34,alpha(255));
+  rect(x+.012f,y+.014f,width-.024f,.13f,29,40,39,alpha(255));
+  rect(x+.155f,y+.009f,.08f,.007f,83,98,97,alpha(255));
+  rect(x+.023f,y+.14f,width-.046f,.003f,92,213,147,alpha(255));
+  rect(x+.132f,y+height-.022f,.126f,.004f,154,166,165,alpha(230));
+ }
+ template<class Text> static void line(Text text,float x,float y,std::string value,float size,float available,unsigned r,unsigned g,unsigned b){
+  auto fitted=F10Layout::fit(std::move(value),size,available,.17f);
+  if(!fitted.value.empty())text(x,y,fitted.value,fitted.scale,r,g,b);
+ }
+ template<class Rect> static void card(Rect rect,float x,float y,float w,float h,bool selected,float e){
+  const unsigned a=unsigned(std::clamp(e*255.f,0.f,255.f));
+  rect(x,y,w,h,selected?44:32,selected?68:40,selected?52:45,a);
+  if(selected)rect(x,y,.005f,h,92,213,147,a);
+ }
 };
 class MiniGamesMenu {
  bool shown=false;
@@ -160,10 +191,11 @@ class MiniGamesMenu {
   last_frame=now;animation+=((shown?1.f:0.f)-animation)*(1.f-std::exp(-dt*14.f));
   if(!shown&&animation<.004f){animation=0;return;}
   if(shown&&!toggled){
-   if(input.pressed(0x26))cursor=(cursor+3)%4;
-   if(input.pressed(0x28))cursor=(cursor+1)%4;
+   const bool up=input.pressed(0x26),down=input.pressed(0x28);
+   const bool move=up||down;
+   if(up!=down)cursor=(cursor+(down?1:3))%4;
    if(input.pressed(0x08)){shown=false;minigame_menu_open=false;}
-   else if(input.pressed(0x0d)){
+   else if(!move&&input.pressed(0x0d)){
     if(cursor==3){shown=false;minigame_menu_open=false;}
     else if(cursor==2){stop_minigames();notice=mini_label("Minigame stopped","Minihra ukoncena");}
     else if(access!=MiniAccess::Ready)notice=mini_access_label(access);
@@ -178,23 +210,23 @@ class MiniGamesMenu {
    }
   }
   const float e=std::clamp(animation,0.f,1.f);
-  const float x=.31f,y=.16f+(1.f-e)*.06f,w=.38f,h=.58f;
-  HudTheme::panel_frame(rect,x,y,w,h,e);
+  const float x=.55f,y=.052f+(1.f-e)*.043f,w=EventsPhone::width;
+  EventsPhone::shell(rect,x,y,e);
   if(!shown)return;
-  text(x+.023f,y+.018f,"LIBERTYLINK",.43f,245,245,241);
-  text(x+.023f,y+.064f,mini_label("MINIGAMES / F3","MINIHRY / F3"),.25f,232,141,58);
-  text(x+.023f,y+.13f,mini_access_label(access),.245f,access==MiniAccess::Ready?104u:240u,access==MiniAccess::Ready?216u:178u,access==MiniAccess::Ready?162u:102u);
+  text(x+.034f,y+.028f,"LIBERTYLINK   /   F3",.24f,154,193,177);
+  text(x+.034f,y+.061f,"Events",.46f,245,249,245);
+  EventsPhone::line(text,x+.034f,y+.158f,mini_access_label(access),.25f,w-.068f,access==MiniAccess::Ready?104u:240u,access==MiniAccess::Ready?216u:178u,access==MiniAccess::Ready?162u:102u);
   const std::string titles[]={mini_label("Zombie survival","Zombie rezim"),mini_label("Checkpoint rush","Utek pres checkpointy"),mini_label("Stop minigame","Ukoncit minihru"),mini_label("Close menu","Zavrit menu")};
-  const std::string details[]={zombie_mode_on()?mini_label("Active / defeated: ","Aktivni / porazeno: ")+std::to_string(zombie_kill_count()):mini_label("Survive waves of hostile NPCs","Preziti vln nepratel"),checkpoint_rush().running()?mini_label("Active / checkpoints: ","Aktivni / checkpointy: ")+std::to_string(checkpoint_rush().reached)+"/5":mini_label("5 checkpoints / 90 seconds / on foot","5 checkpointu / 90 sekund / pesky"),mini_label("Return to ordinary free roam","Zpet do volne hry"),mini_label("Keep the current mode running","Ponechat aktualni rezim")};
+  const std::string details[]={zombie_mode_on()?mini_label("Active / defeated: ","Aktivni / porazeno: ")+std::to_string(zombie_kill_count()):mini_label("Escalating waves / short breaks","Stupnujici se vlny / prestavky"),checkpoint_rush().running()?mini_label("Active / checkpoints: ","Aktivni / checkpointy: ")+std::to_string(checkpoint_rush().reached)+"/5":mini_label("5 checkpoints / 90 seconds / on foot","5 checkpointu / 90 sekund / pesky"),mini_label("Return to ordinary free roam","Zpet do volne hry"),mini_label("Keep the current mode running","Ponechat aktualni rezim")};
   for(size_t i=0;i<4;++i){
-   const float ry=y+.18f+float(i)*.068f;
-   if(i==cursor)HudTheme::selection(rect,x+.013f,ry-.002f,w-.026f,.06f,e,.5f+.5f*std::sin(std::chrono::duration<float>(now.time_since_epoch()).count()*3.8f));
-   text(x+.029f,ry+.002f,titles[i],.315f,246,249,253);
-   text(x+.029f,ry+.031f,details[i],.22f,207,206,197);
+   const float ry=y+.223f+float(i)*.126f;
+   EventsPhone::card(rect,x+.023f,ry,w-.046f,.113f,i==cursor,e);
+   EventsPhone::line(text,x+.038f,ry+.016f,titles[i],.32f,w-.076f,246,249,253);
+   EventsPhone::line(text,x+.038f,ry+.065f,details[i],.23f,w-.076f,177,200,190);
   }
-  if(!notice.empty())text(x+.025f,y+.47f,notice,.23f,244,190,106);
-  text(x+.025f,y+.515f,mini_label("UP/DOWN  SELECT  ENTER  START","NAHORU/DOLU  VYBER  ENTER  START"),.19f,195,192,185);
-  text(x+.025f,y+.548f,mini_label("F3 / BACKSPACE  CLOSE","F3 / BACKSPACE  ZAVRIT"),.21f,232,141,58);
+  if(!notice.empty())EventsPhone::line(text,x+.032f,y+.735f,notice,.22f,w-.064f,244,190,106);
+  EventsPhone::line(text,x+.032f,y+.786f,mini_label("UP/DOWN SELECT  |  ENTER START","NAHORU/DOLU VYBER | ENTER START"),.21f,w-.064f,195,208,204);
+  EventsPhone::line(text,x+.032f,y+.821f,mini_label("F3 / BACKSPACE CLOSE","F3 / BACKSPACE ZAVRIT"),.21f,w-.064f,92,213,147);
  }
  // Online view never calls local cheats or survival. Explicit host actions,
  // server-accepted status, never an automatic race start.
@@ -217,8 +249,9 @@ class MiniGamesMenu {
     default:return 0;}
   };
   if(shown&&!toggled){
-   const bool up=input.pressed(0x26),down=input.pressed(0x28),move=up||down;
-   if(up!=down)cursor=(cursor+(down?1:Rows-1))%Rows;
+   const bool up=input.pressed(0x26),down=input.pressed(0x28),left=input.pressed(0x25),right=input.pressed(0x27),move=up||down||left||right;
+   if(!up&&!down&&left!=right){cursor=EventsPhone::jump(cursor,right);presented={};notice.clear();}
+   else if(!left&&!right&&up!=down)cursor=(cursor+(down?1:Rows-1))%Rows;
    if(input.pressed(0x08)|| (!move&&input.pressed(0x0d)&&cursor==Close)){shown=false;minigame_menu_open=false;presented={};}
    else if(!move&&input.pressed(0x0d)){
     static constexpr OnlineMiniAction actions[]={OnlineMiniAction::GToggle,OnlineMiniAction::PartyToggle,OnlineMiniAction::TrialToggle,OnlineMiniAction::CopsToggle,OnlineMiniAction::Police,OnlineMiniAction::Runner,OnlineMiniAction::LeaveRole,OnlineMiniAction::StartCops,OnlineMiniAction::Join,OnlineMiniAction::AddPoint,OnlineMiniAction::ClearCourse,OnlineMiniAction::Laps,OnlineMiniAction::Start,OnlineMiniAction::StartTrial,OnlineMiniAction::Stop,OnlineMiniAction::VIPToggle,OnlineMiniAction::VIPDriver,OnlineMiniAction::Escort,OnlineMiniAction::StartVIP,OnlineMiniAction::ZombieToggle,OnlineMiniAction::StartZombie,OnlineMiniAction::ObserveZombie,OnlineMiniAction::JobToggle,OnlineMiniAction::JobPoint,OnlineMiniAction::JobClear,OnlineMiniAction::StartJob,OnlineMiniAction::AcceptJob,OnlineMiniAction::CompleteJob,OnlineMiniAction::AbortJob};
@@ -244,13 +277,17 @@ class MiniGamesMenu {
    }
   }
   const float e=std::clamp(animation,0.f,1.f);
-  const float x=.28f,y=.10f+(1.f-e)*.06f,w=.44f,h=.72f;
-  HudTheme::panel_frame(rect,x,y,w,h,e);
+  const float x=.55f,y=.052f+(1.f-e)*.043f,w=EventsPhone::width;
+  EventsPhone::shell(rect,x,y,e);
   if(!shown)return;
-  text(x+.023f,y+.018f,"LIBERTYLINK",.43f,245,245,241);
-  text(x+.023f,y+.064f,mini_label("ONLINE MINIGAMES / F3","ONLINE MINIHRY / F3"),.25f,232,141,58);
+  text(x+.034f,y+.028f,"LIBERTYLINK   /   F3",.24f,154,193,177);
+  text(x+.034f,y+.061f,"Events",.46f,245,249,245);
   const auto status=!local_free?mini_access_label(access):!compatible?mini_label("Waiting for compatible relay","Cekam na kompatibilni server"):state.host==self?mini_label("HOST / PARTY CONTROL","HOSTITEL / OVLADANI PARTY"):mini_label("PLAYER / PARTY","HRAC / PARTY");
-  text(x+.023f,y+.128f,status,.245f,local_free&&compatible?104u:240u,local_free&&compatible?216u:178u,local_free&&compatible?162u:102u);
+  EventsPhone::line(text,x+.034f,y+.155f,status,.23f,w-.068f,local_free&&compatible?104u:240u,local_free&&compatible?216u:178u,local_free&&compatible?162u:102u);
+  const auto group=EventsPhone::tab(cursor);
+  EventsPhone::line(text,x+.034f,y+.192f,"<  "+EventsPhone::title(group)+"  >",.30f,w-.102f,236,245,239);
+  text(x+.322f,y+.194f,std::to_string(group+1)+"/7",.20f,154,193,177);
+  for(size_t j=0;j<EventsPhone::tabs;++j)rect(x+.034f+j*.047f,y+.235f,.037f,.004f,j==group?92:69,j==group?213:84,j==group?147:80,255);
   const auto onoff=[&](uint16_t option){return (state.enabled&option)==option?mini_label("ON","ZAP"):mini_label("OFF","VYP");};
   const auto host_detail=[&](std::string value){return !local_free?mini_access_label(access):!compatible?mini_label("Waiting for relay","Cekam na server"):state.host==self?value:mini_label("Host only","Pouze hostitel");};
   const auto config_detail=[&](uint16_t flags){return host_detail((state.supported&flags)!=flags?mini_label("Unavailable on relay","Server nepodporuje"):state.race_active?mini_label("Locked during event","Zamceno behem minihry"):onoff(flags));};
@@ -263,25 +300,26 @@ class MiniGamesMenu {
    host_detail(state.race_active?event_status:mini_label("2+ joined players / 2+ points","2+ hraci / 2+ checkpointy")),
    host_detail(state.race_active?event_status:mini_label("Host only / 2+ points","Pouze hostitel / 2+ checkpointy")),
    host_detail(state.race_active?event_status:mini_label("No event active","Minihra neprobiha")),config_detail(module_vip),host_detail(state.role==3?mini_label("Selected","Vybrano"):mini_label("Select role","Vybrat roli")),state.role==4?mini_label("Selected","Vybrano"):mini_label("Select role","Vybrat roli"),host_detail(state.race_active?event_status:mini_label("VIP + escort / 2+ points","VIP + doprovod / 2+ checkpointy")),config_detail(module_zombie),host_detail(state.race_active?event_status:mini_label("On foot / host only","Pesky / jen hostitel")),state.zombie_active&&state.joined&&state.host!=self?mini_label("Stop observing","Ukoncit sledovani"):mini_label("Score only; not shared NPCs","Jen skore; bez sdilenych NPC"),config_detail(module_jobs),host_detail(std::to_string(state.job_draft)+"/2 "+mini_label("captured server points","body ze serveru")),host_detail(mini_label("Clear draft","Smazat navrh")),host_detail(state.job_active?event_status:mini_label("2 points / actual taxi only","2 body / jen skutecne taxi")),mini_label("Actual taxi driver required","Ridic skutecneho taxi nutny"),mini_label("At destination","V cili"),mini_label("Driver only","Jen ridic"),mini_label("Return to game","Zpet do hry")};
-  constexpr size_t visible=7;
-  const size_t first=cursor>=visible?cursor-visible+1:0;
-  for(size_t i=first;i<Rows&&i<first+visible;++i){
-   const float ry=y+.172f+float(i-first)*.066f;
-   if(i==cursor)HudTheme::selection(rect,x+.013f,ry-.002f,w-.026f,.06f,e,.5f+.5f*std::sin(std::chrono::duration<float>(now.time_since_epoch()).count()*3.8f));
+  constexpr size_t visible=6;
+  const size_t first=std::max(EventsPhone::starts[group],cursor>=visible?cursor-visible+1:0);
+  for(size_t i=first;i<EventsPhone::starts[group+1]&&i<first+visible;++i){
+   const float ry=y+.253f+float(i-first)*.078f;
+   EventsPhone::card(rect,x+.023f,ry,w-.046f,.071f,i==cursor,e);
    const bool config_locked=config_write.locked(now)&&i!=Close;
    const bool unavailable_config=config_mask(i)&&(!compatible||!local_free||state.host!=self||state.race_active||(state.supported&config_mask(i))!=config_mask(i));
    const bool disabled=config_locked||unavailable_config||(i==StopRace&&(!compatible||!local_free||state.host!=self||!state.race_active));
-   text(x+.029f,ry+.002f,titles[i],.30f,disabled?171u:246u,disabled?180u:249u,disabled?179u:253u);
-   text(x+.029f,ry+.030f,config_locked?(config_write.status(now)==OnlineConfigStatus::Unconfirmed?mini_label("Unconfirmed - reconnect to edit","Nepotvrzeno - pripoj se znovu"):mini_label("Waiting for server confirmation","Cekam na potvrzeni serveru")):details[i],.215f,207,206,197);
+   EventsPhone::line(text,x+.037f,ry+.008f,titles[i],.29f,w-.074f,disabled?171u:246u,disabled?180u:249u,disabled?179u:253u);
+   EventsPhone::line(text,x+.037f,ry+.038f,config_locked?(config_write.status(now)==OnlineConfigStatus::Unconfirmed?mini_label("Unconfirmed - reconnect to edit","Nepotvrzeno - pripoj se znovu"):mini_label("Waiting for server confirmation","Cekam na potvrzeni serveru")):details[i],.22f,w-.074f,178,199,190);
   }
   if(config_write.status(now)==OnlineConfigStatus::Pending)
-   text(x+.025f,y+.65f,mini_label("Configuration pending - wait for relay","Nastaveni ceka na potvrzeni serveru"),.20f,244,190,106);
+   EventsPhone::line(text,x+.032f,y+.735f,mini_label("Configuration pending - wait for relay","Nastaveni ceka na potvrzeni serveru"),.20f,w-.064f,244,190,106);
   else if(config_write.status(now)==OnlineConfigStatus::Unconfirmed)
-   text(x+.025f,y+.65f,mini_label("Configuration unconfirmed - reconnect to edit","Nastaveni nepotvrzeno - pripoj se znovu"),.20f,244,190,106);
-  else if(!notice.empty())text(x+.025f,y+.65f,notice,.20f,244,190,106);
-  else if(compatible&&!vehicle_supported)text(x+.025f,y+.65f,mini_label("Vehicle sync unavailable: race progress disabled","Synchronizace vozidel nedostupna: zavod nelze merit"),.18f,242,160,91);
-  text(x+.025f,y+.69f,mini_label("F3 / BACKSPACE CLOSE  |  ENTER SELECT","F3 / BACKSPACE ZAVRIT  |  ENTER VYBER"),.19f,232,141,58);
-  text(x+.37f,y+.69f,std::to_string(cursor+1)+"/"+std::to_string(Rows),.19f,195,192,185);
+   EventsPhone::line(text,x+.032f,y+.735f,mini_label("Configuration unconfirmed - reconnect to edit","Nastaveni nepotvrzeno - pripoj se znovu"),.20f,w-.064f,244,190,106);
+  else if(!notice.empty())EventsPhone::line(text,x+.032f,y+.735f,notice,.20f,w-.064f,244,190,106);
+  else if(compatible&&!vehicle_supported)EventsPhone::line(text,x+.032f,y+.735f,mini_label("Vehicle sync unavailable: race progress disabled","Synchronizace vozidel nedostupna: zavod nelze merit"),.18f,w-.064f,242,160,91);
+  EventsPhone::line(text,x+.032f,y+.786f,mini_label("LEFT/RIGHT APPS | UP/DOWN SELECT","VLEVO/VPRAVO APLIKACE | NAHORU/DOLU"),.21f,w-.064f,195,208,204);
+  EventsPhone::line(text,x+.032f,y+.821f,mini_label("F3 CLOSE  |  ENTER SELECT","F3 ZAVRIT | ENTER VYBER"),.21f,w-.125f,92,213,147);
+  text(x+.31f,y+.821f,std::to_string(cursor+1)+"/"+std::to_string(Rows),.19f,195,192,185);
   presented={local_free&&compatible,state.race_active,cursor,self,state.host,state.epoch,state.revision,state.enabled};
  }
 
@@ -292,10 +330,14 @@ template<class Rect,class Text> void draw_minigame_hud(Clock::time_point now,Rec
  if(minigame_menu_open)return;
  const auto& rush=checkpoint_rush();
  if(zombie_mode_on()){
-  rect(.70f,.16f,.265f,.075f,21,21,21,230);
-  rect(.70f,.16f,.265f,.003f,232,141,58,255);
-  text(.713f,.175f,mini_label("ZOMBIE SURVIVAL","ZOMBIE REZIM"),.25f,245,245,241);
-  text(.713f,.203f,mini_label("Defeated: ","Porazeno: ")+std::to_string(zombie_kill_count()),.23f,232,141,58);
+  const auto& z=local_zombie_progress();
+  rect(.70f,.16f,.265f,.133f,21,25,25,240);
+  rect(.70f,.16f,.265f,.003f,92,213,147,255);
+  text(.713f,.173f,mini_label("ZOMBIE SURVIVAL","ZOMBIE REZIM"),.25f,245,245,241);
+  text(.713f,.202f,mini_label("Wave ","Vlna ")+std::to_string(z.wave)+" | "+std::to_string(z.defeated)+"/"+std::to_string(z.target),.25f,92,213,147);
+  rect(.713f,.235f,.239f,.008f,56,66,61,255);
+  rect(.713f,.235f,.239f*std::clamp(float(z.defeated)/float(std::max(1u,z.target)),0.f,1.f),.008f,92,213,147,255);
+  text(.713f,.252f,z.rest_seconds?mini_label("Next wave in ","Dalsi vlna za ")+std::to_string(z.rest_seconds)+"s":mini_label("Alive: ","Zivi: ")+std::to_string(z.alive)+" | "+mini_label("Total: ","Celkem: ")+std::to_string(zombie_kill_count()),.21f,211,225,217);
  }else if(rush.running()||(!rush.result.empty()&&now<rush.result_until)){
   rect(.70f,.16f,.265f,.095f,21,21,21,230);
   rect(.70f,.16f,.265f,.003f,232,141,58,255);

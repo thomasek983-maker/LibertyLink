@@ -32,15 +32,23 @@ int main(){
  assert(!zombie_mode_on());m.tick(true,1,player,start,f);assert(!f.spawns);
  set_zombie_mode(true);
  for(int i=0;i<20;++i)m.tick(true,1,player,start+std::chrono::seconds(2*i),f);
- assert(f.spawns==ZombieMode::limit&&f.armed==ZombieMode::limit&&f.attacks>f.spawns);
+ assert(f.spawns==4&&f.armed==4&&f.attacks>f.spawns);
+ assert(local_zombie_progress().wave==1&&local_zombie_progress().alive==4);
  assert(f.requested==f.released);
  f.entities[100].dead=true;
  m.tick(true,1,player,start+std::chrono::seconds(41),f);
- assert(zombie_kill_count()==1&&f.erased.count(100)&&f.spawns==ZombieMode::limit+1);
+ assert(zombie_kill_count()==1&&f.erased.count(100)&&f.spawns==4);
+ assert(local_zombie_progress().defeated==1&&local_zombie_progress().alive==3);
+ for(auto& [id,p]:f.entities)if(id!=1)p.dead=true;
+ m.tick(true,1,player,start+std::chrono::seconds(42),f);
+ assert(zombie_kill_count()==4&&f.spawns==4&&local_zombie_progress().wave==2&&local_zombie_progress().rest_seconds==4);
+ m.tick(true,1,player,start+std::chrono::seconds(45),f);assert(f.spawns==4);
+ for(unsigned i=46;i<65;i+=2)m.tick(true,1,player,start+std::chrono::seconds(i),f);
+ assert(f.spawns==10&&local_zombie_progress().wave==2&&local_zombie_progress().target==6);
  // A stale handle reused by a different native model is not ours to delete.
- f.entities[101].model=0x4567;
- m.tick(false,1,player,start+std::chrono::seconds(42),f);
- assert(!zombie_mode_on()&&!m.has_work()&&f.entities.size()==2&&!f.erased.count(101)&&f.entities.count(1));
+ f.entities[104].model=0x4567;
+ m.tick(false,1,player,start+std::chrono::seconds(66),f);
+ assert(!zombie_mode_on()&&!m.has_work()&&f.entities.size()==2&&!f.erased.count(104)&&f.entities.count(1));
  // Pending stream request is released on disabling before load.
  ZombieMode pending;Fake loading;loading.load=false;set_zombie_mode(true);
  pending.tick(true,1,player,start,loading);assert(loading.requested==1&&!loading.spawns);

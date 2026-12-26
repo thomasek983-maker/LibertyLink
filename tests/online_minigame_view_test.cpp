@@ -39,6 +39,28 @@ int main(){
   draw(old.seen,{0x0d});assert(requests==3);
   guarded.close_immediate();assert(!minigame_menu_open);
  }
+ // Phone category navigation jumps to an actual command row without sending
+ // a command, including when Enter is pressed on the navigation frame.
+ {
+  MiniGamesMenu phone;ModuleState state{};state.host=12;state.epoch=1;state.revision=1;state.supported=module_supported;state.seen=Clock::time_point{}+std::chrono::seconds(7);
+  unsigned calls=0,labels=0;std::vector<std::string> displayed;
+  auto draw=[&](std::initializer_list<int> taps){
+   MiniGameKeyFrame key;for(int k:taps)key.hit[k]=true;labels=0;displayed.clear();
+   phone.frame_online(state.seen,MiniAccess::Ready,state,12,true,true,{500,500,20},key,false,
+    [&](auto&&...){++calls;return true;},
+    [](float x,float y,float w,float h,unsigned,unsigned,unsigned,unsigned){assert(x>=0&&y>=0&&w>=0&&h>=0&&x+w<=1.001f&&y+h<=1.001f);},
+    [&](float x,float y,const std::string& value,float scale,unsigned,unsigned,unsigned){assert(x>=0&&y>=0&&y<=1);assert(x+F10Layout::estimate(value,scale)<=1.001f);displayed.push_back(value);++labels;});
+   assert(labels<=30);
+  };
+  auto has=[&](std::string_view word){return std::any_of(displayed.begin(),displayed.end(),[&](const auto& s){return s.find(word)!=std::string::npos;});};
+  phone.toggle();draw({});assert(has("Events")&&has("Session setup"));
+  draw({0x27,0x0d});assert(calls==0&&has("Cops & Robbers"));
+  draw({0x27});assert(has("Racing & party"));draw({0x27});assert(has("VIP convoy"));
+  draw({0x27});assert(has("Zombie survival")&&has("Start host waves"));
+  draw({0x27});assert(has("Taxi jobs"));draw({0x27});assert(has("Exit Events"));
+  draw({0x27});assert(has("Session setup"));draw({0x25});assert(has("Exit Events"));
+  draw({0x08});assert(!phone.open()&&calls==0);
+ }
  const auto now=Clock::time_point{}+std::chrono::seconds(10);
  ModuleState s{};s.host=11;s.epoch=7;s.supported=module_supported;s.seen=now;
  auto& mini=minigames_menu();MiniGameKeyFrame key;
