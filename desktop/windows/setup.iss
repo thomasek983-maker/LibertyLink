@@ -1,10 +1,13 @@
 #if FileExists(SourcePath + "..\..\dist-windows\portable\LibertyLink-LAN-Bridge.txt") && FileExists(SourcePath + "..\..\dist-windows\portable\LibertyLink-Dashboard.exe")
   #define IntegratedDashboard
 #endif
+#ifndef LibertyLinkAppVersion
+  #define LibertyLinkAppVersion "0.4.0"
+#endif
 [Setup]
 AppId=LibertyLinkDevelopment
 AppName=LibertyLink
-AppVersion=0.4.0
+AppVersion={#LibertyLinkAppVersion}
 DefaultDirName={localappdata}\LibertyLink
 PrivilegesRequired=lowest
 ArchitecturesAllowed=x64compatible
