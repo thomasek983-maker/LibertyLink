@@ -1,0 +1,76 @@
+name: LibertyLink isolated Darwin named discovery failure diagnostics
+on:
+  push:
+    branches:
+      - validation/qa-darwin-discovery-diagnostic-20261226
+permissions:
+  contents: read
+env:
+  SOURCE_SHA: 8bac9c2bd6464b824cc53e103e033f338101dbbf
+concurrency:
+  group: liberty-darwin-diagnostic
+  cancel-in-progress: false
+jobs:
+  mac-manifest:
+    if: github.repository == 'thomasek983-maker/LibertyLink' && github.event_name == 'push' && github.ref == 'refs/heads/validation/qa-darwin-discovery-diagnostic-20261226' && github.actor == 'thomasek983-maker'
+    runs-on: [self-hosted, macOS, ARM64, libertylink-mac-build]
+    timeout-minutes: 8
+    steps:
+      - name: Require authorized isolated nonpersonal Mac account
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$RUNNER_ENVIRONMENT" = self-hosted
+          test "$RUNNER_NAME" = LibertyBuild-Mac-persistent
+          test "$(uname -m)" = arm64
+          test "$(id -un)" = libertybuild
+          test "$(id -u)" -ne 0
+          test "$HOME" = /Users/libertybuild
+          if id -Gn | tr ' ' '\n' | grep -qx admin; then exit 1; fi
+          for home in /Users/*; do
+            case "$home" in /Users/libertybuild|/Users/Shared) continue ;; esac
+            test ! -d "$home" || test ! -x "$home" || exit 1
+          done
+          for path in "$RUNNER_TEMP" "$GITHUB_WORKSPACE"; do
+            canonical="$(cd -P -- "$path" && pwd -P)"
+            case "$canonical" in /Users/libertybuild/*) ;; *) exit 1 ;; esac
+          done
+          test "$(uname -s)" = Darwin
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
+          ref: ${{ env.SOURCE_SHA }}
+      - name: Prepare isolated tool cache
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$SOURCE_SHA"
+          mkdir -p "$RUNNER_TEMP/ll-current-cross-toolcache"
+          echo "RUNNER_TOOL_CACHE=$RUNNER_TEMP/ll-current-cross-toolcache" >> "$GITHUB_ENV"
+      - uses: actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16
+        with:
+          go-version: '1.26.12'
+          cache: false
+      - name: Instrument isolated Browser receive path (diagnostics only)
+        shell: bash
+        run: |
+          set -euo pipefail
+          python3 - <<'PYDEBUG'
+          from pathlib import Path
+          p=Path('game-adapters/liberty-pro-max/llmp_menu.h');s=p.read_text()
+          def once(a,b):
+              global s
+              assert s.count(a)==1
+              s=s.replace(a,b)
+          once('  if(now-started>=std::chrono::milliseconds(1400)){stop();return;}','  if(now-started>=std::chrono::milliseconds(1400)){std::fprintf(stderr,"timeout outer\\n");stop();return;}')
+          once('   if(received-started>=std::chrono::milliseconds(1400)){stop();return;}','   if(received-started>=std::chrono::milliseconds(1400)){std::fprintf(stderr,"timeout in receive\\n");stop();return;}')
+          once('   if(n<0)break;','   if(n<0){if(errno!=EAGAIN&&errno!=EWOULDBLOCK)std::fprintf(stderr,"recv error=%d\\n",errno);break;}\n   std::fprintf(stderr,"packet len=%ld addrlen=%u senderport=%u elapsed=%d magic=%.8s\\n",(long)n,(unsigned)len,(unsigned)ntohs(source.sin_port),elapsed,(const char*)b.data());')
+          once('  if(!permitted_endpoint(e)||results.size()>=max_rows)return;','  std::fprintf(stderr,"legacy port=%u count=%u rows=%zu\\n",e.port,e.count,results.size());\n  if(!permitted_endpoint(e)||results.size()>=max_rows)return;')
+          once('  if(pending_names.size()>=max_pending_names)return;','  std::fprintf(stderr,"name port=%u pending=%zu\\n",e.port,pending_names.size());\n  if(pending_names.size()>=max_pending_names)return;')
+          p.write_text(s)
+          p=Path('tests/native_named_discovery_test.cpp');s=p.read_text();line=' assert(browser.results.size()==6&&"both late legacy rows must arrive");';assert s.count(line)==1;s=s.replace(line,' std::cerr<<"Before assertion: age="<<std::chrono::duration_cast<std::chrono::milliseconds>(Clock::now()-began).count()<<" scanning="<<browser.scanning()<<" rows="<<browser.results.size()<<"\\n"; for(auto& row:browser.results)std::cerr<<row.port<<" "<<row.name<<"\\n";\n'+line);p.write_text(s)
+          PYDEBUG
+          tmp="$(mktemp -d "$RUNNER_TEMP/ll-discovery-debug.XXXXXX")"
+          trap 'rm -rf "$tmp"' EXIT
+          xcrun clang++ -std=c++20 -pthread tests/native_named_discovery_test.cpp -o "$tmp/fixture"
+          "$tmp/fixture"
