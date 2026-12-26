@@ -15,6 +15,60 @@ enum MacNativeManifest {
 }
 // END MacNativeManifest
 
+// BEGIN MacDashboardPolicy (Foundation-only launcher action policy)
+enum MacHostPhase: String { case idle, verifying, verified, unverified, stopping, failed }
+enum MacJoinBlock: Equatable { case busy, gameRunning, setupRequired, outdated, invalidEndpoint, invalidNickname, interfaceRequired, staleSelection, hostNotReady }
+
+enum MacDashboardPolicy {
+    static func privateIPv4(_ host: String) -> Bool {
+        let parts = host.split(separator: ".", omittingEmptySubsequences: false)
+        guard parts.count == 4 else { return false }
+        let octets = parts.compactMap { part -> UInt8? in
+            guard !part.isEmpty, part.utf8.allSatisfy({ (48...57).contains($0) }),
+                  let octet = UInt8(part), String(octet) == part else { return nil }
+            return octet
+        }
+        guard octets.count == 4 else { return false }
+        let a = octets[0], b = octets[1]
+        return a == 10 || a == 127 || (a == 172 && (16...31).contains(b)) ||
+            (a == 192 && b == 168) || (a == 169 && b == 254) ||
+            (a == 100 && (64...127).contains(b))
+    }
+    static func port(_ text: String) -> UInt16? {
+        guard !text.isEmpty, text.utf8.allSatisfy({ (48...57).contains($0) }),
+              let value = UInt16(text), value >= 1024, String(value) == text else { return nil }
+        return value
+    }
+    static func hostingPort(_ text: String) -> Bool {
+        guard let number = port(text) else { return false }; return number != 27891 // discovery always binds separately
+    }
+    static func interface(_ ip: String) -> Bool {
+        privateIPv4(ip) && !ip.hasPrefix("127.") && !ip.hasPrefix("169.254.")
+    }
+    static func server(ip: String, port: Int, players: Int, cap: Int, ping: Int) -> Bool {
+        privateIPv4(ip) && (1024...65535).contains(port) && cap == 4 &&
+            (0...cap).contains(players) && (0...5000).contains(ping)
+    }
+    static func joinBlock(busy: Bool, gameRunning: Bool, installed: Bool, current: Bool,
+                          game: String, host: String, port: String, nicknameValid: Bool,
+                          interfaceReady: Bool, stale: Bool, hostedEndpoint: String, phase: MacHostPhase) -> MacJoinBlock? {
+        if busy { return .busy }
+        if gameRunning { return .gameRunning }
+        if !installed || game.isEmpty { return .setupRequired }
+        if !current { return .outdated }
+        if !privateIPv4(host) || Self.port(port) == nil { return .invalidEndpoint }
+        if !nicknameValid { return .invalidNickname }
+        if !interfaceReady { return .interfaceRequired }
+        if stale { return .staleSelection }
+        if hostedEndpoint == "\(host):\(port)" && phase != .verified { return .hostNotReady }
+        return nil
+    }
+    static func canHost(busy: Bool, gameRunning: Bool, running: Bool, interfaceReady: Bool, bind: String, port: String, phase: MacHostPhase) -> Bool {
+        !busy && !gameRunning && !running && interfaceReady && interface(bind) && hostingPort(port) && phase != .stopping
+    }
+}
+// END MacDashboardPolicy
+
 struct LANServer: Codable, Identifiable, Hashable {
     let ip: String; let port: Int; let players: Int; let cap: Int; let pingMs: Int
     var id: String { "\(ip):\(port)" }
@@ -41,8 +95,13 @@ struct NetworkDiagnostic: Decodable {
 
 @MainActor final class Installer: ObservableObject {
     @Published var game = UserDefaults.standard.string(forKey: "game") ?? ""
-    @Published var host = UserDefaults.standard.string(forKey: "host") ?? "127.0.0.1"
-    @Published var port = UserDefaults.standard.string(forKey: "port") ?? "27890"
+    @Published var host = UserDefaults.standard.string(forKey: "host") ?? "127.0.0.1" {
+        didSet { if host != oldValue { selectedServer = nil; selectionNeedsConfirmation = false } }
+    }
+    @Published var port = UserDefaults.standard.string(forKey: "port") ?? "27890" {
+        didSet { if port != oldValue { selectedServer = nil; selectionNeedsConfirmation = false } }
+    }
+    @Published var hostPort = UserDefaults.standard.string(forKey: "hostPort") ?? "27890"
     @Published var nickname = UserDefaults.standard.string(forKey: "nickname") ?? ""
     var nicknameValid: Bool {
         guard nickname.utf8.count <= 24, nickname.first != " ", nickname.last != " " else { return false }
@@ -56,6 +115,10 @@ struct NetworkDiagnostic: Decodable {
     @Published var scanBusy = false
     @Published private(set) var discoveryFailed = false
     @Published var selectedServer: String?
+    @Published private(set) var selectionNeedsConfirmation = false
+    @Published private(set) var interfacesBusy = false
+    @Published private(set) var interfacesFailed = false
+    @Published private(set) var hostPhase: MacHostPhase = .idle
     @Published var bind = ""
     @Published var networkMessage = "Search your local network"
     @Published var busy = false
@@ -82,7 +145,7 @@ struct NetworkDiagnostic: Decodable {
     private var server: Process?
     private var gameProcess: Process?
     private var playTask: Task<Void,Never>?
-    private var serverEndpoint = ""
+    @Published private(set) var serverEndpoint = ""
     private var requestTimer: Timer?
     private var requestFile: URL?
     private var requestToken = ""
@@ -90,6 +153,9 @@ struct NetworkDiagnostic: Decodable {
     private var requestPort = ""
     private let expectedGameSHA = "3d90e7c516fa450ca002e5031e62c0f66b404590f33e6cc9793b0da4fffbfd0f"
     private let base = FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent("Library/Application Support/LibertyLink")
+    #if LL_DASHBOARD_PREVIEW
+    private var previewState: MacDashboardPreviewState?
+    #endif
     init() {
         let queue = MacStructuredReportQueue(directory: FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent("Library/Application Support/LibertyLink"),
             sink: MacPrivateGitHubSink(transport: MacInstalledGhTransport()))
@@ -109,6 +175,26 @@ struct NetworkDiagnostic: Decodable {
             }
         }
     }
+    #if LL_DASHBOARD_PREVIEW
+    init(preview: MacDashboardPreviewState, temporaryDirectory: URL) {
+        structuredReports = MacStructuredReportQueue(directory: temporaryDirectory, sink: MacDashboardPreviewSink())
+        previewState = preview
+        game = preview == .setup ? "" : "/Fixture/GTAIV"
+        host = "10.0.0.12"; port = "27890"; hostPort = "27890"; nickname = "Player"
+        interfaces = [LocalAddress(name: "Virtual LAN", ip: "10.0.0.20")]
+        bind = "10.0.0.20"
+        servers = preview == .empty ? [] : [
+            LANServer(ip: "10.0.0.12", port: 27890, players: 2, cap: 4, pingMs: 28),
+            LANServer(ip: "100.64.0.14", port: 27890, players: 4, cap: 4, pingMs: 76)
+        ]
+        if preview != .empty { selectedServer = servers.first?.id }
+        status = preview == .setup ? "Native build not found" : "Matching local native build"
+        networkMessage = preview == .empty ? "No current LAN servers" : "Latest scan: 2 LAN servers"
+        if preview == .host {
+            hostPhase = .verified; serverEndpoint = "10.0.0.20:27890"
+        }
+    }
+    #endif
     deinit { structuredReportTimer?.invalidate() }
     private func refreshStructuredReportStatus() {
         structuredReportQueueCount = structuredReports.count
@@ -126,15 +212,59 @@ struct NetworkDiagnostic: Decodable {
               FileManager.default.isExecutableFile(atPath: url.appendingPathComponent("Contents/MacOS/gtaiv").path) else { return nil }
         return url
     }
-    var installed: Bool { nativeApp != nil }
+    var installed: Bool {
+        #if LL_DASHBOARD_PREVIEW
+        if let previewState { return previewState != .setup }
+        #endif
+        return nativeApp != nil
+    }
     var currentNativeRevision: Bool {
+        #if LL_DASHBOARD_PREVIEW
+        if let previewState { return previewState != .setup }
+        #endif
         guard let app = nativeApp, let marker = try? String(contentsOf: app.appendingPathComponent("Contents/Resources/LibertyLink-Version.txt"), encoding: .utf8) else { return false }
         guard let expected = try? String(contentsOf: root.appendingPathComponent("NATIVE-MANIFEST"), encoding: .utf8) else { return false }
         return MacNativeManifest.matches(marker: marker, expected: expected)
     }
     var gameRunning: Bool { gameProcess?.isRunning == true }
-    var serverRunning: Bool { server?.isRunning == true }
+    var serverRunning: Bool {
+        #if LL_DASHBOARD_PREVIEW
+        if let previewState { return previewState == .host }
+        #endif
+        return server?.isRunning == true
+    }
+    var version: String {
+        Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "0.4.0"
+    }
+    var interfaceReady: Bool {
+        !interfacesBusy && !interfacesFailed && interfaces.contains(where: { $0.ip == bind && MacDashboardPolicy.interface($0.ip) })
+    }
+    var joinBlock: MacJoinBlock? {
+        MacDashboardPolicy.joinBlock(busy: busy, gameRunning: gameRunning, installed: installed,
+            current: currentNativeRevision, game: game, host: host, port: port,
+            nicknameValid: nicknameValid, interfaceReady: interfaceReady, stale: selectionNeedsConfirmation,
+            hostedEndpoint: serverEndpoint, phase: hostPhase)
+    }
+    var canHost: Bool {
+        MacDashboardPolicy.canHost(busy: busy, gameRunning: gameRunning, running: serverRunning,
+            interfaceReady: interfaceReady, bind: bind, port: hostPort, phase: hostPhase)
+    }
+    func confirmManualAddress() { selectedServer = nil; selectionNeedsConfirmation = false }
+    var hostedAddressReady: Bool { serverRunning && hostPhase == .verified && !serverEndpoint.isEmpty }
+    func useHostedAddress() {
+        guard hostedAddressReady, !busy, !gameRunning else { return }
+        let parts = serverEndpoint.split(separator: ":")
+        guard parts.count == 2 else { return }
+        host = String(parts[0]); port = String(parts[1]); selectedServer = serverEndpoint; selectionNeedsConfirmation = false; save()
+    }
+    func copyHostedAddress() {
+        guard hostedAddressReady else { return }
+        NSPasteboard.general.clearContents()
+        NSPasteboard.general.setString(serverEndpoint, forType: .string)
+        networkMessage = "Verified LAN address copied"
+    }
     func select() {
+        guard !busy, !gameRunning else { return }
         let picker = NSOpenPanel()
         picker.canChooseDirectories = true
         picker.canChooseFiles = false
@@ -149,6 +279,7 @@ struct NetworkDiagnostic: Decodable {
         UserDefaults.standard.set(game, forKey: "game")
         UserDefaults.standard.set(host, forKey: "host")
         UserDefaults.standard.set(port, forKey: "port")
+        if MacDashboardPolicy.hostingPort(hostPort) { UserDefaults.standard.set(hostPort, forKey: "hostPort") }
         if nicknameValid { UserDefaults.standard.set(nickname, forKey: "nickname") }
     }
     func append(_ text: String) {
@@ -187,15 +318,11 @@ struct NetworkDiagnostic: Decodable {
         }
     }
     private func endpoint() -> Bool {
-        let parts = host.split(separator: ".", omittingEmptySubsequences: false)
-        guard parts.count == 4, let n = UInt16(port), n >= 1024 else { append("Invalid IPv4 address or port.\n"); return false }
-        let ip = parts.compactMap { UInt8($0) }
-        guard ip.count == 4 else { append("Invalid IPv4 address.\n"); return false }
-        if ip[0] == 10 || ip[0] == 127 || (ip[0] == 172 && (16...31).contains(ip[1])) ||
-            (ip[0] == 192 && ip[1] == 168) || (ip[0] == 169 && ip[1] == 254) ||
-            (ip[0] == 100 && (64...127).contains(ip[1])) { return true }
-        append("Only trusted LAN/private IPv4 networks are supported.\n")
-        return false
+        guard MacDashboardPolicy.privateIPv4(host), MacDashboardPolicy.port(port) != nil else {
+            append("Only trusted private IPv4 addresses and valid ports (1024–65535) are supported.\n")
+            return false
+        }
+        return true
     }
     nonisolated static func query(_ executable: URL, _ args: [String]) throws -> Data {
         let p = Process(), pipe = Pipe()
@@ -208,49 +335,71 @@ struct NetworkDiagnostic: Decodable {
         return data
     }
     func loadInterfaces() {
+        guard !interfacesBusy, !busy, !gameRunning, !serverRunning else { return }
+        interfacesBusy = true; interfacesFailed = false
         let exe = root.appendingPathComponent("bin/LibertyLink-Server")
         Task {
+            defer { self.interfacesBusy = false }
             do {
                 let data = try await Task.detached { try Self.query(exe, ["interfaces"]) }.value
-                self.interfaces = try JSONDecoder().decode([LocalAddress].self, from: data)
+                let decoded = try JSONDecoder().decode([LocalAddress].self, from: data)
+                var seen = Set<String>()
+                self.interfaces = decoded.filter { MacDashboardPolicy.interface($0.ip) && seen.insert($0.ip).inserted }
                 if !self.interfaces.contains(where: {$0.ip == self.bind}) { self.bind = self.interfaces.first?.ip ?? "" }
                 if self.interfaces.isEmpty { self.append("No eligible non-loopback LAN IPv4 interface was found.\n") }
-            } catch { self.reportError(.networkDiscovery); self.append("Interface detection failed: \(error)\n") }
+            } catch {
+                self.interfacesFailed = true; self.interfaces = []; self.bind = ""
+                self.reportError(.networkDiscovery); self.append("Interface detection failed: \(error)\n")
+            }
         }
     }
     func discover() {
-        guard !scanBusy else { return }
-        scanBusy = true; discoveryFailed = false; servers = []; selectedServer = nil
+        guard !scanBusy, !busy, !gameRunning else { return }
+        scanBusy = true; discoveryFailed = false
+        if selectedServer != nil { selectionNeedsConfirmation = true }
+        servers = []; selectedServer = nil
         networkMessage = "Scanning LAN…"
         let exe = root.appendingPathComponent("bin/LibertyLink-Server")
-        let target = host
+        // Invalid direct-entry fields must never prevent a broadcast LAN scan.
+        let target = MacDashboardPolicy.privateIPv4(host) ? host : ""
+        let args = target.isEmpty ? ["discover"] : ["discover", "--target", target]
         Task {
             defer { self.scanBusy = false }
             do {
-                let data = try await Task.detached { try Self.query(exe, ["discover", "--target", target]) }.value
-                self.servers = try JSONDecoder().decode([LANServer].self, from: data)
-                self.networkMessage = self.servers.isEmpty ? "No reachable server found. Check firewall or virtual LAN." : "\(self.servers.count) reachable LAN server(s)"
-            } catch { self.discoveryFailed = true; self.servers = []; self.selectedServer = nil
-                self.reportError(.networkDiscovery); self.networkMessage = "Scan failed — check host address"; self.append("\(error)\n") }
+                let data = try await Task.detached { try Self.query(exe, args) }.value
+                let decoded = try JSONDecoder().decode([LANServer].self, from: data)
+                var seen = Set<String>()
+                self.servers = decoded.filter { MacDashboardPolicy.server(ip: $0.ip, port: $0.port, players: $0.players, cap: $0.cap, ping: $0.pingMs) && seen.insert($0.id).inserted }
+                if !self.busy && !self.gameRunning {
+                    self.networkMessage = self.servers.isEmpty ? "No reachable server found. Check firewall or virtual LAN." : "\(self.servers.count) reachable LAN server(s)"
+                }
+            } catch {
+                self.discoveryFailed = true; self.servers = []; self.selectedServer = nil
+                self.reportError(.networkDiscovery)
+                if !self.busy && !self.gameRunning { self.networkMessage = "LAN scan failed — retry or use direct connect" }
+                self.append("\(error)\n")
+            }
         }
     }
-    func choose(_ server: LANServer, join: Bool = false) {
-        host = server.ip; port = String(server.port); selectedServer = server.id; save()
-        if join { play() }
+    func choose(_ server: LANServer) {
+        guard !scanBusy, !busy, !gameRunning,
+              let current = servers.first(where: { $0.id == server.id }), current == server,
+              current.players < current.cap else { return }
+        host = current.ip; port = String(current.port); selectedServer = current.id; selectionNeedsConfirmation = false; save()
     }
     func startServer() {
-        guard interfaces.contains(where: {$0.ip == bind}), bind != "127.0.0.1" else {
-            append("Choose an eligible local IPv4 interface before hosting; loopback is not a LAN address.\n")
+        guard canHost else {
+            append("Choose an eligible local IPv4 interface and a valid hosting port.\n")
             return
         }
-        host = bind
-        guard endpoint() else { return }
+        // Hosting does not overwrite the user's independently chosen remote endpoint.
         save()
-        startServerAt(host, port)
+        startServerAt(bind, hostPort)
     }
     private func startServerAt(_ ip: String, _ port: String) {
-        guard ip != "127.0.0.1", interfaces.contains(where: {$0.ip == ip}) else {
-            append("Host LAN requires a selected non-loopback local IPv4 interface.\n")
+        guard MacDashboardPolicy.interface(ip), MacDashboardPolicy.hostingPort(port),
+              interfaces.contains(where: {$0.ip == ip}), hostPhase != .stopping else {
+            append("Host LAN requires an eligible selected non-loopback interface and valid port.\n")
             return
         }
         let address = "\(ip):\(port)"
@@ -258,6 +407,7 @@ struct NetworkDiagnostic: Decodable {
             if serverEndpoint != address { append("Another local server is already running at \(serverEndpoint).\n") }
             return
         }
+        server = nil // any ended former process must not overwrite the new attempt
         let p = Process(), pipe = Pipe()
         p.executableURL = root.appendingPathComponent("bin/LibertyLink-Server")
         p.arguments = ["--bind", ip, "--port", port]
@@ -269,15 +419,42 @@ struct NetworkDiagnostic: Decodable {
         p.terminationHandler = { process in
             pipe.fileHandleForReading.readabilityHandler = nil
             let code = process.terminationStatus
-            Task { @MainActor in self.server = nil; self.append("Server stopped (\(code)).\n"); self.objectWillChange.send() }
+            Task { @MainActor in
+                guard self.server === process else { return }
+                let stopped = self.serverEndpoint
+                let deliberate = self.hostPhase == .stopping
+                self.server = nil; self.serverEndpoint = ""
+                self.hostPhase = deliberate || code == 0 ? .idle : .failed
+                if self.selectedServer == stopped { self.selectedServer = nil; self.selectionNeedsConfirmation = true }
+                self.servers.removeAll { $0.id == stopped }
+                self.append("Server stopped (\(code)).\n")
+                if !self.busy && !self.scanBusy && !self.gameRunning { self.networkMessage = "Local relay stopped" }
+                self.objectWillChange.send()
+            }
         }
         do {
-            try p.run(); server = p; serverEndpoint = address; objectWillChange.send(); discover()
-            networkMessage = "Host started; verifying both UDP ports…"
-            Task { await self.verifyServer(ip, port) }
-        } catch { reportError(.relayVerification); append("Server failed: \(error)\n") }
+            try p.run(); server = p; serverEndpoint = address; hostPhase = .verifying
+            objectWillChange.send()
+            if !busy && !scanBusy && !gameRunning { networkMessage = "Host started; verifying both UDP ports…" }
+            Task { await self.verifyServer(ip, port, instance: p) }
+        } catch {
+            pipe.fileHandleForReading.readabilityHandler = nil
+            hostPhase = .failed; serverEndpoint = ""
+            reportError(.relayVerification); append("Server failed: \(error)\n")
+        }
     }
-    func stopServer() { server?.terminate() }
+    func retryHostVerification() {
+        guard !busy, let server, server.isRunning, hostPhase == .unverified else { return }
+        let parts = serverEndpoint.split(separator:":")
+        guard parts.count == 2 else { return }
+        hostPhase = .verifying
+        Task { await self.verifyServer(String(parts[0]), String(parts[1]), instance: server) }
+    }
+    func stopServer() {
+        guard let server, server.isRunning, hostPhase != .stopping else { return }
+        hostPhase = .stopping
+        server.terminate()
+    }
     private func clearGameRequest() {
         requestTimer?.invalidate(); requestTimer = nil
         if let f = requestFile { try? FileManager.default.removeItem(at: f) }
@@ -319,25 +496,34 @@ struct NetworkDiagnostic: Decodable {
         append("UDP 27891: \(report.discoveryPort.ok ? "PASS" : "FAIL")\(report.discoveryPort.ok ? " — \(report.discoveryPort.latencyMs) ms" : " — \(report.discoveryPort.error ?? "unknown error")")\n")
         for item in report.recommendations ?? [] { append("Repair: \(item)\n") }
     }
-    private func verifyServer(_ ip: String, _ port: String) async {
+    private func verifyServer(_ ip: String, _ port: String, instance: Process) async {
         for attempt in 1...3 {
+            guard server === instance, instance.isRunning, hostPhase == .verifying else { return }
             do {
                 let report = try await runDiagnostics(ip, port, timeoutMS: 500)
+                guard server === instance, instance.isRunning, hostPhase == .verifying else { return }
                 showDiagnostics(report)
                 if report.success && report.protocolName == "LLN3" {
-                    networkMessage = "Host verified — LLN3 / both UDP ports reachable"
+                    hostPhase = .verified
+                    if !busy && !scanBusy && !gameRunning { networkMessage = "Host verified — LLN3 / both UDP ports reachable" }
                     return
                 }
-            } catch { append("Host verification attempt \(attempt): \(error)\n") }
+            } catch {
+                guard server === instance, instance.isRunning, hostPhase == .verifying else { return }
+                append("Host verification attempt \(attempt): \(error)\n")
+            }
             if attempt < 3 { try? await Task.sleep(nanoseconds: 300_000_000) }
         }
-        reportError(.relayVerification)
-        networkMessage = "Host started, but UDP verification failed. Check Diagnostics."
+        guard server === instance, instance.isRunning, hostPhase == .verifying else { return }
+        reportError(.relayVerification); hostPhase = .unverified
+        if !busy && !scanBusy && !gameRunning { networkMessage = "Host started, but UDP verification failed. Check Diagnostics." }
     }
     func play(offline: Bool = false) {
         guard !busy && !gameRunning, let app = nativeApp, !game.isEmpty else { return }
-        if !offline && !endpoint() { return }
+        if !offline && (!endpoint() || joinBlock != nil) { networkMessage = "LAN join prerequisites not met"; return }
         guard nicknameValid else { networkMessage = "Nickname: use up to 24 ASCII letters, digits, spaces, - or _."; return }
+        let launchGame = game, launchHost = host, launchPort = port, launchNickname = nickname
+        let launchBind = bind, launchAutoResume = autoResumeStory
         busy = true
         launching = true
         networkMessage = offline ? "Launching offline diagnostic…" : "Checking game, mod and both UDP ports…"
@@ -346,7 +532,7 @@ struct NetworkDiagnostic: Decodable {
             var reportPhase: MacReportPhase = offline ? .gameLaunch : .preflight
             do {
                 if !offline {
-                    let executable = URL(fileURLWithPath: self.game).appendingPathComponent("GTAIV.exe")
+                    let executable = URL(fileURLWithPath: launchGame).appendingPathComponent("GTAIV.exe")
                     guard FileManager.default.fileExists(atPath: executable.path) else {
                         throw NSError(domain: "LibertyLink.Install", code: 1, userInfo: [NSLocalizedDescriptionKey: "GTAIV.exe was not found in the selected game folder."])
                     }
@@ -359,7 +545,7 @@ struct NetworkDiagnostic: Decodable {
                     guard self.currentNativeRevision else {
                         throw NSError(domain: "LibertyLink.Install", code: 3, userInfo: [NSLocalizedDescriptionKey: "The installed native build is outdated. Rebuild Liberty Pro Max from Game setup before joining."])
                     }
-                    let report = try await self.runDiagnostics(self.host, self.port)
+                    let report = try await self.runDiagnostics(launchHost, launchPort)
                     try Task.checkCancellation()
                     self.showDiagnostics(report)
                     guard report.success && report.protocolName == "LLN3" else {
@@ -375,9 +561,9 @@ struct NetworkDiagnostic: Decodable {
                 self.save()
                 let p = Process(), pipe = Pipe()
                 p.executableURL = app.appendingPathComponent("Contents/MacOS/gtaiv")
-                p.arguments = ["--no-launcher", "--game-dir", self.game]
+                p.arguments = ["--no-launcher", "--game-dir", launchGame]
                 var env = ProcessInfo.processInfo.environment
-                env["LLMP_NICKNAME"] = self.nickname
+                env["LLMP_NICKNAME"] = launchNickname
                 env["GTAIV_TRAINER"] = "1"
                 // --no-launcher skips Liberty Pro Max's renderer selection.
                 // Its native Metal path preserves destination alpha for the round radar.
@@ -387,13 +573,13 @@ struct NetworkDiagnostic: Decodable {
                     for key in ["LLMP_NATIVE_HOST","LLMP_NATIVE_PORT","LLMP_NATIVE_VEHICLES","LLMP_AUTO_JOIN","LLMP_LOCAL_BIND","LLMP_MENU_REQUEST","LLMP_MENU_TOKEN"] { env.removeValue(forKey: key) }
                 } else {
                     reportPhase = .preflight
-                    guard let localBind = self.interfaces.first(where: {$0.ip == self.bind})?.ip else {
+                    guard let localBind = self.interfaces.first(where: {$0.ip == launchBind})?.ip else {
                         throw NSError(domain: "LibertyLink.Network", code: 4, userInfo: [NSLocalizedDescriptionKey: "No eligible local IPv4 interface is selected. Refresh interfaces and try again."])
                     }
                     reportPhase = .saveSnapshot
                     // Only the relay launched by this app can opt into the primary profile.
                     // A guest receives an isolated copy of local saves, never the host save.
-                    let role: MacSaveProtection.Role = self.serverRunning && self.serverEndpoint == "\(self.host):\(self.port)" ? .host : .guest
+                    let role: MacSaveProtection.Role = self.serverRunning && self.serverEndpoint == "\(launchHost):\(launchPort)" ? .host : .guest
                     let sourceDataHome = try MacSaveProtection.dataHome(environment: env, home: FileManager.default.homeDirectoryForCurrentUser)
                     let protectionRoot = self.base
                     let protected = try await Task.detached {
@@ -407,18 +593,18 @@ struct NetworkDiagnostic: Decodable {
                         self.append("Host session: \(protected.slots) save slots backed up and verified locally.\n")
                     } else { self.append("Host session: no existing save slots to back up.\n") }
                     reportPhase = .gameLaunch
-                    env["LLMP_NATIVE_HOST"] = self.host
-                    env["LLMP_NATIVE_PORT"] = self.port
+                    env["LLMP_NATIVE_HOST"] = launchHost
+                    env["LLMP_NATIVE_PORT"] = launchPort
                     env["LLMP_NATIVE_VEHICLES"] = "1"
                     env["LLMP_AUTO_JOIN"] = "1"
                     // The native --no-launcher path does not otherwise continue the latest save.
                     // If there is no save, the game keeps its normal story chooser.
-                    env["GTAIV_CONTINUE"] = self.autoResumeStory ? "1" : "0"
-                    if self.autoResumeStory { env["GTAIV_SKIP_INTRO"] = "1" }
+                    env["GTAIV_CONTINUE"] = launchAutoResume ? "1" : "0"
+                    if launchAutoResume { env["GTAIV_SKIP_INTRO"] = "1" }
                     self.clearGameRequest()
                     let token = UUID().uuidString.replacingOccurrences(of:"-",with:"").lowercased()
                     let file = self.base.appendingPathComponent("menu-request-\(token).txt")
-                    self.requestFile=file;self.requestToken=token;self.requestBind=localBind;self.requestPort=self.port
+                    self.requestFile=file;self.requestToken=token;self.requestBind=localBind;self.requestPort=launchPort
                     env["LLMP_LOCAL_BIND"]=localBind;env["LLMP_MENU_REQUEST"]=file.path;env["LLMP_MENU_TOKEN"]=token
                     self.requestTimer=Timer.scheduledTimer(withTimeInterval:0.5,repeats:true){[weak self] _ in
                         Task { @MainActor in self?.pollGameRequest() }
@@ -442,7 +628,9 @@ struct NetworkDiagnostic: Decodable {
                     let observed = MacReportEvent.nativeTermination(reason: process.terminationReason, status: code,
                         guestMemorySigbus: faultObserver?.observedGuestMemorySigbus == true)
                     Task { @MainActor in
+                        guard self.gameProcess === process else { return }
                         self.gameProcess = nil; self.clearGameRequest(); self.nativeFaultObserver = nil
+                        self.networkMessage = "Game process exited"
                         if let observed { self.structuredReports.enqueue(observed); self.refreshStructuredReportStatus() }
                         self.append("Game exited (\(code)).\n"); self.objectWillChange.send()
                     }
@@ -450,12 +638,15 @@ struct NetworkDiagnostic: Decodable {
                 try Task.checkCancellation()
                 try p.run()
                 self.gameProcess = p
+                self.networkMessage = offline ? "Game process running (offline diagnostic)" : "Game started — in-game join is not yet confirmed"
                 self.objectWillChange.send()
                 self.append(offline ? "Offline game requested.\n" : "Preflight passed. LibertyLink will auto-join after the playable story world is stable. F10 opens multiplayer; F4 opens the native trainer.\n")
             } catch is CancellationError {
+                self.clearGameRequest()
                 self.networkMessage = "Join attempt cancelled"
                 self.append("Join attempt cancelled before the game started.\n")
             } catch {
+                self.clearGameRequest()
                 self.nativeFaultObserver?.disable(); self.nativeFaultObserver = nil
                 self.reportError(reportPhase)
                 self.networkMessage = "Launch/preflight failed"
@@ -478,199 +669,13 @@ struct NetworkDiagnostic: Decodable {
     }
 }
 
-struct ContentView: View {
-    @StateObject private var model = Installer()
-    @State private var installConfirm = false
-    @State private var page = "Servers"
-    @AppStorage("LLMP_UI_LANGUAGE") private var language = Locale.current.language.languageCode?.identifier == "cs" ? "cs" : "en"
-    private var cz: Bool { language == "cs" }
-    private let accent = Color(red: 0.98, green: 0.74, blue: 0.25)
-    private let panel = Color(red: 0.14, green: 0.15, blue: 0.16)
-    var body: some View {
-        HStack(spacing: 0) {
-            VStack(alignment: .leading, spacing: 16) {
-                HStack(alignment: .center, spacing: 10) {
-                    Text("LL").font(.system(size: 23, weight: .black, design: .monospaced))
-                        .foregroundStyle(Color.black).frame(width: 44, height: 44)
-                        .background(accent, in: RoundedRectangle(cornerRadius: 2)).accessibilityHidden(true)
-                    VStack(alignment: .leading, spacing: 0) {
-                        Text("LIBERTY").font(.system(size: 20, weight: .black))
-                        Text("LINK").font(.system(size: 20, weight: .black)).foregroundStyle(accent)
-                    }
-                }.accessibilityLabel("LibertyLink")
-                Text("/// LIBERTY CITY / CO-OP").font(.system(size: 10, weight: .semibold, design: .monospaced)).foregroundStyle(.secondary)
-                Divider()
-                ForEach(["Servers", "Game setup", "Diagnostics"], id: \.self) { item in
-                    Button { page = item } label: {
-                        sidebarButton(item)
-                    }.buttonStyle(.plain)
-                }
-                Spacer()
-                HStack { Circle().fill(model.installed ? .green : .orange).frame(width: 8,height: 8); Text(model.installed ? (cz ? "Hra sestavena" : "Game built locally") : (cz ? "Nastav hru" : "Setup required")).font(.caption) }
-                Picker("Language / Jazyk",selection:$language) {
-                    Text("CZ").tag("cs")
-                    Text("EN").tag("en")
-                }.labelsHidden().pickerStyle(.segmented)
-                Text("0.4.0 • development").font(.caption2).foregroundStyle(.secondary)
-            }.padding(24).frame(width: 215).background(Color(red: 0.055, green: 0.059, blue: 0.063))
-            VStack(alignment: .leading, spacing: 18) {
-                if page == "Servers" { serverPage }
-                else if page == "Game setup" { gamePage }
-                else { diagnosticsPage }
-            }.padding(28).frame(maxWidth: .infinity,maxHeight: .infinity,alignment: .topLeading)
-        }.background(Color(red: 0.086, green: 0.09, blue: 0.098)).tint(accent)
-        .frame(minWidth: 970, minHeight: 610)
-        .onAppear { model.refresh(); model.loadInterfaces(); model.discover() }
-        .alert((cz ? "Nainstalovat nativní hru?" : "Install local native game?"), isPresented: $installConfirm) {
-            Button((cz ? "Instalovat" : "Install")) { model.install() }
-            Button((cz ? "Zrušit" : "Cancel"), role: .cancel) {}
-        } message: { Text((cz ? "Stáhne ověřenou verzi zdrojového kódu a sestaví hru na tomto Macu z vlastní kopie GTA IV. Herní soubory se neodesílají." : "Downloads pinned open-source code and builds from your own GTA IV locally. Does not upload game files.")) }
-    }
-    private func sidebarButton(_ item: String) -> some View {
-        HStack(spacing: 8) {
-            Image(systemName: sidebarIcon(for: item))
-            Text(sidebarTitle(for: item))
-            Spacer()
-            if page == item {
-                Rectangle().fill(accent).frame(width: 3, height: 16)
-            }
-        }
-        .padding(12)
-        .background(page == item ? accent.opacity(0.18) : Color.clear)
-        .clipShape(RoundedRectangle(cornerRadius: 3))
-    }
-
-    private func sidebarIcon(for item: String) -> String {
-        switch item {
-        case "Servers": return "network"
-        case "Game setup": return "gamecontroller"
-        default: return "terminal"
-        }
-    }
-
-    private func sidebarTitle(for item: String) -> String {
-        guard cz else { return item }
-        switch item {
-        case "Servers": return "Servery"
-        case "Game setup": return "Nastavení hry"
-        case "Diagnostics": return "Diagnostika"
-        default: return item
-        }
-    }
-
-    var serverPage: some View {
-        VStack(alignment: .leading, spacing: 16) {
-            HStack {
-                VStack(alignment: .leading,spacing:4) {
-                    Text(cz ? "Servery" : "Server browser").font(.system(size: 30, weight: .bold))
-                    Text(cz ? "Vyber server. Po kontrole připojení se spustí GTA IV a připojí tě do příběhu." : "Select a server to run diagnostics, launch GTA IV and auto-join the story world.").foregroundStyle(.secondary)
-                }
-                Spacer()
-                Button { model.discover() } label: { Label(cz ? "Obnovit" : "Refresh", systemImage: "arrow.clockwise") }.disabled(model.scanBusy)
-                if model.scanBusy { ProgressView().controlSize(.small) }
-            }
-            HStack {
-                Label("LOCAL / VIRTUAL LAN",systemImage:"wifi").font(.caption.weight(.semibold)).foregroundStyle(accent)
-                Spacer()
-                Text(model.networkMessage).font(.caption).foregroundStyle(.secondary)
-            }
-            HStack {
-                Text("SERVER").frame(maxWidth:.infinity,alignment:.leading)
-                Text(cz ? "HRÁČI" : "PLAYERS").frame(width:75)
-                Text("PING*").frame(width:65)
-            }.font(.caption.weight(.medium)).foregroundStyle(.secondary).padding(.horizontal,12)
-            ScrollView {
-                VStack(spacing:6) {
-                    if model.servers.isEmpty {
-                        VStack(spacing:12) {
-                            Image(systemName:"network.slash").font(.system(size:32)).foregroundStyle(.secondary)
-                            Text(cz ? "Žádný server nenalezen" : "No servers found").font(.headline)
-                            Text(cz ? "Založ hru nebo níže zadej IP adresu spoluhráče." : "Host a session or enter a friend's virtual LAN IP below.").font(.caption).foregroundStyle(.secondary)
-                        }.frame(maxWidth:.infinity,minHeight:175)
-                    }
-                    ForEach(model.servers) { server in
-                        HStack {
-                            VStack(alignment:.leading,spacing:4) {
-                                Text("Liberty City").font(.headline)
-                                Text(server.id).font(.caption.monospaced()).foregroundStyle(.secondary)
-                            }.frame(maxWidth:.infinity,alignment:.leading)
-                            Text("\(server.players)/\(server.cap)").frame(width:75)
-                            Text("\(server.pingMs) ms").frame(width:65).foregroundStyle(.green)
-                        }.padding(12).background(model.selectedServer == server.id ? accent.opacity(0.20) : panel).clipShape(RoundedRectangle(cornerRadius: 3))
-                        .contentShape(Rectangle())
-                        .onTapGesture { model.choose(server,join:true) }
-                    }
-                }
-            }.frame(maxHeight:.infinity)
-            Text((cz ? "*Odezva při vyhledání serveru. Veřejný seznam není připojen." : "*Discovery response time; not in-game latency. Global public directory is not connected.")).font(.caption2).foregroundStyle(.secondary)
-            VStack(alignment:.leading,spacing:10) {
-                Text(cz ? "Přímé připojení" : "Direct connect").font(.headline)
-                Toggle(cz ? "Při připojení pokračovat z poslední místní pozice" : "Resume latest local save on join", isOn: $model.autoResumeStory)
-                    .font(.caption).disabled(model.launching || model.gameRunning)
-                TextField(cz ? "Přezdívka (volitelná)" : "Nickname (optional)", text: $model.nickname).textFieldStyle(.roundedBorder)
-                    .onChange(of: model.nickname) { if model.nicknameValid { model.save() } }
-                if !model.nicknameValid { Text(cz ? "Max. 24 znaků: A–Z, číslice, mezera, - a _." : "Max 24 ASCII letters, digits, interior spaces, - and _.").font(.caption).foregroundStyle(.orange) }
-                HStack {
-                    TextField((cz ? "IPv4 adresa spoluhráče" : "Friend's IPv4 address"),text:$model.host).textFieldStyle(.roundedBorder)
-                    TextField("Port",text:$model.port).frame(width:80).textFieldStyle(.roundedBorder)
-                    Button { model.play() } label: {
-                        Text(cz ? "PŘIPOJIT" : "JOIN").font(.headline.weight(.bold))
-                            .padding(.horizontal, 14).padding(.vertical, 7)
-                            .foregroundStyle(Color.black).background(accent, in: RoundedRectangle(cornerRadius: 3))
-                    }.buttonStyle(.plain).disabled(!model.installed || model.busy || model.gameRunning || !model.nicknameValid)
-                    if model.launching { Button((cz ? "Zrušit" : "Cancel")) { model.cancelPlay() } }
-                }
-                Divider()
-                HStack {
-                    Text((cz ? "Hostovat na" : "Host on"))
-                    Picker((cz ? "Síť" : "Network"),selection:$model.bind) {
-                        ForEach(model.interfaces) { ip in Text("\(ip.ip) — \(ip.name)").tag(ip.ip) }
-                    }.labelsHidden()
-                    if model.serverRunning { Button((cz ? "Ukončit server" : "Stop hosting")) {model.stopServer()} }
-                    else { Button(cz ? "Založit LAN" : "Host LAN") {model.startServer()} }
-                }
-            }.padding(16).background(panel).clipShape(RoundedRectangle(cornerRadius: 3))
-        }
-    }
-    var gamePage: some View {
-        VStack(alignment:.leading,spacing:16) {
-            Text(cz ? "Nastavení hry" : "Game setup").font(.system(size:30,weight:.bold))
-            Text("Native Apple Silicon • GTA IV 1.0.8.0").foregroundStyle(.secondary)
-            Text((cz ? "Složka hry" : "Game folder")).font(.headline)
-            HStack { TextField((cz ? "Složka s GTAIV.exe" : "Folder containing GTAIV.exe"),text:$model.game).textFieldStyle(.roundedBorder); Button((cz ? "Vybrat" : "Browse")) {model.select()} }
-            Text((cz ? "Původní aplikace Liberty Pro Max zůstane zachována. Vyžaduje Apple Command Line Tools a Homebrew." : "Your original Liberty Pro Max application is not replaced. Apple Command Line Tools and Homebrew are required.")).font(.caption).foregroundStyle(.secondary)
-            HStack {
-                Button(model.installed ? (cz ? "Znovu sestavit hru" : "Rebuild native game") : (cz ? "Nainstalovat hru" : "Install native game")) {installConfirm = true}.buttonStyle(.borderedProminent).disabled(model.busy || model.gameRunning || model.game.isEmpty)
-                Button((cz ? "Spustit offline (diagnostika)" : "Launch offline (diagnostic)")) {model.play(offline:true)}.disabled(!model.installed || model.busy || model.gameRunning)
-                if model.busy {ProgressView().controlSize(.small)}
-            }
-            Text(cz ? "Hostitel spuštěný z launcheru používá běžné savy po vytvoření zálohy. Hosté hrají v oddělené místní kopii. Společný postup misí zatím není synchronizován." : "A host started from this launcher uses the normal saves after backup. Guests use a separate local copy. Shared mission progress is not synchronized yet.")
-                .font(.caption).foregroundStyle(.secondary)
-            if model.installed && !model.currentNativeRevision {
-                Text(cz ? "Je nainstalovaný starší engine. Před hraním v LAN zvol Znovu sestavit hru; předchozí instalace zůstane zachována." : "An older engine is installed. Rebuild the native game before LAN play; the previous installation is retained.").font(.caption).foregroundStyle(.orange)
-            }
-            Text(model.status).foregroundStyle(.secondary)
-            Spacer()
-        }
-    }
-    var diagnosticsPage: some View {
-        VStack(alignment:.leading,spacing:16) {
-            HStack {Text(cz ? "Diagnostika" : "Diagnostics").font(.system(size:30,weight:.bold));Spacer();Button((cz ? "Exportovat protokol" : "Export log")){model.openDiagnostics()}}
-            Toggle((cz ? "Automaticky odesílat strukturované chyby" : "Automatically send structured error reports"), isOn: $model.shareDiagnostics)
-            Text(cz ? "Pouze ověřený soukromý repozitář LibertyLink s existujícím přihlášením GitHub CLI. Jen verze, fáze a kategorie chyby; žádné logy, IP, cesty nebo savy. GitHub zaznamená účet a čas issue. Vypnutí vymaže místní frontu." : "Verified private LibertyLink repository only, using existing GitHub CLI authentication. Only build, phase and error category; no logs, IPs, paths or saves. GitHub records the account and issue time. Turning off clears the local queue.").font(.caption).foregroundStyle(.secondary)
-            if model.shareDiagnostics {
-                Text(model.structuredReportCliAvailable
-                     ? (cz ? "Fronta: \(model.structuredReportQueueCount). Odeslání čeká na ověřené přihlášení a soukromý repozitář." : "Queued: \(model.structuredReportQueueCount). Sending requires verified authentication and private destination.")
-                     : (cz ? "Fronta: \(model.structuredReportQueueCount). GitHub CLI (gh) chybí, nic se neodesílá." : "Queued: \(model.structuredReportQueueCount). GitHub CLI (gh) missing; nothing is sent."))
-                    .font(.caption).foregroundStyle(.secondary)
-            }
-            Text((cz ? "Připojení vyžaduje úspěšnou kontrolu obou UDP portů a načtení postavy v příběhu." : "Join is gated until both nonce-based UDP handshakes pass and the story player is stable.")).font(.caption).foregroundStyle(.secondary)
-            ScrollView {
-                Text(model.log).font(.system(size:11,design:.monospaced)).textSelection(.enabled).frame(maxWidth:.infinity,alignment:.leading).padding(14)
-            }.frame(maxHeight:.infinity).background(panel).clipShape(RoundedRectangle(cornerRadius: 3))
-        }
-    }
+#if LL_DASHBOARD_PREVIEW
+enum MacDashboardPreviewState: String { case ready, setup, empty, host }
+private struct MacDashboardPreviewSink: MacReportSink {
+    func send(_ event: MacReportEvent) async -> MacSinkResult { .blocked }
 }
+#endif
+#if !LL_DASHBOARD_PREVIEW
 @main struct LibertyLinkApp: App {
     var body: some Scene {
         WindowGroup { LibertyLinkDashboard().preferredColorScheme(.dark) }
@@ -678,3 +683,4 @@ struct ContentView: View {
     }
 }
 
+#endif

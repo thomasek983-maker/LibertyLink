@@ -19,20 +19,25 @@ assert "DashboardPage.allCases" not in ui
 browser = section("private var sessionBrowserPage:", "private var directConnectCard:")
 assert "serverBrowserCard" in browser and "directConnectCard" in browser
 assert "model.choose(server)" in browser and "model.play(" not in browser
-assert "join: true" not in ui
+assert "join: true" not in ui and "join:true" not in installer
 assert "model.discoveryFailed" in browser and "model.scanBusy" in browser
-assert "Text(community.origin == nil" in browser
+assert "community.origin == nil" in browser and "community.directoryState" in browser
+assert "community.directoryVerified, let count = community.directoryPlayers" in browser
+assert "ViewThatFits(in: .horizontal)" in browser
 assert "changePage(.community)" in browser and "Community play is not yet available" in browser
 assert "model.selectedServer == server.id && model.host == server.ip" in browser
 assert ".disabled(full || model.busy || model.gameRunning)" in browser
 quick = section("private var directFields:", "private var hostCard:")
 assert len(re.findall(r"model\.play\(\)", quick)) == 1
 assert "JOIN LAN" in quick and "!model.currentNativeRevision" in quick
+assert ".disabled(model.joinBlock != nil)" in quick and "model.confirmManualAddress()" in quick
+assert "model.selectionNeedsConfirmation" in quick
 assert "model.cancelPlay()" in quick and "changePage(.gameSetup)" in quick
 host = section("private var hostCard:", "private var gameSetupPage:")
 assert "model.startServer()" in host and "model.stopServer()" in host
-assert 'model.bind == "127.0.0.1"' in host
-assert "UInt16(model.port)" in host
+assert "$model.hostPort" in host and "$model.port" not in host
+assert "model.hostedAddressReady" in host and "model.copyHostedAddress()" in host
+assert "model.canHost" in host and "model.retryHostVerification()" in host
 settings = section("private var settingsPage:", "private func unavailableNote(")
 for page in ("gameSetup", "community", "diagnostics", "keybinds"):
     assert "." + page in settings
@@ -58,6 +63,18 @@ assert 'Button(cz ? "Odhlásit všechna zařízení"' in account
 discover = installer.split("    func discover() {", 1)[1].split("    func choose(", 1)[0]
 assert "servers = []; selectedServer = nil" in discover
 assert "self.discoveryFailed = true; self.servers = []; self.selectedServer = nil" in discover
-assert "if join { play() }" in installer
-assert "if !offline && !endpoint() { return }" in installer
+assert "if join { play() }" not in installer and "struct ContentView" not in installer
+assert "selectionNeedsConfirmation = true" in discover
+assert "MacDashboardPolicy.privateIPv4(host) ? host : \"\"" in discover
+assert "current == server" in installer and "current.players < current.cap" in installer
+host_model = installer.split("    func startServer() {",1)[1].split("    private func clearGameRequest()",1)[0]
+assert "startServerAt(bind, hostPort)" in host_model and "host = bind" not in host_model
+assert "guard self.server === process else { return }" in host_model
+assert "guard server === instance, instance.isRunning, hostPhase == .verifying" in installer
+assert "if !offline && (!endpoint() || joinBlock != nil)" in installer
+assert "let launchGame = game, launchHost = host, launchPort = port, launchNickname = nickname" in installer
+assert "runDiagnostics(launchHost, launchPort)" in installer and 'env["LLMP_NATIVE_HOST"] = launchHost' in installer
+assert "guard !isPreview else { return }" in ui
+assert "SYNTHETIC PREVIEW" in ui and "#if LL_DASHBOARD_PREVIEW" in ui
+assert "#if !LL_DASHBOARD_PREVIEW" in installer
 print("Mac server-first dashboard source contract passed (not SwiftUI build or live gameplay).")

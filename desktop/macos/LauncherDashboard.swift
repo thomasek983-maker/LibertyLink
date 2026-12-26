@@ -49,55 +49,91 @@ private struct LibertyCard<Content: View>: View {
         VStack(alignment: .leading, spacing: 14) {
             VStack(alignment: .leading, spacing: 4) {
                 Text(title.uppercased())
-                    .font(.system(size: 11, weight: .bold, design: .rounded))
-                    .tracking(1.3)
+                    .font(.system(size: 11, weight: .semibold, design: .rounded))
+                    .tracking(1.1)
+                    .accessibilityAddTraits(.isHeader)
                     .foregroundStyle(Color.llMuted)
                 if let detail {
-                    Text(detail).font(.system(size: 13)).foregroundStyle(Color.llMuted)
+                    Text(detail).font(.system(size: 12)).foregroundStyle(Color.llMuted).fixedSize(horizontal: false, vertical: true)
                 }
             }
             content
         }
-        .padding(20)
+        .padding(18)
         .frame(maxWidth: .infinity, alignment: .leading)
-        .background(Color.llPanel, in: RoundedRectangle(cornerRadius: 18, style: .continuous))
-        .overlay(RoundedRectangle(cornerRadius: 18, style: .continuous).stroke(Color.white.opacity(0.055), lineWidth: 1))
+        .background(Color.llPanel, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+        .overlay(RoundedRectangle(cornerRadius: 12, style: .continuous).stroke(Color.llLine, lineWidth: 1))
     }
 }
 
 private struct ActionButtonStyle: ButtonStyle {
     var primary = false
+    @Environment(\.isEnabled) private var enabled
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     func makeBody(configuration: Configuration) -> some View {
         configuration.label
-            .font(.system(size: 12, weight: .bold, design: .rounded))
+            .font(.system(size: 12, weight: .semibold, design: .rounded))
             .foregroundStyle(primary ? Color.llBackground : Color.llText)
-            .padding(.horizontal, 17).padding(.vertical, 11)
-            .background(primary ? Color.llGold : Color.llSurface, in: RoundedRectangle(cornerRadius: 11, style: .continuous))
-            .overlay(RoundedRectangle(cornerRadius: 11, style: .continuous).stroke(primary ? Color.clear : Color.white.opacity(0.08), lineWidth: 1))
-            .scaleEffect(configuration.isPressed ? 0.97 : 1)
-            .opacity(configuration.isPressed ? 0.84 : 1)
-            .animation(.easeOut(duration: 0.14), value: configuration.isPressed)
+            .padding(.horizontal, 14).frame(minHeight: 36)
+            .background(primary ? Color.llGreen : Color.llSurface, in: RoundedRectangle(cornerRadius: 8, style: .continuous))
+            .overlay(RoundedRectangle(cornerRadius: 8, style: .continuous).stroke(primary ? Color.clear : Color.llLine, lineWidth: 1))
+            .opacity(!enabled ? 0.45 : configuration.isPressed ? 0.78 : 1)
+            .animation(reduceMotion ? nil : .easeOut(duration: 0.12), value: configuration.isPressed)
+    }
+}
+private extension Color {
+    // Match the actual Windows dashboard colors. Gold is brand; green is actions/verified.
+    static let llBackground = Color(red: 28/255, green: 30/255, blue: 34/255)
+    static let llSidebar = Color(red: 23/255, green: 25/255, blue: 29/255)
+    static let llTopBar = Color(red: 32/255, green: 35/255, blue: 41/255)
+    static let llPanel = Color(red: 37/255, green: 41/255, blue: 47/255)
+    static let llSurface = Color(red: 44/255, green: 48/255, blue: 55/255)
+    static let llSelected = Color(red: 41/255, green: 54/255, blue: 47/255)
+    static let llLine = Color(red: 56/255, green: 61/255, blue: 69/255)
+    static let llGold = Color(red: 244/255, green: 189/255, blue: 78/255)
+    static let llText = Color(red: 241/255, green: 243/255, blue: 245/255)
+    static let llMuted = Color(red: 164/255, green: 172/255, blue: 181/255)
+    static let llGreen = Color(red: 53/255, green: 208/255, blue: 127/255)
+}
+private struct StatusChip: View {
+    let label: String
+    let color: Color
+    var symbol: String = "circle.fill"
+    var body: some View {
+        Label(label, systemImage: symbol)
+            .font(.system(size: 10, weight: .semibold))
+            .foregroundStyle(color)
+            .padding(.horizontal, 9).padding(.vertical, 6)
+            .background(color.opacity(0.10), in: Capsule())
+            .fixedSize(horizontal: true, vertical: false)
     }
 }
 
-private extension Color {
-    static let llBackground = Color(red: 0.055, green: 0.061, blue: 0.069)
-    static let llSidebar = Color(red: 0.043, green: 0.047, blue: 0.054)
-    static let llPanel = Color(red: 0.095, green: 0.105, blue: 0.117)
-    static let llSurface = Color(red: 0.145, green: 0.157, blue: 0.171)
-    static let llGold = Color(red: 0.98, green: 0.73, blue: 0.24)
-    static let llText = Color(red: 0.95, green: 0.95, blue: 0.93)
-    static let llMuted = Color(red: 0.57, green: 0.60, blue: 0.64)
-}
-
-struct LibertyLinkDashboard: View {
-    @StateObject private var model = Installer()
+@MainActor struct LibertyLinkDashboard: View {
+    @StateObject private var model: Installer
     @AppStorage("LLMP_UI_LANGUAGE") private var language = Locale.current.language.languageCode?.identifier == "cs" ? "cs" : "en"
     @AppStorage("LLMP_REDUCED_MOTION") private var reducedMotion = false
-    @StateObject private var community = CommunityAccount()
+    @StateObject private var community: CommunityAccount
     @State private var activePage: DashboardPage = .servers
     @State private var installConfirm = false
-    private var cz: Bool { language == "cs" }
+    @Environment(\.accessibilityReduceMotion) private var systemReduceMotion
+    private let previewLanguage: String?
+    private let isPreview: Bool
+    private var cz: Bool { (previewLanguage ?? language) == "cs" }
+    private var simpleMotion: Bool { reducedMotion || systemReduceMotion || isPreview }
+    private var languageSelection: Binding<String> { previewLanguage.map { .constant($0) } ?? $language }
+    init() {
+        _model = StateObject(wrappedValue: Installer()); _community = StateObject(wrappedValue: CommunityAccount())
+        previewLanguage = nil; isPreview = false
+    }
+    #if LL_DASHBOARD_PREVIEW
+    init(preview: MacDashboardPreviewState, language: String, directory: URL) {
+        _model = StateObject(wrappedValue: Installer(preview: preview, temporaryDirectory: directory))
+        _community = StateObject(wrappedValue: CommunityAccount(preview: true))
+        _activePage = State(initialValue: preview == .host ? .host : .servers)
+        previewLanguage = language; isPreview = true
+    }
+    #endif
 
     var body: some View {
         HStack(spacing: 0) {
@@ -108,7 +144,7 @@ struct LibertyLinkDashboard: View {
                 ZStack {
                     pageContent
                         .id(activePage)
-                        .transition(reducedMotion ? .opacity : .asymmetric(
+                        .transition(simpleMotion ? .opacity : .asymmetric(
                             insertion: .opacity.combined(with: .move(edge: .trailing)),
                             removal: .opacity
                         ))
@@ -120,14 +156,24 @@ struct LibertyLinkDashboard: View {
         }
         .background(Color.llBackground)
         .preferredColorScheme(.dark)
-        .frame(minWidth: 980, minHeight: 650)
+        .frame(minWidth: 880, minHeight: 620)
+        .allowsHitTesting(!isPreview)
         .onAppear {
+            guard !isPreview else { return }
             model.refresh()
             model.loadInterfaces()
             model.discover()
         }
         .task {
+            guard !isPreview else { return }
             if community.origin != nil { await community.send("servers", cz: cz) }
+        }
+        .overlay(alignment: .topTrailing) {
+            if isPreview {
+                Text("SYNTHETIC PREVIEW").font(.system(size: 9, weight: .bold, design: .monospaced))
+                    .padding(5).background(Color.llGold).foregroundStyle(Color.llBackground)
+                    .accessibilityLabel("Synthetic preview; no live server data")
+            }
         }
         .alert(cz ? "Sestavit nativní hru?" : "Build native game?", isPresented: $installConfirm) {
             Button(cz ? "Pokračovat" : "Continue") { model.install() }
@@ -171,12 +217,12 @@ struct LibertyLinkDashboard: View {
                             Text(item.title(cz: cz)).font(.system(size: 12, weight: activePage.section == item ? .semibold : .medium))
                             Spacer()
                             if activePage.section == item {
-                                Capsule().fill(Color.llGold).frame(width: 3, height: 21)
+                                Capsule().fill(Color.llGreen).frame(width: 3, height: 21)
                             }
                         }
                         .foregroundStyle(activePage.section == item ? Color.llText : Color.llMuted)
                         .padding(.horizontal, 12).padding(.vertical, 11)
-                        .background(activePage.section == item ? Color.llGold.opacity(0.12) : Color.clear,
+                        .background(activePage.section == item ? Color.llSelected : Color.clear,
                                     in: RoundedRectangle(cornerRadius: 11, style: .continuous))
                     }
                     .buttonStyle(.plain)
@@ -187,17 +233,17 @@ struct LibertyLinkDashboard: View {
             Spacer(minLength: 22)
             LibertyCard(title: cz ? "STAV KLIENTA" : "CLIENT STATUS") {
                 HStack(spacing: 8) {
-                    Circle().fill(model.installed ? Color.green : Color.orange).frame(width: 8, height: 8)
-                    Text(model.installed ? (cz ? "Nativní build nalezen" : "Native build detected") : (cz ? "Vyžaduje nastavení" : "Setup required"))
+                    Circle().fill(model.installed && model.currentNativeRevision ? Color.llGreen : Color.orange).frame(width: 8, height: 8)
+                    Text(model.installed ? (model.currentNativeRevision ? (cz ? "Nativní build připraven" : "Native build ready") : (cz ? "Vyžaduje aktualizaci" : "Update required")) : (cz ? "Vyžaduje nastavení" : "Setup required"))
                         .font(.system(size: 10, weight: .medium)).foregroundStyle(Color.llText)
                 }
-                Text("0.4.0 · DEVELOPMENT").font(.system(size: 8, weight: .bold, design: .monospaced)).tracking(0.8).foregroundStyle(Color.llMuted)
+                Text("\(model.version) · LAN").font(.system(size: 8, weight: .bold, design: .monospaced)).tracking(0.8).foregroundStyle(Color.llMuted)
             }
             .padding(.bottom, 14)
 
             HStack(spacing: 7) {
                 Image(systemName: "globe").foregroundStyle(Color.llGold)
-                Picker(cz ? "Jazyk" : "Language", selection: $language) {
+                Picker(cz ? "Jazyk" : "Language", selection: languageSelection) {
                     Text("Čeština").tag("cs")
                     Text("English").tag("en")
                 }
@@ -208,42 +254,48 @@ struct LibertyLinkDashboard: View {
             .background(Color.llSurface, in: RoundedRectangle(cornerRadius: 10))
         }
         .padding(.horizontal, 17).padding(.top, 24).padding(.bottom, 17)
-        .frame(width: 236)
+        .frame(width: 212)
         .background(Color.llSidebar)
         .overlay(alignment: .trailing) { Rectangle().fill(Color.white.opacity(0.055)).frame(width: 1) }
     }
 
+    private var hostChip: StatusChip {
+        switch model.hostPhase {
+        case .idle: return StatusChip(label: cz ? "LAN / VPN" : "LAN / VPN", color: .llMuted, symbol: "network")
+        case .verifying: return StatusChip(label: cz ? "OVĚŘUJI LAN" : "VERIFYING LAN", color: .llGold, symbol: "clock")
+        case .verified: return StatusChip(label: cz ? "LAN OVĚŘENA" : "LAN VERIFIED", color: .llGreen, symbol: "checkmark.circle.fill")
+        case .unverified: return StatusChip(label: cz ? "LAN NEOVĚŘENA" : "LAN UNVERIFIED", color: .orange, symbol: "exclamationmark.triangle.fill")
+        case .stopping: return StatusChip(label: cz ? "ZASTAVUJI" : "STOPPING", color: .llGold, symbol: "clock")
+        case .failed: return StatusChip(label: cz ? "HOST SELHAL" : "HOST FAILED", color: .orange, symbol: "exclamationmark.triangle.fill")
+        }
+    }
+
     private var topBar: some View {
-        HStack {
+        HStack(spacing: 16) {
             VStack(alignment: .leading, spacing: 3) {
                 Text(activePage.title(cz: cz).uppercased())
-                    .font(.system(size: 11, weight: .bold)).tracking(1.4).foregroundStyle(Color.llMuted)
+                    .font(.system(size: 10, weight: .semibold)).tracking(1.1).foregroundStyle(Color.llMuted)
                 Text(activePage == .servers
-                     ? (cz ? "Vyber server a připoj se" : "Choose a server and connect")
+                     ? (cz ? "Multiplayer / výběr serveru" : "Multiplayer / choose a server")
                      : activePage.title(cz: cz))
                     .font(.system(size: 17, weight: .bold, design: .rounded)).foregroundStyle(Color.llText)
             }
             Spacer()
-            HStack(spacing: 8) {
-                Circle().fill(model.serverRunning ? Color.green : Color.llMuted).frame(width: 7, height: 7)
-                Text(model.serverRunning ? (cz ? "LAN RELAY BĚŽÍ" : "LAN RELAY RUNNING") : "LOCAL / VIRTUAL LAN")
-                    .font(.system(size: 9, weight: .bold, design: .monospaced)).tracking(0.7)
-                    .foregroundStyle(Color.llMuted)
-            }
-            .padding(.horizontal, 12).padding(.vertical, 9)
-            .background(Color.llPanel, in: Capsule())
+            hostChip
         }
-        .padding(.horizontal, 28).padding(.vertical, 19)
+        .padding(.horizontal, 24).padding(.vertical, 15)
+        .background(Color.llTopBar)
     }
 
     private var bottomBar: some View {
         HStack {
-            Text("LIBERTYLINK  /  0.4.0")
+            Text("LIBERTYLINK / \(model.version)")
             Spacer()
             Text(model.networkMessage)
-                .lineLimit(1).truncationMode(.tail)
-            Image(systemName: model.busy ? "arrow.triangle.2.circlepath" : "checkmark.circle")
+                .lineLimit(1).truncationMode(.tail).help(model.networkMessage)
+            Image(systemName: model.busy ? "arrow.triangle.2.circlepath" : "info.circle")
                 .foregroundStyle(model.busy ? Color.llGold : Color.llMuted)
+                .accessibilityHidden(true)
         }
         .font(.system(size: 9, weight: .medium, design: .monospaced))
         .foregroundStyle(Color.llMuted)
@@ -282,70 +334,95 @@ struct LibertyLinkDashboard: View {
 
     private var sessionBrowserPage: some View {
         ScrollView {
-            VStack(alignment: .leading, spacing: 15) {
-                HStack(alignment: .center) {
+            VStack(alignment: .leading, spacing: 16) {
+                HStack(alignment: .center, spacing: 12) {
                     VStack(alignment: .leading, spacing: 5) {
                         Text(cz ? "Výběr serveru" : "Server browser")
-                            .font(.system(size: 28, weight: .black, design: .rounded))
-                            .foregroundStyle(Color.llText)
-                        Text(cz ? "Připoj se k přátelům přes důvěryhodnou LAN." : "Play with friends on a trusted LAN.")
-                            .font(.system(size: 12)).foregroundStyle(Color.llMuted)
+                            .font(.system(size: 31, weight: .bold, design: .rounded))
+                            .foregroundStyle(Color.llText).accessibilityAddTraits(.isHeader)
+                        Text(cz ? "Soukromé kooperativní hraní s přáteli přes LAN nebo VPN." : "Private co-op with friends on a trusted LAN or VPN.")
+                            .font(.system(size: 13)).foregroundStyle(Color.llMuted).fixedSize(horizontal: false, vertical: true)
                     }
-                    Spacer()
+                    Spacer(minLength: 0)
                     Button { changePage(.host) } label: {
                         Label(cz ? "Hostovat LAN" : "Host LAN", systemImage: "plus.circle")
                     }.buttonStyle(ActionButtonStyle())
                 }
-                HStack(alignment: .top, spacing: 14) {
-                    serverBrowserCard.frame(maxWidth: .infinity)
-                    directConnectCard.frame(width: 285)
+                // A narrower window stacks the same content instead of clipping rows or controls.
+                ViewThatFits(in: .horizontal) {
+                    HStack(alignment: .top, spacing: 14) {
+                        serverBrowserCard.frame(minWidth: 420, maxWidth: .infinity)
+                        directConnectCard.frame(width: 294)
+                    }
+                    VStack(alignment: .leading, spacing: 14) {
+                        serverBrowserCard
+                        directConnectCard
+                    }
                 }
-            }.padding(24)
+            }.padding(22)
+        }
+    }
+
+    private var communityChip: StatusChip {
+        if community.origin == nil { return StatusChip(label: cz ? "NENASTAVENO" : "NOT CONFIGURED", color: .llMuted, symbol: "minus.circle") }
+        switch community.directoryState {
+        case .unknown: return StatusChip(label: cz ? "NEOVĚŘENO" : "UNVERIFIED", color: .llMuted, symbol: "questionmark.circle")
+        case .checking: return StatusChip(label: cz ? "OVĚŘUJI" : "CHECKING", color: .llGold, symbol: "clock")
+        case .offline: return StatusChip(label: "OFFLINE", color: .llMuted, symbol: "lock.fill")
+        case .entryClosed: return StatusChip(label: cz ? "ONLINE · VSTUP UZAVŘEN" : "ONLINE · ENTRY CLOSED", color: .llGold, symbol: "lock.fill")
+        case .unsupportedClient: return StatusChip(label: cz ? "ONLINE · KLIENT NEPODPOROVÁN" : "ONLINE · CLIENT UNSUPPORTED", color: .llGold, symbol: "lock.fill")
+        case .unavailable: return StatusChip(label: cz ? "NEDOSTUPNÉ" : "UNAVAILABLE", color: .orange, symbol: "exclamationmark.triangle.fill")
         }
     }
 
     private var serverBrowserCard: some View {
         LibertyCard(title: cz ? "SERVERY" : "SERVERS") {
             HStack {
-                Label(cz ? "COMMUNITY" : "COMMUNITY", systemImage: "globe")
-                    .font(.system(size: 10, weight: .bold)).foregroundStyle(Color.llGold)
+                Label("COMMUNITY", systemImage: "globe")
+                    .font(.system(size: 11, weight: .semibold)).foregroundStyle(Color.llGold)
                 Spacer()
-                Button {
-                    if community.origin != nil {
-                        Task { await community.send("servers", cz: cz) }
-                    }
-                } label: { Image(systemName: "arrow.clockwise") }
+                Button { Task { await community.send("servers", cz: cz) } } label: { Image(systemName: "arrow.clockwise") }
                     .buttonStyle(ActionButtonStyle())
                     .disabled(community.origin == nil || community.busy)
                     .accessibilityLabel(cz ? "Obnovit Community" : "Refresh Community")
             }
-            HStack(alignment: .center, spacing: 10) {
-                Image(systemName: "building.2.fill").font(.system(size: 18))
-                    .foregroundStyle(Color.llGold).frame(width: 38, height: 38)
-                    .background(Color.llGold.opacity(0.10), in: RoundedRectangle(cornerRadius: 9))
-                VStack(alignment: .leading, spacing: 4) {
-                    Text("LibertyLink Community").font(.system(size: 13, weight: .semibold))
-                    Text(community.origin == nil ? (cz ? "Služba není nastavena" : "Service not configured")
-                         : community.directory.isEmpty ? (cz ? "Stav není ověřen" : "Status not verified") : community.directory)
-                        .font(.system(size: 10)).foregroundStyle(Color.llMuted).lineLimit(2)
+            VStack(alignment: .leading, spacing: 10) {
+                HStack(alignment: .center, spacing: 10) {
+                    Image(systemName: "building.2.fill").font(.system(size: 19))
+                        .foregroundStyle(Color.llGold).frame(width: 40, height: 40)
+                        .background(Color.llGold.opacity(0.10), in: RoundedRectangle(cornerRadius: 8))
+                        .accessibilityHidden(true)
+                    VStack(alignment: .leading, spacing: 4) {
+                        Text(community.directoryName ?? "LibertyLink Community").font(.system(size: 14, weight: .semibold)).foregroundStyle(Color.llText).lineLimit(1)
+                        Text(cz ? "Oficiální freeroam · bez kampaně" : "Official freeroam · no campaign")
+                            .font(.system(size: 11)).foregroundStyle(Color.llMuted)
+                    }
+                    Spacer(minLength: 4)
+                    Button { changePage(.community) } label: { Label(cz ? "Účet" : "Account", systemImage: "person.crop.circle") }
+                        .buttonStyle(ActionButtonStyle())
                 }
-                Spacer(minLength: 4)
-                Button { changePage(.community) } label: {
-                    Text(cz ? "Účet" : "Account")
-                }.buttonStyle(ActionButtonStyle())
-            }.padding(10).background(Color.llSurface.opacity(0.45), in: RoundedRectangle(cornerRadius: 11))
-            Label(cz ? "Community zatím není možné hrát; účet neznamená přístup do hry."
-                  : "Community play is not yet available; an account does not unlock gameplay.",
-                  systemImage: "lock.fill")
-                .font(.system(size: 10)).foregroundStyle(Color.llMuted)
-                .fixedSize(horizontal: false, vertical: true)
-            Divider()
+                communityChip
+                if community.directoryVerified, let count = community.directoryPlayers, let maximum = community.directoryCapacity {
+                    Text(cz ? "\(count)/\(maximum) v ověřeném seznamu" : "\(count)/\(maximum) in verified listing")
+                        .font(.system(size: 11, design: .monospaced)).foregroundStyle(Color.llMuted)
+                }
+                Label(cz ? "Community zatím není možné hrát. Účet neznamená přístup do hry."
+                      : "Community play is not yet available. An account does not unlock gameplay.",
+                      systemImage: "lock.fill")
+                    .font(.system(size: 11)).foregroundStyle(Color.llMuted)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+            .padding(12).background(Color.llSurface, in: RoundedRectangle(cornerRadius: 10))
+            Divider().overlay(Color.llLine)
             HStack {
                 Label("LAN / VPN", systemImage: "wifi")
-                    .font(.system(size: 10, weight: .bold)).foregroundStyle(Color.llGold)
+                    .font(.system(size: 11, weight: .semibold)).foregroundStyle(Color.llGreen)
+                if !model.scanBusy && !model.discoveryFailed {
+                    StatusChip(label: "\(model.servers.count)", color: .llMuted, symbol: "server.rack")
+                }
                 Spacer()
                 Button { model.discover() } label: { Label(cz ? "Obnovit" : "Refresh", systemImage: "arrow.clockwise") }
-                    .buttonStyle(ActionButtonStyle()).disabled(model.scanBusy)
+                    .buttonStyle(ActionButtonStyle()).disabled(model.scanBusy || model.busy || model.gameRunning)
             }
             serverList
         }
@@ -353,106 +430,200 @@ struct LibertyLinkDashboard: View {
 
     @ViewBuilder private var serverList: some View {
         if model.scanBusy {
-            HStack(spacing: 8) {
+            HStack(spacing: 10) {
                 ProgressView().controlSize(.small)
                 Text(cz ? "Hledám LAN servery…" : "Scanning for LAN servers…")
                     .font(.system(size: 12)).foregroundStyle(Color.llMuted)
-            }.frame(maxWidth: .infinity).padding(.vertical, 16)
+            }.frame(maxWidth: .infinity, minHeight: 86)
         } else if model.discoveryFailed {
-            Text(cz ? "Obnovení se nezdařilo. Zkus znovu nebo použij přímé připojení."
-                    : "Refresh failed. Retry or use quick connect.")
-                .font(.system(size: 12)).foregroundStyle(Color.orange)
+            Label(cz ? "Obnovení se nezdařilo. Opakuj hledání nebo zadej adresu přímo."
+                  : "Refresh failed. Retry or enter an address directly.", systemImage: "exclamationmark.triangle")
+                .font(.system(size: 12)).foregroundStyle(Color.orange).fixedSize(horizontal: false, vertical: true)
                 .frame(maxWidth: .infinity, alignment: .leading).padding(.vertical, 12)
         } else if model.servers.isEmpty {
-            VStack(spacing: 9) {
-                Image(systemName: "network.slash").font(.system(size: 26)).foregroundStyle(Color.llMuted)
-                Text(cz ? "Žádné aktuální LAN servery" : "No current LAN servers").font(.system(size: 13, weight: .semibold))
-                Text(cz ? "Zkontroluj LAN/VPN a firewall nebo použij přímé připojení." : "Check LAN/VPN and firewall, or use direct connect.")
-                    .font(.system(size: 11)).foregroundStyle(Color.llMuted)
-            }
-            .frame(maxWidth: .infinity).padding(.vertical, 24)
+            VStack(spacing: 8) {
+                Image(systemName: "network.slash").font(.system(size: 28)).foregroundStyle(Color.llMuted)
+                Text(cz ? "Žádné aktuální LAN servery" : "No current LAN servers").font(.system(size: 14, weight: .semibold))
+                Text(cz ? "Použij přímé připojení, zkontroluj VPN a firewall nebo založ vlastní server."
+                     : "Use direct connect, check VPN and firewall, or host your own server.")
+                    .font(.system(size: 12)).foregroundStyle(Color.llMuted).multilineTextAlignment(.center)
+            }.frame(maxWidth: .infinity).padding(.vertical, 20)
         } else {
+            HStack(spacing: 10) {
+                Text(cz ? "SERVER" : "SERVER").frame(maxWidth: .infinity, alignment: .leading)
+                Text(cz ? "HRÁČI" : "PLAYERS").frame(width: 58, alignment: .trailing)
+                Text("PING").frame(width: 58, alignment: .trailing)
+                Spacer().frame(width: 14)
+            }.font(.system(size: 9, weight: .semibold, design: .monospaced)).foregroundStyle(Color.llMuted).padding(.horizontal, 10)
             ForEach(model.servers) { server in
                 let selected = model.selectedServer == server.id && model.host == server.ip && model.port == String(server.port)
                 let full = server.players >= server.cap
                 Button { model.choose(server) } label: {
-                    HStack(spacing: 13) {
-                        Image(systemName: "building.2.crop.circle").font(.system(size: 18)).foregroundStyle(Color.llGold)
-                            .frame(width: 42, height: 42).background(Color.llGold.opacity(0.10), in: RoundedRectangle(cornerRadius: 11))
+                    HStack(spacing: 10) {
+                        Image(systemName: "building.2.crop.circle").font(.system(size: 18)).foregroundStyle(selected ? Color.llGreen : Color.llGold)
+                            .frame(width: 36, height: 36).background(Color.llSidebar, in: RoundedRectangle(cornerRadius: 8))
+                            .accessibilityHidden(true)
                         VStack(alignment: .leading, spacing: 4) {
                             Text("Liberty City").font(.system(size: 13, weight: .semibold)).foregroundStyle(Color.llText)
-                            Text(server.id).font(.system(size: 10, design: .monospaced)).foregroundStyle(Color.llMuted)
-                        }
-                        Spacer()
+                            Text(server.id).font(.system(size: 11, design: .monospaced)).foregroundStyle(Color.llMuted).lineLimit(1).truncationMode(.middle)
+                                .help(server.id)
+                        }.frame(maxWidth: .infinity, alignment: .leading)
                         Text(full ? (cz ? "Plný" : "Full") : "\(server.players)/\(server.cap)")
                             .font(.system(size: 11, weight: .semibold, design: .monospaced))
-                            .foregroundStyle(full ? Color.orange : Color.llText)
-                        Text("\(server.pingMs) ms").font(.system(size: 11, weight: .semibold, design: .monospaced)).foregroundStyle(Color.llGold).frame(width: 65, alignment: .trailing)
-                        Image(systemName: selected ? "checkmark.circle.fill" : "circle").font(.system(size: 12, weight: .bold)).foregroundStyle(selected ? Color.llGold : Color.llMuted)
+                            .foregroundStyle(full ? Color.orange : Color.llText).frame(width: 58, alignment: .trailing)
+                        Text("\(server.pingMs) ms").font(.system(size: 11, weight: .semibold, design: .monospaced))
+                            .foregroundStyle(Color.llMuted).frame(width: 58, alignment: .trailing)
+                        Image(systemName: selected ? "checkmark.circle.fill" : "circle").font(.system(size: 13, weight: .semibold))
+                            .foregroundStyle(selected ? Color.llGreen : Color.llMuted).frame(width: 14)
                     }
-                    .padding(12)
-                    .background(Color.llSurface.opacity(selected ? 0.95 : 0.48), in: RoundedRectangle(cornerRadius: 13))
+                    .padding(10)
+                    .background(selected ? Color.llSelected : Color.llSurface, in: RoundedRectangle(cornerRadius: 8))
+                    .overlay(RoundedRectangle(cornerRadius: 8).stroke(selected ? Color.llGreen.opacity(0.65) : Color.llLine, lineWidth: 1))
+                    .contentShape(Rectangle())
                 }.buttonStyle(.plain).disabled(full || model.busy || model.gameRunning)
+                    .opacity(full ? 0.70 : 1)
+                    .accessibilityLabel("Liberty City, \(server.id), \(server.players)/\(server.cap), \(server.pingMs) ms")
+                    .accessibilityHint(Text(cz ? "Vybere server; hru spustíš tlačítkem Připojit." : "Selects the server; use Join to launch."))
+                    .accessibilityAddTraits(selected ? .isSelected : [])
             }
-            Text(cz ? "Výsledky posledního hledání; dostupnost ověří připojení."
-                 : "Latest scan results; connection checks current availability.")
+            Text(cz ? "Výsledky posledního hledání. Ping je odezva discovery, ne latence ve hře."
+                 : "Latest scan. Ping is discovery response time, not in-game latency.")
                 .font(.system(size: 10)).foregroundStyle(Color.llMuted)
         }
     }
 
     private var directConnectCard: some View {
-        LibertyCard(title: cz ? "RYCHLÉ PŘIPOJENÍ" : "QUICK CONNECT", detail: cz ? "Pouze LAN / VPN." : "LAN / VPN only.") {
+        LibertyCard(title: cz ? "RYCHLÉ PŘIPOJENÍ" : "QUICK CONNECT", detail: cz ? "Pouze důvěryhodná LAN / VPN." : "Trusted LAN / VPN only.") {
             directFields
         }
     }
-
+    private var joinExplanation: String {
+        switch model.joinBlock {
+        case nil: return cz ? "Připraveno. Připojení ověří oba UDP porty i hru." : "Ready. Join checks both UDP ports and your game."
+        case .busy: return cz ? "Probíhá příprava nebo spuštění." : "A setup or launch operation is in progress."
+        case .gameRunning: return cz ? "Nejdřív ukonči běžící hru." : "Close the current game before joining again."
+        case .setupRequired: return cz ? "Nejdřív vyber GTA IV a sestav nativní hru." : "Select GTA IV and build the native game first."
+        case .outdated: return cz ? "Nativní build vyžaduje aktualizaci." : "The native build needs an update."
+        case .invalidEndpoint: return cz ? "Zadej privátní IPv4 a port 1024–65535." : "Enter a private IPv4 address and port 1024–65535."
+        case .invalidNickname: return cz ? "Přezdívka může mít max. 24 ASCII znaků." : "Nickname must use at most 24 ASCII characters."
+        case .interfaceRequired: return cz ? "Vyber dostupné síťové rozhraní v Hostovat LAN." : "Choose an available network interface in Host LAN."
+        case .staleSelection: return cz ? "Seznam byl obnoven. Vyber server znovu nebo potvrď adresu." : "The listing changed. Reselect a server or confirm the address."
+        case .hostNotReady: return cz ? "Vlastní LAN zatím neprošla kontrolou." : "Your local LAN relay has not passed verification."
+        }
+    }
     private var directFields: some View {
-        VStack(alignment: .leading, spacing: 11) {
-            TextField(cz ? "Přezdívka" : "Nickname", text: $model.nickname)
-                .textFieldStyle(.roundedBorder)
-                .disabled(model.busy || model.gameRunning)
-                .onChange(of: model.nickname) { if model.nicknameValid { model.save() } }
-            if !model.nicknameValid {
-                Text(cz ? "Max. 24 ASCII znaků: písmena, číslice, mezera, - a _." : "Max 24 ASCII characters: letters, digits, spaces, - and _.")
-                    .font(.system(size: 10)).foregroundStyle(.orange)
-            }
-            HStack(spacing: 10) {
-                TextField(cz ? "Privátní IPv4 adresa" : "Private IPv4 address", text: $model.host).textFieldStyle(.roundedBorder)
-                TextField("Port", text: $model.port).frame(width: 70).textFieldStyle(.roundedBorder)
+        VStack(alignment: .leading, spacing: 12) {
+            VStack(alignment: .leading, spacing: 5) {
+                Text(cz ? "Přezdívka (volitelná)" : "Nickname (optional)").font(.system(size: 11, weight: .semibold)).foregroundStyle(Color.llMuted)
+                TextField(cz ? "Přezdívka" : "Nickname", text: $model.nickname)
+                    .textFieldStyle(.roundedBorder)
+                    .onChange(of: model.nickname) { if model.nicknameValid { model.save() } }
             }.disabled(model.busy || model.gameRunning)
+            if !model.nicknameValid {
+                Text(cz ? "24 ASCII znaků: písmena, číslice, mezera, - a _." : "24 ASCII characters: letters, digits, spaces, - and _.")
+                    .font(.system(size: 11)).foregroundStyle(.orange).fixedSize(horizontal: false, vertical: true)
+            }
+            VStack(alignment: .leading, spacing: 5) {
+                Text(cz ? "IP adresa serveru" : "Server IP address").font(.system(size: 11, weight: .semibold)).foregroundStyle(Color.llMuted)
+                TextField("192.168.1.10", text: $model.host).textFieldStyle(.roundedBorder)
+                    .accessibilityLabel(cz ? "Privátní IPv4 adresa serveru" : "Private IPv4 server address")
+            }.disabled(model.busy || model.gameRunning)
+            HStack(alignment: .center, spacing: 10) {
+                VStack(alignment: .leading, spacing: 5) {
+                    Text("Port").font(.system(size: 11, weight: .semibold)).foregroundStyle(Color.llMuted)
+                    TextField("27890", text: $model.port).textFieldStyle(.roundedBorder).frame(width: 92).accessibilityLabel("Port")
+                }.disabled(model.busy || model.gameRunning)
+                Spacer(minLength: 0)
+                if model.selectedServer != nil {
+                    StatusChip(label: cz ? "VYBRÁNO" : "SELECTED", color: .llGreen, symbol: "checkmark")
+                } else {
+                    StatusChip(label: cz ? "PŘÍMÉ IP" : "DIRECT IP", color: .llMuted, symbol: "network")
+                }
+            }
+            if model.selectionNeedsConfirmation {
+                Button { model.confirmManualAddress() } label: {
+                    Label(cz ? "Potvrdit zadanou adresu" : "Confirm direct address", systemImage: "checkmark")
+                }.buttonStyle(ActionButtonStyle()).disabled(model.busy || model.gameRunning)
+            }
             Button { model.play() } label: { Label(cz ? "PŘIPOJIT LAN" : "JOIN LAN", systemImage: "arrow.right").frame(maxWidth: .infinity) }
                 .buttonStyle(ActionButtonStyle(primary: true))
-                .disabled(!model.installed || !model.currentNativeRevision || model.game.isEmpty || model.busy || model.gameRunning || !model.nicknameValid)
+                .disabled(model.joinBlock != nil)
+                .help(joinExplanation)
             if model.launching {
-                Button(cz ? "Zrušit" : "Cancel") { model.cancelPlay() }.buttonStyle(ActionButtonStyle())
+                Button { model.cancelPlay() } label: { Label(cz ? "Zrušit připojení" : "Cancel join", systemImage: "xmark").frame(maxWidth: .infinity) }
+                    .buttonStyle(ActionButtonStyle())
             }
             if !model.installed || !model.currentNativeRevision || model.game.isEmpty {
                 Button { changePage(.gameSetup) } label: {
-                    Label(cz ? "Připravit / aktualizovat hru" : "Set up / update game", systemImage: "hammer")
+                    Label(cz ? "Připravit / aktualizovat hru" : "Set up / update game", systemImage: "hammer").frame(maxWidth: .infinity)
                 }.buttonStyle(ActionButtonStyle()).disabled(model.busy || model.gameRunning)
+            } else if model.joinBlock == .interfaceRequired || model.joinBlock == .hostNotReady {
+                Button { changePage(.host) } label: {
+                    Label(cz ? "Otevřít síťové nastavení" : "Open network setup", systemImage: "slider.horizontal.3").frame(maxWidth: .infinity)
+                }.buttonStyle(ActionButtonStyle())
             }
-            Text(cz ? "Připojení nejprve ověří hru, síť i ochranu uložené pozice."
-                    : "Joining first verifies the game, network and save protection.")
-                .font(.system(size: 10)).foregroundStyle(Color.llMuted)
+            Label(joinExplanation, systemImage: model.joinBlock == nil ? "checkmark.circle" : "info.circle")
+                .font(.system(size: 11)).foregroundStyle(model.joinBlock == nil ? Color.llGreen : Color.llMuted)
                 .fixedSize(horizontal: false, vertical: true)
         }
     }
 
     private var hostCard: some View {
-        LibertyCard(title: cz ? "HOSTOVAT LOKÁLNÍ SERVER" : "HOST A LOCAL SERVER", detail: cz ? "Dostupné pro zařízení ve stejné nebo virtuální LAN síti." : "Available to devices on the same or virtual LAN.") {
-            HStack(spacing: 10) {
-                Picker(cz ? "Síťové rozhraní" : "Network interface", selection: $model.bind) {
-                    ForEach(model.interfaces) { ip in Text("\(ip.ip) — \(ip.name)").tag(ip.ip) }
-                }.labelsHidden().frame(maxWidth: .infinity).disabled(model.busy || model.serverRunning)
-                Button { model.loadInterfaces() } label: { Image(systemName: "arrow.clockwise") }.buttonStyle(ActionButtonStyle()).disabled(model.busy)
-                TextField("Port", text: $model.port).frame(width: 76).textFieldStyle(.roundedBorder).disabled(model.serverRunning || model.busy)
-                if model.serverRunning {
-                    Button { model.stopServer() } label: { Label(cz ? "ZASTAVIT" : "STOP", systemImage: "stop.fill") }.buttonStyle(ActionButtonStyle()).disabled(model.busy)
-                } else {
-                    Button { model.startServer() } label: { Label(cz ? "HOSTOVAT" : "HOST", systemImage: "play.fill") }.buttonStyle(ActionButtonStyle(primary: true))
-                        .disabled(model.busy || !model.interfaces.contains(where: { $0.ip == model.bind }) || model.bind == "127.0.0.1" || (UInt16(model.port) ?? 0) < 1024)
+        LibertyCard(title: cz ? "HOSTOVAT LOKÁLNÍ SERVER" : "HOST A LOCAL SERVER", detail: cz ? "Samostatný LAN relay. Pouze pro přátele ve stejné nebo virtuální síti." : "Independent LAN relay. Only for friends on the same or virtual LAN.") {
+            hostChip
+            if !model.serverEndpoint.isEmpty {
+                VStack(alignment: .leading, spacing: 7) {
+                    Text(cz ? "Aktuální adresa relay" : "Current relay address").font(.system(size: 11, weight: .semibold)).foregroundStyle(Color.llMuted)
+                    Text(model.serverEndpoint).font(.system(size: 22, weight: .semibold, design: .monospaced)).foregroundStyle(Color.llText).textSelection(.enabled)
+                    HStack(spacing: 10) {
+                        Button { model.copyHostedAddress() } label: { Label(cz ? "Zkopírovat pozvánku" : "Copy invite", systemImage: "doc.on.doc") }
+                            .buttonStyle(ActionButtonStyle()).disabled(!model.hostedAddressReady)
+                        Button { model.useHostedAddress(); changePage(.servers) } label: { Label(cz ? "Použít adresu" : "Use hosted address", systemImage: "arrow.right") }
+                            .buttonStyle(ActionButtonStyle(primary: true)).disabled(!model.hostedAddressReady || model.busy || model.gameRunning)
+                    }
+                }.padding(14).frame(maxWidth: .infinity, alignment: .leading)
+                    .background(Color.llSurface, in: RoundedRectangle(cornerRadius: 9))
+            }
+            VStack(alignment: .leading, spacing: 8) {
+                Text(cz ? "Síťové rozhraní (LAN / VPN)" : "Network interface (LAN / VPN)").font(.system(size: 11, weight: .semibold)).foregroundStyle(Color.llMuted)
+                HStack(spacing: 10) {
+                    Picker(cz ? "Síťové rozhraní" : "Network interface", selection: $model.bind) {
+                        if model.interfaces.isEmpty { Text(cz ? "Žádná dostupná rozhraní" : "No eligible interfaces").tag("") }
+                        ForEach(model.interfaces) { ip in Text("\(ip.ip) — \(ip.name)").tag(ip.ip) }
+                    }.labelsHidden().frame(maxWidth: .infinity).disabled(model.busy || model.gameRunning || model.serverRunning || model.interfacesBusy)
+                    Button { model.loadInterfaces() } label: { Image(systemName: "arrow.clockwise") }
+                        .buttonStyle(ActionButtonStyle()).disabled(model.busy || model.gameRunning || model.serverRunning || model.interfacesBusy)
+                        .accessibilityLabel(cz ? "Obnovit rozhraní" : "Refresh network interfaces")
+                    if model.interfacesBusy { ProgressView().controlSize(.small) }
+                }
+                if model.interfacesFailed || (model.interfaces.isEmpty && !model.interfacesBusy) {
+                    Text(cz ? "Není dostupné vhodné rozhraní. Připoj LAN/VPN a obnov seznam." : "No eligible interface. Connect to LAN/VPN and refresh.")
+                        .font(.system(size: 11)).foregroundStyle(.orange)
+                }
+                Text(cz ? "Port hostovaného serveru" : "Hosting port").font(.system(size: 11, weight: .semibold)).foregroundStyle(Color.llMuted)
+                TextField("27890", text: $model.hostPort).frame(width: 112).textFieldStyle(.roundedBorder)
+                    .accessibilityLabel(cz ? "Port hostovaného serveru" : "Hosting port")
+                    .disabled(model.serverRunning || model.busy || model.gameRunning)
+                if !MacDashboardPolicy.hostingPort(model.hostPort) {
+                    Text(cz ? "Port musí být 1024–65535, kromě 27891 (discovery)." : "Port must be 1024–65535, except 27891 (discovery).").font(.system(size: 11)).foregroundStyle(.orange)
                 }
             }
+            HStack(spacing: 10) {
+                if model.serverRunning || model.hostPhase == .stopping {
+                    Button { model.stopServer() } label: { Label(cz ? "ZASTAVIT" : "STOP", systemImage: "stop.fill") }
+                        .buttonStyle(ActionButtonStyle()).disabled(model.busy || model.hostPhase == .stopping)
+                    if model.hostPhase == .unverified {
+                        Button { model.retryHostVerification() } label: { Label(cz ? "Ověřit znovu" : "Retry verification", systemImage: "arrow.clockwise") }
+                            .buttonStyle(ActionButtonStyle()).disabled(model.busy)
+                    }
+                } else {
+                    Button { model.startServer() } label: { Label(cz ? "HOSTOVAT LAN" : "HOST LAN", systemImage: "play.fill") }
+                        .buttonStyle(ActionButtonStyle(primary: true)).disabled(!model.canHost)
+                }
+            }
+            Text(cz ? "Pozvánka je dostupná po ověření LLN3 a obou UDP portů. Hostování nemění IP ani port v Rychlém připojení."
+                 : "The invite is enabled after LLN3 and both UDP ports pass verification. Hosting does not change Quick Connect’s IP or port.")
+                .font(.system(size: 11)).foregroundStyle(Color.llMuted).fixedSize(horizontal: false, vertical: true)
         }
     }
 
@@ -473,9 +644,9 @@ struct LibertyLinkDashboard: View {
                     }
                     Divider().overlay(Color.white.opacity(0.06))
                     TextField(cz ? "Složka obsahující GTAIV.exe" : "Folder containing GTAIV.exe", text: $model.game)
-                        .textFieldStyle(.roundedBorder)
+                        .textFieldStyle(.roundedBorder).disabled(model.busy || model.gameRunning)
                     HStack {
-                        Button { model.select() } label: { Label(cz ? "VYBRAT SLOŽKU" : "BROWSE", systemImage: "folder") }.buttonStyle(ActionButtonStyle())
+                        Button { model.select() } label: { Label(cz ? "VYBRAT SLOŽKU" : "BROWSE", systemImage: "folder") }.buttonStyle(ActionButtonStyle()).disabled(model.busy || model.gameRunning)
                         Button { installConfirm = true } label: { Label(model.installed ? (cz ? "ZNOVU SESTAVIT" : "REBUILD") : (cz ? "SESTAVIT NATIVNÍ HRU" : "BUILD NATIVE GAME"), systemImage: "hammer") }
                             .buttonStyle(ActionButtonStyle(primary: true)).disabled(model.busy || model.gameRunning || model.game.isEmpty)
                         if model.busy { ProgressView().tint(Color.llGold) }
@@ -556,7 +727,7 @@ struct LibertyLinkDashboard: View {
                     }
                 }
                 LibertyCard(title: cz ? "JAZYK" : "LANGUAGE") {
-                    Picker(cz ? "Jazyk rozhraní" : "Interface language", selection: $language) {
+                    Picker(cz ? "Jazyk rozhraní" : "Interface language", selection: languageSelection) {
                         Text("Čeština").tag("cs")
                         Text("English").tag("en")
                     }.pickerStyle(.segmented)
@@ -599,7 +770,7 @@ struct LibertyLinkDashboard: View {
     }
 
     private func changePage(_ page: DashboardPage) {
-        if reducedMotion {
+        if simpleMotion {
             activePage = page
         } else {
             withAnimation(.spring(response: 0.34, dampingFraction: 0.88)) { activePage = page }
@@ -661,23 +832,30 @@ private final class NoCommunityRedirect: NSObject, URLSessionTaskDelegate {
     }
 }
 
+enum CommunityDirectoryState { case unknown, checking, offline, entryClosed, unsupportedClient, unavailable }
+
 @MainActor final class CommunityAccount: ObservableObject {
     @Published var username = ""
     @Published var mode = "Freeroam"
     @Published var directory = ""
+    @Published private(set) var directoryState: CommunityDirectoryState = .unknown
+    @Published private(set) var directoryName: String?
+    @Published private(set) var directoryPlayers: Int?
+    @Published private(set) var directoryCapacity: Int?
     @Published var message = ""
     @Published var busy = false
     @Published private(set) var registrationOpen = false
     @Published private(set) var directoryVerified = false
     @Published private var token: String?
     var signedIn: Bool { token != nil }
-    let origin: URL? = {
+    let origin: URL?
+    private static func configuredOrigin() -> URL? {
         guard let raw = ProcessInfo.processInfo.environment["LL_COMMUNITY_ORIGIN"],
               let url = URL(string: raw), url.scheme == "https", url.host?.isEmpty == false,
               url.user == nil, url.password == nil, url.path.isEmpty, url.query == nil,
               url.fragment == nil, url.absoluteString == raw else { return nil }
         return url
-    }()
+    }
     private static let client: URLSession = {
         let config = URLSessionConfiguration.ephemeral
         config.httpShouldSetCookies = false
@@ -686,13 +864,22 @@ private final class NoCommunityRedirect: NSObject, URLSessionTaskDelegate {
         return URLSession(configuration: config, delegate: NoCommunityRedirect(), delegateQueue: nil)
     }()
     private let accountClient: URLSession
-    init() { accountClient = Self.client }
+    private var previewOnly = false
+    init() { accountClient = Self.client; origin = Self.configuredOrigin() }
+    #if LL_DASHBOARD_PREVIEW
+    init(preview: Bool) {
+        accountClient = Self.client; origin = URL(string: "https://preview.invalid")
+        previewOnly = true; directoryState = .offline; directoryName = "LibertyLink Community"
+        directoryVerified = true; registrationOpen = false
+        directory = "LibertyLink Community · Freeroam · OFFLINE"
+    }
+    #endif
     #if LL_COMMUNITY_ACCOUNT_TEST
     // Compile-only fixture injection; not present in the shipped application.
-    init(testClient: URLSession) { accountClient = testClient }
+    init(testClient: URLSession) { accountClient = testClient; origin = Self.configuredOrigin() }
     #endif
     func requestCommunityEntry(challenge: String, previous: String?) async throws -> String {
-        guard !busy, let origin, let session = token else { throw URLError(.userAuthenticationRequired) }
+        guard !previewOnly, !busy, let origin, let session = token else { throw URLError(.userAuthenticationRequired) }
         let ticket = try await CommunityEntryV1.issue(client: accountClient, origin: origin, session: session,
                                                      challenge: challenge, previous: previous)
         guard token == session, !busy else { throw URLError(.cancelled) }
@@ -738,7 +925,8 @@ private final class NoCommunityRedirect: NSObject, URLSessionTaskDelegate {
         return try JSONDecoder().decode(type, from: data)
     }
     private func verifyDirectory(origin: URL, cz: Bool) async throws {
-        directoryVerified = false; registrationOpen = false
+        directoryVerified = false; registrationOpen = false; directoryState = .checking
+        directoryName = nil; directoryPlayers = nil; directoryCapacity = nil; directory = ""
         do {
             let health = try await checkedJSON(Health.self, request: URLRequest(url: origin.appendingPathComponent("health")))
             guard health.status == "ok", health.service == "libertylink-community", health.version == 1 else {
@@ -759,20 +947,24 @@ private final class NoCommunityRedirect: NSObject, URLSessionTaskDelegate {
             }
             let state: String
             if row.joinable {
+                directoryState = .unsupportedClient
                 state = cz ? "ONLINE · Klient nepodporován" : "ONLINE · Client unsupported"
             } else if row.online {
+                directoryState = .entryClosed
                 state = cz ? "ONLINE · Vstup uzavřen" : "ONLINE · Entry closed"
-            } else { state = "OFFLINE" }
+            } else { directoryState = .offline; state = "OFFLINE" }
+            directoryName = row.name; directoryPlayers = row.players; directoryCapacity = row.maxPlayers
             directory = [row.name, row.mode, state].joined(separator: " · ")
             registrationOpen = health.registrationOpen
             directoryVerified = true
         } catch {
+            directoryState = .unavailable
             directory = cz ? "Seznam nedostupný" : "Directory unavailable"
             throw error
         }
     }
     func send(_ route: String, password: String = "", newPassword: String = "", cz: Bool) async {
-        guard !busy, let origin else { return }
+        guard !previewOnly, !busy, let origin else { return }
         let authenticatedRoute = ["me","logout","logout-all","password"].contains(route)
         guard authenticatedRoute || ["servers","login","accounts"].contains(route),
               !authenticatedRoute || token != nil,
@@ -890,6 +1082,14 @@ private struct CommunityCard: View {
                     .font(.caption).foregroundStyle(Color.llGold)
                 Spacer()
                 Button(cz ? "Obnovit" : "Refresh") { submit("servers") }
+            }
+            if account.directoryVerified {
+                Label(account.registrationOpen ? (cz ? "Registrace je otevřená" : "Registration open") : (cz ? "Registrace je uzavřená" : "Registration closed"),
+                    systemImage: account.registrationOpen ? "person.badge.plus" : "lock.fill")
+                    .font(.caption).foregroundStyle(account.registrationOpen ? Color.llGreen : Color.llMuted)
+            } else if account.origin != nil {
+                Text(cz ? "Nejdřív ověř službu tlačítkem Obnovit." : "Refresh to verify the account service first.")
+                    .font(.caption).foregroundStyle(Color.llMuted)
             }
             Text(cz ? "Plánovaný trvalý svět bez kampaně. Práce, byty, garáže a závody. Stejná práva pro všechny, bez OP a výhod z traineru. Příběh patří do soukromého co-opu."
                     : "Planned persistent world with jobs, apartments, garages and races. Equal access, no OP or trainer perks. Story co-op is private only.")
