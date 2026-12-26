@@ -86,7 +86,11 @@ with sync_playwright() as p:
     expect(active.get_by_placeholder('192.168.1.10')).to_have_value('192.168.10.2')
     active.screenshot(path=str(OUT/'active-local-relay-en.png'),full_page=True)
     compact=make_page(browser,1080,700)
-    compact.screenshot(path=str(OUT/'server-browser-compact-en.png'))
+    for size,page in [((1080,700),compact),((1044,788),make_page(browser,1044,788))]:
+        primary=page.get_by_role('button',name='PLAY / JOIN LAN')
+        box=primary.bounding_box()
+        assert box and 0<=box['y'] and box['y']+box['height']<=size[1], 'Primary Join must be visible without scrolling at compact Windows sizes'
+        page.screenshot(path=str(OUT/('server-browser-compact-en.png' if size[0]==1080 else 'server-browser-1044-en.png')))
     czech=make_page(browser,1280,920,"cs")
     czech.get_by_role("button",name="Nastavení hry",exact=True).click()
     expect(czech.get_by_role("button",name="OVĚŘIT INSTALACI")).to_be_visible()

@@ -681,8 +681,8 @@ private struct DashboardStaticFieldReadout: View {
                         .buttonStyle(ActionButtonStyle(primary: true)).disabled(!model.canHost)
                 }
             }
-            Text(cz ? "Pozvánka je dostupná po ověření LLN3 a obou UDP portů. Hostování nemění IP ani port v Rychlém připojení."
-                 : "The invite is enabled after LLN3 and both UDP ports pass verification. Hosting does not change Quick Connect’s IP or port.")
+            Text(cz ? "Pozvánka je dostupná po ověření LLN3 a obou UDP portů. Hostování nemění IP ani port v Rychlém připojení. Ukončení launcheru zastaví místní relay."
+                 : "The invite is enabled after LLN3 and both UDP ports pass verification. Hosting does not change Quick Connect’s IP or port. Quitting the launcher stops its local relay.")
                 .font(.system(size: 11)).foregroundStyle(Color.llMuted).fixedSize(horizontal: false, vertical: true)
         }
     }

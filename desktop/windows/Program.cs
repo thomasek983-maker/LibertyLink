@@ -266,8 +266,7 @@ internal sealed partial class Launcher:Form {
         string address=$"{ip}:{n}";
         if(ServerRunning){if(serverEndpoint!=address)throw new IOException("Another local server is already running on "+serverEndpoint);return;}
         server?.Dispose();server=null;serverEndpoint="";
-        var psi=new ProcessStartInfo(Path.Combine(AppContext.BaseDirectory,"LibertyLink-Server.exe")){UseShellExecute=false,CreateNoWindow=true,RedirectStandardOutput=true,RedirectStandardError=true};
-        psi.ArgumentList.Add("--bind");psi.ArgumentList.Add(ip);psi.ArgumentList.Add("--port");psi.ArgumentList.Add(n.ToString());
+        var psi=LauncherRelayLifetime.StartInfo(Path.Combine(AppContext.BaseDirectory,"LibertyLink-Server.exe"),ip,n);
         var instance=new Process{StartInfo=psi,EnableRaisingEvents=true};
         instance.OutputDataReceived+=(_,e)=>{if(e.Data!=null)Append(e.Data);};
         instance.ErrorDataReceived+=(_,e)=>{if(e.Data!=null)Append(e.Data);};
@@ -279,7 +278,7 @@ internal sealed partial class Launcher:Form {
             instance.BeginOutputReadLine();instance.BeginErrorReadLine();
             if(instance.HasExited){RelayExited(instance);return;}
         }catch{
-            if(ReferenceEquals(server,instance)){try{if(!instance.HasExited)instance.Kill(true);}catch{}server=null;serverEndpoint="";}
+            if(ReferenceEquals(server,instance)){try{LauncherRelayLifetime.Stop(instance);}catch{}server=null;serverEndpoint="";}
             instance.Dispose();SetDashboardHostStatus("OFFLINE",false);RefreshControls();throw;
         }
         _=Discover();
@@ -290,7 +289,7 @@ internal sealed partial class Launcher:Form {
         try{
             if(!ServerRunning){RelayExited(instance);return;}
             serverStopping=true;SetDashboardHostStatus("STOPPING",false);RefreshControls();
-            instance.Kill(true);
+            LauncherRelayLifetime.Stop(instance);
         }catch(Exception e){serverStopping=false;Append(e.Message);RefreshControls();}
     }
     async Task<NetworkDiagnostic> Diagnose(string ip,int port,int timeoutMs=1200,CancellationToken cancellationToken=default) {
