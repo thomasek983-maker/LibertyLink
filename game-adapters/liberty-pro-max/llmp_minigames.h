@@ -167,7 +167,7 @@ template<class Meta,class Draw> bool draw_cops_target_frame(bool allowed,const M
  const Remote* selected=nullptr;float closest=0;
  for(const auto& remote:peers){
   if(!remote.id||remote.id==self||!valid(remote.goal)||remote.seen==Clock::time_point{}||now<remote.seen||now-remote.seen>fresh)continue;
-  const auto* row=std::find_if(s.standings.begin(),s.standings.begin()+s.count,[&](const ModuleStanding& r){return r.id==remote.id;});
+  const auto row=std::find_if(s.standings.begin(),s.standings.begin()+s.count,[&](const ModuleStanding& r){return r.id==remote.id;});
   if(row==s.standings.begin()+s.count||row->role==local->role||row->captured)continue;
   const auto* e=meta(remote.id);
   if(!e||e->id!=remote.id||e->owner!=remote.id||e->kind!=WorldPlayer||e->op==WorldDespawn||!e->health||
