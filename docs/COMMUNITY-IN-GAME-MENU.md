@@ -118,3 +118,14 @@ The worker never invents a fresh pose. Abort remains on the original gate
 because no immutable attempt identity is available in this fixture wire.
 Controlled-clock Swift tests verify unchanged confirmation, changed revision,
 and changed availability, including zero mutation writes on conflict.
+
+[Actual Windows x86 current-user/PID named pipe and Linux peer PID/UID,
+rendered C++ menu and TLS verification](https://github.com/thomasek983-maker/LibertyLink/actions/runs/51973699240)
+passed. The actual Apple Network/Security and inherited native CID2 socket
+round trip also passed after the strict read-only revalidation correction
+[run 51974843660](https://github.com/thomasek983-maker/LibertyLink/actions/runs/51974843660),
+including wrong certificate/account refusal, virtual ownership persistence,
+release and transfer, and zero reward ledger. All three are disposable
+control-plane fixtures; not physical apartments, vehicles, jobs, a real
+game process, public entry, or a release. The product QA artifacts remain
+exact source 8499b0ee, not this later fixture source.

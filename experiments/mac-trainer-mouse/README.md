@@ -218,3 +218,12 @@ result alone is not a compatibility guarantee on macOS 15 or other older
 systems. Nothing was loaded or activated in GTA. An independent
 [caller prototype](../mac-trainer-mouse-caller/README.md) remains outside
 production until real input ownership and no-gameplay-leak tests pass.
+
+[Deployment metadata audit 51972976515](https://github.com/thomasek983-maker/LibertyLink/actions/runs/51972976515)
+rebuilt the exact official SPIRV-Cross release pin 9386697ee5848b5244ebd39009568822a9d915bb
+inside the isolated temporary runner workspace using the 15.0 deployment
+target. Both actual ARM64 provider dylibs linked, local SPIRV-Cross resolution
+and 15.0 Mach-O minos metadata were checked; the SPIRV-Cross static-library
+warning disappeared. Installed SDL3, glslang and SPIRV-Tools dynamic libraries
+still warn that their own minimum macOS is 27.0. Do not equate this metadata
+with a runnable older-OS build or enable input; no game or dylib was loaded.
