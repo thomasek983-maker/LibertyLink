@@ -1,0 +1,77 @@
+name: LibertyLink isolated Mac rendered Community typed diagnostic
+on:
+  push:
+    branches:
+      - validation/mac-rendered-cid2-diagnostic-20261226
+permissions:
+  contents: read
+env:
+  SOURCE_SHA: 604c85f478ba0a7320c89a095d44b40966efed36
+jobs:
+  mac-swift-cid2:
+    if: github.repository == 'thomasek983-maker/LibertyLink' && github.event_name == 'push' && github.ref == 'refs/heads/validation/mac-rendered-cid2-diagnostic-20261226' && github.actor == 'thomasek983-maker'
+    runs-on: [self-hosted, macOS, ARM64, libertylink-mac-build]
+    timeout-minutes: 18
+    steps:
+      - name: Require authorized isolated nonpersonal Mac account
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$RUNNER_ENVIRONMENT" = self-hosted
+          test "$RUNNER_NAME" = LibertyBuild-Mac-persistent
+          test "$(uname -m)" = arm64
+          test "$(id -un)" = libertybuild
+          test "$(id -u)" -ne 0
+          test "$HOME" = /Users/libertybuild
+          if id -Gn | tr ' ' '\n' | grep -qx admin; then exit 1; fi
+          for home in /Users/*; do
+            case "$home" in /Users/libertybuild|/Users/Shared) continue ;; esac
+            test ! -d "$home" || test ! -x "$home" || exit 1
+          done
+          for path in "$RUNNER_TEMP" "$GITHUB_WORKSPACE"; do
+            canonical="$(cd -P -- "$path" && pwd -P)"
+            case "$canonical" in /Users/libertybuild/*) ;; *) exit 1 ;; esac
+          done
+          test "$(uname -s)" = Darwin
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
+          ref: ${{ env.SOURCE_SHA }}
+      - name: Prepare isolated tool cache
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$SOURCE_SHA"
+          mkdir -p "$RUNNER_TEMP/ll-swift-cid2-toolcache"
+          echo "RUNNER_TOOL_CACHE=$RUNNER_TEMP/ll-swift-cid2-toolcache" >> "$GITHUB_ENV"
+      - uses: actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16
+        with:
+          go-version: '1.26.12'
+          cache: false
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
+        with:
+          node-version: '24.24.0'
+      - name: Build and exercise actual Apple TLS and anonymous CID2 socketpair
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$(uname -m)" = arm64
+          test "$(git rev-parse HEAD)" = "$SOURCE_SHA"
+          if test -x /opt/homebrew/opt/openssl@3/bin/openssl; then
+            export PATH="/opt/homebrew/opt/openssl@3/bin:$PATH"
+          fi
+          node --version
+          openssl version
+          xcrun swiftc --version
+          tmp="$(mktemp -d "$RUNNER_TEMP/ll-swift-cid2.XXXXXX")"
+          trap 'rm -rf "$tmp"' EXIT
+          export HOME="$tmp"
+          export GOCACHE="$tmp/go-cache" GOPATH="$tmp/go-path" GOTOOLCHAIN=local
+          export SWIFT_MODULECACHE_PATH="$tmp/swift-cache" CLANG_MODULE_CACHE_PATH="$tmp/clang-cache"
+          sources=(desktop/macos/CommunityFixtureWire.swift desktop/macos/CommunityFixtureTransport.swift desktop/macos/CommunityFixtureTLS.swift)
+          xcrun swiftc -swift-version 5 -parse-as-library "${sources[@]}" tests/macos_community_transport_test.swift -o "$tmp/wire-test"
+          "$tmp/wire-test"
+          xcrun clang++ -std=c++20 -Wall -Wextra -Werror tests/mac_community_domain_ipc_fixture.cpp -o "$tmp/native-child"
+          xcrun swiftc -swift-version 5 -parse-as-library "${sources[@]}" tests/macos_community_transport_fixture.swift -o "$tmp/swift-fixture"
+          (cd community-server/transport && go build -trimpath -o "$tmp/lct1" .)
+          python3 community-server/transport/verify-macos-swift-domain.py "$tmp/lct1" "$tmp/swift-fixture" "$tmp/native-child"
