@@ -21,7 +21,7 @@ import time
 ROOT=Path(__file__).resolve().parents[1]
 PURE=(
     'native_frame_compile','zombie_mode_test','minigame_menu_test',
-    'online_minigame_view_test','local_driver_capture_test','native_menu_test','native_named_discovery_test',
+    'online_minigame_view_test','cops_target_cue_test','local_driver_capture_test','native_menu_test','native_named_discovery_test',
     'native_menu_layout_test','native_menu_layout_test_cs','trainer_ui_layout_test','trainer_ui_layout_test_cs','online_menu_controller_test','mac_draw_copy_guard_test',
     'trainer_permission_policy_test','moving_traffic_test','community_frame_bridge_test',
     'community_generation_replicas_test','community_pipe_codec_test','community_native_domain_test',
@@ -33,6 +33,7 @@ NETWORK=(
     'relay_mission_hits_integration','online_modules_client_test','host_permissions_client_test',
     'cops_robbers_client_test','relay_scene_camera_integration','vip_convoy_client_test',
     'lan_chat_client_test','lan_social_client_test','relay_terminal_lifecycle_integration',
+    'relay_host_terminal_reconnect_integration',
     'zombie_preview_client_test','session_admin_client_test','relay_expanded_mission_coverage_integration',
     'taxi_job_client_test','f3_party_race_lifecycle','lan_menu_connection_test','online_minigame_config_relay_test',
     'relay_waypoint_lifecycle_integration','f10_permission_visibility_test','f10_permission_visibility_test_cs',
