@@ -1,12 +1,16 @@
 # In-game menus
 
-The multiplayer menu opens and closes with **F10** on Windows and macOS. Arrow keys move the selection, Enter confirms, and Backspace returns to the previous page. The panel uses a native-HUD slide/fade transition and a clearer session, player-count and RTT header. It is rendered with GTA IV's script HUD natives rather than adding a second D3D9/ImGui hook to the game.
+The multiplayer menu opens and closes with **F10** on Windows and macOS. Left/Right switches between Servers, Session, and Settings; Up/Down moves the selection, Enter opens the focused action, and Backspace goes back. The visually simplified graphite/amber panel opens directly on the real LAN server browser and shows the connection state, recently seen player count and measured RTT (unknown values stay blank/--). It is rendered with GTA IV's script HUD natives rather than adding a second D3D9/ImGui hook to the game.
 
 On Windows, **F4 is reserved for the trainer** and does not toggle the multiplayer menu. On macOS, F4 remains the original Liberty Pro Max trainer key. The multiplayer menu is F10 on both platforms.
 
 While a session is active, LibertyLink asks GTA IV to keep its original radar visible, adds a friendly radar blip for each replicated remote player, and projects a compact `PLAYER xxxx` label above each visible remote ped. The suffix is the peer ID because LLN3 currently carries no display-name field. Blips are removed with their remote ped on disconnect, despawn or model replacement.
 
-Choose Join configured server or select an actual discovered LAN server. Host Game and Stop hosting send local, token-scoped commands to the running desktop launcher, which starts/stops the real bundled server on the network interface selected before launching. Friends can copy the current session IP:port via the launcher's clipboard. Keep the desktop launcher running. The menu includes vehicle replication settings (change while disconnected). No public/global directory, friend accounts, invitation service, or voice chat is implemented.
+Servers: Quick connect uses the configured private address, Refresh LAN servers performs a local discovery scan, and Host LAN game asks the launcher to start its relay. Opening F10 starts one scan; replies are a 15-second snapshot, not an assurance of current availability. Full servers are marked unavailable until refreshed. Discovery never performs automatic joining. Public Community is visibly locked in this client; no public-server count or LAN fallback is shown.
+
+Session: Players, Permissions, LAN chat, Invites and statistics, Share server address, Disconnect/Cancel connection and Stop local hosting. Only a connected session can open player/permission/chat controls. Host permission controls are accessible under Permissions; grant status is the server-confirmed state, and when the authority layer reports a pending write the UI disables further permission edits until resolved. Hosting/stop/copy require a running, configured desktop launcher and local token-scoped requests. F3 activities and F4 trainer are shown in the footer; the existing native access rules still apply.
+
+Settings: Vehicle replication can only change while disconnected; voice chat remains unavailable, and network diagnostics use the desktop launcher. No public/global directory or cross-server friend accounts are claimed.
 
 The menu rendering, radar blip and name-tag paths are source-level changes and compile-test targets only; they still require an actual Windows Steam ↔ native Apple Silicon gameplay run to confirm rendering, radar behavior, key handling, and cleanup in the live GTA IV 1.2.0.59 engine. This document does not claim that live gameplay has been verified.
 

@@ -12,7 +12,7 @@ int main(int argc,char** argv){
  assert(!guest.send_kick(host.identity(),epoch,Clock::now()));assert(!host.send_kick(old,epoch+1,Clock::now()));assert(!host.send_kick(host.identity(),epoch,Clock::now()));
  until([&]{return host.send_acl(ACLCommand::SetPlayer,Clock::now(),aclHeal,old);});until([&]{return guest.trainer_rights(Clock::now())==aclHeal;});
  // F10 -> Host settings -> correct player -> remove -> default Cancel.
- frame(0x79);for(int i=0;i<8;i++)frame(0x28);frame(0x0d);auto acl=host.host_permissions(Clock::now());size_t i=0;for(;i<acl.count;i++)if(acl.rows[i].id==old)break;assert(i<acl.count);for(size_t n=0;n<3+i;n++)frame(0x28);frame(0x0d);for(int n=0;n<4;n++)frame(0x28);frame(0x0d);frame(0x0d);assert(!guest.was_kicked());
+ frame(0x79);frame(0x27);frame(0x28);frame(0x0d);auto acl=host.host_permissions(Clock::now());size_t i=0;for(;i<acl.count;i++)if(acl.rows[i].id==old)break;assert(i<acl.count);for(size_t n=0;n<3+i;n++)frame(0x28);frame(0x0d);for(int n=0;n<4;n++)frame(0x28);frame(0x0d);frame(0x0d);assert(!guest.was_kicked());
  // Re-enter confirmation using cursor currently at zero, then choose deliberate Confirm.
  for(int n=0;n<4;n++)frame(0x28);frame(0x0d);frame(0x28);frame(0x0d);
  until([&]{return guest.was_kicked()&&host.kick_confirmed(old,Clock::now());});assert(!guest.connected(Clock::now())&&guest.identity()==0&&guest.trainer_rights(Clock::now())==0);

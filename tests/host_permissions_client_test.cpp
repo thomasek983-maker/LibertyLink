@@ -19,7 +19,7 @@ int main(int argc,char** argv){
  // Drive actual F10 menu navigation against a real relay, not just direct API.
  std::vector<std::string> labels;int key=0;
  auto step=[&](int k){key=k;labels.clear();menu.frame(host,Clock::now(),[&](int v){return key==v;},[](float,float,float,float,unsigned,unsigned,unsigned,unsigned){},[&](float,float,const std::string& value,float,unsigned,unsigned,unsigned){labels.push_back(value);});};
- step(0x79);for(int i=0;i<8;i++)step(0x28);step(0x0d);step(0);
+ step(0x79);step(0x27);step(0x28);step(0x0d);step(0);
  assert(std::find(labels.begin(),labels.end(),"Default: heal + armour")!=labels.end());
  until([&](){step(0x0d);return std::find(labels.begin(),labels.end(),"Permission request sent")!=labels.end();});
  until([&](){return guest.trainer_rights(Clock::now())==aclHeal;});
