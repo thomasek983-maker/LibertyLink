@@ -627,7 +627,7 @@ func (m *onlineModules) copsPose(peers map[string]nativePeer, now time.Time) {
 	}
 	position := func(k string) (modPoint, bool) {
 		p, ok := peers[k]
-		if !ok || now.Sub(p.seen) > modCopsFresh {
+		if !ok || p.id != m.clients[k].id || p.seen.Before(m.start) || p.seen.After(now) || now.Sub(p.seen) > modCopsFresh {
 			return modPoint{}, false
 		}
 		return modPoint{math.Float32frombits(binary.BigEndian.Uint32(p.data[20:24])), math.Float32frombits(binary.BigEndian.Uint32(p.data[24:28])), math.Float32frombits(binary.BigEndian.Uint32(p.data[28:32]))}, true
@@ -655,17 +655,24 @@ func (m *onlineModules) copsPose(peers map[string]nativePeer, now time.Time) {
 		if candidate == "" {
 			r.holdSince, r.holdLast = time.Time{}, time.Time{}
 			r.holdKey = ""
-		} else if candidate != r.holdKey || now.Sub(r.holdLast) > modCopsFresh {
-			r.holdKey = candidate
-			r.holdSince = now
-			r.holdLast = now
 		} else {
-			r.holdLast = now
-			if now.Sub(r.holdSince) >= modCopsHold {
+			// This callback also runs for unrelated peers. Credit only time
+			// covered by both participants' accepted server-side samples.
+			through := peers[k].seen
+			if police := peers[candidate].seen; police.Before(through) {
+				through = police
+			}
+			// Compare against the previous pair before replacing it. A
+			// returning peer can otherwise hide its own stale interval.
+			if candidate != r.holdKey || now.Sub(r.holdLast) > modCopsFresh {
+				r.holdKey = candidate
+				r.holdSince = now
+			} else if through.Sub(r.holdSince) >= modCopsHold {
 				r.captured = true
 				remaining--
 				m.bump()
 			}
+			r.holdLast = through
 		}
 		m.clients[k] = r
 	}
