@@ -63,13 +63,6 @@ func TestBadVerifier(t *testing.T) {
 }
 
 func TestExpiryAndIdentity(t *testing.T) {
-	r := room{}
-	r.seats[0] = &seat{grant: sample, deadline: time.Now().Add(-time.Second)}
-	r.sweep()
-	if r.seats[0] != nil {
-		t.Fatal("expired lease survived")
-	}
-	r.seats[0] = &seat{grant: sample, deadline: time.Now().Add(time.Minute)}
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
 		g := sample
 		g.profile = strings.Repeat("e", 32)
@@ -77,14 +70,27 @@ func TestExpiryAndIdentity(t *testing.T) {
 		json.NewEncoder(w).Encode(g.expected())
 	}))
 	defer srv.Close()
-	r.verifier = newVerifier(srv.URL, "test")
-	if _, s := r.admit(nil, "", "", sample.binding, time.Now().Add(time.Second)); s != nil {
-		t.Fatal("profile swapped")
+	r, err := newRoom(newVerifier(srv.URL, "test"))
+	if err != nil {
+		t.Fatal(err)
 	}
-	if r.refresh(0) || r.seats[0] != nil {
+	r.seats[0] = &seat{grant: sample, deadline: time.Now().Add(-time.Second)}
+	r.sweep()
+	if r.seats[0] != nil {
+		t.Fatal("expired lease survived")
+	}
+	r.seats[0] = &seat{grant: sample, deadline: time.Now().Add(time.Minute)}
+	if r.inspect(r.seats[0]) {
 		t.Fatal("identity changed")
 	}
-	if _, s := r.admit(nil, "", "", "", time.Now().Add(-time.Second)); s != nil {
+	r.sweep()
+	if r.seats[0] != nil {
+		t.Fatal("changed grant survived")
+	}
+	if _, s := r.admit(nil, "", "", sample.binding, time.Now().Add(time.Second), true); s != nil {
+		t.Fatal("unreserved reconnect")
+	}
+	if _, s := r.admit(nil, "", "", "", time.Now().Add(-time.Second), true); s != nil {
 		t.Fatal("expired challenge")
 	}
 }

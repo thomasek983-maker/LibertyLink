@@ -1,8 +1,9 @@
 // SPDX-License-Identifier: GPL-3.0-only
-// LCT1 is a disposable loopback test harness. No game or LAN protocol.
+// LCT1 is a loopback-only Community transport. State is visual, not native evidence.
 package main
 
 import (
+	"context"
 	"crypto/rand"
 	"crypto/tls"
 	"encoding/base64"
@@ -16,70 +17,97 @@ import (
 	"reflect"
 	"sync"
 	"time"
+
+	"libertylink/community-transport/actorregistry"
 )
 
 type seat struct {
 	grant
 	socket         net.Conn
-	deadline, last time.Time
-	seq            uint32
-	pose           [12]byte
+	deadline       time.Time
+	handle         *actorregistry.Handle
+	generationWire bool
 }
 type room struct {
-	sync.Mutex // serialize verifier, replacement and snapshots for four test seats
+	sync.Mutex // atomically associate each issuer grant, exact socket and registry handle
 	verifier
+	reg   *actorregistry.Registry
 	seats [4]*seat
 }
 
-func (r *room) drop(i int) {
-	if c := r.seats[i].socket; c != nil {
-		c.Close()
+func newRoom(v verifier) (*room, error) {
+	reg, err := actorregistry.New(actorregistry.Config{Verifier: v.registryVerifier("check"), PassiveVerifier: v.registryVerifier("inspect")})
+	if err != nil {
+		return nil, err
 	}
-	r.seats[i] = nil
+	return &room{verifier: v, reg: reg}, nil
 }
-func (r *room) refresh(i int) bool {
-	s := r.seats[i]
-	now := time.Now()
-	if now.Before(s.deadline) {
-		m, ok := r.call("check", s.fields())
-		if ok && reflect.DeepEqual(m, s.expected()) && time.Now().Before(s.deadline) {
-			s.deadline = now.Add(90 * time.Second)
-			return true
+
+func (r *room) detach(s *seat) {
+	if s.handle != nil {
+		r.reg.Disconnect(s.handle)
+		s.handle = nil
+	}
+	if s.socket != nil {
+		s.socket.Close()
+		s.socket = nil
+	}
+}
+func (r *room) drop(i int) {
+	if s := r.seats[i]; s != nil {
+		r.detach(s)
+		r.seats[i] = nil
+	}
+}
+func (r *room) retired() {
+	for _, peer := range r.reg.DrainRetired() {
+		for _, s := range r.seats {
+			if s != nil && s.handle != nil && s.handle.Peer() == peer {
+				r.detach(s)
+			}
 		}
 	}
-	r.drop(i)
-	return false
+}
+func (r *room) inspect(s *seat) bool {
+	if !time.Now().Before(s.deadline) {
+		return false
+	}
+	m, ok := r.call("inspect", s.fields())
+	return ok && reflect.DeepEqual(m, s.expected()) && time.Now().Before(s.deadline)
+}
+func (r *room) sweepLocked() {
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	_ = r.reg.Sweep(ctx)
+	r.retired()
+	for i, s := range r.seats {
+		if s != nil && (!time.Now().Before(s.deadline) || (s.handle == nil && !r.inspect(s))) {
+			r.drop(i)
+		}
+	}
+	r.retired()
 }
 func (r *room) sweep() {
 	r.Lock()
 	defer r.Unlock()
-	for i, s := range r.seats {
-		if s == nil {
-			continue
-		}
-		if !time.Now().Before(s.deadline) {
-			r.drop(i)
-		} else if s.socket != nil {
-			r.refresh(i)
-		}
-	}
+	r.sweepLocked()
 }
-func (r *room) admit(conn net.Conn, challenge, ticket, previous string, until time.Time) (int, *seat) {
+func (r *room) admit(conn net.Conn, challenge, ticket, previous string, until time.Time, generationWire bool) (int, *seat) {
 	r.Lock()
 	defer r.Unlock()
+	r.sweepLocked()
 	slot := -1
 	for i, s := range r.seats {
-		if s != nil && !time.Now().Before(s.deadline) {
-			r.drop(i)
-			s = nil
-		}
-		if previous == "" && s == nil || previous != "" && s != nil && s.binding == previous {
+		if (previous == "" && s == nil) || (previous != "" && s != nil && s.binding == previous) {
 			slot = i
 			break
 		}
 	}
 	now := time.Now()
 	if slot < 0 || !now.Before(until) {
+		return -1, nil
+	}
+	if old := r.seats[slot]; old != nil && old.generationWire != generationWire {
 		return -1, nil
 	}
 	data := scope()
@@ -89,29 +117,32 @@ func (r *room) admit(conn net.Conn, challenge, ticket, previous string, until ti
 	if previous != "" {
 		data["previous"] = previous
 	}
-	m, ok := r.call("redeem", data)
+	ctx, cancel := context.WithDeadline(context.Background(), until)
+	defer cancel()
+	m, ok := r.callContext(ctx, "redeem", data)
 	g, valid := validate(m)
 	if !ok || !valid {
 		return -1, nil
 	}
-	// A successful redeem consumes the ticket even on a local deadline race.
+	// A successful redeem consumes a ticket. Close only its exact new binding on failure.
+	accepted := false
+	defer func() {
+		if !accepted {
+			r.call("close", g.fields())
+		}
+	}()
 	if !time.Now().Before(until) {
-		r.call("close", g.fields())
 		return -1, nil
 	}
 	old := r.seats[slot]
-	if old != nil {
-		if g.account != old.account || g.profile != old.profile || g.binding == old.binding || !time.Now().Before(old.deadline) {
-			return -1, nil
-		}
-		r.drop(slot)
+	if old != nil && (g.account != old.account || g.profile != old.profile || g.binding == old.binding || !time.Now().Before(old.deadline)) {
+		return -1, nil
 	}
 	for j, s := range r.seats {
-		if s == nil {
+		if s == nil || j == slot {
 			continue
 		}
-		// A fresh issuer-approved join for the same profile supersedes a
-		// revoked session that the idle sweep has not yet observed.
+		// Issuer accepts fresh J for the same profile only after prior binding is gone.
 		if previous == "" && s.account == g.account && s.profile == g.profile && s.binding != g.binding {
 			r.drop(j)
 			continue
@@ -120,8 +151,25 @@ func (r *room) admit(conn net.Conn, challenge, ticket, previous string, until ti
 			return -1, nil
 		}
 	}
-	s := &seat{grant: g, socket: conn, deadline: now.Add(90 * time.Second)}
+	var h *actorregistry.Handle
+	var err error
+	if old != nil && old.handle != nil {
+		h, err = r.reg.Replace(ctx, old.handle, g.registryGrant())
+	} else {
+		h, err = r.reg.Admit(ctx, g.registryGrant())
+	}
+	if err != nil {
+		return -1, nil
+	}
+	if !time.Now().Before(until) {
+		r.reg.Disconnect(h)
+		return -1, nil
+	}
+	r.drop(slot) // exact former incarnation, not the new handle
+	s := &seat{grant: g, socket: conn, deadline: now.Add(actorregistry.LeaseDuration), handle: h, generationWire: generationWire}
 	r.seats[slot] = s
+	r.retired()
+	accepted = true
 	return slot, s
 }
 func (r *room) leave(i int, s *seat, quit bool) {
@@ -130,42 +178,74 @@ func (r *room) leave(i int, s *seat, quit bool) {
 	if r.seats[i] != s {
 		return
 	}
-	s.socket = nil
+	r.detach(s) // immediately remove visual state on any socket termination
 	if quit {
 		r.drop(i)
 		r.call("close", s.fields())
 	}
+	r.retired()
 }
 
 var be = binary.BigEndian
 
+func peerBytes(out []byte, peer actorregistry.PeerRef) []byte {
+	out = append(out, peer.Epoch[:]...)
+	return be.AppendUint64(out, peer.Generation)
+}
+func (s *seat) ack(i int) []byte {
+	if s.generationWire {
+		return append(peerBytes([]byte{'B'}, s.handle.Peer()), s.binding...)
+	}
+	return append([]byte{'A', byte(i)}, s.binding...)
+}
 func (r *room) frame(i int, s *seat, b []byte) []byte {
+	received := time.Now() // complete fixed frame arrived before waiting on room lock
 	r.Lock()
 	defer r.Unlock()
+	if r.seats[i] != s || s.handle == nil || len(b) != 16 {
+		return nil
+	}
 	n := be.Uint32(b)
-	if r.seats[i] != s || n == 0 || n != s.seq+1 || time.Since(s.last) < 100*time.Millisecond {
+	x, y, z := float64(math.Float32frombits(be.Uint32(b[4:]))), float64(math.Float32frombits(be.Uint32(b[8:]))), float64(math.Float32frombits(be.Uint32(b[12:])))
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	_, err := r.reg.ObserveAt(ctx, s.handle, actorregistry.RawObservation{Sequence: n, Position: actorregistry.Vec3{X: x, Y: y, Z: z}}, received)
+	if err != nil {
+		r.retired()
 		return nil
 	}
-	for j := 4; j < 16; j += 4 {
-		x := float64(math.Float32frombits(be.Uint32(b[j:])))
-		if math.IsNaN(x) || math.Abs(x) > 100000 {
-			return nil
+	s.deadline = received.Add(actorregistry.LeaseDuration)
+	states, err := r.reg.Snapshot(ctx, s.handle)
+	r.retired()
+	if err != nil || s.handle == nil {
+		return nil
+	}
+	tag := byte('S')
+	if s.generationWire {
+		tag = 'T'
+	}
+	out := []byte{tag, 0}
+	for _, p := range states {
+		j := -1
+		for k, q := range r.seats {
+			if q != nil && q.handle != nil && q.handle.Peer() == p.Peer && q.socket != nil {
+				j = k
+				break
+			}
 		}
-	}
-	if !r.refresh(i) {
-		return nil
-	}
-	s.seq = n
-	s.last = time.Now()
-	copy(s.pose[:], b[4:])
-	out := []byte{'S', 0}
-	for j, p := range r.seats {
-		if i != j && p != nil && p.socket != nil && p.seq != 0 && time.Since(p.last) < 2*time.Second && r.refresh(j) {
-			out[1]++
+		if j < 0 {
+			continue
+		}
+		out[1]++
+		if s.generationWire {
+			out = peerBytes(out, p.Peer)
+		} else {
 			out = append(out, byte(j))
-			out = be.AppendUint32(out, p.seq)
-			out = append(out, p.pose[:]...)
 		}
+		out = be.AppendUint32(out, p.Sequence)
+		out = be.AppendUint32(out, math.Float32bits(float32(p.Position.X)))
+		out = be.AppendUint32(out, math.Float32bits(float32(p.Position.Y)))
+		out = be.AppendUint32(out, math.Float32bits(float32(p.Position.Z)))
 	}
 	return out
 }
@@ -178,8 +258,8 @@ func read(c net.Conn, n int) string {
 }
 func send(c net.Conn, b []byte) bool {
 	c.SetWriteDeadline(time.Now().Add(2 * time.Second))
-	_, err := c.Write(b)
-	return err == nil
+	n, err := c.Write(b)
+	return err == nil && n == len(b)
 }
 func (r *room) serve(raw net.Conn, cfg *tls.Config) {
 	defer raw.Close()
@@ -199,9 +279,18 @@ func (r *room) serve(raw net.Conn, cfg *tls.Config) {
 		return
 	}
 	previous := ""
+	generationWire := false
 	switch read(c, 1) {
 	case "J":
+	case "j":
+		generationWire = true
 	case "R":
+		previous = read(c, 43)
+		if !opaque.MatchString(previous) {
+			return
+		}
+	case "r":
+		generationWire = true
 		previous = read(c, 43)
 		if !opaque.MatchString(previous) {
 			return
@@ -213,13 +302,20 @@ func (r *room) serve(raw net.Conn, cfg *tls.Config) {
 	if !opaque.MatchString(ticket) {
 		return
 	}
-	i, s := r.admit(raw, challenge, ticket, previous, until)
+	i, s := r.admit(raw, challenge, ticket, previous, until, generationWire)
 	if s == nil {
 		return
 	}
 	quit := false
 	defer func() { r.leave(i, s, quit) }()
-	if !send(c, append([]byte{'A', byte(i)}, s.binding...)) {
+	// Read the ack under the same lock as replacement; the peer cannot nil the handle mid-read.
+	r.Lock()
+	var ack []byte
+	if r.seats[i] == s && s.handle != nil {
+		ack = s.ack(i)
+	}
+	r.Unlock()
+	if ack == nil || !send(c, ack) {
 		return
 	}
 	for {
@@ -256,7 +352,11 @@ func main() {
 		os.Exit(2)
 	}
 	cfg := &tls.Config{Certificates: []tls.Certificate{pair}, MinVersion: tls.VersionTLS13, SessionTicketsDisabled: true}
-	r := &room{verifier: newVerifier("http://"+local(*api), secret)}
+	r, err := newRoom(newVerifier("http://"+local(*api), secret))
+	if err != nil {
+		fmt.Fprintln(os.Stderr, "invalid registry configuration")
+		os.Exit(2)
+	}
 	l, e := net.Listen("tcp4", local(*port))
 	if e != nil {
 		fmt.Fprintln(os.Stderr, "loopback unavailable")

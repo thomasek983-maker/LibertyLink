@@ -74,7 +74,7 @@ export function createEntry(db, now, reject, elapsed) {
     for(const [id,p] of pending) if(p.id===item.id) pending.delete(id);
     return grant(current);
   }
-  function verify(data, close) {
+  function validate(data, close, renew) {
     const time=now();
     sweep(time);
     requireScope(data,['accountId','binding']);
@@ -86,12 +86,16 @@ export function createEntry(db, now, reject, elapsed) {
       for(const [id,p] of pending) if(p.id===current.id) pending.delete(id);
       return {closed:true};
     }
-    current.expires=time+90000;
-    current.deadline=elapsed()+90000;
+    if(renew) {
+      current.expires=time+90000;
+      current.deadline=elapsed()+90000;
+    }
     return grant(current);
   }
+  const inspect=data=>validate(data,false,false);
+  const verify=(data,close)=>validate(data,close,true);
   function revoke(session) {
     for(const map of [pending,live]) for(const [id,item] of map) if(item.session===session) map.delete(id);
   }
-  return {issue,redeem,verify,revoke};
+  return {issue,redeem,verify,inspect,revoke};
 }

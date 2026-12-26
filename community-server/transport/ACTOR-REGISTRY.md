@@ -1,14 +1,12 @@
 # Community authoritative peer/actor registry
 
-**Status:** isolated Go package, server-side lifecycle and validation only.
-This package is not imported by the existing LCT1 P/S harness, opens no
-listener and does not change LAN/story gameplay, game/save files, CI or public
-services. Its accepted positions are bounded, **untrusted observations**, not
+**Status:** registry package wired into the loopback transport, server-side lifecycle and validation only.
+The LCT1 transport now imports this package; the package does not itself open a listener or change LAN/story gameplay, game/save files, CI or public services. Its accepted positions are bounded, **untrusted observations**, not
 proof of actual game state. No activity reward is enabled.
 
 ## Admission and server identity
 
-One registry per official issuer (`actorregistry.New(Config{Verifier: check})`),
+One registry per official issuer (`actorregistry.New(Config{Verifier: check, PassiveVerifier: inspect})`),
 capacity 1–4, default 4. The trusted relay adapter must decode the full strict
 Entry v1 grant (reject duplicate/missing/extra JSON fields) before constructing
 `Grant`. `Verifier` must check the actual issuer with the specified deadline,
@@ -46,15 +44,15 @@ runs outside the registry mutex (unrelated actors not blocked); exact actor
 incarnation and prior local lease are rechecked after verification. Local
 90s lease measured from verification attempt start, no resurrection of expired
 incarnation. Verify timeout default 1s, max 5s; callback must obey context.
-Snapshot/observation/domain binding independently verify. Revocation is seen
+Snapshot/observation/domain binding independently verify. `Config.PassiveVerifier` is required and must be non-renewing. Only admission, explicit replacement and the actor’s own observation use the renewing verifier; snapshots, idle sweeps and scope/evidence queries never extend another actor’s lease. Revocation is seen
 on next successful check or trusted revoke notification; actual transport
-latency still needs testing. Clock rollback latches the registry fail-closed.
+latency is measured only in the disposable TLS fixture, not a deployment. Clock rollback latches the registry fail-closed.
 
 ## Observations: visual replication only
 
 `Observe(ctx,handle,RawObservation{Sequence,Position})` accepts no identity,
 client timestamp, vehicle/role, model, privilege or reward data. Server stamps
-receipt before verifier latency; invoke promptly, never queue old frames.
+receipt before verifier latency; the transport passes its own trusted receipt time through ObserveAt before room-lock waiting. Never accept a client timestamp or re-stamp queued frames.
 Sequence starts at 1 per generation, must be contiguous, cannot wrap. Position
 finite ±100000m/axis; sample interval ≥100ms, gap >2s or impossible movement
 retires actor and requires explicit reconnect. Cumulative movement allowance:
@@ -93,8 +91,8 @@ with its own bound `ActorScope`, proof sequence/position/freeRoam/role/vehicle
 identity/category (runner's empty strings become null). Go and Node clocks
 are different: check proof age at immediate dispatch, domain stamps its own
 receive time, bound loopback timeout, never queue or retry old evidence as
-fresh. This domain adapter and game wire are deliberately not implemented
-here; preserve separate domain key. No native game/release claim is made.
+fresh. This native evidence adapter is deliberately not implemented
+here; the LCT1 generation-safe visual wire conveys no evidence responsibility; preserve separate domain key. No native game/release claim is made.
 
 ## Checks
 
@@ -111,6 +109,4 @@ revocation and expiry during idle or snapshots, initial/contiguous sequence,
 finite coordinates and cumulative movement, sample timestamp, cadence and
 freshness, clock rollback, default-off native gate, exact scene/role/vehicle/
 identity matching, one proof attempt, concurrent replacement and revocation,
-nonblocking unrelated actors and duplicate proof exclusion. Injector doubles
-are test-only; no actual native game, TCP/TLS or production validation is
-implied by these tests.
+nonblocking unrelated actors and duplicate proof exclusion. Injector doubles are test-only; no actual native game or production validation is implied by these unit tests. Separately, the main transport fixture exercises real TLS and Node Entry on loopback with `LL_VERIFY_GENERATIONS=1 python3 verify.py <binary>`.

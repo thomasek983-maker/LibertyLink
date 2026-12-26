@@ -161,7 +161,7 @@ export function createCommunity({database=':memory:', adminKey, now=Date.now, pu
         if(action==='join') limit('join:'+session.account.id,6,60000);
         return json(res,200,room.exchange(action,data,session,settings().maxPlayers));
       }
-      if(entry && verb==='POST' && ['/v1/entry','/internal/v1/redeem','/internal/v1/check','/internal/v1/close'].includes(path)){
+      if(entry && verb==='POST' && ['/v1/entry','/internal/v1/redeem','/internal/v1/check','/internal/v1/inspect','/internal/v1/close'].includes(path)){
         if(path==='/v1/entry'){
           limit('entry:'+ip,60,60000);
           const data=await body(req);
@@ -172,7 +172,7 @@ export function createCommunity({database=':memory:', adminKey, now=Date.now, pu
         if(req.socket.remoteAddress!=='127.0.0.1' || !sameToken(req.headers.authorization,'Bearer '+entryKey))
           reject(403,'Game service required');
         const data=await body(req);
-        return json(res,200,path==='/internal/v1/redeem'?entry.redeem(data):entry.verify(data,path==='/internal/v1/close'));
+        return json(res,200,path==='/internal/v1/redeem'?entry.redeem(data):path==='/internal/v1/inspect'?entry.inspect(data):entry.verify(data,path==='/internal/v1/close'));
       }
       if(domain&&verb==='POST'&&path==='/internal/v1/domain'){
         if(req.socket.remoteAddress!=='127.0.0.1'||req.headers['x-forwarded-for']!==undefined||

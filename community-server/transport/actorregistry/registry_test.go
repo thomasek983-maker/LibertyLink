@@ -59,7 +59,7 @@ func fixture(t *testing.T, custom func(*Config)) (*Registry, *testIssuer, *fakeC
 	t.Helper()
 	issuer := &testIssuer{grants: map[string]Grant{}}
 	clock := &fakeClock{t: time.Unix(1000, 0)}
-	cfg := Config{Verifier: issuer.check, Clock: clock.now}
+	cfg := Config{Verifier: issuer.check, PassiveVerifier: issuer.check, Clock: clock.now}
 	if custom != nil {
 		custom(&cfg)
 	}
@@ -129,10 +129,10 @@ func TestGrantAndConfigStrict(t *testing.T) {
 	if _, err := r.Admit(ctx, m); err != ErrVerifier {
 		t.Fatal(err)
 	}
-	if _, err := New(Config{Verifier: i.check, NativeVerifier: func(context.Context, Observation) (NativeState, error) { return NativeState{}, nil }}); err != ErrConfig {
+	if _, err := New(Config{Verifier: i.check, PassiveVerifier: i.check, NativeVerifier: func(context.Context, Observation) (NativeState, error) { return NativeState{}, nil }}); err != ErrConfig {
 		t.Fatal(err)
 	}
-	if _, err := New(Config{Verifier: i.check, EnableNativeEvidence: true}); err != ErrConfig {
+	if _, err := New(Config{Verifier: i.check, PassiveVerifier: i.check, EnableNativeEvidence: true}); err != ErrConfig {
 		t.Fatal(err)
 	}
 }
@@ -474,5 +474,60 @@ func TestConcurrentEvidenceOnlyOneSuccess(t *testing.T) {
 	}
 	if success != 1 {
 		t.Fatalf("success %d", success)
+	}
+}
+
+func TestPassiveVerificationNeverRenewsAnotherActorsLease(t *testing.T) {
+	renewals := make(map[string]int)
+	passive := 0
+	r, i, c := fixture(t, func(cfg *Config) {
+		active, inspect := cfg.Verifier, cfg.PassiveVerifier
+		cfg.Verifier = func(ctx context.Context, s ActorScope) (Grant, error) { renewals[s.AccountID]++; return active(ctx, s) }
+		cfg.PassiveVerifier = func(ctx context.Context, s ActorScope) (Grant, error) { passive++; return inspect(ctx, s) }
+	})
+	a, b := grant(1, 11, 101), grant(2, 12, 102)
+	ha, hb := admit(t, r, i, a), admit(t, r, i, b)
+	observe(t, r, ha, 1, 1)
+	c.step(LeaseDuration - time.Second)
+	observe(t, r, hb, 1, 2)
+	if _, err := r.Snapshot(ctx, hb); err != nil {
+		t.Fatal(err)
+	}
+	if err := r.Sweep(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if renewals[a.AccountID] != 2 || renewals[b.AccountID] != 2 || passive == 0 {
+		t.Fatal("passive checks renewed active verifier")
+	}
+	c.step(time.Second)
+	if err := r.Sweep(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := r.BoundActor(ctx, ha); err != ErrHandle {
+		t.Fatal("idle actor did not expire", err)
+	}
+	if _, err := r.BoundActor(ctx, hb); err != nil {
+		t.Fatal("active actor expired", err)
+	}
+}
+
+func TestQueuedReceiptCannotRestamp(t *testing.T) {
+	r, i, c := fixture(t, nil)
+	h := admit(t, r, i, grant(1, 11, 101))
+	received := c.now()
+	c.step(Freshness + time.Millisecond)
+	if _, err := r.ObserveAt(ctx, h, RawObservation{1, Vec3{}}, received); err != ErrFreshness {
+		t.Fatal("old queued receipt accepted", err)
+	}
+	h = admit(t, r, i, grant(1, 11, 102))
+	if _, err := r.ObserveAt(ctx, h, RawObservation{1, Vec3{}}, c.now().Add(time.Millisecond)); err != ErrFreshness {
+		t.Fatal("future receipt accepted", err)
+	}
+	h = admit(t, r, i, grant(1, 11, 103))
+	received = c.now()
+	c.step(100 * time.Millisecond)
+	o, err := r.ObserveAt(ctx, h, RawObservation{1, Vec3{}}, received)
+	if err != nil || !o.AcceptedAt.Equal(received) {
+		t.Fatal("valid queued receipt restamped", err)
 	}
 }

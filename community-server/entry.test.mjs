@@ -139,3 +139,22 @@ test('password rotation also revokes an active binding and pending reconnect',as
   await check(grant,403);
   await redeem(pending,403);
 });
+
+test('passive inspect checks the full grant but cannot renew idle leases',async t=>{
+  let wall=1000000, monotonic=0;
+  const {user,issue,redeem,check,post}=await fixture(t,{now:()=>wall,elapsed:()=>monotonic});
+  const a=await user('Passive'), b=await user('Active');
+  const idle=await redeem(await issue(a)), active=await redeem(await issue(b));
+  const body={...scope,accountId:idle.accountId,binding:idle.binding};
+  await post('/internal/v1/inspect',body,adminKey,403);
+  await post('/internal/v1/inspect',body,a,403);
+  await post('/internal/v1/inspect',body,entryKey,403,{Origin:'https://example.test'});
+  await post('/internal/v1/inspect',{...body,mode:'Story'},entryKey,400);
+  wall+=89000; monotonic+=89000;
+  assert.deepEqual(await check(idle,200,'inspect'),idle);
+  assert.deepEqual(await check(active),active);
+  wall+=1000; monotonic+=1000;
+  await check(idle,403,'inspect'); await check(idle,403);
+  assert.deepEqual(await check(active,200,'inspect'),active);
+  assert.equal((await redeem(await issue(a))).profile,idle.profile);
+});

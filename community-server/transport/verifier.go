@@ -3,8 +3,11 @@ package main
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
+	"errors"
 	"io"
+	"libertylink/community-transport/actorregistry"
 	"net/http"
 	"reflect"
 	"regexp"
@@ -73,8 +76,11 @@ func decode(d *json.Decoder, depth int) (object, bool) {
 	return m, e == nil && t == json.Delim('}')
 }
 func (v verifier) call(action string, body object) (object, bool) {
+	return v.callContext(context.Background(), action, body)
+}
+func (v verifier) callContext(ctx context.Context, action string, body object) (object, bool) {
 	data, _ := json.Marshal(body)
-	req, err := http.NewRequest("POST", v.url+"/internal/v1/"+action, bytes.NewReader(data))
+	req, err := http.NewRequestWithContext(ctx, "POST", v.url+"/internal/v1/"+action, bytes.NewReader(data))
 	if err != nil {
 		return nil, false
 	}
@@ -108,4 +114,22 @@ func validate(m object) (grant, bool) {
 	b, _ := m["binding"].(string)
 	g := grant{a, p, b}
 	return g, identity.MatchString(a) && identity.MatchString(p) && opaque.MatchString(b) && reflect.DeepEqual(g.expected(), m)
+}
+
+func (g grant) registryGrant() actorregistry.Grant {
+	return actorregistry.Grant{Version: 1, Server: "official-community", Context: "Community", Mode: "Freeroam",
+		AccountID: g.account, Profile: g.profile, Binding: g.binding, SaveKey: "community/v1/" + g.profile + "/world", LeaseMs: 90000}
+}
+func (v verifier) registryVerifier(action string) actorregistry.VerifyCurrent {
+	return func(ctx context.Context, s actorregistry.ActorScope) (actorregistry.Grant, error) {
+		data := scope()
+		data["accountId"] = s.AccountID
+		data["binding"] = s.Binding
+		m, ok := v.callContext(ctx, action, data)
+		g, valid := validate(m)
+		if !ok || !valid || g.account != s.AccountID || g.binding != s.Binding {
+			return actorregistry.Grant{}, errors.New("issuer grant refused")
+		}
+		return g.registryGrant(), nil
+	}
 }
