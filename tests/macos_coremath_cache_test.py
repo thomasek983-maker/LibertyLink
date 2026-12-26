@@ -61,4 +61,39 @@ with tempfile.TemporaryDirectory() as work:
         cache.check_space(work)
     assert list(cache.candidates(work/'missing-home',work/'other'))==[]
     assert git(source,'status','--porcelain')==''
-print('CORE-MATH synthetic cache exact pin/tree, archive blob validation, dirty/link/low-space refusal PASS')
+    # All volume metadata is synthetic. No real /Volumes path or disk writes.
+    import plistlib
+    volumes = work / 'fixture-volumes'; volumes.mkdir()
+    mount = volumes / 'External Fixture'; mount.mkdir()
+    chosen = mount / 'Dedicated Builds'; chosen.mkdir()
+    game = mount / 'Game'; game.mkdir()
+    uuid = '11111111-2222-3333-4444-555555555555'
+    metadata = {'FilesystemType':'apfs','MountPoint':str(mount),'Internal':False,'WritableVolume':True,'VolumeUUID':uuid}
+    def selected(**kwargs):
+        return cache.external_root(chosen,game,volume_base=volumes,**kwargs)
+    def diskutil(args,**kwargs):
+        assert args == ['/usr/sbin/diskutil','info','-plist',str(mount)]
+        return plistlib.dumps(metadata)
+    def free(n):
+        return patch.object(cache.shutil,'disk_usage',return_value=type('Disk',(),{'free':n})())
+    with patch.object(cache.subprocess,'check_output',side_effect=diskutil), free(cache.MIN_FREE):
+        result=selected();assert result==(str(chosen),uuid,str(chosen.stat().st_ino))
+        assert selected(expected_uuid=uuid,expected_inode=result[2],reserve=False)==result
+        reject(lambda:selected(expected_uuid='00000000-0000-0000-0000-000000000000'))
+        reject(lambda:selected(expected_inode='0'))
+        reject(lambda:cache.external_root(mount,game,volume_base=volumes))
+        reject(lambda:cache.external_root(game,game,volume_base=volumes))
+        link=mount/'alias';link.symlink_to(chosen,target_is_directory=True)
+        reject(lambda:cache.external_root(link,game,volume_base=volumes))
+        metadata['FilesystemType']='exfat';reject(selected);metadata['FilesystemType']='apfs'
+        metadata['Internal']=True;reject(selected);metadata['Internal']=False
+        metadata['WritableVolume']=False;reject(selected);metadata['WritableVolume']=True
+        metadata['VolumeUUID']='not-a-uuid';reject(selected);metadata['VolumeUUID']=uuid
+        old=mount/'old-folder';chosen.rename(old);chosen.mkdir()
+        reject(lambda:selected(expected_uuid=uuid,expected_inode=result[2],reserve=False))
+    with patch.object(cache.subprocess,'check_output',side_effect=diskutil), free(cache.MIN_FREE-1):
+        reject(selected)
+        # Successful build may have consumed the reserve: post-build volume and inode
+        # verification does not reject merely because free space is now below 10 GiB.
+        assert selected(expected_uuid=uuid,expected_inode=str(chosen.stat().st_ino),reserve=False)[1]==uuid
+print('CORE-MATH cache and external APFS admission synthetic fixtures PASS (no actual external disk writes)')

@@ -5,14 +5,27 @@ set -euo pipefail
 export PATH="/opt/homebrew/bin:/opt/homebrew/sbin:/usr/bin:/bin:/usr/sbin:/sbin:$PATH"
 ROOT=$(cd "$(dirname "$0")/.." && pwd)
 [[ $(uname -s) == Darwin && $(uname -m) == arm64 ]] || { echo "Apple Silicon macOS required"; exit 1; }
-[[ $# == 1 ]] || { echo "Select the folder containing GTAIV.exe."; exit 2; }
+[[ $# == 1 || ( $# == 3 && $2 == --build-root ) ]] || { echo "Usage: install-native-mac.sh <GTA IV folder> [--build-root <existing external APFS folder>]"; exit 2; }
 game=$(cd "$1" && pwd -P)
 [[ -f "$game/GTAIV.exe" && -d "$game/pc" && -d "$game/common" ]] || { echo "Incomplete game directory."; exit 1; }
 actual=$(shasum -a 256 "$game/GTAIV.exe" | cut -d' ' -f1)
 [[ "$actual" == 3d90e7c516fa450ca002e5031e62c0f66b404590f33e6cc9793b0da4fffbfd0f ]] || { echo "This build requires the original GTA IV 1.0.8.0 executable (upstream Liberty Pro Max requirement)."; exit 1; }
 base="$HOME/Library/Application Support/LibertyLink"
-python3 "$ROOT/tools/macos-coremath-cache.py" check-space "$(cd "$HOME" && pwd -P)"
-mkdir -p "$base/builds"
+build_root="$base/builds"
+external_root=""
+external_uuid=""
+external_inode=""
+if [[ $# == 3 ]]; then
+  approved=$(python3 "$ROOT/tools/macos-coremath-cache.py" external-root "$3" "$game")
+  IFS=$'\t' read -r external_root external_uuid external_inode <<< "$approved"
+  [[ -n "$external_root" && -n "$external_uuid" && -n "$external_inode" ]] || { echo "External build folder was not verified."; exit 1; }
+  build_root="$external_root"
+else
+  python3 "$ROOT/tools/macos-coremath-cache.py" check-space "$(cd "$HOME" && pwd -P)"
+  mkdir -p "$base/builds"
+fi
+mkdir -p "$base"
+[[ "$base" == "$(cd "$base" && pwd -P)" && ! -L "$base" ]] || { echo "LibertyLink registration directory is redirected; refusing install."; exit 1; }
 if ! xcode-select -p >/dev/null 2>&1; then
   xcode-select --install || true
   echo "Finish Apple's Command Line Tools installation and click Install again."
@@ -36,14 +49,24 @@ python3 "$ROOT/tools/macos-native-manifest.py" "$ROOT" > "$manifest_before"
 if [[ -f "$ROOT/NATIVE-MANIFEST" ]]; then
   cmp -s "$ROOT/NATIVE-MANIFEST" "$manifest_before" || { echo "Bundled adapter source changed; reinstall LibertyLink."; exit 1; }
 fi
-repo=$(mktemp -d "$base/builds/native.XXXXXXXX")
+if [[ -n "$external_root" ]]; then
+  rechecked=$(python3 "$ROOT/tools/macos-coremath-cache.py" external-root "$external_root" "$game")
+  [[ "$rechecked" == "$approved" ]] || { echo "External build volume changed; retry."; exit 1; }
+else
+  python3 "$ROOT/tools/macos-coremath-cache.py" check-space "$build_root"
+fi
+repo=$(mktemp -d "$build_root/native.XXXXXXXX")
 pin=9bc800e54577fe1d6b11d122e1e016a362473b6e
 git init "$repo"
 git -C "$repo" remote add origin https://github.com/Awis13/liberty-pro-max.git
 git -C "$repo" fetch --depth 1 origin "$pin"
 git -C "$repo" checkout --detach FETCH_HEAD
 bash "$ROOT/tools/build-native-mac.sh" "$repo" "$pin" "$game"
+if [[ -n "$external_root" ]]; then
+  python3 "$ROOT/tools/macos-coremath-cache.py" external-root-verify "$external_root" "$game" "$external_uuid" "$external_inode"
+fi
 app="$repo/out/build/release/Liberty Pro Max.app"
+[[ "$app" == "$(cd "$app" && pwd -P)" && ! -L "$app/Contents/MacOS/gtaiv" ]] || { echo "Built native app was redirected; refusing registration."; exit 1; }
 test -x "$app/Contents/MacOS/gtaiv"
 mkdir -p "$app/Contents/Resources"
 python3 "$ROOT/tools/macos-native-manifest.py" "$ROOT" > "$manifest_after"
@@ -59,7 +82,14 @@ receipt="$(dirname "$app")/LibertyLink-Native-Receipt.txt"
 { cat "$manifest_before"; printf 'MacBinarySHA256=%s\n' "$binary_sha"; } > "$receipt"
 # Pointer publication occurs only after both source and signed binary witnesses exist.
 # Transactional pointer update: retain older build and never overwrite original LPM app.
+if [[ -n "$external_root" ]]; then
+  python3 "$ROOT/tools/macos-coremath-cache.py" external-root-verify "$external_root" "$game" "$external_uuid" "$external_inode"
+fi
 tmp=$(mktemp "$base/native-app.XXXXXXXX")
-printf '%s\n' "$app" > "$tmp"
+if [[ -n "$external_root" ]]; then
+  printf 'external-root=%s\t%s\t%s\n%s\n' "$external_root" "$external_uuid" "$external_inode" "$app" > "$tmp"
+else
+  printf '%s\n' "$app" > "$tmp"
+fi
 mv -f "$tmp" "$base/native-app"
 echo "Local application ready: $app"

@@ -226,7 +226,7 @@ void LLMPNativeFrame(bool trainer_toggle) {
     if(!menu.active()||!client.connected(Clock::now()))LLMPRaceMarkerFrame({},false,Clock::now());
     if(draw_ready&&!menu.active()&&!client.connected(Clock::now())&&!menu.open()&&!g.menu&&!trainer_toggle&&!mini.open())draw_minigame_hud(Clock::now(),rect,text);
     static bool ever_joined=false;if(menu.active())ever_joined=true;if(!ever_joined)return;
-    struct Avatar {uint64_t id=0;uint32_t ped=0,car=0,car_kind=0;Pose current{};Clock::time_point applied{};uint32_t model=0,weapon=0;Clock::time_point last_task{};uint32_t blip=0; RemotePassengerHold seat_hold;RemoteTaskCadence motion;uint32_t car_serial=0;DriverReplicaMount mount;RemoteHealthObservation body_health;ReplicaRetireOnce car_retire,ped_retire;};
+    struct Avatar {uint64_t id=0;uint32_t ped=0,car=0,car_kind=0;Pose current{};Clock::time_point applied{};uint32_t model=0,weapon=0;Clock::time_point last_task{};uint32_t blip=0; RemotePassengerHold seat_hold;RemoteTaskCadence motion;uint32_t car_serial=0;DriverReplicaMount mount;RemoteHealthObservation body_health;ReplicaRetireOnce car_retire,ped_retire;RemoteAvatarScreenProbe screen_probe;};
     static std::array<Avatar,3> avatars{};static ReplicaSeatIntents seat_intents;
     static MissionActorReplicas objective_visuals;
     static DriverSeatPublisher driver_seats;
@@ -811,7 +811,7 @@ void LLMPNativeFrame(bool trainer_toggle) {
       if(a.car_retire.active){if(!release_car(a))continue;if(a.ped&&natives::Find(*g_c,uint32_t(IS_CHAR_IN_ANY_CAR))&&B(IS_CHAR_IN_ANY_CAR,{a.ped})&&!remove(a))continue;}
       const auto* meta=client.world_entity(r.id);
       if(!meta||meta->kind!=WorldPlayer||meta->op==WorldDespawn){remove(a);continue;}
-      const uint32_t remote_model=meta->model;
+      const uint32_t remote_model=mac_ordinary_avatar_model(meta->model,[&](uint32_t h){return B(IS_MODEL_IN_CDIMAGE,{h})&&B(is_ped,{h});});
       float dx=r.goal.x-own.x,dy=r.goal.y-own.y,dz=r.goal.z-own.z;
       if(!connected||!r.id||!valid(own)||dx*dx+dy*dy+dz*dz>120.f*120.f){remove(a);continue;}
       if(a.id!=r.id&&!remove(a))continue;
@@ -826,7 +826,7 @@ void LLMPNativeFrame(bool trainer_toggle) {
       const bool replacing=a.ped&&a.model!=remote_model;
       auto replace_ready=[&](){return replacing&&appearance_active&&appearance_natives&&a.id==r.id&&ours(a)&&!avatar_human(a.ped)&&!a.car&&avatar_foot(a.ped)&&
         remote_avatar_replace_safe(r.goal,*meta,r.id,r.seen,now,true,true,true,avatar_position(a.ped),a.current,a.applied);};
-      const bool appearance_fresh=appearance_active&&appearance_natives&&remote_avatar_source_fresh(r.goal,*meta,r.id,r.seen,now);
+      const bool appearance_fresh=remote_model&&appearance_active&&appearance_natives&&remote_avatar_source_fresh(r.goal,*meta,r.id,r.seen,now);
       if(appearance_fresh&&(!a.ped||replace_ready())&&B(IS_MODEL_IN_CDIMAGE,{remote_model})&&B(is_ped,{remote_model})&&avatar_models.request_allowed(i,r.id,remote_model,now)&&
         avatar_models.need(i,remote_model,[&](uint32_t hash){N(REQUEST_MODEL,{hash});})&&B(HAS_MODEL_LOADED,{remote_model})&&avatar_models.may_attempt(i,r.id,remote_model,now)){
         auto candidate=[&](uint32_t h){return remote_avatar_candidate(h,g.ped,remote_model,r.goal,[&](uint32_t q){return B(exists,{q});},avatar_model,avatar_known,avatar_human,avatar_foot,avatar_position);};
@@ -834,11 +834,23 @@ void LLMPNativeFrame(bool trainer_toggle) {
           [&](){Wr32(Out(4),0);N(create,{4,remote_model,Bits(r.goal.x),Bits(r.goal.y),Bits(r.goal.z),Out(4),replica_register_with_gta_network});return OutVal(4);},candidate,
           [&](){if(!replace_ready())return false;const uint32_t old=a.ped;a.ped_retire.active=a.ped_retire.issued=true;avatar_erase(old);if(B(exists,{old}))return false;remove_blip(a);return true;},avatar_erase);
         avatar_models.done(i);
-        if(ped){a={r.id,ped,0,0,r.goal,now,remote_model,0,{},0,{},{},0,{},{},{},{}};
+        if(ped){
+          // This is a newly proved ordinary local ped, not the sender's
+          // player-slot/protagonist. Use pinned native component defaults and
+          // explicit visibility only when the handler exists; no renderer
+          // feature is inferred from this allocation or these void setters.
+          if(natives::Find(*g_c,0x4FB30DB6u))N(0x4FB30DB6u,{ped});
+          if(natives::Find(*g_c,0x04CF0105u))N(0x04CF0105u,{ped,1});
+          a={};a.id=r.id;a.ped=ped;a.current=r.goal;a.applied=now;a.model=remote_model;a.screen_probe.allocated(now);
           N(block,{ped,1});N(freeze,{ped,0});N(collision,{ped,1});N(SET_CHAR_INVINCIBLE,{ped,1});
-          WarnF("LLMP: local-only remote player appearance verified (model=%08X handle=%08X)\n",remote_model,ped);}
+          WarnF("LLMP: local-only remote avatar allocated (source=%08X visual=%08X fallback=%u; drawing unverified)\n",meta->model,remote_model,unsigned(meta->model!=remote_model));}
       }
       if(!a.ped||!ours(a))continue;
+      if(a.id==r.id&&fresh_peer_visual(r,now)&&a.screen_probe.due(now)){
+        const bool near=peer_tag_position(r,a.id,avatar_position(a.ped),now);
+        const char* screen=natives::Find(*g_c,0x59471B11u)?(B(0x59471B11u,{a.ped})?"yes":"no"):"unavailable";
+        WarnF("LLMP: remote avatar screen observation (visual=%08X pose-near=%u on-screen=%s; drawing unverified)\n",a.model,unsigned(near),screen);
+      }
       if(!r.goal.seat||!cars_ready)
         a.seat_hold.set(false,[&](bool hold){N(freeze,{a.ped,uint32_t(hold)});});
       float dt=std::chrono::duration<float>(now-a.applied).count();a.applied=now;

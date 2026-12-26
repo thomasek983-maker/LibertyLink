@@ -78,6 +78,67 @@ enum MacNativeManifest {
               FileIdentity.read(url) == before else { return nil }
         return String(data: data, encoding: .utf8)
     }
+    struct PointerSpec {
+        let root: URL
+        let app: URL
+        let externalVolumeUUID: String?
+        let externalRootInode: UInt64?
+    }
+    // Legacy internal pointer stays one line. The explicit external pointer is
+    // two lines binding the chosen directory and APFS volume UUID to one build.
+    static func pointerSpec(_ raw: String, internalRoot: URL) -> PointerSpec? {
+        var lines = raw.split(separator: "\n", omittingEmptySubsequences: false).map(String.init)
+        if lines.last == "" { lines.removeLast() }
+        guard !lines.isEmpty, lines.count <= 2 else { return nil }
+        let selectedRoot: URL
+        let path: String
+        var volumeUUID: String?
+        var rootInode: UInt64?
+        if lines.count == 1 {
+            selectedRoot = internalRoot.standardizedFileURL
+            path = lines[0]
+        } else if lines.count == 2 && lines[0].hasPrefix("external-root=") {
+            let fields = lines[0].dropFirst("external-root=".count).split(separator: "\t", omittingEmptySubsequences: false)
+            guard fields.count == 3 else { return nil }
+            let rootPath = String(fields[0]), uuid = String(fields[1]), inode = String(fields[2])
+            selectedRoot = URL(fileURLWithPath: rootPath).standardizedFileURL
+            guard selectedRoot.path == rootPath, rootPath.hasPrefix("/Volumes/"), selectedRoot.pathComponents.count >= 4,
+                  rootPath.utf8.count <= 320, !rootPath.contains("\r"), !rootPath.utf8.contains(0),
+                  uuid.range(of: "^[A-F0-9]{8}(?:-[A-F0-9]{4}){3}-[A-F0-9]{12}$", options: .regularExpression) != nil,
+                  let identity = UInt64(inode), identity > 0, String(identity) == inode else { return nil }
+            volumeUUID = uuid
+            rootInode = identity
+            path = lines[1]
+        } else { return nil }
+        guard path.hasPrefix("/"), !path.contains("\r"), !path.contains("\t"), !path.utf8.contains(0) else { return nil }
+        let app = URL(fileURLWithPath: path).standardizedFileURL
+        guard app.path == path, path.hasPrefix(selectedRoot.path + "/") else { return nil }
+        if volumeUUID != nil {
+            let parts = String(path.dropFirst(selectedRoot.path.count + 1)).split(separator: "/").map(String.init)
+            guard parts.count == 5, parts[0].range(of: "^native\\.[A-Za-z0-9]+$", options: .regularExpression) != nil,
+                  Array(parts.dropFirst()) == ["out", "build", "release", "Liberty Pro Max.app"] else { return nil }
+        }
+        return PointerSpec(root: selectedRoot, app: app, externalVolumeUUID: volumeUUID, externalRootInode: rootInode)
+    }
+    static func resolvePointer(_ raw: String, internalRoot: URL) -> PointerSpec? {
+        guard let spec = pointerSpec(raw, internalRoot: internalRoot),
+              spec.root.path == spec.root.resolvingSymlinksInPath().path,
+              spec.app.path == spec.app.resolvingSymlinksInPath().path,
+              FileManager.default.isExecutableFile(atPath: spec.app.appendingPathComponent("Contents/MacOS/gtaiv").path) else { return nil }
+        if let uuid = spec.externalVolumeUUID {
+            let keys: Set<URLResourceKey> = [.volumeUUIDStringKey, .volumeIsInternalKey, .volumeIsLocalKey, .volumeIsReadOnlyKey]
+            guard let attrs = try? FileManager.default.attributesOfItem(atPath: spec.root.path),
+                  attrs[.type] as? FileAttributeType == .typeDirectory,
+                  (attrs[.systemFileNumber] as? NSNumber)?.uint64Value == spec.externalRootInode,
+                  let rootVolume = try? spec.root.resourceValues(forKeys: keys),
+                  let appVolume = try? spec.app.resourceValues(forKeys: keys),
+                  rootVolume.volumeUUIDString?.uppercased() == uuid,
+                  appVolume.volumeUUIDString?.uppercased() == uuid,
+                  rootVolume.volumeIsInternal == false, rootVolume.volumeIsLocal == true,
+                  rootVolume.volumeIsReadOnly == false else { return nil }
+        }
+        return spec
+    }
     static func evidence(app: URL, root: URL) -> Evidence? {
         let canonical = app.standardizedFileURL.resolvingSymlinksInPath()
         guard canonical.path == app.standardizedFileURL.path,
@@ -309,12 +370,10 @@ struct NetworkDiagnostic: Decodable {
     }
     private var root: URL { Bundle.main.resourceURL!.appendingPathComponent("project") }
     private var nativeApp: URL? {
-        guard let raw = try? String(contentsOf: base.appendingPathComponent("native-app"), encoding: .utf8) else { return nil }
-        let path = raw.trimmingCharacters(in: .newlines)
-        let url = URL(fileURLWithPath: path).standardizedFileURL
-        guard url.path.hasPrefix(base.appendingPathComponent("builds").path + "/"),
-              FileManager.default.isExecutableFile(atPath: url.appendingPathComponent("Contents/MacOS/gtaiv").path) else { return nil }
-        return url
+        guard let raw = MacNativeManifest.readSmall(base.appendingPathComponent("native-app")),
+              let spec = MacNativeManifest.resolvePointer(raw, internalRoot: base.appendingPathComponent("builds")) else { return nil }
+        if spec.externalVolumeUUID != nil && MacNativeManifest.evidence(app: spec.app, root: root) == nil { return nil }
+        return spec.app
     }
     var installed: Bool {
         #if LL_DASHBOARD_PREVIEW
@@ -391,14 +450,26 @@ struct NetworkDiagnostic: Decodable {
         if log.count > 80000 { log = String(log.suffix(60000)) }
     }
     func refresh() { status = installed ? (currentNativeRevision ? "Matching native source receipt; executable checked on LAN join" : "Older native build: rebuild before LAN play") : "Not installed" }
-    func install() {
+    func install(external: Bool = false) {
         guard !busy && !gameRunning && !game.isEmpty else { return }
+        var selectedRoot: String? = nil
+        if external {
+            let picker = NSOpenPanel()
+            picker.canChooseDirectories = true
+            picker.canChooseFiles = false
+            picker.canCreateDirectories = true
+            picker.allowsMultipleSelection = false
+            let cz = (UserDefaults.standard.string(forKey:"LLMP_UI_LANGUAGE") ?? Locale.current.language.languageCode?.identifier) == "cs"
+            picker.message = cz ? "Vyber vlastní vyhrazenou složku na externím disku APFS, mimo složku hry. Potřebuješ nejméně 10 GiB volného místa." : "Choose your own dedicated folder on an external APFS disk, separate from the game. At least 10 GiB free is required."
+            guard picker.runModal() == .OK, let url = picker.url else { return }
+            selectedRoot = url.path
+        }
         save()
         busy = true
         status = "Installing local native build"
         let p = Process(), pipe = Pipe()
         p.executableURL = URL(fileURLWithPath: "/bin/bash")
-        p.arguments = [root.appendingPathComponent("tools/install-native-mac.sh").path, game]
+        p.arguments = [root.appendingPathComponent("tools/install-native-mac.sh").path, game] + (selectedRoot.map { ["--build-root", $0] } ?? [])
         p.standardOutput = pipe; p.standardError = pipe
         pipe.fileHandleForReading.readabilityHandler = { handle in
             let data = handle.availableData
@@ -642,6 +713,7 @@ struct NetworkDiagnostic: Decodable {
         guard nicknameValid else { networkMessage = "Nickname: use up to 24 ASCII letters, digits, spaces, - or _."; return }
         let launchGame = game, launchHost = host, launchPort = port, launchNickname = nickname
         let launchBind = bind, launchAutoResume = autoResumeStory
+        let externalNative = app.path.hasPrefix("/Volumes/")
         let intendedEndpoint = "\(launchHost):\(launchPort)"
         let intendedHostRelay = !offline && serverEndpoint == intendedEndpoint ? server : nil
         if intendedHostRelay != nil && !hostedAddressReady {
@@ -657,7 +729,7 @@ struct NetworkDiagnostic: Decodable {
                 var verifiedNative: MacNativeManifest.Evidence?
                 var preparedSave: MacSaveProtection.Prepared?
                 let preparedRole: MacSaveProtection.Role = intendedHostRelay == nil ? .guest : .host
-                if !offline {
+                if !offline || externalNative {
                     let executable = URL(fileURLWithPath: launchGame).appendingPathComponent("GTAIV.exe")
                     guard FileManager.default.fileExists(atPath: executable.path) else {
                         throw NSError(domain: "LibertyLink.Install", code: 1, userInfo: [NSLocalizedDescriptionKey: "GTAIV.exe was not found in the selected game folder."])
@@ -681,6 +753,8 @@ struct NetworkDiagnostic: Decodable {
                         throw NSError(domain: "LibertyLink.Install", code: 5, userInfo: [NSLocalizedDescriptionKey: "The native executable differs from its local build receipt. Rebuild before LAN play."])
                     }
                     verifiedNative = witness
+                }
+                if !offline {
                     let report = try await self.runDiagnostics(launchHost, launchPort)
                     try Task.checkCancellation()
                     self.showDiagnostics(report)
@@ -782,11 +856,13 @@ struct NetworkDiagnostic: Decodable {
                     }
                 }
                 try Task.checkCancellation()
-                if !offline {
+                if !offline || externalNative {
                     guard let witness = verifiedNative,
                           MacNativeManifest.stillCurrent(witness, pointer: self.nativeApp, root: self.root) else {
                         throw NSError(domain: "LibertyLink.Install", code: 6, userInfo: [NSLocalizedDescriptionKey: "The native installation changed during LAN preflight. Retry after rebuilding."])
                     }
+                }
+                if !offline {
                     guard let preparedSave, let processEnvironment = p.environment else {
                         throw NSError(domain: "LibertyLink.SaveProtection", code: 2, userInfo: [NSLocalizedDescriptionKey: "Save preparation missing; launch refused."])
                     }

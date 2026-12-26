@@ -202,6 +202,7 @@ private struct DashboardStaticFieldReadout: View {
         }
         .alert(cz ? "Sestavit nativní hru?" : "Build native game?", isPresented: $installConfirm) {
             Button(cz ? "Pokračovat" : "Continue") { model.install() }
+            Button(cz ? "Vybrat externí APFS složku" : "Choose external APFS folder") { model.install(external: true) }
             Button(cz ? "Zrušit" : "Cancel", role: .cancel) {}
         } message: {
             Text(cz

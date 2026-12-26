@@ -167,6 +167,33 @@ inline bool remote_avatar_replace_safe(Pose goal,const WorldEntity& meta,uint64_
  const float dx=actual.x-last.x,dy=actual.y-last.y,dz=actual.z-last.z;
  return dx*dx+dy*dy+dz*dz<=36.f;
 }
+// The pinned IV Coop player-slot interface documents that joaat("player")
+// is a protagonist-only model: it must not be passed to ordinary CREATE_CHAR.
+// Mac's local-only CIVMALE adapter has no audited extra player-slot allocator.
+// Resolve only this special advertisement to a validated ordinary visual;
+// the sender's model, permissions, local player and wire state remain intact.
+inline constexpr uint32_t protagonist_player_model=0x6F0783F5u;
+template<class Available> uint32_t mac_ordinary_avatar_model(uint32_t advertised,Available available){
+ if(!advertised)return 0;
+ if(advertised!=protagonist_player_model)return advertised;
+ // Pinned Puppet defaults to M_Y_MULTIPLAYER and can ordinary-spawn it
+ // when no extra player slot exists. Still require local model/ped readback.
+ for(const char* name:{"m_y_multiplayer","m_y_street_01","m_y_streetpunk_02","ig_roman"}){
+  const auto model=model_hash(name);if(model!=protagonist_player_model&&available(model))return model;
+ }
+ return 0;
+}
+// A successful native allocation/pose readback is not proof of drawing.
+// At most three later native on-screen samples per allocation, with explicit
+// unavailable status; the renderer guard remains entirely unchanged.
+struct RemoteAvatarScreenProbe {
+ Clock::time_point next{};uint8_t samples=0;
+ void allocated(Clock::time_point now){next=now+std::chrono::milliseconds(500);samples=0;}
+ bool due(Clock::time_point now){
+  if(next==Clock::time_point{}||now<next||samples>=3)return false;
+  ++samples;next=now+std::chrono::seconds(2);return true;
+ }
+};
 // Requests belong to the exact session/host/epoch and current frame's needed
 // model hashes, not successfully spawned ped handles. Shared hashes release
 // once only after the last consumer disappears, including failed spawns.

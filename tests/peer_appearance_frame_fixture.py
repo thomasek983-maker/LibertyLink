@@ -32,7 +32,7 @@ constexpr uint32_t coords=0x2B5C06E6,exists=0x46531797,create=0x4A673763,erase=0
 enum:uint32_t{IS_MODEL_IN_CDIMAGE=1, REQUEST_MODEL,HAS_MODEL_LOADED,MARK_MODEL_AS_NO_LONGER_NEEDED,SET_CHAR_INVINCIBLE,IS_CHAR_IN_ANY_CAR};
 static std::array<uint32_t,8> outs{};uint32_t Out(int i){return unsigned(i);}uint32_t OutVal(int i){return outs[i];}void Wr32(uint32_t i,uint32_t v){outs[i]=v;}
 uint32_t Bits(float f){return fbits(f);}float Float(uint32_t f){return unbits(f);}
-uint32_t N(uint32_t h,std::initializer_list<uint32_t> v){auto a=std::vector<uint32_t>(v);if(h==coords){auto p=live.at(a[0]).pos;Wr32(a[1],Bits(p.x));Wr32(a[2],Bits(p.y));Wr32(a[3],Bits(p.z));}else if(h==get_model)Wr32(a[1],live.at(a[0]).model);else if(h==create)Wr32(a[5],spawn(a[1]));else if(h==erase)erase_model(OutVal(a[0]));else if(h==REQUEST_MODEL)++requested;else if(h==MARK_MODEL_AS_NO_LONGER_NEEDED)release_model(a[0]);else if(h==block||h==freeze||h==collision||h==SET_CHAR_INVINCIBLE)++configured;else assert(false);return 0;}
+uint32_t N(uint32_t h,std::initializer_list<uint32_t> v){auto a=std::vector<uint32_t>(v);if(h==coords){auto p=live.at(a[0]).pos;Wr32(a[1],Bits(p.x));Wr32(a[2],Bits(p.y));Wr32(a[3],Bits(p.z));}else if(h==get_model)Wr32(a[1],live.at(a[0]).model);else if(h==create){assert(a[1]!=protagonist_player_model);Wr32(a[5],spawn(a[1]));}else if(h==erase)erase_model(OutVal(a[0]));else if(h==REQUEST_MODEL)++requested;else if(h==MARK_MODEL_AS_NO_LONGER_NEEDED)release_model(a[0]);else if(h==block||h==freeze||h==collision||h==SET_CHAR_INVINCIBLE||h==0x4FB30DB6u||h==0x04CF0105u)++configured;else assert(false);return 0;}
 bool B(uint32_t h,std::initializer_list<uint32_t> v){const auto a=*v.begin();if(h==exists)return live.count(a);if(h==0x37C85316u)return live.at(a).human;if(h==IS_CHAR_IN_ANY_CAR)return !live.at(a).foot;if(h==IS_MODEL_IN_CDIMAGE||h==is_ped)return available;if(h==HAS_MODEL_LOADED)return loaded;assert(false);return false;}
 void WarnF(const char*,...){}
 '''
@@ -58,6 +58,15 @@ for platform,path,decl in [('Mac','game-adapters/liberty-pro-max/llmp_native_fra
  actual_swap=part('const bool replacing=a.ped&&a.model!=remote_model;','if(!a.ped||!ours(a))continue;')
  if platform=='Windows':actual_swap=actual_swap.replace('log::info(', 'fixture_log::info(')
  actual_finish=part('avatar_models.finish(','if(!menu.active()&&std::none_of')
+ model_line=part('const uint32_t remote_model=','\n')+'\n' if platform=='Mac' else 'const uint32_t remote_model=meta->model;'
+ configured_count='6' if platform=='Mac' else '4'
+ fallback_test=r'''
+ connected=true;loaded=true;e.model=protagonist_player_model;available=false;returned=10;
+ tick(17);assert(created==6&&a.ped==9); // no ordinary fallback is supported
+ available=true;tick(18);assert(created==7&&a.ped==10&&a.model==model_hash("m_y_multiplayer")&&live.at(10).model!=protagonist_player_model);
+ tick(19);assert(created==7&&a.ped==10); // same advertisement does not churn
+ e.model=103;returned=11;tick(20);assert(created==8&&a.ped==11&&a.model==103); // explicit ordinary appearance remains exact
+ ''' if platform=='Mac' else ''
  source=common+decl+r'''
 int main(){
  FakeClient client;FakeMenu menu;bool connected=true;[[maybe_unused]] const int me=1;[[maybe_unused]] bool safe_replica=true,full_replica=false;
@@ -72,8 +81,7 @@ int main(){
  const auto start=Clock::time_point{}+std::chrono::seconds(10);
  auto tick=[&](unsigned sec,bool fresh=true){auto now=start+std::chrono::seconds(sec);r.seen=now;e.seen=fresh?now:now-std::chrono::seconds(1);a.applied=now;
 '''+actual_begin+r'''
- const uint32_t remote_model=meta->model;
-'''+actual_swap+actual_finish+r'''
+ '''+model_line+actual_swap+actual_finish+r'''
  };
  a.car=20;tick(0);assert(created==0&&deleted==0&&a.ped==2);a.car=0;
  live[2].foot=false;tick(1);assert(created==0&&deleted==0&&a.ped==2);live[2].foot=true;
@@ -92,10 +100,11 @@ int main(){
  assert(a.ped_retire.active&&a.ped_retire.issued);fail_retire=false;
  returned=9;tick(13);assert(created==5&&deleted==2&&a.ped==2); // pending old remains excluded
  live.erase(2);a={}; // same proved-Gone cleanup as enclosing remove path
- tick(14);assert(created==6&&deleted==2&&!live.count(2)&&live.count(9)&&a.ped==9&&a.model==101&&configured==4);
+ tick(14);assert(created==6&&deleted==2&&!live.count(2)&&live.count(9)&&a.ped==9&&a.model==101&&configured=='''+configured_count+r''');
  // Loss of session or epoch after an uncompleted appearance request releases
  // only its model reference, never a peer/vehicle/native entity via this path.
  e.model=103;loaded=false;tick(15);const auto before=released;client.epoch++;connected=false;tick(16);assert(released==before+1&&released_hashes.back()==103&&a.ped==9);
+ '''+fallback_test+r'''
  std::cout<<"actual peer appearance create-first, no seat mutation, model request cleanup PASS\n";
 }
 '''

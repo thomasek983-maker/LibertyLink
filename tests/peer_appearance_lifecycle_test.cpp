@@ -15,6 +15,23 @@ int main(){
  for(uint16_t inactive:{uint16_t(16),uint16_t(64),uint16_t(128),world_participation_unavailable,world_player_motion_stale}){e.state=inactive;assert(!remote_avatar_replace_safe(pos,e,22,now,now,true,true,true,pos,pos,now));}e.state=0;
  assert(!remote_avatar_source_fresh(pos,e,23,now,now));assert(!remote_avatar_source_fresh(pos,e,22,now,now+std::chrono::milliseconds(601)));
  assert(!remote_avatar_source_fresh(pos,e,22,now+std::chrono::milliseconds(1),now));e.x=17;assert(!remote_avatar_source_fresh(pos,e,22,now,now));e.x=10;
+ // The pinned protagonist slot model may never reach Mac's ordinary
+ // CREATE_CHAR. Explicit other advertisements are preserved unchanged;
+ // fallback selection checks only known ordinary models.
+ assert(model_hash("player")==protagonist_player_model);
+ const auto stock=model_hash("m_y_multiplayer"),civilian=model_hash("m_y_street_01"),punk=model_hash("m_y_streetpunk_02");assert(stock==0x879495E2u);
+ unsigned validated=0;
+ assert(mac_ordinary_avatar_model(0,[&](uint32_t){++validated;return true;})==0&&!validated);
+ assert(mac_ordinary_avatar_model(101,[&](uint32_t){++validated;return false;})==101&&!validated);
+ assert(mac_ordinary_avatar_model(protagonist_player_model,[&](uint32_t h){++validated;assert(h!=protagonist_player_model);return true;})==stock&&validated==1);
+ validated=0;assert(mac_ordinary_avatar_model(protagonist_player_model,[&](uint32_t h){++validated;return h==civilian;})==civilian&&validated==2);
+ validated=0;assert(mac_ordinary_avatar_model(protagonist_player_model,[&](uint32_t h){++validated;return h==punk;})==punk&&validated==3);
+ validated=0;assert(!mac_ordinary_avatar_model(protagonist_player_model,[&](uint32_t){++validated;return false;})&&validated==4);
+ RemoteAvatarScreenProbe screen;assert(!screen.due(now));screen.allocated(now);
+ assert(!screen.due(now+std::chrono::milliseconds(499))&&screen.due(now+std::chrono::milliseconds(500)));
+ assert(!screen.due(now+std::chrono::seconds(1))&&screen.due(now+std::chrono::milliseconds(2500)));
+ assert(!screen.due(now)&&screen.due(now+std::chrono::milliseconds(4500))&&!screen.due(now+std::chrono::seconds(60)));
+ screen.allocated(now+std::chrono::seconds(61));assert(screen.due(now+std::chrono::milliseconds(61500)));
  RemoteAvatarModels models;std::vector<uint32_t> requested,released;
  auto request=[&](uint32_t h){requested.push_back(h);};auto release=[&](uint32_t h){released.push_back(h);};
  assert(models.begin(11,11,7,release));assert(models.need(0,101,request)&&models.need(1,101,request)&&models.need(2,202,request));models.finish(release);

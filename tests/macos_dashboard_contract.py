@@ -117,3 +117,10 @@ assert "let intendedHostRelay" in play and "let preparedRole: MacSaveProtection.
 assert play.count("self.server === relay, relay.isRunning, self.hostPhase == .verified") == 2
 assert play.index("guard let preparedSave, let processEnvironment = p.environment") < play.index("MacSaveProtection.validateLaunch(preparedSave") < play.rindex("self.server === relay, relay.isRunning, self.hostPhase == .verified") < play.index("try p.run()")
 assert "Community play is not yet available" in browser
+
+# External build folder is an explicit dashboard choice, not auto relocation.
+assert 'Button(cz ? "Vybrat externí APFS složku" : "Choose external APFS folder") { model.install(external: true) }' in ui
+assert 'picker.canCreateDirectories = true' in installer and 'picker.runModal() == .OK' in installer
+assert 'selectedRoot.map { ["--build-root", $0] }' in installer
+assert 'if !offline || externalNative {' in play and play.count('if !offline || externalNative {') == 2
+assert 'MacNativeManifest.resolvePointer(raw, internalRoot:' in installer and 'rootVolume.volumeUUIDString?.uppercased() == uuid' in installer

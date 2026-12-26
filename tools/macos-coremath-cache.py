@@ -6,6 +6,7 @@ The cache is read-only. Only tracked Git archive bytes enter a fresh build.
 from pathlib import Path
 import hashlib
 import os
+import plistlib
 import re
 import shutil
 import stat
@@ -128,6 +129,42 @@ def check_space(path):
         raise ValueError("Not enough build space (need at least 10 GiB free before starting). Free space or explicitly choose a dedicated external APFS build folder; no existing builds will be deleted.")
 
 
+def external_root(path, game, *, expected_uuid=None, expected_inode=None, reserve=True, volume_base=Path("/Volumes")):
+    """Select an existing, dedicated, owned external APFS build folder only.
+    Test fixtures may inject a temporary volume namespace; CLI cannot.
+    Recheck the volume identity before creating a build and before publishing.
+    """
+    root = canonical_dir(path)
+    game = canonical_dir(game)
+    volume_base = canonical_dir(volume_base)
+    try:
+        components = root.relative_to(volume_base).parts
+    except ValueError:
+        components = ()
+    if len(components) < 2 or root == game or root in game.parents or game in root.parents:
+        raise ValueError("Choose a dedicated folder on an external APFS volume, separate from the game directory.")
+    mount = canonical_dir(volume_base / components[0])
+    details = plistlib.loads(subprocess.check_output(["/usr/sbin/diskutil", "info", "-plist", str(mount)], timeout=15))
+    uuid = details.get("VolumeUUID", "")
+    if not isinstance(uuid, str) or not re.fullmatch(r"[A-Fa-f0-9]{8}(?:-[A-Fa-f0-9]{4}){3}-[A-Fa-f0-9]{12}", uuid):
+        raise ValueError("External build volume has no verified UUID.")
+    uuid = uuid.upper()
+    if (details.get("FilesystemType") != "apfs" or details.get("MountPoint") != str(mount)
+            or details.get("Internal") is not False or details.get("WritableVolume") is not True
+            or root.stat().st_dev != mount.stat().st_dev):
+        raise ValueError("The selected build folder must be on a writable mounted external APFS volume.")
+    identity = root.stat()
+    inode = str(identity.st_ino)
+    if (expected_uuid is not None and uuid != expected_uuid) or (expected_inode is not None and inode != expected_inode):
+        raise ValueError("External build volume or selected directory changed; no new native app will be registered.")
+    if (identity.st_uid != os.getuid() or not os.access(root, os.W_OK)
+            or len(os.fsencode(root)) > 320 or any(ord(c) < 32 or c == ";" for c in str(root))):
+        raise ValueError("Choose an owned writable build folder with a normal path (maximum 320 UTF-8 bytes).")
+    if reserve:
+        check_space(root)
+    return str(root), uuid, inode
+
+
 def prepare(repo):
     repo = canonical_dir(repo)
     recipe = repo / "vendor/x86recomp/cmake/coremath.cmake"
@@ -154,6 +191,13 @@ def prepare(repo):
 
 
 def main():
+    if len(sys.argv) == 4 and sys.argv[1] == "external-root":
+        root, uuid, inode = external_root(sys.argv[2], sys.argv[3])
+        print(root + "\t" + uuid + "\t" + inode)
+        return
+    if len(sys.argv) == 6 and sys.argv[1] == "external-root-verify":
+        external_root(sys.argv[2], sys.argv[3], expected_uuid=sys.argv[4], expected_inode=sys.argv[5], reserve=False)
+        return
     if len(sys.argv) != 3 or sys.argv[1] not in ("prepare", "check-space"):
         raise ValueError("Usage: macos-coremath-cache.py prepare|check-space <canonical build directory>")
     if sys.argv[1] == "check-space":
