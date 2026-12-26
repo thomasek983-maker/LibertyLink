@@ -17,7 +17,7 @@ def once(s,a,b):
 def transform(s):
     for anchor in ['namespace recomp::gen {','uint32_t N(uint32_t hash, std::initializer_list<uint32_t> args)', 'uint32_t Out(int i)', 'void RunTrainer(Ctx& c)', 'void GtaivTrainerFrame(Ctx&)', 'if (!B(IS_PAUSE_MENU_ACTIVE, {})) Frame();']:
         if anchor not in s: raise ValueError('Missing hook/ABI: '+anchor)
-    s=once(s,'#include "script_natives.h"','#include "script_natives.h"\n#include "llmp_native_net.h"\n#include "llmp_menu.h"\n#include "llmp_zombie.h"\n#include "llmp_online_menu.h"\n#include "llmp_minigames.h"')
+    s=once(s,'#include "script_natives.h"','#include "script_natives.h"\n#include "llmp_native_net.h"\n#include "llmp_menu.h"\n#include "llmp_trainer_ui.h"\n#include "llmp_zombie.h"\n#include "llmp_online_menu.h"\n#include "llmp_minigames.h"')
     s=once(s,'return on;','return on || llmp_native::enabled();')
     # Pinned 1.0.8.0 high_fps_fixes.cpp documents scrThread name at +0x70 (24 bytes).
     # Observe the current WAIT thread, never mutate its state or inspect scripts.
@@ -209,32 +209,28 @@ void f_00625750(Ctx& c) {''')
       v.push_back(Action("Set midnight", [safe]{if(safe())N(SET_TIME_OF_DAY,{0,0});}));
       v.push_back(Action("Set normal time", [safe]{if(safe()){g.slow_mo=false;N(SET_TIME_SCALE,{Bits(1.f)});}}));
       Wr32''')
-    s=once(s,'constexpr float kX = 0.04f, kY = 0.12f, kW = 0.30f, kRowH = 0.034f;','''float trainer_open_amount=0.f;
+    s=once(s,'constexpr float kX = 0.04f, kY = 0.12f, kW = 0.30f, kRowH = 0.034f;\nconstexpr int kVisible = 14;','''float trainer_open_amount=0.f;
 static llmp_native::Clock::time_point trainer_last_draw{};
-constexpr float kX = 0.625f, kY = 0.12f, kW = 0.335f, kRowH = 0.034f;''')
+static std::unordered_map<int,size_t> trainer_first;''')
     a=s.index('void DrawMenu(int page,')
     b=s.index('\nvoid OpenMenu(bool open)',a)
     s=s[:a]+'''void DrawMenu(int page, const std::vector<Item>& items, int cur) {
-  g_bank ^= 1; g_line=0;
-  const float e=std::clamp(trainer_open_amount,0.f,1.f);
-  const float x=kX+(1.f-e)*.06f,y=kY+(1.f-e)*.018f,w=kW,h=.72f;
-  llmp_native::HudTheme::panel_frame(Rect,x,y,w,h,e);
-  if(!g.menu)return;
-  Text(x+.020f,y+.018f,"LIBERTYLINK",.42f,245,245,241);
-  Text(x+.020f,y+.064f,llmp_native::trainer_network_active?"Avatar changes are visual for peers":"LOCAL CHEATS / F4",.22f,232,141,58);
-  Text(x+.020f,y+.128f,PageTitle(page),.29f,232,141,58);
-  const int count=int(items.size());
-  const int first=std::clamp(cur-kVisible/2,0,std::max(0,count-kVisible));
-  const int shown=std::min(count,kVisible);
-  const float pulse=.5f+.5f*std::sin(std::chrono::duration<float>(llmp_native::Clock::now().time_since_epoch()).count()*3.8f);
-  for(int i=first;i<first+shown;++i){
-    const Item& it=items[size_t(i)];const float ry=y+.174f+float(i-first)*kRowH;const bool sel=i==cur;
-    if(sel)llmp_native::HudTheme::selection(Rect,x+.012f,ry-.002f,w-.024f,kRowH-.001f,e,pulse);
-    Text(x+.026f,ry+.005f,it.label,.31f,245,245,241);
-    if(!it.value.empty())Text(x+w-.014f-.0068f*float(it.value.size()),ry+.005f,it.value,.29f,232,141,58);
+  using namespace llmp_native;
+  g_bank^=1;g_line=0;
+  const size_t selected=items.empty()?0:size_t(std::clamp(cur,0,int(items.size())-1));
+  const auto layout=TrainerUiLayout::make(items.size(),selected,trainer_first[page],trainer_open_amount);
+  if(g.menu)trainer_first[page]=layout.first;
+  std::vector<TrainerUiRow> rows;
+  const auto mode=llmp_native::trainer_network_active?"Avatar changes are visual for peers":"LOCAL CHEATS / F4";
+  for(const auto& it:items) {
+    const bool locked=false;
+    const auto detail=it.value.empty()?(it.page>=0?(czech_ui()?"Otevrit kategorii":"Open category"):(czech_ui()?"Vybrat akci":"Select action")):it.value;
+    rows.push_back({it.label,detail,locked});
   }
-  char foot[80];std::snprintf(foot,sizeof foot,"%d/%d   Enter pick   Backspace back   F4 close",cur+1,count);
-  Text(x+.020f,y+.682f,foot,.23f,232,141,58);
+  // Pinned Mac runtime still delivers mouse buttons to gameplay. Keep the
+  // visual shared with Windows, but never arm the pointer input provider.
+  const auto notice=czech_ui()?"Mac: klavesnice; mys neni bezpecne oddelena":"Mac: keyboard only; mouse capture unavailable";
+  TrainerUi::draw(Rect,Text,layout,PageTitle(page),mode,notice,rows,selected,g.menu,false);
 }
 ''' + s[b:]
     s=once(s,'  if (!allow || !g.menu) return;','''  auto tick=llmp_native::Clock::now();
@@ -243,7 +239,62 @@ constexpr float kX = 0.625f, kY = 0.12f, kW = 0.335f, kRowH = 0.034f;''')
   trainer_open_amount+=((allow&&g.menu?1.f:0.f)-trainer_open_amount)*(1.f-std::exp(-dt*14.f));
   if(!allow)return;
   if(!g.menu){if(trainer_open_amount>.004f)DrawMenu(0,{},0);else trainer_open_amount=0.f;return;}''')
-    return transform_community_frame(transform_trainer_permissions(s))
+    return transform_trainer_input_safety(transform_community_frame(transform_trainer_permissions(s)))
+def transform_trainer_input_safety(s):
+    # The pinned runtime emits mouse input through raw DirectInput, key state,
+    # and window messages before the trainer sees it. Do not treat native
+    # mouse coordinates or g_key_down mouse buttons as an exclusive UI input.
+    s=once(s,'// --- Keys.\nbool Pressed(uint8_t vk) {','''// --- Keys.
+static bool trainer_blocked_keys[256]={};
+void TrainerBlockInput() {
+  for(uint8_t vk:{uint8_t(VK_F4),uint8_t(VK_F5),uint8_t(VK_F6),uint8_t(VK_F7),
+                 uint8_t(VK_F8),uint8_t(VK_F9),uint8_t(VK_UP),uint8_t(VK_DOWN),
+                 uint8_t(VK_LEFT),uint8_t(VK_RIGHT),uint8_t(VK_RETURN),uint8_t(VK_BACK)})
+    trainer_blocked_keys[vk]=true;
+}
+bool TrainerKeyBlocked(uint8_t vk,bool down) {
+  const bool blocked=trainer_blocked_keys[vk];
+  if(!down)trainer_blocked_keys[vk]=false;
+  return blocked;
+}
+bool Pressed(uint8_t vk) {''')
+    s=once(s,'  const bool hit = down && !was[vk];','  const bool hit = !TrainerKeyBlocked(vk,down) && down && !was[vk];')
+    s=once(s,'  if (!down) {\n    held[vk] = 0;','  if (TrainerKeyBlocked(vk,down)||!down) {\n    held[vk] = 0;')
+    s=once(s,'  g.menu = open;','''  TrainerBlockInput();
+  g.menu=open;''')
+    s=once(s,'    if (it.page >= 0) g.pages.push_back(it.page);','    if (it.page >= 0) {g.pages.push_back(it.page);OpenMenu(true);}')
+    s=once(s,'    if (g.pages.size() > 1) g.pages.pop_back();','    if (g.pages.size() > 1) {g.pages.pop_back();OpenMenu(true);}')
+    # Do not activate a different row in the same frame that changes selection.
+    s=once(s,'  if (!toggle && enter) {','  if (!toggle && !up && !down && enter) {')
+    s=once(s,'  } else if (!toggle && (left || right) && it.act) {','  } else if (!toggle && !up && !down && left!=right && it.act) {')
+    s=once(s,'  if(!allow)return;\n  if(!g.menu){if(trainer_open_amount>.004f)','''  if(!allow){if(g.menu)OpenMenu(false);trainer_open_amount=0.f;return;}
+  if(!g.menu){if(trainer_open_amount>.004f)''')
+    s=once(s,'void Frame() {\n  if(llmp_community::requested()){LLMPCommunityFrame();return;}','''void SuspendTrainerUI() {
+  TrainerBlockInput();
+  g.menu=false;
+  trainer_open_amount=0.f;
+  trainer_last_draw={};
+}
+bool TrainerDrawReady() {
+  for(uint32_t h:{DRAW_RECT,SET_TEXT_FONT,SET_TEXT_PROPORTIONAL,SET_TEXT_SCALE,
+                 SET_TEXT_COLOUR,SET_TEXT_DROPSHADOW,DISPLAY_TEXT_WITH_LITERAL_STRING})
+    if(!natives::Find(*g_c,h))return false;
+  return true;
+}
+void Frame() {
+  if(llmp_community::requested()){SuspendTrainerUI();LLMPCommunityFrame();return;}''')
+    s=once(s,'if (!g.ped) { LLMPEnvironmentSuspend();','if (!g.ped) { SuspendTrainerUI(); LLMPEnvironmentSuspend();')
+    s=once(s,'  const bool trainer_toggle=Pressed(VK_F4);','''  const bool trainer_draw_ready=TrainerDrawReady();
+  if(!trainer_draw_ready)SuspendTrainerUI();
+  const bool trainer_toggle=Pressed(VK_F4)&&trainer_draw_ready;''')
+    s=once(s,'  MenuFrame(trainer_toggle,!multiplayer_open);','  MenuFrame(trainer_toggle,!multiplayer_open&&trainer_draw_ready);')
+    s=once(s,'  QuickKeys(!g.menu&&!multiplayer_open&&!trainer_toggle);','  QuickKeys(!g.menu&&!multiplayer_open&&!trainer_toggle&&trainer_draw_ready);')
+    for condition in ['if (!CallGuest(c, kFindPlayerPed, {})) {','if (CallGuest(c, natives::kCutsceneRunning, {}) & 0xFF) {','if (!Strings()) {']:
+        s=once(s,condition,condition+' SuspendTrainerUI();')
+    s=once(s,'if (!B(IS_PAUSE_MENU_ACTIVE, {})) Frame(); else {','if (!B(IS_PAUSE_MENU_ACTIVE, {})) Frame(); else { SuspendTrainerUI();')
+    s=once(s,'  if (++g_main_frame == 1) WarnF','''  if(g_ran_frame!=g_main_frame)SuspendTrainerUI();
+  if (++g_main_frame == 1) WarnF''')
+    return s
 def transform_community_frame(source):
     source=once(source,'#include "llmp_native_net.h"','#include "llmp_native_net.h"\n#include "llmp_community_profile.h"\n#include "llmp_community_frame.h"')
     source=once(source,'return on || llmp_native::enabled();','if(llmp_community::requested())return llmp_community::mailbox().admitted();\n  return on || llmp_native::enabled();')
@@ -269,9 +320,9 @@ def patch(repo,commit):
     if (repo/'src/llmp_draw_guard.h').exists() or 'src/crt_math.cpp' not in cm:
         raise ValueError('Unsupported Mac CRT draw-copy adapter layout')
     if 'src/trainer.cpp' not in cm:raise ValueError('Trainer not linked by this upstream build')
-    for name in ['llmp_native_net.h','llmp_chat.h','llmp_social.h','llmp_menu.h','llmp_zombie.h','llmp_online_menu.h','llmp_minigames.h','llmp_trainer_policy.h','llmp_native_frame.inc','llmp_community_profile.h','llmp_community_frame.h','llmp_community_frame.inc','llmp_community_mailbox_pump.h']:
+    for name in ['llmp_native_net.h','llmp_chat.h','llmp_social.h','llmp_menu.h','llmp_zombie.h','llmp_online_menu.h','llmp_minigames.h','llmp_trainer_ui.h','llmp_trainer_policy.h','llmp_native_frame.inc','llmp_community_profile.h','llmp_community_frame.h','llmp_community_frame.inc','llmp_community_mailbox_pump.h']:
         if (repo/'src'/name).exists():raise ValueError('Adapter already exists')
-    for name in ['llmp_native_net.h','llmp_chat.h','llmp_social.h','llmp_menu.h','llmp_zombie.h','llmp_online_menu.h','llmp_minigames.h','llmp_trainer_policy.h','llmp_native_frame.inc','llmp_community_profile.h','llmp_community_frame.h','llmp_community_frame.inc','llmp_community_mailbox_pump.h']:
+    for name in ['llmp_native_net.h','llmp_chat.h','llmp_social.h','llmp_menu.h','llmp_zombie.h','llmp_online_menu.h','llmp_minigames.h','llmp_trainer_ui.h','llmp_trainer_policy.h','llmp_native_frame.inc','llmp_community_profile.h','llmp_community_frame.h','llmp_community_frame.inc','llmp_community_mailbox_pump.h']:
         (repo/'src'/name).write_text((ADAPTER/name).read_text())
     manifest=repo/'manifest/gtaiv.manifest'
     data=manifest.read_text()
