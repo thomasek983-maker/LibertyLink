@@ -73,7 +73,14 @@ Response: `d + status:u16 BE + bodyLength:u32 BE + body`. On 200 the body is
 bounded UTF-8 JSON (at most 256 KiB) matching the existing Node action's
 documented result schema, with unknown/duplicate fields, identities,
 privileges or malformed structures refused. Property records are virtual
-entitlements only, and `nativeEffects` must be false. Error bodies always
+entitlements only, and `nativeEffects` must be false. A persisted vehicle model
+descriptor is exactly `{id,label}` or the retired-model tombstone
+`{id,label,available:false}`. Only inventory snapshots accept this optional
+literal false (not true, null or a string); the acquisition catalog still
+exposes only configured models. A retired entitlement still occupies garage
+capacity, belongs to the same account, and transfers unchanged. CID2 retains
+its existing count-only projection, not a new vehicle-spawn or acquisition
+operation. Error bodies always
 have length zero; no service details, account identifiers, auth keys,
 or raw error messages are returned.
 
@@ -114,3 +121,20 @@ It uses no actual profiles, live server credentials or GTA data. The game
 launcher still needs a reviewed native/launcher command consumer, proven
 isolated profile, real GTA entity ownership and authoritative activity
 observation before public gameplay; this change does not authorize them.
+
+The independent retired-model regression uses the real Entry and trusted
+property award APIs only in an offline throwaway SQLite fixture, with the
+initial issuer stopped. It restarts the issuer with the model removed and
+proves actual D/d reads and transfer across Go TLS, C# and Swift/C++ CID2:
+
+```sh
+python3 community-server/transport/verify-retired-model.py   /path/to/lct1 /path/to/Fixture.dll /path/to/swift-fixture /path/to/native-child
+```
+
+Use the disposable binaries built in
+[NATIVE-DOMAIN-IPC.md](NATIVE-DOMAIN-IPC.md) (the C# client binary instead
+comes from `tests/community_lct1_client_fixture/Fixture.csproj`) and
+[MAC-SWIFT-CID2-FIXTURE.md](MAC-SWIFT-CID2-FIXTURE.md). On Linux, the Mac
+fixture uses OpenSSL; this test does not establish Windows or macOS game
+acceptance. No public award route, registration change, or physical effect
+is introduced.

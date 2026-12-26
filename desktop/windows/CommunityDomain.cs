@@ -305,14 +305,20 @@ internal sealed partial class CommunityTransport
         if (v.ValueKind is not (JsonValueKind.True or JsonValueKind.False)) throw InvalidDomain();
         return v.GetBoolean();
     }
-    private static CatalogItem ParseDescriptor(JsonElement v, bool garage, bool available)
+    private static CatalogItem ParseDescriptor(JsonElement v, bool garage, bool available, bool entitlement = false)
     {
         var keys = new List<string> {"id","label"};
         if (garage) keys.Add("capacity");
         if (available) keys.Add("available");
-        Fields(v, keys.ToArray());
+        Fields(v, keys.ToArray(), entitlement ? new[]{"available"} : System.Array.Empty<string>());
+        bool? availability = available ? Bool(v.GetProperty("available")) : null;
+        if (entitlement && v.TryGetProperty("available",out var retired))
+        {
+            if (Bool(retired)) throw InvalidDomain();
+            availability = false;
+        }
         return new(Text(v.GetProperty("id"), CatalogId), Label(v.GetProperty("label")),
-            available ? Bool(v.GetProperty("available")) : null, garage ? Int(v.GetProperty("capacity"),1,16) : null);
+            availability, garage ? Int(v.GetProperty("capacity"),1,16) : null);
     }
     private static PropertyOwnership? ParseOwnership(JsonElement v, bool garage)
     {
@@ -333,7 +339,7 @@ internal sealed partial class CommunityTransport
             {
                 Fields(a,new[]{"vehicleId","model","status"});
                 _ = Text(a.GetProperty("status"),s => s == "virtual-entitlement");
-                return new VirtualVehicle(Text(a.GetProperty("vehicleId"),OwnershipId),ParseDescriptor(a.GetProperty("model"),false,false));
+                return new VirtualVehicle(Text(a.GetProperty("vehicleId"),OwnershipId),ParseDescriptor(a.GetProperty("model"),false,false,entitlement:true));
             }));
     }
     private static PropertyCatalog ParseCatalog(JsonElement v)

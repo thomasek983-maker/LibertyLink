@@ -58,7 +58,10 @@ Every successful state mutation advances the account's persistent revision
 (CAS). Stale requests must refresh and obtain explicit player intent again;
 never automatically replay. Changing account binding fails closed. Removing a
 catalog entry leaves the previously owned record marked unavailable rather than
-reallocating it; no implicit ownership loss or relocation.
+reallocating it; no implicit ownership loss or relocation. Retired model
+entitlements remain in inventory with an exact `available:false` descriptor,
+consume capacity, and may transfer with the same identity. Trusted awards
+for a retired model are rejected; it is omitted from the acquisition catalog.
 
 ## Tests
 

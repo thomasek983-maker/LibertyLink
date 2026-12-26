@@ -89,7 +89,20 @@ int main(int argc,char**argv){
     Client client;if(!client.hello())return 3;MenuState menu(client.key);
     if(menu.begin(command(Op::ClaimApartment,0,"unit-a")))return 4;
     if(!client.exchange(menu,command(Op::Properties),Status::Ok)||!menu.properties()||
-       menu.properties()->revision!=0||menu.properties()->apartment.present)return 5;
+       menu.properties()->apartment.present)return 5;
+    // A separately seeded retired-model account retains its projected
+    // entitlement count. The Swift parent has checked exact model identity.
+    if(menu.properties()->revision==2&&menu.properties()->virtual_vehicle_count==1){
+        if(!menu.properties()->garage.present||menu.properties()->garage.catalog.text()!="garage-a"||
+           !client.exchange(menu,command(Op::Catalog),Status::Ok)||!menu.catalog()||menu.catalog()->models.count!=0)return 17;
+        auto move=command(Op::TransferGarage,2,"garage-b");move.ownership=menu.properties()->garage.ownership;
+        if(!client.exchange(menu,move,Status::Ok)||!menu.properties()||menu.properties()->revision!=3||
+           menu.properties()->garage.catalog!=move.id||menu.properties()->garage.ownership==move.ownership||
+           menu.properties()->virtual_vehicle_count!=1)return 18;
+        if(menu.begin(command(Op::ReleaseGarage,3,menu.properties()->garage.ownership.text())))return 19;
+        std::uint8_t q='Q';return exact(&q,1,true)?0:20;
+    }
+    if(menu.properties()->revision!=0||menu.properties()->virtual_vehicle_count)return 5;
     if(!client.exchange(menu,command(Op::Catalog),Status::Ok)||!menu.catalog()||menu.catalog()->apartments.count!=2)return 6;
     if(!client.exchange(menu,command(Op::ClaimApartment,0,"unit-a"),Status::Ok)||!menu.properties()||
        menu.properties()->revision!=1||!menu.properties()->apartment.present)return 7;

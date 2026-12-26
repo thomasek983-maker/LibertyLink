@@ -72,6 +72,16 @@ private final class Channel: LLFixtureChannel {
         fails{_ = try LLFixtureCommand(.transferGarage,revision:1,id:"../garage",ownershipID:owner)}
         fails{_ = try LLFixtureCommand(.claimGarage,revision:1,id:"garage-b",ownershipID:owner)}
         fails{_ = try LLFixtureCommand.parse([13])}
+        let retired = #"{"revision":2,"apartment":null,"garage":{"id":"garage-a","label":"A","ownershipId":"\#(owner)","capacity":2},"vehicles":[{"vehicleId":"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb","model":{"id":"model-a","label":"Unavailable catalog entry","available":false},"status":"virtual-entitlement"}],"nativeEffects":false}"#
+        let retiredValue=try llFixtureDomainValue(.properties,json(retired))
+        if case let .properties(p)=retiredValue {
+            require(p.vehicles.count==1 && p.vehicles[0].modelAvailable==false && p.vehicles[0].modelID=="model-a")
+        }else{fatalError("retired inventory lost")}
+        for flag in ["true","null","0",#""false""#] {
+            fails { _ = try llFixtureDomainValue(.properties,json(retired.replacingOccurrences(of:#""available":false"#,with:#""available":"#+flag))) }
+        }
+        fails { _ = try llFixtureDomainValue(.properties,json(retired.replacingOccurrences(of:#""available":false"#,with:#""available":false,"admin":true"#))) }
+        fails { _ = try llFixtureDomainValue(.catalog,json(#"{"apartments":[],"garages":[],"vehicleModels":[{"id":"model-a","label":"Unavailable","available":false}]}"#)) }
         let result = try llFixtureDomainValue(.properties,json(owned))
         let cid = try LLFixtureDomainReply(status:.ok,value:result).cid2(.properties,peer:b)
         require(cid.prefix(6).elementsEqual([100,1,0,200,0,51]))

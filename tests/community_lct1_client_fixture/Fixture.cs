@@ -144,6 +144,7 @@ internal sealed partial class Launcher
 
     static async Task Main(string[] args)
     {
+        if (args.Length != 0 && args[0] == "--retired-domain") { await ExerciseRetiredDomainAsync(args); return; }
         if (args.Length != 0 && args[0] == "--domain") { await ExerciseDomainAsync(args); return; }
         if (args.Length != 0 && args[0] == "--generation") { await ExerciseGenerationAsync(args); return; }
         Check(args.Length is 8 or 9 && args.Take(7).All(s => int.TryParse(s, out _)), "Expected loopback fixture ports");

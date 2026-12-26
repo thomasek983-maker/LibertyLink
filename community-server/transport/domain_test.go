@@ -117,3 +117,25 @@ func TestTransferGarageCommandAndReceipt(t *testing.T) {
 		t.Fatal("receipt projected without exact command")
 	}
 }
+
+// Retired vehicle models remain durable entitlements but cannot appear in the
+// live acquisition catalog. The optional flag is exactly false, not a new
+// generic property or an alternative source of authority.
+func TestRetiredVehicleModelProjection(t *testing.T) {
+	const model = `{"id":"model-a","label":"Unavailable catalog entry","available":false}`
+	const state = `{"revision":2,"apartment":null,"garage":{"id":"garage-a","label":"A","ownershipId":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","capacity":2},"vehicles":[{"vehicleId":"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb","model":` + model + `,"status":"virtual-entitlement"}],"nativeEffects":false}`
+	if _, ok := domainResult("properties.view", []byte(state)); !ok {
+		t.Fatal("durable retired model refused")
+	}
+	for _, flag := range []string{"true", "null", "0", `"false"`} {
+		if _, ok := domainResult("properties.view", []byte(strings.Replace(state, `"available":false`, `"available":`+flag, 1))); ok {
+			t.Fatal("invalid model availability accepted")
+		}
+	}
+	if _, ok := domainResult("properties.view", []byte(strings.Replace(state, `"available":false`, `"available":false,"admin":true`, 1))); ok {
+		t.Fatal("privilege accepted")
+	}
+	if _, ok := domainResult("properties.catalog", []byte(`{"apartments":[],"garages":[],"vehicleModels":[`+model+`]}`)); ok {
+		t.Fatal("retired model accepted in acquisition catalog")
+	}
+}

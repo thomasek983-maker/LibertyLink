@@ -127,7 +127,12 @@ private func llRunNative(_ path:String,transport:LLFixtureTransport)throws{
         let first=try transport.join(),pose=try LLFixturePose(x:0,y:0,z:0)
         _ = try transport.pose(pose)
         let view=try LLFixtureCommand(.properties)
-        guard try transport.domain(view).status == .ok else {throw LLFixtureFailure.refused}
+        let initial=try transport.domain(view)
+        guard initial.status == .ok, case let .properties(state)?=initial.value else {throw LLFixtureFailure.refused}
+        if !state.vehicles.isEmpty {
+            guard state.revision==2,state.garage?.id=="garage-a",state.vehicles.count==1,
+                  state.vehicles[0].modelID=="model-a",state.vehicles[0].modelAvailable==false else {throw LLFixtureFailure.refused}
+        }
         // Explicit R rotates the identity before a native child is admitted.
         let next=try transport.reconnect()
         guard next.epoch==first.epoch,next.generation>first.generation else {throw LLFixtureFailure.stale}
