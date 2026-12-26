@@ -106,28 +106,56 @@ internal sealed partial class CommunityTransport
     internal Task<DomainResult<ActivityStatus>> AbortActivityAsync(CancellationToken ct = default)
         => DomainAsync(new byte[] {11}, ParseActivityStatus, ct, activityMutation: true);
 
-    // One serialized stream operation, no interleaving with native P/T or IPC:
-    // this fixture is domain-only for its entire explicitly admitted generation.
+    private int sharedDomainPending;
+
+    // Allow at most one pending shared command. Rate pacing happens outside
+    // the stream gate so the native child can keep exchanging P/T meanwhile.
     // Unknown or uncertain mutation results are never retried automatically.
     private async Task<DomainResult<T>> DomainAsync<T>(byte[] request, Func<JsonElement, T> parse, CancellationToken ct,
         ulong? expectedRevision = null, bool activityMutation = false) where T : class
     {
-        if (!domainOnly || !generationWire) throw new InvalidOperationException("Explicit domain-only generation session required");
+        if (!generationWire || (!domainOnly && !sharedGeneration))
+            throw new InvalidOperationException("Explicit domain generation session required");
+        if (!sharedGeneration)
+            return await ExchangeDomainAsync(request, parse, ct, expectedRevision, activityMutation).ConfigureAwait(false);
+        if (Interlocked.CompareExchange(ref sharedDomainPending, 1, 0) != 0)
+            throw new InvalidOperationException("A Community command is already pending");
+        try
+        {
+            // Only this caller may read/write lastDomainResponse in shared mode.
+            if (lastDomainResponse != 0)
+            {
+                var wait = TimeSpan.FromMilliseconds(275) - Stopwatch.GetElapsedTime(lastDomainResponse);
+                if (wait > TimeSpan.Zero) await Task.Delay(wait, ct).ConfigureAwait(false);
+            }
+            return await ExchangeDomainAsync(request, parse, ct, expectedRevision, activityMutation).ConfigureAwait(false);
+        }
+        finally { Interlocked.Exchange(ref sharedDomainPending, 0); }
+    }
+
+    private async Task<DomainResult<T>> ExchangeDomainAsync<T>(byte[] request, Func<JsonElement, T> parse,
+        CancellationToken ct, ulong? expectedRevision, bool activityMutation) where T : class
+    {
         await gate.WaitAsync(ct).ConfigureAwait(false);
         try
         {
             RequireIdentity();
-            if (state != ConnectionState.Connected || tls == null || !selfKey.Valid || pipeClaimed)
+            if (state != ConnectionState.Connected || tls == null || !selfKey.Valid || pipeClaimed != sharedGeneration)
                 throw new InvalidOperationException("Community domain session unavailable");
+            // ClaimPipeFixtureAsync pins this generation and forbids reconnect.
+            // Only a successful recent T allows the launcher to submit a D.
+            if (sharedGeneration && (lastResponse == 0 ||
+                Stopwatch.GetElapsedTime(lastResponse) > TimeSpan.FromMilliseconds(750)))
+                throw new InvalidOperationException("A recent native exchange is required");
             if (expectedRevision is { } revision && propertyRevision != revision)
                 throw new InvalidOperationException("Refresh Community property revision before changing ownership");
             if (activityMutation && !activityStatusRead)
                 throw new InvalidOperationException("Refresh Community activity status before changing activity");
             using var timeout = CancellationTokenSource.CreateLinkedTokenSource(ct);
-            timeout.CancelAfter(TimeSpan.FromSeconds(8));
+            timeout.CancelAfter(sharedGeneration ? TimeSpan.FromMilliseconds(500) : TimeSpan.FromSeconds(8));
             try
             {
-                if (lastDomainResponse != 0)
+                if (domainOnly && lastDomainResponse != 0)
                 {
                     var wait = TimeSpan.FromMilliseconds(275) - Stopwatch.GetElapsedTime(lastDomainResponse);
                     if (wait > TimeSpan.Zero) await Task.Delay(wait, timeout.Token).ConfigureAwait(false);

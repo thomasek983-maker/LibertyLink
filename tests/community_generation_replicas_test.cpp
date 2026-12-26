@@ -7,17 +7,29 @@
 using namespace llct1;
 using namespace std::chrono_literals;
 struct MockOps {
-    struct Entity{std::uint32_t model;Pose pose;};
+    using Ticket=ReplicaSet::Entity;
+    struct Entity{std::uint32_t model;Pose pose;std::uint64_t lifetime;};
+    bool reuseDuringMove=false,reuseDuringDelete=false;
     std::map<std::uint32_t,Entity> entities;
     std::uint32_t next=100;
     unsigned creates{},moves{},removes{};
-    bool owned(std::uint32_t h,std::uint32_t m,Pose p){
-        auto it=entities.find(h);
-        return it!=entities.end()&&it->second.model==m&&it->second.pose.x==p.x&&it->second.pose.y==p.y&&it->second.pose.z==p.z;
+    bool owns(Ticket e,std::uint32_t m,Pose p){
+        auto it=entities.find(e.handle);
+        return it!=entities.end()&&it->second.lifetime==e.lifetime&&it->second.model==m&&it->second.pose.x==p.x&&it->second.pose.y==p.y&&it->second.pose.z==p.z;
     }
-    std::uint32_t create(std::uint32_t m,Pose p){++creates;entities.emplace(++next,Entity{m,p});return next;}
-    void move(std::uint32_t h,Pose p){++moves;entities.at(h).pose=p;}
-    void remove(std::uint32_t h){++removes;assert(entities.erase(h)==1);}
+    Ticket create_owned(std::uint32_t m,Pose p){
+        ++creates;entities.emplace(++next,Entity{m,p,creates});return {next,creates};
+    }
+    bool move_owned(Ticket e,std::uint32_t m,Pose old,Pose p){
+        if(reuseDuringMove)++entities.at(e.handle).lifetime;
+        if(!owns(e,m,old))return false;
+        ++moves;entities.at(e.handle).pose=p;return true;
+    }
+    bool remove_owned(Ticket e,std::uint32_t m,Pose p){
+        if(reuseDuringDelete)++entities.at(e.handle).lifetime;
+        if(!owns(e,m,p))return false;
+        ++removes;assert(entities.erase(e.handle)==1);return true;
+    }
 };
 PeerKey key(std::uint64_t gen){PeerKey k{};k.epoch[2]=9;k.generation=gen;return k;}
 void put_key(std::uint8_t* d,PeerKey k){
@@ -81,4 +93,33 @@ int main(){
     assert(frame(&snapshot,2100ms));
     auto sameSequence=snapshot;sameSequence.samples[0].pose.x=77;
     assert(!frame(&sameSequence,2200ms)&&ops.entities.empty());
+
+    // Old native callback shape must never spawn or mutate without lifetime proof.
+    struct Weak {
+        bool touched=false;
+        unsigned create(unsigned,Pose){touched=true;return 1;}
+        bool owned(unsigned,unsigned,Pose){touched=true;return true;}
+        void move(unsigned,Pose){touched=true;}
+        void remove(unsigned){touched=true;}
+    } weak;
+    static_assert(!ReplicaSet::exact_backend<Weak>);
+    assert(!replicas.frame(&snapshot,time,time,{0,0,0},123,weak)&&!weak.touched);
+    replicas.clear(weak);
+    assert(!weak.touched);
+    // The same model, handle AND coordinates can now belong to another ped.
+    snapshot.count=1;
+    assert(frame(&snapshot,2300ms));
+    auto removed=ops.removes,moved=ops.moves;
+    ++ops.entities.begin()->second.lifetime;
+    assert(frame(&zero,2400ms)&&ops.removes==removed&&ops.entities.size()==1);
+    ops.entities.clear();
+    assert(frame(&snapshot,2500ms));
+    ops.reuseDuringMove=true;
+    snapshot.samples[0].sequence++;snapshot.samples[0].pose.x++;
+    assert(!frame(&snapshot,2600ms)&&ops.moves==moved&&ops.removes==removed&&ops.entities.size()==1);
+    ops.entities.clear();ops.reuseDuringMove=false;
+    assert(frame(&snapshot,2700ms));
+    ops.reuseDuringDelete=true;
+    replicas.clear(ops);replicas.clear(ops);
+    assert(ops.removes==removed&&ops.entities.size()==1);
 }

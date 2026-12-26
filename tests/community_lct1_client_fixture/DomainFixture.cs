@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: GPL-3.0-only
+using System.Buffers.Binary;
 namespace LibertyLink;
 
 internal sealed partial class Launcher
@@ -92,6 +93,8 @@ internal sealed partial class Launcher
         await b.LeaveAsync();
         await CommunityRequest(origin!, "logout", lb.communitySession, null);
 
+        await ExerciseSharedGeneration(origin!, enabled);
+
         // These validate strict client framing and schema independently of the
         // real server's own schema projection. Nothing can become a native effect.
         await using (var uncertain = new CommunityTransport((_,_,_) => Task.FromResult(Opaque()),
@@ -126,5 +129,67 @@ internal sealed partial class Launcher
         await ExpectFailure(() => legacy.ReadPropertiesAsync(), "Legacy client cannot issue D");
         Check(legacy.State == CommunityTransport.ConnectionState.New, "Legacy no wire side effects");
         Console.WriteLine("WINDOWS DOMAIN CLIENT PASSED: actual TLS/HTTPS, typed virtual ownership, rate, reconnect/revoke/disabled, strict malformed response rejection; no gameplay");
+    }
+
+    static async Task ExerciseSharedGeneration(Uri origin, int port)
+    {
+        var launcher = await Register(origin, "SharedWindows");
+        var other = await Register(origin, "PeerWindows");
+        await using var shared = launcher.CreateCommunitySharedFixture();
+        await using var peer = other.CreateCommunityTransportFixture(generationWire: true);
+        await shared.JoinFixtureAsync(port);
+        await peer.JoinFixtureAsync(port);
+        await ExpectFailure(() => peer.ReadPropertiesAsync(), "Ordinary generation still refuses D");
+        await ExpectFailure(() => shared.ReadPropertiesAsync(), "No D before pipe claim");
+        var key = await shared.ClaimPipeFixtureAsync(default);
+        Check(key.Valid, "Generation required");
+        await ExpectFailure(() => shared.ReadPropertiesAsync(), "No D before first T");
+        await ExpectFailure(() => shared.ExchangeFixturePoseAsync(new(1,2,3)), "No anonymous P");
+        await ExpectFailure(() => shared.ExchangeFixturePoseAsync(new(1,2,3), expected: default(CommunityTransport.PeerKey)),
+            "No foreign-generation P");
+        await ExpectFailure(() => shared.ReconnectFixtureAsync(), "Cannot replace a claimed generation");
+        // Feed the real native pipe payload handler and parse its exact CIP2 response.
+        var payload = Convert.FromHexString("3f8000004000000040400000");
+        Task<byte[]> Tick() => CommunityNativePipe.ExchangePositionAsync(shared, key, payload, default);
+        await ExpectFailure(() => CommunityNativePipe.ExchangePositionAsync(shared, key, payload[..11], default),
+            "Truncated pipe position");
+        Check((await Tick()).SequenceEqual(new byte[] { (byte)'T', 0 }), "Initial empty CIP2 response");
+        var seen = await peer.ExchangeFixturePoseAsync(new(3,2,1));
+        Check(seen.Count == 1 && seen[0].Key == key && seen[0].Sequence == 1, "Peer sees exact generation");
+        var state = Ok(await shared.ReadPropertiesAsync());
+        var pending = shared.ClaimApartmentAsync(state.Revision, "unit-a");
+        await ExpectFailure(() => shared.ListActivitiesAsync(), "Bound shared D backlog");
+        var samples = await Tick();
+        Check(samples.Length == 42 && samples[0] == 'T' && samples[1] == 1 &&
+            new Guid(samples.AsSpan(2,16)) == key.Epoch &&
+            BinaryPrimitives.ReadUInt64BigEndian(samples.AsSpan(18,8)) != key.Generation &&
+            BinaryPrimitives.ReadUInt32BigEndian(samples.AsSpan(26,4)) == 1 &&
+            samples.AsSpan(30).SequenceEqual(Convert.FromHexString("40400000400000003f800000")),
+            "CIP2 peer row alongside pending D");
+        var apartment = Ok(await pending);
+        Check(apartment.Apartment?.Id == "unit-a" && !apartment.NativeEffects, "Shared virtual apartment");
+        await Tick();
+        var garage = Ok(await shared.ClaimGarageAsync(apartment.Revision, "garage-a"));
+        Check(garage.Garage?.Id == "garage-a" && garage.Revision == 2 && !garage.NativeEffects, "Shared virtual garage");
+        await Tick();
+        Check(Ok(await shared.ListActivitiesAsync()).Routes.Single().Id == "test-taxi", "Shared taxi catalog");
+        await Tick();
+        _ = Ok(await shared.ReadActivityStatusAsync());
+        await Tick();
+        Refused(await shared.StartActivityAsync("test-taxi"), CommunityTransport.DomainStatus.Conflict);
+        await Tick();
+        seen = await peer.ExchangeFixturePoseAsync(new(3,2,1));
+        Check(seen.Single().Key == key && seen.Single().Sequence == 7, "D preserves P/T generation and sequence");
+        await Task.Delay(800);
+        await ExpectFailure(() => shared.ReadPropertiesAsync(), "Stale T cannot authorize D");
+        await Tick();
+        Check(Ok(await shared.ReadActivityProfileAsync()).Points == 0, "Untrusted P never earns rewards");
+        await CommunityRequest(origin, "logout", launcher.communitySession, null);
+        await ExpectFailure(() => shared.ReadPropertiesAsync(), "Revocation closes shared D");
+        Check(shared.State == CommunityTransport.ConnectionState.Interrupted, "Lost shared grant");
+        await ExpectFailure(() => Tick(), "Revocation also stops P");
+        await peer.LeaveAsync();
+        await CommunityRequest(origin, "logout", other.communitySession, null);
+        Console.WriteLine("SHARED GENERATION PASSED: real P/T + D/d, two accounts, pipe claim, virtual properties, no untrusted job or reward");
     }
 }

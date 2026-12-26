@@ -4,17 +4,32 @@
 #include <chrono>
 #include <algorithm>
 #include <array>
+#include <concepts>
 namespace llct1 {
 // Main-script-thread only. No networking, model selection or game handles
 // from peers: every remote is identified solely by the server's generation key.
 class ReplicaSet {
 public:
+    // The backend must obtain a fresh lifetime identity from the engine
+    // at creation, and compare it again within every mutation. A local
+    // handle table, position, model or server generation cannot prove this.
+    struct Entity {
+        std::uint32_t handle{};
+        std::uint64_t lifetime{};
+        explicit operator bool()const noexcept{return handle && lifetime;}
+    };
+    template<class Ops> static constexpr bool exact_backend=requires(Ops& ops,Entity e,std::uint32_t model,Pose p){
+        { ops.create_owned(model,p) } -> std::same_as<Entity>;
+        { ops.owns(e,model,p) } -> std::same_as<bool>;
+        { ops.move_owned(e,model,p,p) } -> std::same_as<bool>;
+        { ops.remove_owned(e,model,p) } -> std::same_as<bool>;
+    };
     using Clock=std::chrono::steady_clock;
     using Moment=Clock::time_point;
 private:
     struct Row {
         PeerKey key{};std::uint32_t sequence{},appliedSequence{};
-        Pose goal{},applied{};std::uint32_t handle{},model{};
+        Pose goal{},applied{};Entity entity{};std::uint32_t model{};
         Moment lastApply{};
     };
     std::array<Row,3> rows_{};
@@ -28,8 +43,11 @@ private:
         return a.valid()&&b.valid()&&x*x+y*y+z*z<=range*range;
     }
     template<class Ops> static void remove_handle(Row& r,Ops& ops) {
-        if(r.handle&&ops.owned(r.handle,r.model,r.applied))ops.remove(r.handle);
-        r.handle=0;r.model=0;r.appliedSequence=0;r.lastApply={};
+        if constexpr(exact_backend<Ops>){
+            if(r.entity && ops.owns(r.entity,r.model,r.applied))
+                ops.remove_owned(r.entity,r.model,r.applied);
+        }
+        r.entity={};r.model=0;r.appliedSequence=0;r.lastApply={};
     }
     template<class Ops> void remove(Row& r,Ops& ops){remove_handle(r,ops);r={};}
     const Sample* find(const Snapshot& snapshot,const PeerKey& key) const noexcept {
@@ -46,6 +64,13 @@ public:
         self_={};lastSnapshot_={};lastSpawn_={};invalid_=true;
     }
     template<class Ops> bool frame(const Snapshot* snapshot,Moment captured,Moment now,Pose local,std::uint32_t fixedModel,Ops& ops){
+        // Existing Win32 callbacks only compare model and proximity. Refuse
+        // them before even calling create, which itself mutates the world.
+        if constexpr(!exact_backend<Ops>){suspend();return false;}
+        else return apply(snapshot,captured,now,local,fixedModel,ops);
+    }
+private:
+    template<class Ops> bool apply(const Snapshot* snapshot,Moment captured,Moment now,Pose local,std::uint32_t fixedModel,Ops& ops){
         using namespace std::chrono_literals;
         if(invalid_)clear(ops);
         if(!snapshot){
@@ -77,25 +102,24 @@ public:
             if(!row)return bad();
             auto& r=*row;
             r.key=s.key;r.sequence=s.sequence;r.goal=s.pose;
-            if(r.handle&&!ops.owned(r.handle,r.model,r.applied)){r.handle=0;r.model=0;r.appliedSequence=0;r.lastApply={};}
+            if(r.entity&&!ops.owns(r.entity,r.model,r.applied))return bad();
             if(!nearby(local,r.goal,120.f)){remove_handle(r,ops);continue;}
-            if(r.handle&&r.model!=fixedModel)remove_handle(r,ops);
-            if(!r.handle){
+            if(r.entity&&r.model!=fixedModel)remove_handle(r,ops);
+            if(!r.entity){
                 if(lastSpawn_!=Moment{}&&(now<lastSpawn_||now-lastSpawn_<100ms))continue;
                 lastSpawn_=now;
-                const auto handle=ops.create(fixedModel,r.goal);
-                if(!handle)continue;
+                const auto created=ops.create_owned(fixedModel,r.goal);
+                if(!created.handle&&!created.lifetime)continue; // model still loading
+                if(!created||!ops.owns(created,fixedModel,r.goal))return bad();
                 // A faulty backend returning an already owned handle must not
                 // mutate/delete another generation's entity.
-                bool duplicate=false;for(const auto& other:rows_)if(other.handle==handle)duplicate=true;
-                if(duplicate)continue;
-                r.handle=handle;r.model=fixedModel;r.applied=r.goal;
+                for(const auto& other:rows_)if(other.entity.handle==created.handle)return bad();
+                r.entity=created;r.model=fixedModel;r.applied=r.goal;
                 r.appliedSequence=r.sequence;r.lastApply=now;
             }else if(r.appliedSequence!=r.sequence&&(now>=r.lastApply&&now-r.lastApply>=100ms)){
                 // Frozen local-only presentation, bounded to 10 coordinate writes/s.
-                if(ops.owned(r.handle,r.model,r.applied)){
-                    ops.move(r.handle,r.goal);r.applied=r.goal;r.appliedSequence=r.sequence;r.lastApply=now;
-                }
+                if(!ops.move_owned(r.entity,r.model,r.applied,r.goal))return bad();
+                r.applied=r.goal;r.appliedSequence=r.sequence;r.lastApply=now;
             }
         }
         return true;

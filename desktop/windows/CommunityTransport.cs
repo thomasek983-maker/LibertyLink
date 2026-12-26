@@ -31,6 +31,7 @@ internal sealed partial class CommunityTransport : IAsyncDisposable
     private readonly bool generationWire;
     private PeerKey selfKey;
     private bool pipeClaimed;
+    private readonly bool sharedGeneration;
     private readonly SemaphoreSlim gate = new(1, 1);
     private TcpClient? tcp;
     private SslStream? tls;
@@ -43,11 +44,14 @@ internal sealed partial class CommunityTransport : IAsyncDisposable
     internal ConnectionState State => state;
 
     internal CommunityTransport(Func<string, string?, CancellationToken, Task<string>> issueTicket,
-        Func<bool>? identityCurrent = null, bool generationWire = false, bool domainOnly = false)
+        Func<bool>? identityCurrent = null, bool generationWire = false, bool domainOnly = false, bool sharedGeneration = false)
     {
         this.issueTicket = issueTicket ?? throw new ArgumentNullException(nameof(issueTicket));
         this.identityCurrent = identityCurrent ?? (() => true); // synthetic fixtures only
         if (domainOnly && !generationWire) throw new ArgumentException("Domain requires explicit generation admission", nameof(domainOnly));
+        if (sharedGeneration && (!generationWire || domainOnly || identityCurrent == null))
+            throw new ArgumentException("A dedicated, identity-bound generation is required", nameof(sharedGeneration));
+        this.sharedGeneration = sharedGeneration;
         this.generationWire = generationWire;
         this.domainOnly = domainOnly;
     }
@@ -248,6 +252,8 @@ internal sealed partial class CommunityTransport : IAsyncDisposable
         {
             RequireIdentity();
             if (state != ConnectionState.Connected || tls == null) throw new InvalidOperationException("Community connection unavailable");
+            if (sharedGeneration && (!pipeClaimed || expected == null))
+                throw new InvalidOperationException("Shared session requires a claimed generation");
             if (expected is { } key && selfKey != key) throw new InvalidOperationException("Community admission changed");
             if (sequence == uint.MaxValue) throw new InvalidOperationException("Community sequence exhausted");
             using var timeout = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
@@ -341,7 +347,12 @@ internal sealed partial class Launcher
     // Explicit, loopback-only domain reader/writer; never a game or pipe session.
     internal CommunityTransport CreateCommunityDomainFixture() => CaptureCommunityTransportFixture(true, true);
 
-    private CommunityTransport CaptureCommunityTransportFixture(bool generationWire, bool domainOnly)
+    // Explicit opt-in for the local CIP2 + domain integration harness only.
+    internal CommunityTransport CreateCommunitySharedFixture() =>
+        CaptureCommunityTransportFixture(true, false, sharedGeneration: true);
+
+    private CommunityTransport CaptureCommunityTransportFixture(bool generationWire, bool domainOnly,
+        bool sharedGeneration = false)
     {
         var captured = CaptureCommunityIdentity();
         if (captured.Session == null || captured.Endpoint == null || !IsCommunityIdentityCurrent(captured))
@@ -355,6 +366,6 @@ internal sealed partial class Launcher
             if (!IsCommunityIdentityCurrent(captured))
                 throw new InvalidOperationException("Community account changed");
             return ticket;
-        }, () => IsCommunityIdentityCurrent(captured), generationWire, domainOnly);
+        }, () => IsCommunityIdentityCurrent(captured), generationWire, domainOnly, sharedGeneration);
     }
 }
