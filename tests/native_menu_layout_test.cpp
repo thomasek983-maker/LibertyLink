@@ -185,6 +185,15 @@ int main(int argc,char** argv){
  assert(connected.has(cs?"AKTUALNI":"CURRENT")&&connected.has(cs?"NEJDRIV SE ODPOJ":"DISCONNECT FIRST")&&connected.has(cs?"POUZE INFO":"INFO ONLY"));
  assert(connected.has(cs?"Aktualni LAN relace":"Current LAN session")&&connected.has("RTT 9 ms"));
  assert(connected.has(cs?"F10 ZAVRIT":"F10 CLOSE"));
+ // A genuine-looking display title can match a translated UI label. The
+ // shared F10 renderer must preserve its literal name and the endpoint
+ // detail, even with the narrow locked badge and 32-character name.
+ rows[3].title="Players";rows[3].detail=std::string("192.168.255.254:65535   /   4/4   1399")+(cs?" ms odezva hledani":" ms discovery");
+ rows[4].title=std::string(32,'W');rows[4].detail=std::string("127.0.0.1:37991   /   2/4   1399")+(cs?" ms odezva hledani":" ms discovery");
+ DrawFixture named_layout;named_layout.draw(p,rows);audit_pixel_bounds(named_layout);
+ assert(named_layout.find_x("Players")<named_layout.find_x(cs?"Aktualni LAN relace":"Current LAN session")&&named_layout.has(std::string(32,'W')));
+ assert(named_layout.has(rows[3].detail));
+ assert(named_layout.has(rows[4].detail));
 
  // A long untrusted display string shrinks/ellipsizes before crossing a
  // narrow column or the 128-byte native string buffer; never split UTF-8.

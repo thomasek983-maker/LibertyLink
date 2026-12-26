@@ -202,7 +202,7 @@ static void test_server_browser_rows(){
     assert(std::isfinite(x)&&std::isfinite(y)&&width>0&&height>0);
     assert(x>=0&&y>=0&&x+width<=1.f&&y+height<=1.f&&r<256&&g<256&&b<256&&a<256);
    },[&](float x,float y,const std::string& value,float scale,unsigned,unsigned,unsigned){
-    assert(x>=0&&x<1&&y>=0&&y<1&&scale>0&&value.size()<128);labels.push_back(value);
+    assert(x>=0&&x<1&&y>=0&&y<1&&scale>0&&value.size()<128&&x+F10Layout::estimate(value,scale)<=.916f);labels.push_back(value);assert(labels.size()<=F10Layout::text_budget);
    });
  };
  auto has=[&](const std::string& value){return std::find(labels.begin(),labels.end(),value)!=labels.end();};
@@ -218,7 +218,7 @@ static void test_server_browser_rows(){
  assert(recvfrom(fd,reinterpret_cast<char*>(query.data()),int(query.size()),0,reinterpret_cast<sockaddr*>(&source),&len)<0);
  menu.toggle();assert(!menu.open());
  frame(0x79);assert(menu.open()&&!menu.active());
- auto reply_scan=[&](){
+ auto reply_scan=[&](bool names=false){
   const auto deadline=Clock::now()+std::chrono::seconds(2);
   bool responded=false;
   while(Clock::now()<deadline&&!responded){
@@ -237,6 +237,30 @@ static void test_server_browser_rows(){
   assert(responded);
   while(Clock::now()<deadline){frame(0);if(has("127.0.0.1:37990")&&has("127.0.0.1:37991")&&has("127.0.0.1:37992"))break;std::this_thread::sleep_for(std::chrono::milliseconds(2));}
   assert(has("127.0.0.1:37990")&&has("127.0.0.1:37991")&&has("127.0.0.1:37992"));
+  if(!names)return;
+  const auto legacy=query;bool named=false;
+  while(Clock::now()<deadline&&!named){
+   frame(0);
+   const auto n=recvfrom(fd,reinterpret_cast<char*>(query.data()),int(query.size()),0,reinterpret_cast<sockaddr*>(&source),&len);
+   if(n==static_cast<int>(query.size())&&std::memcmp(query.data(),"LLN3NAME",8)==0){
+    assert(!std::equal(query.begin()+8,query.end(),legacy.begin()+8));
+    auto send_name=[&](unsigned port,unsigned false_count,std::string_view title){
+     std::vector<uint8_t> reply(32);std::memcpy(reply.data(),"LLN3NAMR",8);
+     std::copy(query.begin()+8,query.end(),reply.begin()+8);
+     reply[24]=127;reply[27]=1;reply[28]=uint8_t(port>>8);reply[29]=uint8_t(port);reply[30]=uint8_t(false_count);reply[31]=4;
+     reply.push_back(uint8_t(title.size()));reply.insert(reply.end(),title.begin(),title.end());
+     assert(sendto(fd,reinterpret_cast<const char*>(reply.data()),int(reply.size()),0,reinterpret_cast<sockaddr*>(&source),len)==static_cast<int>(reply.size()));
+    };
+    send_name(37990,4,"North Liberty 2");send_name(37991,0,"Full City");named=true;
+   }else std::this_thread::sleep_for(std::chrono::milliseconds(2));
+  }
+  assert(named);
+  while(Clock::now()<deadline){frame(0);if(has("North Liberty 2")&&has("Full City"))break;std::this_thread::sleep_for(std::chrono::milliseconds(2));}
+  assert(has("North Liberty 2")&&has("Full City")&&has("127.0.0.1:37992"));
+  bool old_capacity=false,old_full=false;
+  for(const auto& value:labels){if(value.starts_with("127.0.0.1:37990   /   2/4"))old_capacity=true;
+   if(value.starts_with("127.0.0.1:37991   /   4/4"))old_full=true;}
+  assert(old_capacity&&old_full);
  };
  reply_scan();
  bool count_seen=false,full_seen=false;
@@ -254,15 +278,15 @@ static void test_server_browser_rows(){
  // Drain duplicate requests from the retired scan. The new scan must use
  // a fresh challenge and an explicit Enter on its presented result.
  while(recvfrom(fd,reinterpret_cast<char*>(query.data()),int(query.size()),0,reinterpret_cast<sockaddr*>(&source),&len)>=0){}
- frame(0x79);reply_scan();
+ frame(0x79);reply_scan(true);
  for(int i=0;i<3;i++)frame(0x28); // focus available discovery row
  frame(0x0d);assert(!menu.open()&&menu.active()&&menu.target().port==37990&&menu.target().ip=="127.0.0.1");
  // In a pending session, the real discovery rows remain visible but another
  // available relay cannot silently replace the target. Current row is labeled.
- frame(0x79);reply_scan();
+ frame(0x79);reply_scan(true);
  assert(has("Connection in progress"));
  bool current_seen=false,locked_seen=false;
- for(const auto& value:labels){if(value.starts_with("2/4   "))current_seen=true;
+ for(const auto& value:labels){if(value.starts_with("127.0.0.1:37990   /   2/4"))current_seen=true;
   if(value.starts_with("1/4   "))locked_seen=true;}
  assert(has("CURRENT")&&has("DISCONNECT FIRST"));
  assert(current_seen&&locked_seen);
