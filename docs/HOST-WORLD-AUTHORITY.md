@@ -50,8 +50,9 @@ reject stale cuts within the scope; a relay restart changes LLR1 incarnation.
 A complete cut is atomically reconciled into the existing LLW1 relay cache;
 missing ambient network generations become tombstones, player and object
 records unaffected. A complete cut expires after 1200 ms; old generations
-cannot restart after expiry. The bounded retired-ID set fails closed instead
-of reusing an exhausted generation space (new host epoch required). Host loss,
+cannot restart after expiry. A monotonic ID watermark per host epoch refuses any record
+ID that is not in the current cut and not above every ID committed before, so
+retired IDs never revive, with constant relay state and no lifetime cap. Host loss,
 mission transition and epoch change retire the observation. Once a relay
 accepts any complete LLW2 cut, legacy ambient LLW1 uploads are blocked for that
 relay lifetime; player LLW1 metadata remains compatible. No fallback from a
@@ -127,11 +128,10 @@ IDs are fresh per entity and per generation; after a relay lease expiry,
 authority change or a gap over 10 s all IDs are renewed. While active, the
 legacy 3x3 LLW1 ambient sample is off.
 
-Not covered yet (blockers): guest-side acknowledgement and complete
-application (the existing guest replica cap of 9 still applies), guest
+Not covered yet (blockers): complete guest
+application (the guest replica cap of 9 still applies; receipts below), guest
 traffic/ped suppression with restoration, moving traffic, police, damage,
-seats of ambient cars, and missions. The relay retires at most 4096 IDs per
-epoch; a long free-roam session can exhaust that and needs a new epoch.
+seats of ambient cars, and missions.
 Tests: `native_entity_pool_test` (synthetic memory) and
 `relay_host_world_cut_integration` (actual C++ host/guest, actual Go relay).
 No GTA runtime was available.

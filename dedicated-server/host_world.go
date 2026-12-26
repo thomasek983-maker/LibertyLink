@@ -9,20 +9,19 @@ import (
 // LLW2 is an explicit host observation lease, not proof of guest rendering,
 // local population suppression, police AI, damage, or shared physics.
 const (
-	hostWorldUp                 = "LLW2UP00"
-	hostWorldPoll               = "LLW2QRY0"
-	hostWorldDown               = "LLW2DN00"
-	hostWorldHeader             = 40
-	hostWorldStatusSize         = 52
-	hostWorldPollSize           = 28
-	hostWorldPed         uint16 = 1
-	hostWorldVehicle     uint16 = 2
-	hostWorldAll                = hostWorldPed | hostWorldVehicle
-	hostWorldMax                = 112
-	hostWorldMaxChunks          = 8
-	hostWorldLease              = 1200 * time.Millisecond
-	hostWorldPendingTTL         = 400 * time.Millisecond
-	hostWorldLifetimeIDs        = 4096
+	hostWorldUp                = "LLW2UP00"
+	hostWorldPoll              = "LLW2QRY0"
+	hostWorldDown              = "LLW2DN00"
+	hostWorldHeader            = 40
+	hostWorldStatusSize        = 52
+	hostWorldPollSize          = 28
+	hostWorldPed        uint16 = 1
+	hostWorldVehicle    uint16 = 2
+	hostWorldAll               = hostWorldPed | hostWorldVehicle
+	hostWorldMax               = 112
+	hostWorldMaxChunks         = 8
+	hostWorldLease             = 1200 * time.Millisecond
+	hostWorldPendingTTL        = 400 * time.Millisecond
 )
 
 type hostWorldChunk struct {
@@ -88,9 +87,12 @@ type hostWorldAuthority struct {
 	flags     uint16
 	committed uint32
 	active    map[uint64]WorldEntity
-	retired   map[uint64]bool
-	receipts  map[uint64]hostWorldReceipt
-	history   map[uint32]map[uint64]bool
+	// Highest record ID ever committed for this owner and epoch. A record
+	// not in the current cut must exceed it: retired IDs can never revive,
+	// in O(1) memory and without a lifetime cap (host IDs are monotonic).
+	maxID    uint64
+	receipts map[uint64]hostWorldReceipt
+	history  map[uint32]map[uint64]bool
 }
 
 func (s *hostWorldAuthority) retire(world map[uint64]WorldEntity, now time.Time) bool {
@@ -102,7 +104,6 @@ func (s *hostWorldAuthority) retire(world map[uint64]WorldEntity, now time.Time)
 			world[id] = e
 			changed = true
 		}
-		s.retired[id] = true
 	}
 	s.active = nil
 	s.receipts = nil
@@ -116,7 +117,7 @@ func (s *hostWorldAuthority) sync(world map[uint64]WorldEntity, h storyHost, now
 		changed := s.retire(world, now)
 		// New epoch requires an entirely new observation. Old datagrams cannot revive it.
 		latch := s.latched
-		*s = hostWorldAuthority{latched: latch, owner: h.id, epoch: h.epoch, endpoint: h.endpoint, retired: map[uint64]bool{}}
+		*s = hostWorldAuthority{latched: latch, owner: h.id, epoch: h.epoch, endpoint: h.endpoint}
 		return changed
 	}
 	if !s.pending.since.IsZero() && (now.Before(s.pending.since) || now.Sub(s.pending.since) > hostWorldPendingTTL) {
@@ -177,7 +178,8 @@ func (s *hostWorldAuthority) apply(world map[uint64]WorldEntity, peers map[strin
 			// The complete atomic path must obey the same shared ID reserve as
 			// LLW1. Recheck the CURRENT peer set at commit: a player may
 			// have registered after an earlier reordered fragment arrived.
-			if _, duplicate := next[e.ID]; duplicate || s.retired[e.ID] || !worldEntityIDAvailable(e, peers, now) || movingTraffic(e) && !movingAllowed {
+			_, live := s.active[e.ID]
+			if _, duplicate := next[e.ID]; duplicate || !live && e.ID <= s.maxID || !worldEntityIDAvailable(e, peers, now) || movingTraffic(e) && !movingAllowed {
 				return false
 			}
 			if old, ok := world[e.ID]; ok && (old.Owner != e.Owner || old.Kind != e.Kind || old.Model != e.Model || old.Flags != e.Flags || old.Op == worldDespawn) {
@@ -195,21 +197,16 @@ func (s *hostWorldAuthority) apply(world map[uint64]WorldEntity, peers map[strin
 	}
 	// Reserve space for still-live player/object records and tombstones; no partial eviction to make room.
 	newIDs := 0
-	newLifetime := 0
 	for id := range next {
 		if _, ok := world[id]; !ok {
 			newIDs++
-		}
-		if _, ok := s.active[id]; !ok {
-			newLifetime++
 		}
 	}
 	// LLW2 commits directly, so explicitly preserve LLW1's last four
 	// body slots; refresh/withdrawal of existing IDs remains possible even
 	// if registered bodies have since filled the reserve. All old tombstones
 	// still occupy their actual registry slots, no active eviction.
-	if len(world)+newIDs > worldEntityCap || newIDs > 0 && len(world)+newIDs > worldEntityCap-nativeCap ||
-		len(s.retired)+len(s.active)+newLifetime > hostWorldLifetimeIDs {
+	if len(world)+newIDs > worldEntityCap || newIDs > 0 && len(world)+newIDs > worldEntityCap-nativeCap {
 		return false
 	}
 	// The next cut replaces all ambient entries. Only surviving host
@@ -248,9 +245,6 @@ func (s *hostWorldAuthority) apply(world map[uint64]WorldEntity, peers map[strin
 			e.Op = worldDespawn
 			e.Seen = now
 			world[id] = e
-			if e.Owner == s.owner {
-				s.retired[id] = true
-			}
 		}
 	}
 	for id, e := range next {
@@ -261,6 +255,11 @@ func (s *hostWorldAuthority) apply(world map[uint64]WorldEntity, peers map[strin
 	s.flags = pending.flags
 	s.seen = now
 	s.committed = pending.seq
+	for id := range next {
+		if id > s.maxID {
+			s.maxID = id
+		}
+	}
 	s.rememberCommit(pending.seq, next)
 	return true
 }

@@ -41,7 +41,7 @@ func TestHostWorldReceiptScope(t *testing.T) {
 	h := storyHost{id: 1, epoch: 4, endpoint: "h", seen: now}
 	guest := nativePeer{id: 2, seen: now}
 	peers := map[string]nativePeer{"g": guest, "h": {id: 1, seen: now}}
-	s := hostWorldAuthority{owner: 1, epoch: 4, endpoint: "h", retired: map[uint64]bool{}}
+	s := hostWorldAuthority{owner: 1, epoch: 4, endpoint: "h"}
 	ack := func(p nativePeer, b []byte, at time.Time) bool {
 		g, inc, host, epoch, committed, ids, received, ok := parseHostWorldAck(b)
 		return ok && s.acknowledge(p, h, g, inc, host, epoch, committed, ids, received, 9, at)
