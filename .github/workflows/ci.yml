@@ -288,7 +288,7 @@ jobs:
           Copy-Item dist/game-client/* dist-windows/portable/payload/
           Copy-Item VERSION dist-windows/portable/payload/LibertyLink-Version.txt
           $manifest = Get-Content dist-windows/portable/payload/LibertyLink-Version.txt
-          if ($manifest -notcontains 'LibertyLink=0.4.0' -or $manifest -notcontains 'Protocol=LLN3') {
+          if ($manifest -notcontains 'LibertyLink=0.5.0' -or $manifest -notcontains 'Protocol=LLN3') {
             throw 'Windows payload version/protocol manifest is missing or incorrect.'
           }
           Push-Location dedicated-server
@@ -417,7 +417,7 @@ jobs:
           test "$(lipo -archs "$server")" = arm64
           codesign --verify --deep --strict "$app"
           plutil -lint "$app/Contents/Info.plist"
-          /usr/libexec/PlistBuddy -c 'Print :CFBundleShortVersionString' "$app/Contents/Info.plist" | grep -Fx '0.4.0'
+          /usr/libexec/PlistBuddy -c 'Print :CFBundleShortVersionString' "$app/Contents/Info.plist" | grep -Fx '0.5.0'
           (cd dist-mac && shasum -a 256 -c SHA256SUMS.txt)
           extract="$RUNNER_TEMP/libertylink-mac-zip"
           mkdir -p "$extract"
@@ -434,7 +434,7 @@ jobs:
           mkdir -p dist-mac-server
           install -m 755 dist-mac/LibertyLink.app/Contents/Resources/project/bin/LibertyLink-Server dist-mac-server/LibertyLink-Server
           cp LICENSE VERSION dist-mac-server/
-          printf '%s\n' 'LibertyLink 0.4.0 dedicated server' 'Target: macOS arm64 (Apple Silicon)' 'This is a LAN relay; do not expose it directly to the public internet.' > dist-mac-server/README.txt
+          printf '%s\n' 'LibertyLink 0.5.0 dedicated server' 'Target: macOS arm64 (Apple Silicon)' 'This is a LAN relay; do not expose it directly to the public internet.' > dist-mac-server/README.txt
           (cd dist-mac-server && shasum -a 256 LibertyLink-Server > SHA256SUMS.txt && shasum -a 256 -c SHA256SUMS.txt)
           test "$(lipo -archs dist-mac-server/LibertyLink-Server)" = arm64
       - uses: actions/upload-artifact@v4

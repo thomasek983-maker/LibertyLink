@@ -2,7 +2,7 @@
   #define IntegratedDashboard
 #endif
 #ifndef LibertyLinkAppVersion
-  #define LibertyLinkAppVersion "0.4.0"
+  #define LibertyLinkAppVersion "0.5.0"
 #endif
 [Setup]
 AppId=LibertyLinkDevelopment

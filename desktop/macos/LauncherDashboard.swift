@@ -217,6 +217,18 @@ private struct DashboardStaticFieldReadout: View {
                  ? "Sestavení používá tvoji vlastní kopii GTA IV. Herní soubory se neodesílají."
                  : "The build uses your own GTA IV copy. Game files are never uploaded.")
         }
+        .alert(cz ? "Sestavení hry se nepovedlo" : "The game build failed",
+               isPresented: Binding(get: { model.installProblem != nil }, set: { if !$0 { model.installProblem = nil } })) {
+            if model.installNeedsSpace {
+                Button(cz ? "Vybrat externí APFS složku" : "Choose external APFS folder") { model.install(external: true) }
+            }
+            Button(cz ? "Zobrazit záznam" : "Show log") {
+                NSWorkspace.shared.activateFileViewerSelecting([FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent("Library/Logs/LibertyLink/native-build.log")])
+            }
+            Button("OK", role: .cancel) {}
+        } message: {
+            Text((model.installProblem ?? "") + (cz ? "\n\nPůvodní hra zůstala beze změny." : "\n\nThe previous game was not changed."))
+        }
     }
 
     private var sidebar: some View {
@@ -781,7 +793,7 @@ private struct DashboardStaticFieldReadout: View {
     private var keybindsPage: some View {
         dashboardScroll {
             VStack(alignment: .leading, spacing: 16) {
-                LibertyCard(title: cz ? "VÝCHOZÍ KLÁVESY HRY" : "DEFAULT IN-GAME KEYS", detail: cz ? "Aktuální mapování 0.4.0 — zatím není editovatelné." : "Current 0.4.0 mappings — not editable yet.") {
+                LibertyCard(title: cz ? "VÝCHOZÍ KLÁVESY HRY" : "DEFAULT IN-GAME KEYS", detail: cz ? "Aktuální mapování 0.5.0 — zatím není editovatelné." : "Current 0.5.0 mappings — not editable yet.") {
                     keyRow("F10", cz ? "Multiplayer menu" : "Multiplayer menu")
                     keyRow("F11", cz ? "Manuální připojení (Windows)" : "Manual join (Windows)")
                     keyRow("F4", cz ? "Původní Liberty Pro Max trainer" : "Original Liberty Pro Max trainer")

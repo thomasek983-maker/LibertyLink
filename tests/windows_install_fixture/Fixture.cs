@@ -40,9 +40,9 @@ try {
     File.WriteAllText(save,"synthetic save, preserve exactly");
     string saveHash = GameInstall.Hash(save);
     string versionFile=Path.Combine(payload,"LibertyLink-Version.txt");
-    string currentManifest="LibertyLink=0.4.0\nProtocol=LLN3\n";
+    string currentManifest="LibertyLink=0.5.0\nProtocol=LLN3\n";
     File.WriteAllText(Path.Combine(payload,"LOADER-SHA256.txt"),GameInstall.Hash(loader)+"  dinput8.dll\n");
-    File.WriteAllText(versionFile,"LibertyLink=0.4.0\nProtocol=LLN2\n");
+    File.WriteAllText(versionFile,"LibertyLink=0.5.0\nProtocol=LLN2\n");
     ExpectFailure(()=>GameInstall.Install(game,payload),"Wrong protocol must refuse before any file change.");
     Require(!Directory.Exists(Path.Combine(game,"plugins"))&&!File.Exists(Path.Combine(game,"dinput8.dll")),"Wrong-protocol install mutated game.");
     File.WriteAllText(versionFile,currentManifest);

@@ -11,7 +11,7 @@ fi
 # Internal QA/release packages must use the exact committed inputs. A fresh
 # staging directory cannot inherit stale app files or generated Python cache.
 git rev-parse --verify HEAD >/dev/null
-git diff --quiet HEAD -- desktop/macos tools game-adapters dedicated-server tests VERSION LICENSE || {
+git diff --quiet HEAD -- desktop/macos tools game-adapters dedicated-server tests VERSION LICENSE docs/THIRD-PARTY-NOTICES.md || {
   echo "Commit the exact package inputs before building the macOS QA archive."; exit 1;
 }
 mkdir -p dist-mac
@@ -43,13 +43,19 @@ rm -rf "$test_stage"
 xcrun swiftc -disable-sandbox -swift-version 5 -parse-as-library -O -target arm64-apple-macos15.0 desktop/macos/LibertyLink.swift desktop/macos/MacSaveProtection.swift desktop/macos/LauncherDashboard.swift desktop/macos/StructuredDiagnostics.swift desktop/macos/MacCommunityProfile.swift -o "$app/Contents/MacOS/LibertyLink"
 (cd dedicated-server && go build -trimpath -o "$app/Contents/Resources/project/bin/LibertyLink-Server" .)
 # Archive only the audited tracked sources (no untracked cache, keys or old outputs).
-git archive HEAD tools game-adapters LICENSE VERSION | tar -xf - -C "$app/Contents/Resources/project"
+git archive HEAD tools game-adapters LICENSE VERSION docs/THIRD-PARTY-NOTICES.md | tar -xf - -C "$app/Contents/Resources/project"
 python3 "$app/Contents/Resources/project/tools/macos-native-manifest.py" "$app/Contents/Resources/project" > "$app/Contents/Resources/project/NATIVE-MANIFEST"
 python3 "$ROOT/tools/macos-native-manifest.py" "$ROOT" | cmp -s "$app/Contents/Resources/project/NATIVE-MANIFEST" - || { echo "Packaged Mac adapter differs from source"; exit 1; }
 release_version=$(sed -n 's/^LibertyLink=//p' "$ROOT/VERSION")
 /usr/libexec/PlistBuddy -c "Set :CFBundleShortVersionString $release_version" "$app/Contents/Info.plist"
 codesign --force --sign - "$app/Contents/Resources/project/bin/LibertyLink-Server"
 codesign --force --sign - "$app"
+codesign --verify --deep --strict "$app"
+# Maintenance must not alter the signed bundle: run the bundled Python tools the
+# way the installer does (imports included), then prove the signature again.
+PYTHONDONTWRITEBYTECODE=1 python3 "$app/Contents/Resources/project/tools/patch_liberty_pro_max.py" "$stage/missing" 0000000000000000000000000000000000000000 >/dev/null 2>&1 && exit 1
+PYTHONDONTWRITEBYTECODE=1 python3 "$app/Contents/Resources/project/tools/macos-native-manifest.py" "$app/Contents/Resources/project" >/dev/null
+[[ -z "$(find "$app" -name __pycache__)" ]]
 codesign --verify --deep --strict "$app"
 # The isolated self-hosted runner cannot mount disk images under /Volumes.
 # Preserve the complete .app bundle (resource forks, metadata and symlinks) in a ZIP instead.

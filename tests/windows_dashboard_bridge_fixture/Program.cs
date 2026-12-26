@@ -22,9 +22,9 @@ Reject(()=>WindowsDashboardBridge.Parse(good.Concat(new[]{"secret"}).ToArray()),
 Reject(()=>WindowsDashboardBridge.Parse(new[]{"--tauri-lan-install",folder,"--community"}),"extra install mode");
 string temp=Directory.CreateTempSubdirectory("ll-dashboard-manifest-").FullName;
 try{
-    File.WriteAllText(Path.Combine(temp,"LibertyLink-Version.txt"),"LibertyLink=0.4.0\nProtocol=LLN3\n");
+    File.WriteAllText(Path.Combine(temp,"LibertyLink-Version.txt"),"LibertyLink=0.5.0\nProtocol=LLN3\n");
     WindowsDashboardBridge.VerifyPayloadManifest(temp);
-    File.WriteAllText(Path.Combine(temp,"LibertyLink-Version.txt"),"LibertyLink=0.4.0\nProtocol=LLN2\n");
+    File.WriteAllText(Path.Combine(temp,"LibertyLink-Version.txt"),"LibertyLink=0.5.0\nProtocol=LLN2\n");
     bool refused=false;try{WindowsDashboardBridge.VerifyPayloadManifest(temp);}catch(IOException){refused=true;}
     Check(refused,"old protocol refused");
     // Real managed PE with version 1.2.0.59, no GTA data or game execution.
@@ -33,7 +33,7 @@ try{
     string asi=Path.Combine(game,"plugins","iv-coop.asi");
     string receipt=Path.Combine(game,GameInstall.ReceiptPath);
     string payload=Directory.CreateDirectory(Path.Combine(temp,"payload")).FullName;
-    File.WriteAllText(Path.Combine(payload,"LibertyLink-Version.txt"),"LibertyLink=0.4.0\nProtocol=LLN3\n");
+    File.WriteAllText(Path.Combine(payload,"LibertyLink-Version.txt"),"LibertyLink=0.5.0\nProtocol=LLN3\n");
     string source=Path.Combine(payload,"iv-coop.asi");
     File.WriteAllText(source,"current module fixture");
     File.WriteAllText(Path.Combine(payload,"SHA256SUMS.txt"),GameInstall.Hash(source)+"  iv-coop.asi\n");

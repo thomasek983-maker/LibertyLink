@@ -10,7 +10,7 @@ import Foundation
         let receipt = root.appendingPathComponent("LibertyLink-Native-Receipt.txt")
         let manifest = root.appendingPathComponent("NATIVE-MANIFEST")
         for path in [marker, exe] {try fm.createDirectory(at: path.deletingLastPathComponent(), withIntermediateDirectories: true)}
-        let prefix="LibertyLink=0.4.0\nProtocol=LLN3\nAdapterRevision=1.0-dev.1\n"
+        let prefix="LibertyLink=0.5.0\nProtocol=LLN3\nAdapterRevision=1.0-dev.1\n"
         let a=prefix+"MacAdapterSHA256="+String(repeating:"a",count:64)+"\n"
         let b=prefix+"MacAdapterSHA256="+String(repeating:"b",count:64)+"\n"
         func put(_ text: String, _ path: URL) throws { try text.write(to: path, atomically: true, encoding: .utf8) }
@@ -52,7 +52,7 @@ import Foundation
         precondition(!MacNativeManifest.matches(marker:prefix,expected:prefix))
         precondition(MacNativeManifest.matches(marker:a,expected:a))
         precondition(!MacNativeManifest.matches(marker:a,expected:b))
-        let new=a.replacingOccurrences(of:"0.4.0",with:"1.0.0")
+        let new=a.replacingOccurrences(of:"0.5.0",with:"1.0.0")
         precondition(MacNativeManifest.matches(marker:new,expected:new))
         precondition(!MacNativeManifest.matches(marker:a.replacingOccurrences(of:"LLN3",with:"LAN"),expected:a.replacingOccurrences(of:"LLN3",with:"LAN")))
         precondition(!MacNativeManifest.matches(marker:a,expected:new))

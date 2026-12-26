@@ -325,6 +325,9 @@ struct NetworkDiagnostic: Decodable {
     private let structuredReports: MacStructuredReportQueue
     private var structuredReportTimer: Timer?
     @Published var log = "Select your own GTA IV 1.0.8.0 game folder.\n"
+    // Why the last native rebuild failed, in the installer's own words.
+    @Published var installProblem: String?
+    var installNeedsSpace: Bool { installProblem?.contains("Not enough build space") == true }
     @Published var status = "Not installed"
     private var server: Process?
     private var serverLifetime: MacRelayLifetime?
@@ -417,7 +420,7 @@ struct NetworkDiagnostic: Decodable {
         return server?.isRunning == true
     }
     var version: String {
-        Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "0.4.0"
+        Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "0.5.0"
     }
     var interfaceReady: Bool {
         !interfacesBusy && !interfacesFailed && interfaces.contains(where: { $0.ip == bind && MacDashboardPolicy.interface($0.ip) })
@@ -487,6 +490,7 @@ struct NetworkDiagnostic: Decodable {
         }
         save()
         busy = true
+        installProblem = nil
         status = "Installing local native build"
         let p = Process(), pipe = Pipe()
         p.executableURL = URL(fileURLWithPath: "/bin/bash")
@@ -505,7 +509,15 @@ struct NetworkDiagnostic: Decodable {
                 self.busy = false
                 self.refresh()
                 self.append("\nInstaller exit code: \(code)\n")
-                if code != 0 { self.reportError(.moduleMaintenance) }
+                if code != 0 {
+                    let lines = self.log.split(separator: "\n").map { $0.trimmingCharacters(in: .whitespaces) }.filter {
+                        !$0.isEmpty && !$0.hasPrefix("BUILD FAILED") && !$0.hasPrefix("Installer exit code") && !$0.hasPrefix("Freed ")
+                    }
+                    let reason = lines.last(where: { $0.contains("Not enough build space") || $0.contains("error:") || $0.contains("FAILED:") }) ?? lines.last ?? ""
+                    self.installProblem = String(reason.prefix(400))
+                    self.status = "Native rebuild failed"
+                    self.reportError(.moduleMaintenance)
+                }
             }
         }
         do { try p.run() } catch {
