@@ -185,6 +185,7 @@ test("integrated dashboard uses only explicit native LAN Play/Install and never 
     assert.ok(!calls.some(x=>x.name==="lan_play"));
     button("Back to servers").click();
     (await waitFor(()=>button("Game Setup"))).click();
+    await waitFor(()=>w.document.body.textContent.includes("A snapshot is a backup, not guest isolation"));
     deferStatus=true;
     (await waitFor(()=>button("VERIFY INSTALLATION"))).click();
     await waitFor(()=>finishOldStatus);
@@ -210,6 +211,7 @@ test("integrated dashboard uses only explicit native LAN Play/Install and never 
     let play=await waitFor(()=>button("PLAY / JOIN LAN"));
     assert.ok(!calls.some(x=>x.name==="lan_play"),"selection is not a launch");
     assert.equal(play.disabled,false);
+    assert.ok(w.document.body.textContent.includes("A snapshot is a backup, not isolation"));
     (await waitFor(()=>button("REFRESH")&&!button("REFRESH").disabled&&button("REFRESH"))).click();
     await waitFor(()=>button("USE DIRECT ADDRESS"));
     assert.equal(button("PLAY / JOIN LAN").disabled,true,"old selected scan cannot launch after refresh");
@@ -324,6 +326,14 @@ test("actual Community account screen handles bilingual native account operation
     assert.equal(w.localStorage.length,0);assert.equal(w.sessionStorage.length,0);
     assert.ok(!calls.some(x=>["lan_play","connect_server","host_server","save_settings"].includes(x.name)));
     assert.ok(calls.filter(x=>x.name.startsWith("community_account")).every(x=>!Object.hasOwn(x.args??{},"token")&&!Object.hasOwn(x.args??{},"origin")));
+    button("Zpět na servery").click();
+    (await waitFor(()=>button("Nastavení hry"))).click();
+    await waitFor(()=>button("OVĚŘIT INSTALACI"));
+    assert.ok(text().includes("Snímek je záloha, ne izolace hosta"));
+    assert.ok(text().includes("INSTALACE GTA IV"));
+    (await waitFor(()=>button("Nastavení"))).click();
+    await waitFor(()=>text().includes("PŘEDVOLBY KLIENTA"));
+    assert.ok(text().includes("Omezení animací"));
   } finally {
     w.close();
     for(const [name,descriptor] of previous){if(descriptor)Object.defineProperty(globalThis,name,descriptor);else delete globalThis[name];}

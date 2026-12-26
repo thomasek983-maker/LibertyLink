@@ -39,15 +39,15 @@ URL='http://127.0.0.1:18744/'
 def badge(page):
     page.evaluate("""() => {let badge=document.createElement('span');badge.textContent='SYNTHETIC FRONTEND PREVIEW · NO GAME';Object.assign(badge.style,{position:'fixed',right:'0',top:'0',zIndex:'9999',background:'#ffc45c',color:'#151515',padding:'4px 8px',font:'bold 10px sans-serif'});document.body.appendChild(badge)}""")
 
-def make_page(browser,width,height):
+def make_page(browser,width,height,language="en"):
     page=browser.new_page(viewport={'width':width,'height':height},reduced_motion='reduce')
-    page.add_init_script(INIT)
+    page.add_init_script(INIT.replace('language:"en"', 'language:"cs"') if language == "cs" else INIT)
     # No account network or external font request required for the fixture.
     page.route('https://**/*',lambda route:route.abort())
     page.goto(URL,wait_until='domcontentloaded')
     expect(page.locator('.server-row')).to_have_count(3,timeout=10000)
-    expect(page.get_by_role('button',name='PLAY / JOIN LAN')).to_be_enabled()
-    expect(page.get_by_role('button',name='COMMUNITY LOCKED')).to_be_disabled()
+    expect(page.get_by_role('button',name='HRÁT / PŘIPOJIT LAN' if language=='cs' else 'PLAY / JOIN LAN')).to_be_enabled()
+    expect(page.get_by_role('button',name='KOMUNITA UZAMČENA' if language=='cs' else 'COMMUNITY LOCKED')).to_be_disabled()
     expect(page.locator('.server-row-full')).to_be_disabled()
     assert page.evaluate('document.documentElement.scrollWidth <= innerWidth+1')
     page.evaluate('document.fonts.ready')
@@ -87,7 +87,13 @@ with sync_playwright() as p:
     active.screenshot(path=str(OUT/'active-local-relay-en.png'),full_page=True)
     compact=make_page(browser,1080,700)
     compact.screenshot(path=str(OUT/'server-browser-compact-en.png'))
-    for page in (desktop,compact,active):
+    czech=make_page(browser,1280,920,"cs")
+    czech.get_by_role("button",name="Nastavení hry",exact=True).click()
+    expect(czech.get_by_role("button",name="OVĚŘIT INSTALACI")).to_be_visible()
+    expect(czech.get_by_text("Snímek je záloha, ne izolace hosta",exact=False)).to_be_visible()
+    czech.wait_for_function('getComputedStyle(document.querySelector(".page-wrap")).opacity==="1"')
+    czech.screenshot(path=str(OUT/"game-setup-cs.png"))
+    for page in (desktop,compact,active,czech):
         assert page.evaluate('window.__llPreviewCalls.every(c=>!["lan_play","lan_install","host_server"].includes(c))')
     browser.close()
 print('PASS actual built frontend server list, full-row and stale selection, host/repair UX, desktop and compact screenshots. No game.')

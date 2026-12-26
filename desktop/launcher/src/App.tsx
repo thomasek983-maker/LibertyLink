@@ -487,7 +487,7 @@ function App() {
                   {selectionStale && <div className="notice-box" role="status"><AlertTriangle size={17}/><span>{tr("LAN list changed. Select a current server again, or explicitly use this direct address.","Seznam LAN se změnil. Znovu vyber aktuální server nebo potvrď přímou adresu.")}</span></div>}
                   {selectionStale && <button className="button button-secondary server-connect-button" onClick={()=>setSelectedLan(null)} disabled={!!busy}>{tr("USE DIRECT ADDRESS","POUŽÍT PŘÍMOU ADRESU")}</button>}
                   <button className="button button-primary server-connect-button" disabled={!canLaunchLan} title={tr("Verify module, LAN and local story-save snapshot, then request GTA IV launch.","Ověřit modul, LAN a zálohu příběhového savu, poté spustit GTA IV.")} onClick={() => void launchLan()}>{nativeLanReady ? <Play size={16}/> : <LockKeyhole size={16}/>} {busy === "launch" ? tr("PREPARING GAME","PŘIPRAVUJI HRU") : nativeGameActive ? tr("GAME STARTING / ACTIVE","HRA STARTUJE / BĚŽÍ") : nativeLanReady ? tr("PLAY / JOIN LAN","HRÁT / PŘIPOJIT LAN") : tr("LAUNCH LOCKED","SPUŠTĚNÍ UZAMČENO")}</button>
-                  <div className="server-browser-note" role="status">{!nativeLanReady ? tr("Integrated Windows package required.","Je vyžadován integrovaný Windows balíček.") : !settings.gamePath.trim() ? tr("Choose your GTA IV folder first.","Nejprve vyber složku GTA IV.") : !moduleReady ? tr("Verify and install the current module in Game Setup.","Ověř a nainstaluj aktuální modul v Nastavení hry.") : selectionStale ? tr("Confirm the current endpoint before joining.","Před připojením potvrď aktuální adresu.") : !trustedLanAddress(settings.host) ? tr("Enter a private LAN address.","Zadej privátní LAN adresu.") : settings.port===27891 ? tr("27891 is the discovery port, not a game port.","27891 je vyhledávací port, ne herní port.") : !validLanNickname(settings.nickname) ? tr("Use up to 24 ASCII letters, digits, spaces, - or _ without leading or trailing spaces.","Přezdívka může mít nejvýše 24 ASCII znaků, bez mezery na začátku či konci.") : !interfaces.some(item => trustedLanAddress(item.ip) && (!settings.bindIp || settings.bindIp === item.ip)) ? tr("Choose an available network interface in Settings.","Vyber dostupný síťový adaptér v Nastavení.") : tr("LAN uses your local story world and verifies a local save snapshot. Not Community.","LAN používá tvůj lokální příběhový svět a ověřuje zálohu savu. Nejde o komunitu.")}</div>
+                  <div className="server-browser-note" role="status">{!nativeLanReady ? tr("Integrated Windows package required.","Je vyžadován integrovaný Windows balíček.") : !settings.gamePath.trim() ? tr("Choose your GTA IV folder first.","Nejprve vyber složku GTA IV.") : !moduleReady ? tr("Verify and install the current module in Game Setup.","Ověř a nainstaluj aktuální modul v Nastavení hry.") : selectionStale ? tr("Confirm the current endpoint before joining.","Před připojením potvrď aktuální adresu.") : !trustedLanAddress(settings.host) ? tr("Enter a private LAN address.","Zadej privátní LAN adresu.") : settings.port===27891 ? tr("27891 is the discovery port, not a game port.","27891 je vyhledávací port, ne herní port.") : !validLanNickname(settings.nickname) ? tr("Use up to 24 ASCII letters, digits, spaces, - or _ without leading or trailing spaces.","Přezdívka může mít nejvýše 24 ASCII znaků, bez mezery na začátku či konci.") : !interfaces.some(item => trustedLanAddress(item.ip) && (!settings.bindIp || settings.bindIp === item.ip)) ? tr("Choose an available network interface in Settings.","Vyber dostupný síťový adaptér v Nastavení.") : tr("LAN uses your Windows account’s normal saves. A snapshot is a backup, not isolation. Guest story isolation and full co-op are not verified.","LAN používá běžné savy tvého účtu Windows. Snímek je záloha, ne izolace. Izolace hostů a plný co-op nejsou ověřeny.")}</div>
                   <button className="button button-secondary server-connect-button" disabled={!!busy || !trustedLanAddress(settings.host) || settings.port < 1024 || settings.port > 65535 || settings.port===27891 || !Number.isInteger(settings.port)} onClick={() => void runDiagnostics()}><Activity size={15}/>{tr("TEST CONNECTION","OTESTOVAT SPOJENÍ")}</button>
                   {diagnostic && <span className={"server-test-result " + (diagnostic.success ? "good-text":"bad-text")}>{diagnostic.success ? tr("LLN3 preflight passed","LLN3 kontrola prošla") : tr("Preflight failed","Kontrola selhala")}</span>}
                 </Panel>
@@ -515,22 +515,23 @@ function App() {
 
             {page === "gameSetup" && <section className="two-column">
               <Panel className="wide-panel">
-                <PanelTitle title="GTA IV INSTALLATION" detail="SELECT THE ORIGINAL GAME FOLDER" />
+                <PanelTitle title={tr("GTA IV INSTALLATION","INSTALACE GTA IV")} detail={tr("SELECT THE ORIGINAL GAME FOLDER","VYBER PŮVODNÍ SLOŽKU HRY")} />
                 <div className="game-detect-card">
                   <div className="game-icon"><Gamepad2 size={27} /></div>
-                  <div className="game-detect-copy"><strong>Grand Theft Auto IV</strong><span>{gameStatus?.details || "Choose Verify installation to check this folder."}</span></div>
+                  <div className="game-detect-copy"><strong>Grand Theft Auto IV</strong><span>{gameStatus?.details || tr("Choose Verify installation to check this folder.","Klikni na Ověřit instalaci pro kontrolu této složky.")}</span></div>
                   <div className={"status-tag " + (moduleReady ? "tag-good" : "tag-warn")}>{moduleLabel}</div>
                 </div>
-                <Field label="GAME DIRECTORY"><input value={settings.gamePath} onChange={e => patch({ gamePath: e.target.value })} placeholder="Select your GTA IV folder..." /></Field>
-                <div className="panel-actions"><button className="button button-primary" onClick={() => void chooseGameFolder()} disabled={!!busy}><FolderOpen size={15} /> BROWSE FOLDER</button><button className="button button-secondary" onClick={() => void refreshGame()}><RefreshCw size={15} /> VERIFY INSTALLATION</button>{nativeLanReady && <button className="button button-secondary" disabled={!!busy || nativeGameActive || !canInstallModule} onClick={() => void installNativeModule()}><ArrowDownToLine size={15} /> {busy === "install" ? "INSTALLING" : gameStatus?.state==="updateRequired" ? "UPDATE MODULE" : "INSTALL MODULE"}</button>}</div>
-                <div className="notice-box"><ShieldCheck size={17} /><span>LibertyLink only changes files recorded in its installation receipt. Your saves and unrelated mods are preserved.</span></div>
+                <Field label={tr("GAME DIRECTORY","SLOŽKA HRY")}><input value={settings.gamePath} onChange={e => patch({ gamePath: e.target.value })} placeholder={tr("Select your GTA IV folder...","Vyber složku GTA IV...")} /></Field>
+                <div className="panel-actions"><button className="button button-primary" onClick={() => void chooseGameFolder()} disabled={!!busy}><FolderOpen size={15} /> {tr("BROWSE FOLDER","VYBRAT SLOŽKU")}</button><button className="button button-secondary" onClick={() => void refreshGame()}><RefreshCw size={15} /> {tr("VERIFY INSTALLATION","OVĚŘIT INSTALACI")}</button>{nativeLanReady && <button className="button button-secondary" disabled={!!busy || nativeGameActive || !canInstallModule} onClick={() => void installNativeModule()}><ArrowDownToLine size={15} /> {busy === "install" ? tr("INSTALLING","INSTALUJI") : gameStatus?.state==="updateRequired" ? tr("UPDATE MODULE","AKTUALIZOVAT MODUL") : tr("INSTALL MODULE","INSTALOVAT MODUL")}</button>}</div>
+                <div className="notice-box"><ShieldCheck size={17} /><span>{tr("Module installation changes only checked files recorded in the installation receipt. It does not modify saves or unrelated mods.","Instalace modulu mění jen ověřené soubory uvedené v instalačním záznamu. Savy ani ostatní mody nemění.")}</span></div>
+                <div className="notice-box"><AlertTriangle size={17}/><span>{tr("LAN uses this Windows account’s normal saves. A snapshot is a backup, not guest isolation; GTA IV and cloud synchronization may change active saves. Full co-op is not verified.","LAN používá běžné savy tohoto účtu Windows. Snímek je záloha, ne izolace hosta; GTA IV a cloud mohou aktivní savy změnit. Plný co-op není ověřen.")}</span></div>
               </Panel>
               <Panel>
-                <PanelTitle title="COMPATIBILITY" detail="CURRENT GAME ADAPTER STATUS" />
-                <Checklist ok={!!gameStatus?.gameDetected} title="Game executable" detail={gameStatus?.gameDetected ? "Compatible GTA IV 1.2.0.59" : "Compatibility not verified"} />
-                <Checklist ok={moduleReady} title="LibertyLink module" detail={moduleLabel} />
-                <Checklist ok={!!runtime} title="Platform" detail={runtime ? runtime.os + " · " + runtime.arch : "Detecting"} />
-                <div className="muted-copy small">The launcher does not downgrade or replace your original game executable.</div>
+                <PanelTitle title={tr("COMPATIBILITY","KOMPATIBILITA")} detail={tr("CURRENT GAME ADAPTER STATUS","STAV HERNÍHO MODULU")} />
+                <Checklist ok={!!gameStatus?.gameDetected} title={tr("Game executable","Spustitelný soubor hry")} detail={gameStatus?.gameDetected ? tr("Compatible GTA IV 1.2.0.59","Kompatibilní GTA IV 1.2.0.59") : tr("Compatibility not verified","Kompatibilita neověřena")} />
+                <Checklist ok={moduleReady} title={tr("LibertyLink module","Modul LibertyLink")} detail={moduleLabel} />
+                <Checklist ok={!!runtime} title={tr("Platform","Platforma")} detail={runtime ? runtime.os + " · " + runtime.arch : tr("Detecting","Zjišťuji")} />
+                <div className="muted-copy small">{tr("The launcher does not downgrade or replace your original game executable.","Launcher nesnižuje verzi ani nenahrazuje původní spustitelný soubor hry.")}</div>
               </Panel>
             </section>}
 
@@ -580,20 +581,20 @@ function App() {
 
             {page === "settings" && <section className="two-column">
               <Panel>
-                <PanelTitle title="GENERAL" detail="YOUR CLIENT PREFERENCES" />
-                <Field label="NICKNAME"><input value={settings.nickname} maxLength={24} onChange={e => patch({ nickname: e.target.value })} /></Field>
-                <Field label="LANGUAGE"><select value={settings.language} onChange={e => patch({ language: e.target.value })}><option value="cs">Čeština</option><option value="en">English</option></select></Field>
-                <ToggleRow title="Reduced motion" detail="Reduce animated transitions and movement." value={settings.reducedMotion} onChange={value => patch({ reducedMotion: value })} />
+                <PanelTitle title={tr("GENERAL","OBECNÉ")} detail={tr("YOUR CLIENT PREFERENCES","PŘEDVOLBY KLIENTA")} />
+                <Field label={tr("NICKNAME","PŘEZDÍVKA")}><input value={settings.nickname} maxLength={24} onChange={e => patch({ nickname: e.target.value })} /></Field>
+                <Field label={tr("LANGUAGE","JAZYK")}><select value={settings.language} onChange={e => patch({ language: e.target.value })}><option value="cs">Čeština</option><option value="en">English</option></select></Field>
+                <ToggleRow title={tr("Reduced motion","Omezení animací")} detail={tr("Reduce animated transitions and movement.","Omez animované přechody a pohyb.")} value={settings.reducedMotion} onChange={value => patch({ reducedMotion: value })} />
               </Panel>
               <Panel>
-                <PanelTitle title="NETWORK DEFAULTS" detail="CONNECTION PREFERENCES" />
-                <Field label="DEFAULT SERVER IP"><input value={settings.host} onChange={e => patch({ host: e.target.value })} /></Field>
-                <Field label="DEFAULT PORT"><input type="number" value={settings.port} onChange={e => patch({ port: Number(e.target.value) || 27890 })} /></Field>
-                <Field label="LOCAL INTERFACE"><select value={settings.bindIp} onChange={e => patch({ bindIp: e.target.value })}><option value="">Automatic</option>{interfaces.map(item => <option value={item.ip} key={item.ip}>{item.ip} — {item.name}</option>)}</select></Field>
+                <PanelTitle title={tr("NETWORK DEFAULTS","VÝCHOZÍ SÍŤ")} detail={tr("CONNECTION PREFERENCES","PŘEDVOLBY PŘIPOJENÍ")} />
+                <Field label={tr("DEFAULT SERVER IP","VÝCHOZÍ IP SERVERU")}><input value={settings.host} onChange={e => patch({ host: e.target.value })} /></Field>
+                <Field label={tr("DEFAULT PORT","VÝCHOZÍ PORT")}><input type="number" value={settings.port} onChange={e => patch({ port: Number(e.target.value) || 27890 })} /></Field>
+                <Field label={tr("LOCAL INTERFACE","SÍŤOVÝ ADAPTÉR")}><select value={settings.bindIp} onChange={e => patch({ bindIp: e.target.value })}><option value="">{tr("Automatic","Automaticky")}</option>{interfaces.map(item => <option value={item.ip} key={item.ip}>{item.ip} — {item.name}</option>)}</select></Field>
               </Panel>
               <Panel className="wide-panel">
-                <PanelTitle title="ABOUT LIBERTYLINK" detail="CLIENT INFORMATION" />
-                <div className="about-grid"><AboutItem icon={<Monitor size={17} />} label="PLATFORM" value={runtime ? runtime.os + " / " + runtime.arch : "Detecting"} /><AboutItem icon={<FileCheck2 size={17} />} label="LAUNCHER" value="0.5.0-dev.1" /><AboutItem icon={<Network size={17} />} label="NETWORK" value="LLN3" /><AboutItem icon={<ShieldCheck size={17} />} label="WORLD MODEL" value="Original Liberty City overlay" /></div>
+                <PanelTitle title={tr("ABOUT LIBERTYLINK","O LIBERTYLINK")} detail={tr("CLIENT INFORMATION","INFORMACE O KLIENTOVI")} />
+                <div className="about-grid"><AboutItem icon={<Monitor size={17} />} label={tr("PLATFORM","PLATFORMA")} value={runtime ? runtime.os + " / " + runtime.arch : tr("Detecting","Zjišťuji")} /><AboutItem icon={<FileCheck2 size={17} />} label="LAUNCHER" value="0.5.0-dev.1" /><AboutItem icon={<Network size={17} />} label={tr("NETWORK","SÍŤ")} value="LLN3" /><AboutItem icon={<ShieldCheck size={17} />} label={tr("WORLD MODEL","MODEL SVĚTA")} value={tr("Original Liberty City overlay","Původní Liberty City s multiplayerem")} /></div>
               </Panel>
             </section>}
           </motion.div>
