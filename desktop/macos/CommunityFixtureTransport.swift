@@ -259,6 +259,65 @@ final class LLFixtureTransport {
             } catch { interrupted(); throw LLFixtureFailure.uncertain }
         }
     }
+    // The rendered fixture reads five views before showing a confirm screen.
+    // Its display snapshot can outlive the strict 2s transport mutation gate,
+    // especially on an Apple worker with paced exchanges. Re-read only the
+    // prerequisites of that exact typed confirmation, compare with the view
+    // that was originally delivered, then apply the unchanged strict gate.
+    // No mutation retry, invented pose, broader authority, or resumed key.
+    // Abort stays on the original gate (there is no immutable attempt ID in
+    // this fixture wire to establish a later active-attempt confirmation).
+    private enum RenderedWitness: Equatable {
+        case property(LLFixtureProperties, LLFixtureCatalog?)
+        case start(LLFixtureActivity, [LLFixtureRoute])
+    }
+    private func renderedWitness(_ command: LLFixtureCommand, key: LLFixturePeer) throws -> RenderedWitness? {
+        try exclusive {
+            _ = try requireConnected(key); guard nativeClaimed else { throw LLFixtureFailure.refused }
+            if command.op.propertyMutation {
+                guard let p = properties?.value, p.revision == command.revision else { return nil }
+                switch command.op {
+                case .claimApartment, .claimGarage, .transferGarage:
+                    guard let c = catalog?.value else { return nil }
+                    return .property(p,c)
+                case .releaseApartment, .releaseGarage: return .property(p,nil)
+                default: return nil
+                }
+            }
+            if command.op == .start {
+                guard let a = activity?.value, let r = routes?.value else { return nil }
+                return .start(a,r)
+            }
+            return nil
+        }
+    }
+    private func renderedConflict(_ command: LLFixtureCommand, key: LLFixturePeer) throws -> [UInt8] {
+        try exclusive {
+            _ = try requireConnected(key);guard nativeClaimed else { throw LLFixtureFailure.refused }
+            return try LLFixtureDomainReply(status:.conflict,value:nil).cid2(command.op,peer:key)
+        }
+    }
+    // Only the serial, explicitly disposable rendered child owner calls this.
+    // The child's preceding P/T sample still must be fresh at every step;
+    // never synthesize an update to extend the existing pose/lease guard.
+    func nativeRenderedReply(_ command: LLFixtureCommand, key: LLFixturePeer,
+                             wait: () -> Void = { Thread.sleep(forTimeInterval:0.30) }) throws -> [UInt8] {
+        guard command.op.propertyMutation || command.op == .start else { return try nativeReply(command,key:key) }
+        guard let old = try renderedWitness(command,key:key) else { return try renderedConflict(command,key:key) }
+        let reads: [LLFixtureOpcode]
+        switch old {
+        case .property(_, let c): reads = c == nil ? [.properties] : [.properties,.catalog]
+        case .start: reads = [.routes,.status]
+        }
+        for op in reads {
+            wait() // dedicated fixture worker, not game/render thread
+            let reply = try domain(LLFixtureCommand(op),native:key)
+            guard reply.status == .ok else { return try renderedConflict(command,key:key) }
+        }
+        guard try renderedWitness(command,key:key) == old else { return try renderedConflict(command,key:key) }
+        wait()
+        return try nativeReply(command,key:key)
+    }
     // Exact native generation check immediately before delivering typed response.
     // Called by dedicated worker, not a game frame.
     func nativeReply(_ command: LLFixtureCommand, key: LLFixturePeer) throws -> [UInt8] {
@@ -282,7 +341,7 @@ final class LLFixtureTransport {
 // A dedicated, already authenticated inherited fixture channel (not a pipe
 // listener or actual game identity). The caller must establish parent/child
 // identity. The native worker never sees a bearer, ticket, binding or JSON.
-func llFixtureServeNative(transport: LLFixtureTransport, child: LLFixtureChannel) throws {
+func llFixtureServeNative(transport: LLFixtureTransport, child: LLFixtureChannel, rendered: Bool = false) throws {
     let key = try transport.claimNative()
     defer { child.close(); try? transport.releaseNative(key) }
     try child.write(Array("CID2".utf8)+key.wire,until:llDeadline(2_000))
@@ -300,7 +359,7 @@ func llFixtureServeNative(transport: LLFixtureTransport, child: LLFixtureChannel
             var r = LLFixtureReader(try child.readExactly(2,until:until))
             let size = try Int(r.u16()); guard (1...89).contains(size) else { throw LLFixtureFailure.invalid }
             let command = try LLFixtureCommand.parse(child.readExactly(size,until:until))
-            reply = try transport.nativeReply(command,key:key)
+            reply = try rendered ? transport.nativeRenderedReply(command,key:key) : transport.nativeReply(command,key:key)
         } else { throw LLFixtureFailure.invalid }
         try transport.requireNative(key)
         try child.write(reply,until:llDeadline(2_000))

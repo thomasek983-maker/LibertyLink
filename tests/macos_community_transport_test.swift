@@ -198,6 +198,31 @@ private final class Channel: LLFixtureChannel {
         receiptClock.tick();receiptChannel.read += [84,0];_ = try receiptTransport.pose(p)
         receiptChannel.read += reply(garage(2,"garage-b",newOwner,String(repeating:"f",count:32)))
         fails{_ = try receiptTransport.domain(transfer)};require(receiptChannel.closed)
-        print("PASS Swift strict B/T, CID2 schema/projection, garage transfer, mutation uncertainty, reconnect refresh, stale generation, replay, concurrency and logout")
+        // A rendered confirmation can outlive the worker's strict 2s view
+        // deadline because it reads five paced views. Keep that deadline;
+        // prove read-only revalidation accepts only an unchanged exact intent.
+        for change in 0...2 {
+            let rc=Clock(), channel=Channel(generation:1,binding:opaque(8))
+            let transport=LLFixtureTransport(session:Session(),connect:{_ in channel},clock:{rc.now})
+            _ = try transport.join();let key=try transport.claimNative()
+            channel.read += [84,0];_ = try transport.nativePose(p,key:key)
+            channel.read += reply(empty);_ = try transport.nativeReply(view,key:key)
+            rc.tick();channel.read += [84,0];_ = try transport.nativePose(p,key:key)
+            channel.read += reply(catalog);_ = try transport.nativeReply(cat,key:key)
+            rc.tick(1200);channel.read += [84,0];_ = try transport.nativePose(p,key:key)
+            rc.tick(1100);channel.read += [84,0];_ = try transport.nativePose(p,key:key)
+            let writesBefore=channel.writes.count
+            channel.read += reply(change==1 ? owned : empty)
+            let catalogUpdated=change==2 ? catalog.replacingOccurrences(of:#""available":true"#,with:#""available":false"#) : catalog
+            channel.read += reply(catalogUpdated)
+            if change==0 {channel.read += reply(owned)}
+            let result=try transport.nativeRenderedReply(c,key:key,wait:{rc.tick()})
+            let added=Array(channel.writes.dropFirst(writesBefore))
+            require(added.count == (change==0 ? 3 : 2),"unexpected mutation/read count")
+            require(added[0]==view.frame&&added[1]==cat.frame,"confirmation must first reread exact prerequisites")
+            if change==0 {require(added[2]==c.frame&&Array(result.prefix(4))==[100,3,0,200],"unchanged confirmation should apply once")}
+            else {require(Array(result.prefix(4))==[100,3,1,153],"changed revision or availability must conflict before write")}
+        }
+        print("PASS Swift strict B/T, CID2 schema/projection, garage transfer, mutation uncertainty, reconnect refresh, stale generation, replay, concurrency, logout and read-only rendered confirmation revalidation")
     }
 }

@@ -11,6 +11,7 @@
 #include <fcntl.h>
 #include <cerrno>
 #include <cstdlib>
+#include <cstdio>
 #include <cstring>
 #include <chrono>
 #include <thread>
@@ -81,6 +82,7 @@ struct Client{
            (n&&!exact(r.data()+HeaderSize,n)))return false;
         const auto bytes=std::span<const std::uint8_t>(r.data(),HeaderSize+n);
         if(!decode(bytes,key,c,reply))return false;
+        std::fprintf(stderr,"Rendered CID2 op=%u status=%u\n",unsigned(c.op),unsigned(status));
         frame.assign(bytes.begin(),bytes.end());return true;
     }
     bool quit(){std::uint8_t q='Q';return exact(&q,1,true);}

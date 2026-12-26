@@ -105,3 +105,16 @@ loopback TCP test against the actual C#/Go TLS/Node/SQLite stack passed; its
 hosted Unix PID, actual Windows named-pipe and Apple inherited-socket/Network
 variants have separate acceptance checks. The production menu and native game
 remain unchanged and Community stays disabled.
+
+The actual Apple rendered fixture exposed a freshness mismatch: five paced
+reads could age the property snapshot past the existing 2s transport mutation
+guard even while the menu's 15s display snapshot was valid. The fixture owner
+now refreshes only the relevant read-only prerequisites immediately before
+an already-confirmed property or start command, compares the full old and new
+views, and submits the original command once through the same strict 2s
+mutation/1.5s pose/revision/key gates. A changed revision, ownership, catalog,
+route or activity results in a conflict, not a replay or relaxed authority.
+The worker never invents a fresh pose. Abort remains on the original gate
+because no immutable attempt identity is available in this fixture wire.
+Controlled-clock Swift tests verify unchanged confirmation, changed revision,
+and changed availability, including zero mutation writes on conflict.
