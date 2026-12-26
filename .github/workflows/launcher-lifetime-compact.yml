@@ -1,0 +1,146 @@
+name: LibertyLink native relay lifetime and compact UI validation
+on:
+  push:
+    branches:
+      - validation/launcher-lifetime-compact-20261226
+permissions:
+  contents: read
+env:
+  SOURCE_SHA: 8468669dcb4be2e431746fb421a8076bfaec77d6
+concurrency:
+  group: liberty-launcher-lifetime-compact-qa
+  cancel-in-progress: false
+jobs:
+  windows-lifetime:
+    if: github.repository == 'thomasek983-maker/LibertyLink' && github.event_name == 'push' && github.ref == 'refs/heads/validation/launcher-lifetime-compact-20261226' && github.actor == 'thomasek983-maker'
+    runs-on: windows-2025
+    timeout-minutes: 18
+    env:
+      GOTOOLCHAIN: local
+      DOTNET_CLI_TELEMETRY_OPTOUT: '1'
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
+          ref: ${{ env.SOURCE_SHA }}
+      - uses: actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16
+        with:
+          go-version: '1.26.12'
+          cache: false
+      - uses: actions/setup-dotnet@26b0ec14cb23fa6904739307f278c14f94c95bf1
+        with:
+          dotnet-version: '8.0.416'
+      - name: Require ephemeral exact source and actual Go relay
+        shell: pwsh
+        run: |
+          if ($env:RUNNER_ENVIRONMENT -ne 'github-hosted' -or (git rev-parse HEAD) -ne $env:SOURCE_SHA) { throw 'Unexpected runner or source' }
+          Push-Location dedicated-server
+          go build -trimpath -o "$env:RUNNER_TEMP/ll-test-relay.exe" .
+          if ($LASTEXITCODE) { throw 'Relay build failed' }
+          Pop-Location
+      - name: Actual Windows Rust and C# parent pipe and stop behavior
+        shell: pwsh
+        run: |
+          rustc --edition=2021 --test desktop/launcher/src-tauri/src/lan_process.rs -o "$env:RUNNER_TEMP/ll-parent-test.exe"
+          if ($LASTEXITCODE) { throw 'Rust test build failed' }
+          $env:LL_TEST_RELAY="$env:RUNNER_TEMP/ll-test-relay.exe"
+          & "$env:RUNNER_TEMP/ll-parent-test.exe" --test-threads=1
+          if ($LASTEXITCODE) { throw 'Rust relay lifetime failed' }
+          Set-Content -Encoding ascii global.json '{"sdk":{"version":"8.0.416","rollForward":"disable"}}'
+          dotnet run --project tests/windows_relay_lifetime_fixture/Fixture.csproj -c Release -- "$env:RUNNER_TEMP/ll-test-relay.exe"
+          if ($LASTEXITCODE) { throw 'C# relay lifetime failed' }
+          dotnet build desktop/windows/LibertyLink.csproj -c Release -p:SelfContained=false -p:PublishSingleFile=false
+          if ($LASTEXITCODE) { throw 'Classic Windows launcher compile failed' }
+      - name: Verify corrected MSVC fixture and actual mission replay and hits
+        shell: cmd
+        run: |
+          for /f "usebackq tokens=*" %%I in (`"%ProgramFiles(x86)%\Microsoft Visual Studio\Installer\vswhere.exe" -latest -products * -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath`) do set "VSROOT=%%I"
+          if not defined VSROOT exit /b 1
+          call "%VSROOT%\Common7\Tools\VsDevCmd.bat" -arch=x86 -host_arch=x64 || exit /b 1
+          python -X utf8 tests/run_native_regressions.py --compiler cl --jobs 2 --case mac_community_frame_test --case relay_mission_hits_integration --case relay_mission_result_expiry_integration || exit /b 1
+  mac-lifetime:
+    if: github.repository == 'thomasek983-maker/LibertyLink' && github.event_name == 'push' && github.ref == 'refs/heads/validation/launcher-lifetime-compact-20261226' && github.actor == 'thomasek983-maker'
+    runs-on: [self-hosted, macOS, ARM64, libertylink-mac-build]
+    timeout-minutes: 12
+    steps:
+      - name: Require authorized isolated nonpersonal Mac account
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$RUNNER_ENVIRONMENT" = self-hosted
+          test "$RUNNER_NAME" = LibertyBuild-Mac-persistent
+          test "$(uname -m)" = arm64
+          test "$(id -un)" = libertybuild
+          test "$(id -u)" -ne 0
+          test "$HOME" = /Users/libertybuild
+          if id -Gn | tr ' ' '\n' | grep -qx admin; then exit 1; fi
+          for home in /Users/*; do
+            case "$home" in /Users/libertybuild|/Users/Shared) continue ;; esac
+            test ! -d "$home" || test ! -x "$home" || exit 1
+          done
+          for path in "$RUNNER_TEMP" "$GITHUB_WORKSPACE"; do
+            canonical="$(cd -P -- "$path" && pwd -P)"
+            case "$canonical" in /Users/libertybuild/*) ;; *) exit 1 ;; esac
+          done
+          test "$(uname -s)" = Darwin
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
+          ref: ${{ env.SOURCE_SHA }}
+      - name: Prepare isolated tool cache
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$SOURCE_SHA"
+          mkdir -p "$RUNNER_TEMP/ll-current-cross-toolcache"
+          echo "RUNNER_TOOL_CACHE=$RUNNER_TEMP/ll-current-cross-toolcache" >> "$GITHUB_ENV"
+      - uses: actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16
+        with:
+          go-version: '1.26.12'
+          cache: false
+      - name: Actual isolated Apple Swift and Go parent lifetime tests
+        shell: bash
+        run: |
+          set -euo pipefail
+          python3 tests/macos_relay_lifetime_test.py
+          python3 tests/macos_dashboard_contract.py
+          python3 tests/macos_dashboard_policy_test.py
+          xcrun swiftc -disable-sandbox -swift-version 5 -parse-as-library -target arm64-apple-macos15.0 \
+            desktop/macos/LibertyLink.swift desktop/macos/MacSaveProtection.swift desktop/macos/LauncherDashboard.swift \
+            desktop/macos/StructuredDiagnostics.swift desktop/macos/MacCommunityProfile.swift \
+            -o "$RUNNER_TEMP/ll-lifetime-app"
+          test "$(lipo -archs "$RUNNER_TEMP/ll-lifetime-app")" = arm64
+  windows-frontend-visual:
+    if: github.repository == 'thomasek983-maker/LibertyLink' && github.event_name == 'push' && github.ref == 'refs/heads/validation/launcher-lifetime-compact-20261226' && github.actor == 'thomasek983-maker'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
+          ref: ${{ env.SOURCE_SHA }}
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
+        with:
+          node-version: '24.24.0'
+      - name: Build exact Windows frontend and install headless visual tool
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$SOURCE_SHA"
+          (cd desktop/launcher && npm ci && npm run build)
+          python3 -m venv "$RUNNER_TEMP/ll-visual"
+          "$RUNNER_TEMP/ll-visual/bin/pip" install 'playwright==1.62.0'
+          "$RUNNER_TEMP/ll-visual/bin/python" -m playwright install --with-deps chromium --only-shell
+      - name: Real frontend server, host and setup screenshots
+        run: |
+          set -euo pipefail
+          python3 -m http.server 18744 --bind 127.0.0.1 --directory desktop/launcher/dist > "$RUNNER_TEMP/ll-ui.log" 2>&1 &
+          server=$!
+          trap 'kill "$server" 2>/dev/null || true' EXIT
+          for i in {1..20}; do curl -fsS http://127.0.0.1:18744/ >/dev/null && break; sleep .5; done
+          "$RUNNER_TEMP/ll-visual/bin/python" tests/desktop_dashboard_visual.py
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: windows-frontend-visible-cards
+          path: desktop-dashboard-visual/*.png
+          retention-days: 1
+          if-no-files-found: error
