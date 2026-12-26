@@ -238,3 +238,52 @@ test('operator registration lock takes precedence over previously open settings'
   assert.equal((await call('/v1/admin/settings',{method:'PATCH',bearer:key,body:{allowRegistration:true}}))[0],403);
   assert.equal((await call('/v1/accounts',{method:'POST',body:creds}))[0],403);
 });
+
+test('one portal identity across Windows and Mac sessions, selective and global revocation',async t=>{
+  const portal='https://portal.example';
+  const s=createCommunity({adminKey:key,proxy:true,publicOrigin:portal});trackServer(t,s);
+  s.listen(0,'127.0.0.1');await once(s,'listening');
+  const root='http://127.0.0.1:'+s.address().port;
+  const call=async(path,{method='GET',origin,bearer,body,ip='192.0.2.10',expect=200}={})=>{
+    const response=await fetch(root+path,{method,headers:{'X-Real-IP':ip,
+      ...(origin?{Origin:origin}:{}),...(bearer?{Authorization:'Bearer '+bearer}:{}),
+      ...(body===undefined?{}:{'Content-Type':'application/json'})},
+      body:body===undefined?undefined:JSON.stringify(body)});
+    assert.equal(response.status,expect,path);
+    assert.equal(response.headers.get('access-control-allow-origin'),origin===portal&&path!=='/v1/entry'?portal:null,path);
+    return expect===204?null:response.json();
+  };
+  await call('/v1/accounts',{method:'OPTIONS',origin:portal,expect:204});
+  await call('/v1/accounts',{method:'OPTIONS',origin:'https://foreign.example',expect:403});
+  await call('/v1/accounts',{method:'POST',origin:portal,body:creds,expect:403});
+  await call('/v1/admin/settings',{method:'PATCH',bearer:key,body:{allowRegistration:true},ip:'127.0.0.1'});
+  const web=await call('/v1/accounts',{method:'POST',origin:portal,body:creds,expect:201});
+  // Browser, Windows and Mac are independent sessions of one account, never three profiles.
+  const win=await call('/v1/login',{method:'POST',body:creds,ip:'192.0.2.11'});
+  const mac=await call('/v1/login',{method:'POST',body:{...creds,username:creds.username.toUpperCase()},ip:'192.0.2.12'});
+  assert.equal(new Set([web.token,win.token,mac.token]).size,3);
+  assert.equal(win.account.id,web.account.id);assert.equal(mac.account.id,web.account.id);
+  await call('/v1/me',{method:'PATCH',bearer:win.token,body:{preferredMode:'Jobs'},ip:'192.0.2.11'});
+  assert.deepEqual(await call('/v1/me',{bearer:web.token,origin:portal}),{...web.account,preferredMode:'Jobs'});
+  assert.deepEqual(await call('/v1/me',{bearer:mac.token,ip:'192.0.2.12'}),{...web.account,preferredMode:'Jobs'});
+  await call('/v1/me',{method:'PATCH',bearer:web.token,origin:'https://foreign.example',body:{preferredMode:'Racing'},expect:403});
+  await call('/v1/entry',{method:'POST',bearer:web.token,origin:portal,body:{},expect:403});
+  await call('/v1/logout',{method:'POST',bearer:win.token,ip:'192.0.2.11'});
+  await call('/v1/me',{bearer:win.token,expect:401});
+  assert.equal((await call('/v1/me',{bearer:mac.token})).preferredMode,'Jobs');
+  assert.equal((await call('/v1/me',{bearer:web.token,origin:portal})).preferredMode,'Jobs');
+  await call('/v1/logout-all',{method:'POST',bearer:web.token,origin:portal});
+  for(const session of [web,win,mac])await call('/v1/me',{bearer:session.token,expect:401});
+  const fresh=await call('/v1/login',{method:'POST',body:creds,ip:'192.0.2.12'});
+  assert.equal(fresh.account.id,web.account.id);assert.equal(fresh.preferredMode,'Jobs');
+  const newPassword='another fixture password';
+  const web2=await call('/v1/login',{method:'POST',origin:portal,body:creds});
+  await call('/v1/password',{method:'POST',bearer:web2.token,origin:portal,body:{currentPassword:creds.password,newPassword}});
+  await call('/v1/me',{bearer:fresh.token,expect:401});
+  await call('/v1/login',{method:'POST',body:creds,expect:401});
+  const restored=await call('/v1/login',{method:'POST',body:{...creds,password:newPassword}});
+  assert.equal(restored.account.id,web.account.id);assert.equal(restored.preferredMode,'Jobs');
+  await call('/v1/admin/settings',{method:'PATCH',bearer:key,body:{allowRegistration:false},ip:'127.0.0.1'});
+  assert.equal((await call('/health')).registrationOpen,false);
+  const world=(await call('/v1/servers')).servers[0];assert.equal(world.joinable,false);assert.equal(world.online,false);
+});

@@ -10,7 +10,7 @@ internal sealed partial class Launcher
 {
     private static readonly HttpClient CommunityHttp = new(new HttpClientHandler
     {
-        AllowAutoRedirect = false, UseCookies = false
+        AllowAutoRedirect = false, UseCookies = false, UseProxy = false
     }) { Timeout = TimeSpan.FromSeconds(8), MaxResponseContentBufferSize = 65536 };
 
     private static Uri? CommunityOrigin()
@@ -30,11 +30,15 @@ internal sealed partial class Launcher
         return token;
     }
 
+    private static bool CommunityAuthenticatedRoute(string route) => route is "me" or "logout" or "logout-all" or "password" or "entry";
+
     private static async Task<JsonElement> CommunityRequest(Uri origin, string route, string? token, object? payload)
     {
+        if (origin != CommunityOrigin() || route is not ("servers" or "login" or "accounts") && !CommunityAuthenticatedRoute(route))
+            throw new InvalidOperationException("Invalid Community request");
         var method = route == "servers" ? HttpMethod.Get : route == "me" ? HttpMethod.Patch : HttpMethod.Post;
         using var request = new HttpRequestMessage(method, new Uri(origin, "/v1/" + route));
-        if (token != null && route != "servers") request.Headers.Authorization = new("Bearer", token);
+        if (token != null && CommunityAuthenticatedRoute(route)) request.Headers.Authorization = new("Bearer", token);
         if (payload != null) request.Content = JsonContent.Create(payload);
         using var response = await CommunityHttp.SendAsync(request);
         if (response.StatusCode != HttpStatusCode.OK && response.StatusCode != HttpStatusCode.Created)

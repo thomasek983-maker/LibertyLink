@@ -10,6 +10,17 @@ internal sealed partial class Launcher
         var origin = CommunityOrigin();
         if (origin == null || origin.Host != "127.0.0.1")
             throw new InvalidOperationException("Expected a loopback HTTPS endpoint");
+        // A stale/malicious origin or unlisted route must be refused before HTTP.
+        foreach (var bad in new[] { (Origin: origin, Route: "../admin/settings"),
+                                    (Origin: new Uri("https://127.0.0.1:1"), Route: "login") })
+        {
+            try
+            {
+                await CommunityRequest(bad.Origin, bad.Route, null, null);
+                throw new Exception("Unexpected Community request accepted");
+            }
+            catch (InvalidOperationException e) when (e.Message == "Invalid Community request") { }
+        }
         var user = new { username = "ClientTest", password = Guid.NewGuid().ToString("N") };
         var registration = await CommunityRequest(origin, "accounts", null, user);
         var token = CheckedSession(registration, user.username);

@@ -742,8 +742,11 @@ internal sealed partial class Launcher
                         item.GetProperty("mode").GetString() != "Freeroam" ||
                         item.GetProperty("joinable").GetBoolean() && !item.GetProperty("online").GetBoolean())
                         throw new InvalidDataException("Invalid server directory");
-                    directory.Text = $"{item.GetProperty("name").GetString()} · {item.GetProperty("mode").GetString()} · " +
-                        (item.GetProperty("joinable").GetBoolean() ? (cz ? "Klient nepodporován" : "Client unsupported") : "OFFLINE");
+                    var stateLabel = item.GetProperty("joinable").GetBoolean()
+                        ? (cz ? "ONLINE · Klient nepodporován" : "ONLINE · Client unsupported")
+                        : item.GetProperty("online").GetBoolean()
+                            ? (cz ? "ONLINE · Vstup uzavřen" : "ONLINE · Entry closed") : "OFFLINE";
+                    directory.Text = $"{item.GetProperty("name").GetString()} · {item.GetProperty("mode").GetString()} · {stateLabel}";
                     return;
                 }
                 if (route is "login" or "accounts")
@@ -762,8 +765,12 @@ internal sealed partial class Launcher
             catch (Exception error)
             {
                 if (community.IsDisposed) return;
-                if (error is System.Net.Http.HttpRequestException { StatusCode: System.Net.HttpStatusCode.Unauthorized }) communitySession = null;
-                if (route == "servers") directory.Text = cz ? "Seznam nedostupný" : "Directory unavailable";
+                if (route == "servers")
+                {
+                    directory.Text = cz ? "Seznam nedostupný" : "Directory unavailable";
+                    return; // Directory refresh must not revoke the independent account session.
+                }
+                if (CommunityAuthenticatedRoute(route) && error is System.Net.Http.HttpRequestException { StatusCode: System.Net.HttpStatusCode.Unauthorized }) communitySession = null;
                 message.Text = route == "logout" ? (cz ? "Odhlášeno pouze lokálně" : "Signed out locally only")
                     : (cz ? "Požadavek selhal. Zkontroluj údaje a připojení." : "Request failed. Check credentials and connection.");
             }
