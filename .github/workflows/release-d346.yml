@@ -1,0 +1,110 @@
+name: Stage exact Community prerelease d346
+
+on:
+  push:
+    branches: [validation/release-d346-20261226]
+    paths: ['.github/workflows/release-d346.yml']
+
+permissions:
+  contents: write
+  actions: read
+concurrency:
+  group: release-d346
+  cancel-in-progress: false
+
+jobs:
+  release:
+    if: github.repository == 'thomasek983-maker/LibertyLink' && github.ref == 'refs/heads/validation/release-d346-20261226'
+    runs-on: ubuntu-latest
+    timeout-minutes: 12
+    env:
+      GH_TOKEN: ${{ github.token }}
+      REPO: thomasek983-maker/LibertyLink
+      SOURCE: d346ea4cc9e376df3c7b32be60c29cb88677959f
+      TREE: 74d692c31eb419b6589a93d66a106e4fea4dfcdd
+      TAG: v0.5.0-community-preview.3
+    steps:
+      - name: Fetch and verify exact previously tested artifacts
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$(gh api "repos/$REPO" --jq .private)" = false
+          test "$(gh api "repos/$REPO/git/commits/$SOURCE" --jq .tree.sha)" = "$TREE"
+          test "$(gh api "repos/$REPO/actions/runs/51987141794" --jq .conclusion)" = success
+          gh api "repos/$REPO/actions/artifacts/17928146550" > artifact.json
+          jq -e '.expired == false and .workflow_run.id == 51987141794 and .digest == "sha256:d7bd0ceb7c8669d41b61f3f2fb82959ba39c5d40661d88977e0d968209954265"' artifact.json
+          gh api "repos/$REPO/actions/artifacts/17928146550/zip" > windows.zip
+          echo 'd7bd0ceb7c8669d41b61f3f2fb82959ba39c5d40661d88977e0d968209954265  windows.zip' | sha256sum -c -
+          gh api "repos/$REPO/git/blobs/c96028aaebe4ac30c84769e1bb0cdc6815289317" --jq .content | base64 --decode > LibertyLink-macOS-arm64-d346.zip
+          test "$(wc -c < LibertyLink-macOS-arm64-d346.zip)" = 3762118
+          python3 - <<'PY'
+          import zipfile,pathlib,os
+          def one(z,name):
+              paths=[i for i in z.infolist() if not i.is_dir() and pathlib.PurePosixPath(i.filename).name==name]
+              assert len(paths)==1,name
+              return z.read(paths[0])
+          with zipfile.ZipFile('windows.zip') as z:
+              assert z.testzip() is None
+              assert one(z,'QA-SOURCE.txt').decode().strip()==os.environ['SOURCE']
+              assert one(z,'QA-TREE.txt').decode().strip()==os.environ['TREE']
+              for name in ('LibertyLink-Setup.exe','LibertyLink-Windows-Community-QA.zip'):
+                  pathlib.Path(name).write_bytes(one(z,name))
+          with zipfile.ZipFile('LibertyLink-macOS-arm64-d346.zip') as z:
+              assert z.testzip() is None
+          PY
+          cat > SHA256SUMS.txt <<'EOF'
+          df001d257820ee6ae95079a4cd06dcf726e146f43bc510ae5c95608bb6b8ff5d  LibertyLink-Setup.exe
+          96881e50ad8f191ae3c548ec08962b6602766b9b9efd84374fd2b06507a29d7a  LibertyLink-Windows-Community-QA.zip
+          15b8987795c0b79d5ec48e5e7292c0649986bd648382d73ec58676dffc6f13c8  LibertyLink-macOS-arm64-d346.zip
+          EOF
+          sha256sum -c SHA256SUMS.txt
+      - name: Prepare single experimental draft and verify uploaded bytes
+        shell: bash
+        run: |
+          set -euo pipefail
+          gh api --paginate "repos/$REPO/releases?per_page=100" --jq '.[].tag_name' > release-tags
+          if grep -Fxq "$TAG" release-tags; then echo 'Release already exists; refusing duplicate or overwrite'; exit 1; fi
+          test "$(gh api "repos/$REPO/git/matching-refs/tags/$TAG" --jq 'length')" = 0
+          cat > notes.md <<'EOF'
+          ## LibertyLink 0.5.0 experimental prerelease
+
+          Both packages are mod-only, built from the same exact source revision d346ea4cc9e376df3c7b32be60c29cb88677959f. Requires your own compatible GTA IV installation. No game executable or assets are included.
+
+          - Windows installer and portable package: native module, launcher/dashboard, local/remote session controls and Community account UI.
+          - Apple Silicon macOS: optimized ARM64 launcher, relay and adapter; isolated offline native startup/menu tested for 92 seconds with clean exit.
+          - Community account API: real HTTPS account creation, sign-in, profile and global sign-out verified with the operator; no self-service forgotten-password recovery yet.
+          - Account registration availability: check the official server health/launcher. Public registration must be explicitly enabled by the operator.
+          - Community gameplay remains disabled. Real cross-platform gameplay, full story co-op, save isolation with actual gameplay, jobs/properties and public gameplay are not verified. Do not treat this as version 1.0 or a stable release.
+          - SHA-256 checksums provided for the three exact packages.
+          EOF
+          gh release create "$TAG" --repo "$REPO" --target "$SOURCE" --title 'LibertyLink 0.5.0 Prerelease' --draft --prerelease --latest=false --notes-file notes.md LibertyLink-Setup.exe LibertyLink-Windows-Community-QA.zip LibertyLink-macOS-arm64-d346.zip SHA256SUMS.txt
+          gh api --paginate "repos/$REPO/releases?per_page=100" --jq ".[] | select(.tag_name == \"$TAG\")" > release.json
+          python3 - <<'PY'
+          import json,os,hashlib,pathlib
+          r=json.load(open('release.json'))
+          assert r['draft'] and r['prerelease'] and r['target_commitish']==os.environ['SOURCE']
+          names={'LibertyLink-Setup.exe','LibertyLink-Windows-Community-QA.zip','LibertyLink-macOS-arm64-d346.zip','SHA256SUMS.txt'}
+          assert {a['name'] for a in r['assets']}==names
+          for a in r['assets']:
+              p=pathlib.Path(a['name'])
+              assert a['state']=='uploaded' and a['size']==p.stat().st_size
+              assert a['digest']=='sha256:'+hashlib.sha256(p.read_bytes()).hexdigest()
+          print('VERIFIED_DRAFT',r['id'],r['html_url'])
+          PY
+      - name: Publish only if public registration is independently confirmed
+        shell: bash
+        run: |
+          set -euo pipefail
+          if ! curl --noproxy '*' -fsS --max-time 15 https://144.24.204.196/health > health.json || ! jq -e '.status == "ok" and .registrationOpen == true' health.json; then
+            echo 'Draft verified; public signup not confirmed. No publication.'
+            exit 0
+          fi
+          curl --noproxy '*' -fsS --max-time 15 https://144.24.204.196/v1/servers > directory.json
+          jq -e '(.servers | length) > 0 and all(.servers[]; .joinable == false)' directory.json
+          sed -i 's/Account registration availability: check the official server health\/launcher. Public registration must be explicitly enabled by the operator./Public account registration is open via the official HTTPS service; gameplay remains locked./' notes.md
+          rid=$(jq -er .id release.json)
+          gh api --method PATCH "repos/$REPO/releases/$rid" -F draft=false -F prerelease=true -f make_latest=false -f "body=$(cat notes.md)" > published.json
+          jq -e '.draft == false and .prerelease == true' published.json
+          gh api "repos/$REPO/git/ref/tags/$TAG" > tag.json
+          jq -e --arg sha "$SOURCE" '.object.type == "commit" and .object.sha == $sha' tag.json
+          jq -r .html_url published.json
