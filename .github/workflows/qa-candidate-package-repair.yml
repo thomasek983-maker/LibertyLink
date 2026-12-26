@@ -1,0 +1,114 @@
+name: LibertyLink exact candidate package repair (reuse verified binaries)
+on:
+  push:
+    branches:
+      - validation/qa-candidate-package-repair-20261226
+permissions:
+  contents: read
+  actions: read
+env:
+  SOURCE_SHA: 5fe3d9fac6c5cf99efff6c7289ca1edd43763984
+jobs:
+  portable-integration:
+    if: github.repository == 'thomasek983-maker/LibertyLink' && github.event_name == 'push' && github.ref == 'refs/heads/validation/qa-candidate-package-repair-20261226' && github.actor == 'thomasek983-maker'
+    runs-on: windows-2025
+    timeout-minutes: 18
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
+          ref: ${{ env.SOURCE_SHA }}
+      - name: Fetch exact successful engine and dashboard artifacts from run 51965962791
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          if ($env:RUNNER_ENVIRONMENT -ne 'github-hosted' -or (git rev-parse HEAD) -ne $env:SOURCE_SHA) { throw 'Unexpected runner or source' }
+          function FrozenArtifact($id,$expected,$dest) {
+            $archive=Join-Path $env:RUNNER_TEMP ("ll-artifact-$id.zip")
+            curl.exe --fail --location --silent --show-error --max-time 180 --header "Authorization: Bearer $env:GH_TOKEN" --output $archive "https://api.github.com/repos/thomasek983-maker/LibertyLink/actions/artifacts/$id/zip"
+            if ($LASTEXITCODE -ne 0 -or (Get-FileHash $archive -Algorithm SHA256).Hash.ToLowerInvariant() -ne $expected) { throw 'Exact frozen artifact digest mismatch' }
+            Expand-Archive -LiteralPath $archive -DestinationPath $dest
+          }
+          FrozenArtifact 17919178818 'a43485aa6216c92485d5259a03a865a8cf04359d18ace9a08ffe62d473872db5' 'dist-windows/portable'
+          FrozenArtifact 17918634451 '19c4de0b7e142330af895698be749f87c4c142e2ed9aef67a94bf365711f278c' 'dashboard-input'
+      - name: Verify combined native package and Tauri bridge probe (no game)
+        shell: pwsh
+        run: |
+          if ((git rev-parse HEAD) -ne $env:SOURCE_SHA) { throw 'Unexpected source commit' }
+          & ./desktop/windows/integrate-dashboard.ps1 -PortableDirectory dist-windows/portable -DashboardExecutable dashboard-input/libertylink-launcher.exe
+          if (!(Test-Path dist-windows/portable/LibertyLink-Dashboard.exe) -or !(Test-Path dist-windows/portable/LibertyLink-LAN-Bridge.txt)) { throw 'Primary dashboard package missing' }
+          Get-FileHash dist-windows/portable/LibertyLink-Dashboard.exe -Algorithm SHA256
+          Set-Content -Encoding ascii dist-windows/portable/QA-SOURCE.txt "$env:SOURCE_SHA"
+          Copy-Item docs/COMMUNITY-SHARED-IDENTITY.md dist-windows/portable/
+          Set-Content -Encoding ascii dist-windows/portable/START-HERE.txt @'
+          INTERNAL LAN QA ONLY; NOT A PUBLIC RELEASE
+          Start LibertyLink-Dashboard.exe. Back up saves first.
+          Community account client is available for operator-configured testing only.
+          Gameplay and real native profiles remain unverified and Community locked.
+          '@
+          python -X utf8 tests/windows_qa_installer_contract.py
+          if ($LASTEXITCODE) { throw 'Installer contract failed' }
+          & ./tools/windows-qa-installer.ps1 -SourceSHA $env:SOURCE_SHA
+          New-Item -ItemType Directory -Force qa-output | Out-Null
+          Copy-Item dist-windows/LibertyLink-Setup.exe qa-output/
+          Compress-Archive dist-windows/portable/* qa-output/LibertyLink-Windows-LAN-QA.zip
+          $lines=Get-ChildItem qa-output/*.exe,qa-output/*.zip | ForEach-Object { "$((Get-FileHash $_.FullName -Algorithm SHA256).Hash.ToLowerInvariant())  $($_.Name)" }
+          Set-Content -Encoding ascii qa-output/SHA256SUMS.txt $lines
+          Get-Content qa-output/SHA256SUMS.txt
+      - name: Actual ephemeral Windows WebView2 window (no GTA, no UI activation)
+        shell: powershell
+        run: |
+          $stage=Join-Path $env:RUNNER_TEMP ('ll-window-' + [guid]::NewGuid().ToString('N'))
+          New-Item -ItemType Directory -Path $stage | Out-Null
+          try {
+            Copy-Item dist-windows/portable/* $stage -Recurse
+            & ./tests/windows_tauri_native_window.ps1 -PortableDirectory $stage -SourceSHA $env:SOURCE_SHA -RequireInitiallyVisibleLan
+          } finally {
+            # Remove only this fresh CI copy, never any user profile or artifact directory.
+            for ($attempt=0; $attempt -lt 12 -and (Test-Path -LiteralPath $stage); $attempt++) {
+              try { Remove-Item -LiteralPath $stage -Recurse -Force -ErrorAction Stop } catch { Start-Sleep -Milliseconds 500 }
+            }
+            if (Test-Path -LiteralPath $stage) { Write-Warning 'The isolated WebView2 test profile is still transiently locked; hosted runner teardown handles it. Package artifacts contain no test profile.' }
+          }
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: LibertyLink-Windows-Integrated-QA
+          path: qa-output/
+          retention-days: 1
+          compression-level: 0
+          if-no-files-found: error
+  exact-pair-verification:
+    needs: [portable-integration]
+    if: github.repository == 'thomasek983-maker/LibertyLink' && github.event_name == 'push' && github.ref == 'refs/heads/validation/qa-candidate-package-repair-20261226' && github.actor == 'thomasek983-maker'
+    runs-on: ubuntu-latest
+    timeout-minutes: 8
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
+          ref: ${{ env.SOURCE_SHA }}
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
+        with:
+          name: LibertyLink-Windows-Integrated-QA
+          path: pair-windows
+      - name: Fetch original verified Apple package and check artifact digest
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$SOURCE_SHA"
+          curl --fail --location --silent --show-error --max-time 120 --header "Authorization: Bearer $GH_TOKEN" --output "$RUNNER_TEMP/mac-frozen.zip" 'https://api.github.com/repos/thomasek983-maker/LibertyLink/actions/artifacts/17919485781/zip'
+          printf 'a1cb8e8df8b0741fc7aa0bd4cafc553fe801f6315f133374063155324b3c23ea  %s\n' "$RUNNER_TEMP/mac-frozen.zip" | sha256sum -c -
+          unzip -q "$RUNNER_TEMP/mac-frozen.zip" -d pair-mac
+      - name: Verify exact already-built pair, no gameplay claim
+        run: |
+          set -euo pipefail
+          python3 tests/verify_qa_pair_test.py
+          python3 tools/verify_qa_pair.py --source-sha "$SOURCE_SHA" --windows-dir pair-windows --mac-dir pair-mac | tee QA-PAIR.json
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: exact-qa-pair-report
+          path: QA-PAIR.json
+          retention-days: 1
+          if-no-files-found: error
