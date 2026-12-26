@@ -73,7 +73,7 @@ func TestWorldEntityOwnershipLifecycle(t *testing.T){
  if world[11].Op!=worldDespawn{t.Fatal("despawn tombstone missing")}
  if applyWorldEntity(world,e,7,now.Add(3*time.Millisecond)){t.Fatal("stale spawn resurrected despawn")}
  
- expireWorldEntities(world,now.Add(worldEntityTTL+time.Second))
+ expireWorldEntities(world,nil,now.Add(worldEntityTTL+time.Second))
  if _,ok:=world[11];ok{t.Fatal("expired tombstone retained")}
 }
 

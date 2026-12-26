@@ -52,6 +52,10 @@ type WorldEntity struct {
  Animation uint32
  Target uint32
  Seen time.Time
+ // Relay-only: a live LLN3 identity's LLW1 body observation can go quiet
+ // without ending the player's identity. Keep its registry slot/owner/seq
+ // relationship, but omit the expired sample from snapshots until renewed.
+ bodyDormant bool
 }
 
 func decodeWorldRecord(b []byte) (WorldEntity,bool) {
@@ -142,11 +146,19 @@ func marshalWorldSnapshot(recipient uint64,seq uint32,chunk,chunks uint16,record
 }
 
 func applyWorldEntity(world map[uint64]WorldEntity,e WorldEntity,peer uint64,now time.Time) bool {
- if !validWorldEntity(e)||e.Owner!=peer||(e.Kind==worldPlayer&&e.State&worldPlayerMotionStale!=0){return false}
+ if !validWorldEntity(e)||e.Owner!=peer||(e.Kind==worldPlayer&&e.State&worldPlayerMotionStale!=0)||(e.Kind!=worldPlayer&&e.Op!=worldDespawn&&e.ID==e.Owner){return false}
  // A host upload is never allowed to supply a relay-stamped appearance.
  // Malformed optional appearance is ignored without losing parked position.
  if parkedAppearanceTagged(e)&&!validParkedAppearanceSource(e){stripParkedAppearance(&e)}
  old,exists:=world[e.ID]
+ // Despawn is an owner/identity operation, not a new spatial observation.
+ // Preserve the last live position so recipients near the old replica see
+ // its tombstone even when an older sender supplies an empty removal record.
+ if e.Op==worldDespawn{
+  if !exists||old.Owner!=peer||old.Kind!=e.Kind||old.Op==worldDespawn{return false}
+  old.Op=worldDespawn;old.Seen=now;old.bodyDormant=false;world[e.ID]=old
+  return true
+ }
  if exists&&(movingTraffic(old)||movingTraffic(e))&&(old.Model!=e.Model||old.Flags!=e.Flags){return false}
  if !exists&&movingTraffic(e){
   // Prevent a second live dynamic visual with the same model nearly on top of the first.
@@ -156,9 +168,13 @@ func applyWorldEntity(world map[uint64]WorldEntity,e WorldEntity,peer uint64,now
  case worldSpawn:
   if exists&&(old.Owner!=peer||old.Kind!=e.Kind||old.Op==worldDespawn){return false}
   if !exists{
-   if len(world)>=worldEntityCap{return false}
-   owned:=0;for _,v:=range world{if v.Owner==peer&&v.Op!=worldDespawn{owned++}}
-   if owned>=worldPeerEntityCap{return false}
+   // Never let ambient/object churn consume the last four global slots
+   // or the owner's last body slot. No cap increase or active eviction.
+   limit:=worldEntityCap;if e.Kind!=worldPlayer{limit-=nativeCap}
+   if len(world)>=limit{return false}
+   owned,ownedNonPlayer:=0,0
+   for _,v:=range world{if v.Owner==peer&&v.Op!=worldDespawn{owned++;if v.Kind!=worldPlayer{ownedNonPlayer++}}}
+   if owned>=worldPeerEntityCap||(e.Kind!=worldPlayer&&ownedNonPlayer>=worldPeerEntityCap-1){return false}
    // Two clients may independently discover the same ambient pedestrian.
    // Keep the first owner for near-identical model/position candidates so
    // the shared world does not accumulate duplicate copies.
@@ -172,10 +188,8 @@ func applyWorldEntity(world map[uint64]WorldEntity,e WorldEntity,peer uint64,now
   }
  case worldUpdate:
   if !exists||old.Owner!=peer||old.Kind!=e.Kind||old.Op==worldDespawn{return false}
- case worldDespawn:
-  if !exists||old.Owner!=peer||old.Kind!=e.Kind||old.Op==worldDespawn{return false}
  }
- e.Seen=now
+ e.Seen=now;e.bodyDormant=false
  world[e.ID]=e
  return true
 }
@@ -195,18 +209,37 @@ func restrictParkedVehicles(world map[uint64]WorldEntity,host storyHost,now time
 func restrictAmbientToHost(world map[uint64]WorldEntity,host uint64,now time.Time){
  for id,e:=range world{if !hostAmbientAllowed(e,host){e.Op=worldDespawn;e.Seen=now;world[id]=e}}
 }
-func expireWorldEntities(world map[uint64]WorldEntity,now time.Time) {
+// The registered LLN3 peer ID outlives an interrupted body-metadata stream.
+// Only a genuine peer removal or explicit owner despawn is terminal for that
+// body identity. A dormant sample cannot refresh a recipient, grant seats,
+// combat readiness or pose; a newer valid body spawn/update can restore it.
+func registeredWorldPlayer(peers map[string]nativePeer,id uint64,now time.Time)bool{
+ for _,p:=range peers{if p.id==id&&!p.seen.IsZero()&&!now.Before(p.seen)&&now.Sub(p.seen)<=nativeTTL{return true}}
+ return false
+}
+func worldEntityIDAvailable(e WorldEntity,peers map[string]nativePeer,now time.Time)bool{
+ // LLW1 has a shared ID namespace. A non-player record may not claim
+ // its owner's body ID or another currently registered body's ID.
+ return e.Kind==worldPlayer||e.Op==worldDespawn||(e.ID!=e.Owner&&!registeredWorldPlayer(peers,e.ID,now))
+}
+func expireWorldEntities(world map[uint64]WorldEntity,peers map[string]nativePeer,now time.Time) bool {
+ changed:=false
  for id,e:=range world{
   if e.Op==worldDespawn {
-   if now.Sub(e.Seen)>worldEntityTTL{delete(world,id)}
+   if now.Sub(e.Seen)>worldEntityTTL{delete(world,id);changed=true}
   }else if now.Sub(e.Seen)>worldEntityTTL{
-   e.Op=worldDespawn;e.Seen=now;world[id]=e
+   if e.Kind==worldPlayer&&registeredWorldPlayer(peers,e.Owner,now){
+    if !e.bodyDormant{e.bodyDormant=true;world[id]=e;changed=true}
+   }else{
+    e.Op=worldDespawn;e.Seen=now;e.bodyDormant=false;world[id]=e;changed=true
+   }
   }
  }
+ return changed
 }
 
 func removeWorldOwner(world map[uint64]WorldEntity,owner uint64,now time.Time) {
- for id,e:=range world{if e.Owner==owner&&e.Op!=worldDespawn{e.Op=worldDespawn;e.Seen=now;world[id]=e}}
+ for id,e:=range world{if e.Owner==owner&&e.Op!=worldDespawn{e.Op=worldDespawn;e.Seen=now;e.bodyDormant=false;world[id]=e}}
 }
 
 func worldSnapshotForPeer(world map[uint64]WorldEntity,p nativePeer,peerID uint64) []WorldEntity {
@@ -216,6 +249,7 @@ func worldSnapshotForPeer(world map[uint64]WorldEntity,p nativePeer,peerID uint6
  out:=make([]WorldEntity,0,len(world))
  now:=time.Now()
  for _,e:=range world{
+  if e.bodyDormant{continue}
   dx,dy,dz:=float64(e.X)-px,float64(e.Y)-py,float64(e.Z)-pz
   if dx*dx+dy*dy+dz*dz>worldInterestRadius*worldInterestRadius{continue}
   // Do not turn expired owner observations into fresh-looking seat grants.

@@ -386,9 +386,9 @@ func nativeServeCount(c *net.UDPConn,count *atomic.Int32)error{
   now:=time.Now()
   expiredPeer:=false
   for k,p:=range peers{if now.Sub(p.seen)>nativeTTL{delete(peers,k);chat.UnregisterPlayer(p.id);removeWorldOwner(world,p.id,now);expiredPeer=true}}
-  if expiredPeer{clearOrphanPassengerClaims(peers)}
+  if expiredPeer{clearOrphanPassengerClaims(peers);snapshotClock.request()}
   chat.Tick()
-  expireWorldEntities(world,now)
+  if expireWorldEntities(world,peers,now){snapshotClock.request()}
   priorStoryHost:=hostStory.id
   expireStoryHost(&hostStory,peers,now)
   clearReservedPassengerClaims(peers,world,hostStory,now)
@@ -608,7 +608,7 @@ func nativeServeCount(c *net.UDPConn,count *atomic.Int32)error{
    seq,chunk,chunks,records,ok:=parseWorldPacket(buf[:n],p.id);if !ok{continue}
    if !acceptWorldChunk(&p,seq,chunk,chunks){continue}
    for _,entity:=range records{
-    if !hostAmbientAllowed(entity,hostStory.id){continue}
+    if !worldEntityIDAvailable(entity,peers,now)||!hostAmbientAllowed(entity,hostStory.id){continue}
     if movingTraffic(entity)&&(!movingTrafficEnabled||now.Sub(p.seen)>nativeTTL||now.Sub(hostStory.seen)>nativeTTL){continue}
     if isHostVisual(entity)&&entity.Op!=worldDespawn&&hostStory.active{continue}
     previousBody:=world[entity.ID]
