@@ -30,8 +30,9 @@ internal static class WindowsCommunityProfile
         internal string? DocumentsDirectory { get; }
         internal string? LocalAppDataDirectory { get; }
         internal string? RoamingAppDataDirectory { get; }
+        internal string? ProtectedStoryDirectory { get; }
         private VerifiedProfileEvidence(bool preflightPassed,IEnumerable<string> blockers,
-            string? sid=null,string? profile=null,string? docs=null,string? local=null,string? roaming=null)
+            string? sid=null,string? profile=null,string? docs=null,string? local=null,string? roaming=null,string? protectedStory=null)
         {
             PreflightPassed=preflightPassed;
             Blockers=Array.AsReadOnly(blockers.Concat(new[]{"actual-gta-file-io-witness-missing","actual-cloud-sync-isolation-witness-missing"}).ToArray());
@@ -40,6 +41,7 @@ internal static class WindowsCommunityProfile
             DocumentsDirectory=preflightPassed?docs:null;
             LocalAppDataDirectory=preflightPassed?local:null;
             RoamingAppDataDirectory=preflightPassed?roaming:null;
+            ProtectedStoryDirectory=preflightPassed?protectedStory:null;
         }
         private static VerifiedProfileEvidence Refuse(string blocker)=>new(false,new[]{blocker});
         internal static VerifiedProfileEvidence InspectExisting(string expectedSid,string protectedStorySid)
@@ -90,8 +92,22 @@ internal static class WindowsCommunityProfile
                 if(!EmptyKnownGameTree(root,active.Value))return Refuse("isolated-gta-directory-not-fresh");
             if(!GameProcessesClosed())return Refuse("close-visible-game-and-cloud-launcher-processes");
             return new(true,Array.Empty<string>(),active.Value,CanonicalDrivePath(profile),
-                CanonicalDrivePath(docs),CanonicalDrivePath(local),CanonicalDrivePath(roaming));
+                CanonicalDrivePath(docs),CanonicalDrivePath(local),CanonicalDrivePath(roaming),CanonicalDrivePath(protectedRoot));
         }
+    }
+
+    // A real, pinned game process may be inspected after the disposable-account
+    // preflight. This is observation only, never a launch authorization.
+    [SupportedOSPlatform("windows")]
+    internal static bool MatchesObservedProcessToken(VerifiedProfileEvidence preflight,SafeAccessTokenHandle token)
+    {
+        if(!preflight.PreflightPassed||preflight.AccountSid is null||preflight.ProfileDirectory is null||token.IsInvalid)
+            return false;
+        using var identity=new WindowsIdentity(token.DangerousGetHandle());
+        using var caller=WindowsIdentity.GetCurrent(TokenAccessLevels.Query);
+        return identity.User?.Value==preflight.AccountSid&&caller.User?.Value==preflight.AccountSid&&
+            IsStandardLocalToken(identity,token)&&TokenInt(token,12)==TokenInt(caller.AccessToken,12)&&
+            CanonicalDrivePath(TokenProfile(token)) is string profile&&Equal(profile,preflight.ProfileDirectory);
     }
 
     private static readonly Regex UserSid=new(@"^S-1-5-21-(?:[0-9]{1,10}-){3}[0-9]{1,10}$",RegexOptions.CultureInvariant);
