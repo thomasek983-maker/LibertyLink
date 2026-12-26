@@ -16,14 +16,18 @@ internal sealed class CommunityNativePipe : IAsyncDisposable
     private readonly NamedPipeServerStream pipe;
     private readonly CommunityTransport transport;
     private int started;
+    private readonly bool domainFixture;
     internal string Name { get; }
     internal const string Prefix = "llct1-";
 
-    internal CommunityNativePipe(CommunityTransport connected)
+    internal CommunityNativePipe(CommunityTransport connected, bool domainFixture = false)
     {
         if (!OperatingSystem.IsWindows()) throw new PlatformNotSupportedException("Windows native pipe only");
         if (connected.State != CommunityTransport.ConnectionState.Connected)
             throw new InvalidOperationException("Authenticated Community connection required");
+        if (domainFixture && !connected.SupportsSharedDomainFixture)
+            throw new InvalidOperationException("Shared domain fixture required");
+        this.domainFixture = domainFixture;
         transport = connected;
         Name = Prefix + Convert.ToHexString(RandomNumberGenerator.GetBytes(16)).ToLowerInvariant();
         pipe = new NamedPipeServerStream(Name, PipeDirection.InOut, 1, PipeTransmissionMode.Byte,
@@ -47,7 +51,6 @@ internal sealed class CommunityNativePipe : IAsyncDisposable
         try
         {
             var admissionKey = await transport.ClaimPipeFixtureAsync(cancellationToken).ConfigureAwait(false);
-            bool generationWire = admissionKey.Valid;
             if (expectedChild.HasExited) throw new InvalidOperationException("Expected child unavailable");
             // Opening the SafeHandle pins the process object until the caller disposes it.
             _ = expectedChild.SafeHandle;
@@ -62,28 +65,14 @@ internal sealed class CommunityNativePipe : IAsyncDisposable
                     sid != (uint)expectedChild.SessionId)
                     throw new UnauthorizedAccessException("Unexpected Community pipe peer");
                 await transport.EnsureActiveFixtureAsync(admission.Token, admissionKey).ConfigureAwait(false);
-                if (generationWire)
-                {
-                    var header = new byte[28];
-                    "CIP2"u8.CopyTo(header);
-                    if (!admissionKey.Epoch.TryWriteBytes(header.AsSpan(4,16))) throw new InvalidDataException("Invalid generation identity");
-                    BinaryPrimitives.WriteUInt64BigEndian(header.AsSpan(20,8), admissionKey.Generation);
-                    await pipe.WriteAsync(header.AsMemory(), admission.Token).ConfigureAwait(false);
-                }
-                else await pipe.WriteAsync("CIP1"u8.ToArray().AsMemory(), admission.Token).ConfigureAwait(false);
+                await pipe.WriteAsync(CommunityNativeDomain.Greeting(admissionKey,domainFixture).AsMemory(), admission.Token).ConfigureAwait(false);
             }
-            var op = new byte[1];
-            var position = new byte[12];
             while (!expectedChild.HasExited)
             {
                 using var frame = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
                 frame.CancelAfter(TimeSpan.FromSeconds(15));
-                await pipe.ReadExactlyAsync(op.AsMemory(), frame.Token).ConfigureAwait(false);
-                if (op[0] == (byte)'Q') return;
-                if (op[0] != (byte)'P') throw new InvalidDataException("Unknown Community pipe operation");
-                await pipe.ReadExactlyAsync(position.AsMemory(), frame.Token).ConfigureAwait(false);
-                var reply = await ExchangePositionAsync(transport, admissionKey, position, frame.Token).ConfigureAwait(false);
-                await pipe.WriteAsync(reply.AsMemory(), frame.Token).ConfigureAwait(false);
+                if (!await CommunityNativeDomain.ExchangeFrameAsync(pipe,transport,admissionKey,domainFixture,frame.Token).ConfigureAwait(false))
+                    return;
             }
         }
         finally

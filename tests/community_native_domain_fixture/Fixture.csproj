@@ -1,0 +1,13 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <OutputType>Exe</OutputType><TargetFramework>net8.0</TargetFramework>
+    <ImplicitUsings>enable</ImplicitUsings><Nullable>enable</Nullable>
+  </PropertyGroup>
+  <ItemGroup>
+    <Compile Include="../../desktop/windows/CommunityPanel.cs" Link="CommunityPanel.cs"/>
+    <Compile Include="../../desktop/windows/CommunityDomain.cs" Link="CommunityDomain.cs"/>
+    <Compile Include="../../desktop/windows/CommunityTransport.cs" Link="CommunityTransport.cs"/>
+    <Compile Include="../../desktop/windows/CommunityNativePipe.cs" Link="CommunityNativePipe.cs"/>
+    <Compile Include="../../desktop/windows/CommunityNativeDomain.cs" Link="CommunityNativeDomain.cs"/>
+  </ItemGroup>
+</Project>
