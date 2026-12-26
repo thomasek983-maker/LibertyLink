@@ -417,7 +417,9 @@ fn game_status(game_path: String) -> GameStatus {
     }
 }
 
-#[tauri::command]
+// Historical launch implementation retained for later parity work. It is not
+// registered as an IPC command until platform save protection is verified.
+#[allow(dead_code)]
 fn connect_server(app: AppHandle, state: State<'_, AppState>, game_path: String, host: String, port: u16, nickname: String, bind_ip: String, language: String) -> Result<ConnectionResult, String> {
     if !valid_nickname(&nickname) { return Err("Nickname must contain up to 24 ASCII letters, digits, spaces, - or _.".into()); }
     let ip = valid_local_ip(&host)?;
@@ -462,13 +464,22 @@ fn connect_server(app: AppHandle, state: State<'_, AppState>, game_path: String,
     }
 }
 
+// Read-only directory, configured by the operator. No URL/credentials
+// come from the webview and no game launch or relay action is called here.
+#[tauri::command]
+async fn community_directory() -> Result<libertylink_community_directory::Directory, String> {
+    tauri::async_runtime::spawn_blocking(libertylink_community_directory::read_configured_directory)
+        .await.map_err(|_| "Community directory task failed.".to_string())?
+        .map_err(str::to_string)
+}
+
 fn main() {
     tauri::Builder::default()
         .manage(AppState::default())
         .invoke_handler(tauri::generate_handler![
             runtime_info, load_settings, save_settings, choose_game_folder,
             list_interfaces, discover_servers, diagnose_server, host_server,
-            stop_server, server_status, game_status, connect_server
+            stop_server, server_status, game_status, community_directory
         ])
         .run(tauri::generate_context!())
         .expect("error while running LibertyLink");

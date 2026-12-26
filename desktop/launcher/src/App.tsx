@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import { AnimatePresence, motion } from "framer-motion";
+import { CommunityPage } from "./CommunityPage";
 import {
   Activity, AlertTriangle, ArrowDownToLine, ArrowRight, Bell, Car, Check, CheckCircle2,
   ChevronDown, ChevronRight, CircleHelp, Clipboard, CloudSun, Command, Cpu, Crosshair,
@@ -11,7 +12,7 @@ import {
   X, XCircle, Zap
 } from "lucide-react";
 
-type Page = "home" | "multiplayer" | "servers" | "players" | "gameSetup" | "mods" | "diagnostics" | "keybinds" | "settings";
+type Page = "home" | "community" | "multiplayer" | "servers" | "players" | "gameSetup" | "mods" | "diagnostics" | "keybinds" | "settings";
 type ServerInfo = { ip: string; port: number; players: number; cap: number; pingMs: number };
 type InterfaceInfo = { name: string; ip: string };
 type PortDiagnostic = { ok: boolean; latencyMs: number; error?: string | null };
@@ -46,7 +47,8 @@ const defaults: Settings = {
 
 const nav: { id: Page; label: string; icon: typeof House; group: string }[] = [
   { id: "home", label: "Home", icon: House, group: "PLAY" },
-  { id: "multiplayer", label: "Multiplayer", icon: Gamepad2, group: "PLAY" },
+  { id: "community", label: "Community", icon: Globe2, group: "PLAY" },
+  { id: "multiplayer", label: "LAN Multiplayer", icon: Gamepad2, group: "PLAY" },
   { id: "servers", label: "Servers", icon: Server, group: "PLAY" },
   { id: "players", label: "Players", icon: Users, group: "COMMUNITY" },
   { id: "gameSetup", label: "Game Setup", icon: FolderOpen, group: "CLIENT" },
@@ -58,7 +60,8 @@ const nav: { id: Page; label: string; icon: typeof House; group: string }[] = [
 
 const titles: Record<Page, { title: string; eyebrow: string; description: string }> = {
   home: { title: "Welcome back.", eyebrow: "LIBERTY CITY / MULTIPLAYER", description: "Your city. Your session. Your people." },
-  multiplayer: { title: "Multiplayer", eyebrow: "FIND YOUR SESSION", description: "Connect to a friend or host a private session." },
+  community: { title: "Community", eyebrow: "OFFICIAL WORLD", description: "Verified directory and Community world information." },
+  multiplayer: { title: "LAN Multiplayer", eyebrow: "FIND YOUR SESSION", description: "Discover a friend’s server or host a private relay." },
   servers: { title: "Server browser", eyebrow: "DISCOVER LIBERTY CITY", description: "Find reachable LAN and virtual-LAN sessions." },
   players: { title: "Players", eyebrow: "SESSION ROSTER", description: "People connected to your current session." },
   gameSetup: { title: "Game setup", eyebrow: "INSTALLATION & COMPATIBILITY", description: "Select your GTA IV installation and verify the multiplayer module." },
@@ -82,14 +85,14 @@ function App() {
   const [logs, setLogs] = useState<string[]>([]);
   const [hostOpen, setHostOpen] = useState(false);
   const [capture, setCapture] = useState<string | null>(null);
-  const [directHost, setDirectHost] = useState("192.168.1.73");
+  const [directHost, setDirectHost] = useState("");
   const [directPort, setDirectPort] = useState("27890");
 
   const active = useMemo(() => nav.find(item => item.id === page)!, [page]);
   const pageInfo = titles[page];
 
   function log(message: string) {
-    setLogs(current => [new Date().toLocaleTimeString(), message].map((v, i) => i === 0 ? v + "  " + message : v).slice(0, 40));
+    setLogs(current => [new Date().toLocaleTimeString() + "  " + message, ...current].slice(0, 40));
   }
 
   function notify(message: string) {
@@ -184,20 +187,12 @@ function App() {
     finally { setBusy(""); }
   }
 
-  async function connect(host = settings.host, port = settings.port) {
-    setBusy("connect");
-    const next = { ...settings, host, port };
-    setSettings(next);
-    try {
-      await invoke("save_settings", { settings: next });
-      const result = await invoke<string>("connect_server", {
-        gamePath: settings.gamePath, host, port, nickname: settings.nickname,
-        bindIp: settings.bindIp, language: settings.language
-      });
-      log(result);
-      notify("GTA IV launch requested");
-    } catch (error) { log("Join failed: " + String(error)); notify("Could not join: " + String(error)); }
-    finally { setBusy(""); }
+  // The Tauri development preview does not have verified platform save protection.
+  // Choosing a LAN server only selects it for diagnostics; never starts the game.
+  function selectLanServer(host: string, port: number) {
+    patch({ host, port });
+    setPage("multiplayer");
+    notify("LAN server selected for diagnostics");
   }
 
   async function hostServer() {
@@ -251,7 +246,7 @@ function App() {
           <div className="brand-mark"><span>LL</span><i /></div>
           <div><div className="brand-name">LIBERTY<span>LINK</span></div><div className="brand-sub">MULTIPLAYER PLATFORM</div></div>
         </div>
-        <div className="sidebar-status"><span className="status-dot" /> CLIENT ONLINE <span className="version-tag">DEV</span></div>
+        <div className="sidebar-status"><span className="status-dot" /> DESKTOP CLIENT <span className="version-tag">DEV</span></div>
         {["PLAY", "COMMUNITY", "CLIENT", "PREFERENCES"].map(group => (
           <div className="nav-group" key={group}>
             <div className="nav-label">{group}</div>
@@ -298,9 +293,9 @@ function App() {
                 <div className="hero-copy">
                   <div className="hero-kicker"><span className="kicker-line" /> THE CITY IS YOURS</div>
                   <h2>One city.<br /><em>More stories.</em></h2>
-                  <p>Meet your crew in the original Liberty City. Host a session or jump into a friend's game.</p>
+                  <p>Explore the Community directory, discover LAN sessions and prepare your original Liberty City installation.</p>
                   <div className="hero-actions">
-                    <button className="button button-primary button-large" onClick={() => void connect()} disabled={busy === "connect"}><Play size={16} fill="currentColor" /> {busy === "connect" ? "CONNECTING..." : "PLAY NOW"}</button>
+                    <button className="button button-primary button-large" onClick={() => setPage("community")}><Globe2 size={16} /> COMMUNITY</button>
                     <button className="button button-secondary button-large" onClick={() => setHostOpen(true)}><Plus size={16} /> HOST SERVER</button>
                   </div>
                 </div>
@@ -315,7 +310,7 @@ function App() {
               <Panel className="quick-panel">
                 <PanelTitle title="QUICK ACCESS" detail="YOUR MOST USED ACTIONS" />
                 <div className="quick-actions">
-                  <QuickAction icon={<Search size={18} />} title="Find a server" detail="Browse LAN sessions" onClick={() => { setPage("servers"); void scan(); }} />
+                  <QuickAction icon={<Search size={18} />} title="Find a LAN server" detail="Browse LAN sessions" onClick={() => { setPage("servers"); void scan(); }} />
                   <QuickAction icon={<Server size={18} />} title="Host a session" detail="Configure your own rules" onClick={() => setHostOpen(true)} />
                   <QuickAction icon={<FolderOpen size={18} />} title="Game setup" detail="Check your installation" onClick={() => setPage("gameSetup")} />
                   <QuickAction icon={<Activity size={18} />} title="Run diagnostics" detail="Test UDP 27890 / 27891" onClick={() => { setPage("diagnostics"); void runDiagnostics(); }} />
@@ -323,8 +318,8 @@ function App() {
               </Panel>
               <Panel className="servers-panel">
                 <PanelTitle title="NEARBY SESSIONS" detail="LOCAL NETWORK & VIRTUAL LAN" action={<button className="text-button" onClick={() => { setPage("servers"); void scan(); }}>VIEW ALL <ArrowRight size={14} /></button>} />
-                {servers.length === 0 ? <EmptyState icon={<Globe2 size={20} />} title="No sessions discovered" detail="Refresh discovery or connect directly using an IP address." action={<button className="button button-secondary" onClick={() => void scan()}><RefreshCw size={14} /> SCAN NETWORK</button>} /> :
-                  <div className="server-list">{servers.slice(0, 4).map(server => <ServerRow key={server.ip + ":" + server.port} server={server} onJoin={() => void connect(server.ip, server.port)} />)}</div>}
+                {servers.length === 0 ? <EmptyState icon={<Globe2 size={20} />} title="No sessions discovered" detail="Refresh discovery or enter a known LAN address for diagnostics." action={<button className="button button-secondary" onClick={() => void scan()}><RefreshCw size={14} /> SCAN NETWORK</button>} /> :
+                  <div className="server-list">{servers.slice(0, 4).map(server => <ServerRow key={server.ip + ":" + server.port} server={server} onSelect={() => selectLanServer(server.ip, server.port)} />)}</div>}
               </Panel>
               <Panel className="activity-panel">
                 <PanelTitle title="ACTIVITY" detail="RECENT CLIENT EVENTS" />
@@ -332,16 +327,19 @@ function App() {
               </Panel>
             </section>}
 
+            {page === "community" && <CommunityPage language={settings.language} />}
+
             {page === "multiplayer" && <section className="two-column">
               <Panel>
-                <PanelTitle title="DIRECT CONNECT" detail="JOIN A KNOWN LAN OR VIRTUAL-LAN ADDRESS" />
+                <PanelTitle title="DIRECT CONNECT" detail="SELECT A KNOWN LAN OR VIRTUAL-LAN ADDRESS" />
                 <div className="form-grid">
-                  <Field label="SERVER IP"><input value={settings.host} onChange={e => patch({ host: e.target.value })} placeholder="192.168.1.73" /></Field>
+                  <Field label="SERVER IP"><input value={settings.host} onChange={e => patch({ host: e.target.value })} placeholder="LAN IP address" /></Field>
                   <Field label="PORT"><input value={settings.port} type="number" onChange={e => patch({ port: Number(e.target.value) || 27890 })} /></Field>
                   <Field label="NICKNAME"><input value={settings.nickname} onChange={e => patch({ nickname: e.target.value })} maxLength={24} /></Field>
                   <Field label="NETWORK INTERFACE"><select value={settings.bindIp} onChange={e => patch({ bindIp: e.target.value })}><option value="">Automatic</option>{interfaces.map(item => <option value={item.ip} key={item.ip}>{item.ip} — {item.name}</option>)}</select></Field>
                 </div>
-                <div className="panel-actions"><button className="button button-primary" disabled={busy === "connect"} onClick={() => void connect()}><Play size={15} /> CONNECT TO SERVER</button><button className="button button-secondary" onClick={() => void runDiagnostics()}><Activity size={15} /> TEST CONNECTION</button></div>
+                <div className="panel-actions"><button className="button button-primary" disabled title="Verified save-protection integration is required"><LockKeyhole size={15} /> LAUNCH LOCKED</button><button className="button button-secondary" onClick={() => void runDiagnostics()}><Activity size={15} /> TEST CONNECTION</button></div>
+                <div className="notice-box"><LockKeyhole size={17} /> Native save-protection parity is not verified for this preview. Game launch is disabled; use a verified platform launcher.</div>
               </Panel>
               <Panel>
                 <PanelTitle title="SESSION CHECKLIST" detail="BEFORE ENTERING LIBERTY CITY" />
@@ -351,16 +349,16 @@ function App() {
                 <Checklist ok={!!diagnostic?.success} title="Server preflight" detail={diagnostic?.success ? "LLN3 handshake successful" : "Run diagnostics before connecting"} />
               </Panel>
               <Panel className="wide-panel">
-                <PanelTitle title="DISCOVERED SERVERS" detail="CLICK A SERVER TO CONNECT IMMEDIATELY" action={<button className="text-button" onClick={() => void scan()}><RefreshCw size={14} /> REFRESH</button>} />
-                {servers.length ? <div className="server-list">{servers.map(server => <ServerRow key={server.ip + ":" + server.port} server={server} onJoin={() => void connect(server.ip, server.port)} />)}</div> : <EmptyState icon={<Network size={20} />} title="No reachable servers" detail="Check that your friend is hosting on UDP 27890 and discovery on UDP 27891." action={<button className="button button-secondary" onClick={() => void scan()}>SCAN LAN</button>} />}
+                <PanelTitle title="DISCOVERED SERVERS" detail="SELECT A SERVER FOR DIAGNOSTICS" action={<button className="text-button" onClick={() => void scan()}><RefreshCw size={14} /> REFRESH</button>} />
+                {servers.length ? <div className="server-list">{servers.map(server => <ServerRow key={server.ip + ":" + server.port} server={server} onSelect={() => selectLanServer(server.ip, server.port)} />)}</div> : <EmptyState icon={<Network size={20} />} title="No reachable servers" detail="Check that your friend is hosting on UDP 27890 and discovery on UDP 27891." action={<button className="button button-secondary" onClick={() => void scan()}>SCAN LAN</button>} />}
               </Panel>
             </section>}
 
             {page === "servers" && <Panel>
               <PanelTitle title="LAN SERVER BROWSER" detail="LOCAL BROADCAST, SUBNETS AND VIRTUAL LAN" action={<button className="button button-secondary" onClick={() => void scan()} disabled={busy === "scan"}><RefreshCw size={14} className={busy === "scan" ? "spin" : ""} /> {busy === "scan" ? "SCANNING" : "REFRESH SERVERS"}</button>} />
-              <div className="browser-toolbar"><div className="search-field"><Search size={15} /><input placeholder="Filter by address..." onChange={e => setDirectHost(e.target.value)} /></div><div className="browser-meta">{servers.length} SERVER(S) FOUND</div></div>
+              <div className="browser-toolbar"><div className="search-field"><Search size={15} /><input placeholder="Filter by address..." value={directHost} onChange={e => setDirectHost(e.target.value)} /></div><div className="browser-meta">{servers.length} SERVER(S) FOUND</div></div>
               {servers.filter(s => (s.ip + ":" + s.port).includes(directHost) || !directHost).length ?
-                <div className="server-list">{servers.filter(s => (s.ip + ":" + s.port).includes(directHost) || !directHost).map(server => <ServerRow key={server.ip + ":" + server.port} server={server} onJoin={() => void connect(server.ip, server.port)} />)}</div> :
+                <div className="server-list">{servers.filter(s => (s.ip + ":" + s.port).includes(directHost) || !directHost).map(server => <ServerRow key={server.ip + ":" + server.port} server={server} onSelect={() => selectLanServer(server.ip, server.port)} />)}</div> :
                 <EmptyState icon={<Search size={20} />} title="No matching server" detail="Try another search or refresh LAN discovery." action={<button className="button button-secondary" onClick={() => { setDirectHost(""); void scan(); }}>CLEAR FILTER</button>} />}
             </Panel>}
 
@@ -474,8 +472,8 @@ function StatCard({ icon, label, value, detail, tone = "neutral" }: { icon: Reac
 function QuickAction({ icon, title, detail, onClick }: { icon: React.ReactNode; title: string; detail: string; onClick: () => void }) {
   return <button className="quick-action" onClick={onClick}><span className="quick-icon">{icon}</span><span><strong>{title}</strong><small>{detail}</small></span><ChevronRight size={16} /></button>;
 }
-function ServerRow({ server, onJoin }: { server: ServerInfo; onJoin: () => void }) {
-  return <button className="server-row" onClick={onJoin}><div className="server-symbol"><Server size={17} /></div><div className="server-main"><strong>Liberty City Session</strong><span>{server.ip}:{server.port}</span></div><div className="server-metric"><Users size={14} /><span>{server.players}/{server.cap}</span></div><div className="server-metric"><Activity size={14} /><span>{server.pingMs} ms</span></div><span className="join-label">JOIN <ArrowRight size={14} /></span></button>;
+function ServerRow({ server, onSelect }: { server: ServerInfo; onSelect: () => void }) {
+  return <button className="server-row" onClick={onSelect}><div className="server-symbol"><Server size={17} /></div><div className="server-main"><strong>Liberty City Session</strong><span>{server.ip}:{server.port}</span></div><div className="server-metric"><Users size={14} /><span>{server.players}/{server.cap}</span></div><div className="server-metric"><Activity size={14} /><span>{server.pingMs} ms</span></div><span className="join-label">SELECT <ArrowRight size={14} /></span></button>;
 }
 function EmptyState({ icon, title, detail, action }: { icon: React.ReactNode; title: string; detail: string; action?: React.ReactNode }) {
   return <div className="empty-state"><div className="empty-icon">{icon}</div><strong>{title}</strong><p>{detail}</p>{action}</div>;

@@ -45,17 +45,42 @@ internal sealed partial class Launcher
     // Called only from an authenticated Community connection. Never route this through Play().
     internal async Task<string> RequestCommunityEntry(string challenge, string? previous)
     {
-        var origin = CommunityOrigin();
-        var session = communitySession;
-        if (origin == null || session == null || origin != communityEndpoint)
+        var captured = CaptureCommunityIdentity();
+        if (captured.Endpoint == null || captured.Session == null || !IsCommunityIdentityCurrent(captured))
             throw new InvalidOperationException("Community sign-in required");
-        var ticket = await IssueCommunityTicket(origin, session, challenge, previous);
-        if (session != communitySession) throw new InvalidOperationException("Session changed");
+        var ticket = await IssueCommunityTicket(captured.Endpoint, captured.Session, challenge, previous);
+        if (!IsCommunityIdentityCurrent(captured)) throw new InvalidOperationException("Session changed");
         return ticket;
     }
 
-    private string? communitySession;
-    private Uri? communityEndpoint;
+    // The launcher UI changes this selection on its own thread. Capture a
+    // monotonic generation, so switching away and back still invalidates the
+    // old transport. No credentials enter the native IPC protocol.
+    private readonly object communityIdentityGate = new();
+    private string? selectedCommunitySession;
+    private Uri? selectedCommunityEndpoint;
+    private long communityIdentityGeneration;
+    private string? communitySession
+    {
+        get { lock (communityIdentityGate) return selectedCommunitySession; }
+        set { lock (communityIdentityGate) { if (selectedCommunitySession == value) return; selectedCommunitySession = value; ++communityIdentityGeneration; } }
+    }
+    private Uri? communityEndpoint
+    {
+        get { lock (communityIdentityGate) return selectedCommunityEndpoint; }
+        set { lock (communityIdentityGate) { if (selectedCommunityEndpoint == value) return; selectedCommunityEndpoint = value; ++communityIdentityGeneration; } }
+    }
+    private (string? Session, Uri? Endpoint, long Generation) CaptureCommunityIdentity()
+    {
+        lock (communityIdentityGate)
+            return (selectedCommunitySession, selectedCommunityEndpoint, communityIdentityGeneration);
+    }
+    private bool IsCommunityIdentityCurrent((string? Session, Uri? Endpoint, long Generation) captured)
+    {
+        lock (communityIdentityGate)
+            return captured == (selectedCommunitySession, selectedCommunityEndpoint, communityIdentityGeneration)
+                && captured.Endpoint is not null && CommunityOrigin() == captured.Endpoint;
+    }
 
     private static async Task<string> IssueCommunityTicket(Uri origin, string session, string challenge, string? previous)
     {

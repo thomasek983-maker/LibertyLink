@@ -14,9 +14,17 @@ xcrun swiftc -disable-sandbox -parse-as-library desktop/macos/MacSaveProtection.
 "$test_stage/save-protection-test"
 xcrun swiftc -disable-sandbox -swift-version 5 -parse-as-library desktop/macos/StructuredDiagnostics.swift tests/macos_structured_diagnostics_test.swift -o "$test_stage/structured-diagnostics-test"
 "$test_stage/structured-diagnostics-test"
+# The Community boundary stays probe-only. Test the launcher-created profile,
+# the exact native startup guard and nonblocking frame mailbox without GTA IV.
+xcrun clang++ -std=c++20 -Wall -Wextra -Werror tests/mac_community_profile_probe.cpp -o "$test_stage/community-profile-probe"
+xcrun clang++ -std=c++20 -Wall -Wextra -Werror -pthread tests/mac_community_frame_test.cpp -o "$test_stage/community-frame-test"
+python3 tests/mac_community_profile_probe.py "$test_stage/community-profile-probe"
+"$test_stage/community-frame-test"
+xcrun swiftc -disable-sandbox -swift-version 5 -parse-as-library desktop/macos/MacCommunityProfile.swift tests/macos_community_profile_test.swift -o "$test_stage/community-profile-test"
+"$test_stage/community-profile-test" "$test_stage/community-profile-probe"
 rm -rf "$test_stage"
 trap - EXIT
-xcrun swiftc -disable-sandbox -swift-version 5 -parse-as-library -O -target arm64-apple-macos15.0 desktop/macos/LibertyLink.swift desktop/macos/MacSaveProtection.swift desktop/macos/LauncherDashboard.swift desktop/macos/StructuredDiagnostics.swift -o "$app/Contents/MacOS/LibertyLink"
+xcrun swiftc -disable-sandbox -swift-version 5 -parse-as-library -O -target arm64-apple-macos15.0 desktop/macos/LibertyLink.swift desktop/macos/MacSaveProtection.swift desktop/macos/LauncherDashboard.swift desktop/macos/StructuredDiagnostics.swift desktop/macos/MacCommunityProfile.swift -o "$app/Contents/MacOS/LibertyLink"
 (cd dedicated-server && go build -trimpath -o "$app/Contents/Resources/project/bin/LibertyLink-Server" .)
 cp -R tools game-adapters "$app/Contents/Resources/project/"
 cp LICENSE VERSION "$app/Contents/Resources/project/"

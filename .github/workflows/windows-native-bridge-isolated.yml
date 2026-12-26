@@ -1,4 +1,4 @@
-name: Isolated Windows native bridge validation
+name: Isolated Community integration validation
 on:
   push:
     branches: ['validation/windows-native-bridge-20261226']
@@ -9,7 +9,7 @@ jobs:
   validate:
     if: github.ref == 'refs/heads/validation/windows-native-bridge-20261226' && github.event_name == 'push'
     runs-on: windows-2025
-    timeout-minutes: 25
+    timeout-minutes: 35
     env:
       DOTNET_CLI_TELEMETRY_OPTOUT: '1'
       GOTOOLCHAIN: local
@@ -42,7 +42,7 @@ jobs:
         shell: pwsh
         working-directory: community-server
         run: |
-          node --test --test-timeout=60000 entry.test.mjs server.test.mjs
+          node --test --test-timeout=60000 entry.test.mjs server.test.mjs activities.test.mjs properties.test.mjs domain.test.mjs
           if ($LASTEXITCODE) { throw 'Node tests failed' }
       - name: Go transport tests
         timeout-minutes: 4
@@ -64,9 +64,11 @@ jobs:
         run: |
           for /f "usebackq tokens=*" %%I in (`"%ProgramFiles(x86)%\Microsoft Visual Studio\Installer\vswhere.exe" -latest -products * -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath`) do set "VSROOT=%%I"
           if not defined VSROOT exit /b 1
-          call "%VSROOT%\Common7\Tools\VsDevCmd.bat" -arch=x64 -host_arch=x64 || exit /b 1
+          call "%VSROOT%\Common7\Tools\VsDevCmd.bat" -arch=x86 -host_arch=x64 || exit /b 1
           cl /nologo /std:c++20 /EHsc /utf-8 /DNOMINMAX /DWIN32_LEAN_AND_ME /D_WIN32_WINNT=0x0A00 "tests\community_pipe_codec_test.cpp" /Fe:"%RUNNER_TEMP%\community-codec.exe" || exit /b 1
           "%RUNNER_TEMP%\community-codec.exe" || exit /b 1
+          cl /nologo /std:c++20 /EHsc /utf-8 /DNOMINMAX /DWIN32_LEAN_AND_ME /D_WIN32_WINNT=0x0A00 "tests\community_frame_bridge_test.cpp" /Fe:"%RUNNER_TEMP%\community-frame.exe" || exit /b 1
+          "%RUNNER_TEMP%\community-frame.exe" || exit /b 1
           cl /nologo /std:c++20 /EHsc /utf-8 /DNOMINMAX /DWIN32_LEAN_AND_ME /D_WIN32_WINNT=0x0A00 "tests\windows_community_pipe_fixture.cpp" /Fe:"%RUNNER_TEMP%\community-native.exe" || exit /b 1
       - name: Exercise actual authenticated Windows named pipe and TLS fixture
         shell: pwsh
@@ -81,3 +83,56 @@ jobs:
           dotnet publish desktop/windows/LibertyLink.csproj -c Release -r win-x64 --self-contained true -o "$env:RUNNER_TEMP/launcher" -p:DebugType=None
           if ($LASTEXITCODE) { throw 'Launcher build failed' }
           Get-FileHash "$env:RUNNER_TEMP/launcher/LibertyLink.exe" -Algorithm SHA256
+      - name: Build patched native Win32 game adapter from pinned source
+        timeout-minutes: 18
+        shell: pwsh
+        run: |
+          cmake --version
+          & ./tools/build-engine.ps1
+          if ($LASTEXITCODE) { throw 'Win32 adapter build failed' }
+          Get-FileHash dist/game-client/iv-coop.asi -Algorithm SHA256
+  tauri-windows:
+    if: github.repository == 'thomasek983-maker/LibertyLink' && github.ref == 'refs/heads/validation/windows-native-bridge-20261226' && github.event_name == 'push'
+    runs-on: windows-2025
+    timeout-minutes: 25
+    env:
+      GOTOOLCHAIN: local
+      CARGO_TERM_COLOR: always
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
+          ref: ${{ github.sha }}
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
+        with:
+          node-version: '24.24.0'
+      - uses: actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16
+        with:
+          go-version: '1.26.12'
+          cache: false
+      - name: Build local LAN relay resource
+        working-directory: dedicated-server
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force ../desktop/launcher/src-tauri/resources | Out-Null
+          go build -trimpath -o ../desktop/launcher/src-tauri/resources/LibertyLink-Server.exe .
+          if ($LASTEXITCODE) { throw 'LAN relay build failed' }
+      - name: Locked frontend and directory tests
+        working-directory: desktop/launcher
+        shell: pwsh
+        run: |
+          npm ci
+          if ($LASTEXITCODE) { throw 'npm ci failed' }
+          npm test
+          if ($LASTEXITCODE) { throw 'Frontend tests failed' }
+          rustc --version
+          cargo test --manifest-path src-tauri/community-directory/Cargo.toml --locked
+          if ($LASTEXITCODE) { throw 'Rust directory tests failed' }
+      - name: Native Tauri application build (no distribution)
+        working-directory: desktop/launcher
+        shell: pwsh
+        run: |
+          npm run tauri:build -- --no-bundle -- --locked
+          if ($LASTEXITCODE) { throw 'Native Tauri build failed' }
+          git diff --exit-code -- src-tauri/Cargo.lock
+          if ($LASTEXITCODE) { throw 'Unexpected Cargo lockfile change' }

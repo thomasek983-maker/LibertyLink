@@ -243,20 +243,35 @@ constexpr float kX = 0.625f, kY = 0.12f, kW = 0.335f, kRowH = 0.034f;''')
   trainer_open_amount+=((allow&&g.menu?1.f:0.f)-trainer_open_amount)*(1.f-std::exp(-dt*14.f));
   if(!allow)return;
   if(!g.menu){if(trainer_open_amount>.004f)DrawMenu(0,{},0);else trainer_open_amount=0.f;return;}''')
-    return transform_trainer_permissions(s)
+    return transform_community_frame(transform_trainer_permissions(s))
+def transform_community_frame(source):
+    source=once(source,'#include "llmp_native_net.h"','#include "llmp_native_net.h"\n#include "llmp_community_profile.h"\n#include "llmp_community_frame.h"')
+    source=once(source,'return on || llmp_native::enabled();','if(llmp_community::requested())return llmp_community::mailbox().admitted();\n  return on || llmp_native::enabled();')
+    source=once(source,'void Frame() {','#include "llmp_community_frame.inc"\n\nvoid Frame() {\n  if(llmp_community::requested()){LLMPCommunityFrame();return;}')
+    source=once(source,'if (!CallGuest(c, kFindPlayerPed, {})) {','if (!CallGuest(c, kFindPlayerPed, {})) { if(llmp_community::requested()){llmp_community::mailbox().suspend();return;}')
+    source=once(source,'if (CallGuest(c, natives::kCutsceneRunning, {}) & 0xFF) {','if (CallGuest(c, natives::kCutsceneRunning, {}) & 0xFF) { if(llmp_community::requested()){llmp_community::mailbox().suspend();return;}')
+    source=once(source,'if (!Strings()) {','if (!Strings()) { if(llmp_community::requested()){llmp_community::mailbox().suspend();return;}')
+    source=once(source,'else LLMPEnvironmentSuspend();','else { if(llmp_community::requested())llmp_community::mailbox().suspend();else LLMPEnvironmentSuspend(); }')
+    source=once(source,"if (On() && g.menu) Wr32(Rd32(ctx), 0);","if (!llmp_community::requested() && On() && g.menu) Wr32(Rd32(ctx), 0);")
+    return source
+
+def transform_community_startup(source):
+    source=once(source,'#include "game_args.h"','#include "game_args.h"\n#include "llmp_community_profile.h"')
+    return once(source,'int main(int argc, char** argv) {','int main(int argc, char** argv) {\n  // A Community profile request never falls through to the normal story/LAN start.\n  switch(llmp_community::startup(argc,argv)) {\n    case llmp_community::Startup::ProbePassed:\n      std::fprintf(stderr,"LibertyLink: empty private Community profile probe passed; game not started.\\n");\n      return 0;\n    case llmp_community::Startup::Refused:\n      std::fprintf(stderr,"LibertyLink: Community profile refused; game not started.\\n");\n      return 2;\n    case llmp_community::Startup::Normal: break;\n  }')
 def patch(repo,commit):
     if not re.fullmatch('[a-f0-9]{40}',commit):raise ValueError('Supply exact 40-character audited upstream commit')
     entry=verify(repo, 'macos')
     if commit!=entry['commit']:raise ValueError('Commit must match the reviewed lock')
     if 'GNU GENERAL PUBLIC LICENSE' not in (repo/'LICENSE').read_text():raise ValueError('Expected upstream GPL license')
     path=repo/'src/trainer.cpp'; source=transform(path.read_text());cm=(repo/'CMakeLists.txt').read_text()
+    main=repo/'src/main.cpp'; main_source=transform_community_startup(main.read_text())
     crt=repo/'src/crt_math.cpp'; crt_source=transform_mac_draw_guard(crt.read_bytes())
     if (repo/'src/llmp_draw_guard.h').exists() or 'src/crt_math.cpp' not in cm:
         raise ValueError('Unsupported Mac CRT draw-copy adapter layout')
     if 'src/trainer.cpp' not in cm:raise ValueError('Trainer not linked by this upstream build')
-    for name in ['llmp_native_net.h','llmp_chat.h','llmp_social.h','llmp_menu.h','llmp_zombie.h','llmp_online_menu.h','llmp_minigames.h','llmp_trainer_policy.h','llmp_native_frame.inc']:
+    for name in ['llmp_native_net.h','llmp_chat.h','llmp_social.h','llmp_menu.h','llmp_zombie.h','llmp_online_menu.h','llmp_minigames.h','llmp_trainer_policy.h','llmp_native_frame.inc','llmp_community_profile.h','llmp_community_frame.h','llmp_community_frame.inc']:
         if (repo/'src'/name).exists():raise ValueError('Adapter already exists')
-    for name in ['llmp_native_net.h','llmp_chat.h','llmp_social.h','llmp_menu.h','llmp_zombie.h','llmp_online_menu.h','llmp_minigames.h','llmp_trainer_policy.h','llmp_native_frame.inc']:
+    for name in ['llmp_native_net.h','llmp_chat.h','llmp_social.h','llmp_menu.h','llmp_zombie.h','llmp_online_menu.h','llmp_minigames.h','llmp_trainer_policy.h','llmp_native_frame.inc','llmp_community_profile.h','llmp_community_frame.h','llmp_community_frame.inc']:
         (repo/'src'/name).write_text((ADAPTER/name).read_text())
     manifest=repo/'manifest/gtaiv.manifest'
     data=manifest.read_text()
@@ -279,7 +294,7 @@ def patch(repo,commit):
     manifest.write_text(data)
     (repo/'src/llmp_draw_guard.h').write_text((ADAPTER/'llmp_draw_guard.h').read_text())
     crt.write_text(crt_source)
-    path.write_text(source)
+    path.write_text(source); main.write_text(main_source)
     print('Applied native adapter to',commit,'; not gameplay verified')
 if __name__=='__main__':
     if len(sys.argv)!=3:sys.exit('Usage: patch_liberty_pro_max.py <clean source checkout> <full commit SHA>')
