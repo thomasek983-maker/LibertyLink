@@ -80,11 +80,14 @@ namespace n {
  static bool mission=false;
  static uint32_t car=0;
  static std::vector<uint32_t> mutations;
+ // Void natives in this ABI also return data through out-arguments. Only the
+ // reviewed reads below are not mutations; every other void call still counts.
+ static bool read_only(uint32_t h){return h==0x028227F7u||h==0x12AA6D71u||h==0x384B3876u||h==0x737F24F9u||h==0x571152F5u||h==0x16DD2D00u||h==0x4C1E75DBu;}
  bool handler(uint32_t){return true;}
  template<class T=void,class... A> T invoke(uint32_t hash,A...){
   if constexpr(std::is_same_v<T,bool>){return hash==0x2BC64736u&&mission;}
   else if constexpr(!std::is_void_v<T>){return T{};}
-  else mutations.push_back(hash);
+  else if(!read_only(hash))mutations.push_back(hash);
  }
  bool DoesCharExist(uint32_t p){return p==9;}
  bool IsCharDead(uint32_t){return false;}
@@ -100,7 +103,15 @@ namespace n {
  uint32_t CreateCar(uint32_t,Vector3){return car;}
  void WarpCharIntoCar(uint32_t,uint32_t){}
  void MarkModelAsNoLongerNeeded(uint32_t){}
+ bool IsPedRagdoll(uint32_t){return false;}
+ uint32_t GetPlayerChar(uint32_t){return 9;}
+ uint32_t GetCharModel(uint32_t){return 123;}
+ bool IsThisModelAPed(uint32_t){return true;}
+ template<class C> void GetCarColours(uint32_t,C& a,C& b){a=b=0;}
+ void ChangeCarColour(uint32_t,uint32_t,uint32_t){mutations.push_back(0x06441EAFu);}
 }
+static bool llmp_community_requested(){return false;}
+static bool minigame_active(){return false;}
 """ + trainer + r"""
 using namespace llmp_native;
 int main(){

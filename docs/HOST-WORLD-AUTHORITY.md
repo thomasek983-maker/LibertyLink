@@ -222,3 +222,34 @@ member count, and reports the snapshot's own commit. Actual UDP test: guest
 snapshots dropped after the host moved its entity (x110 to x150) while status
 flowed; no receipt named the newer commit; after recovery the x150 record is
 acknowledged.
+
+## Replay, membership and probing (Domi #8104088711, #8104104979, #8104115136)
+
+- The relay keeps each registered guest's receipt watermark for as long as the
+  guest is registered, not only for the receipt's display lifetime, so a delayed
+  old receipt cannot revive after expiry.
+- A guest withdraws a replica as soon as a complete newer cut omits it. Failed
+  allocations back off from 0.3 s to 4.8 s. At the replica cap one probe per tick
+  may replace the farthest replica, and only after its own allocation succeeded.
+- Receipts are sent after both replica passes. Mac player markers are proven by
+  captured native type, display, colour and position before update or removal.
+
+## Paired test switches (private builds only)
+
+Shipped builds keep every experiment off. Windows reads
+`<game folder>/plugins/llmp-qa.txt` once at start; Mac takes the same names from
+the launcher's environment. One unknown, repeated or malformed line rejects the
+whole Windows file. It can set only the switches below, never a guard, story,
+save, network or Community setting:
+
+    LLMP_SYNC_HOST_WORLD=1
+    LLMP_SYNC_AMBIENT_PEDS=1
+    LLMP_SYNC_AMBIENT_VEHICLES=1
+    LLMP_WINDOWS_REPLICA_MODE=full
+
+Mac, launcher closed first:
+
+    open -a LibertyLink --env LLMP_SYNC_HOST_WORLD=1 \
+      --env LLMP_SYNC_AMBIENT_PEDS=1 --env LLMP_SYNC_AMBIENT_VEHICLES=1
+
+This is a source contract. No game run has confirmed it yet.

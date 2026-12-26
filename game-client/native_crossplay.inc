@@ -1,8 +1,21 @@
 // SPDX-License-Identifier: GPL-3.0-only
 // LLMP native-port interoperability mode. Separate from iv-coop's ENet sessions.
 struct LLMPNativeConfig {std::string host;unsigned port=0;bool cars=false;bool requested=false;std::string bind,token,nickname;std::filesystem::path request;};
+// Private paired tests: plugins/llmp-qa.txt next to the game. Read once, before
+// any experiment switch is sampled; never in a Community start. No file = off.
+static void llmp_load_qa_switches(){
+  if(std::getenv("LLCT1_MODE"))return;
+  wchar_t exe[MAX_PATH]{};const DWORD len=GetModuleFileNameW(nullptr,exe,MAX_PATH);
+  if(!len||len>=MAX_PATH)return;
+  std::ifstream in(std::filesystem::path(exe).parent_path()/"plugins"/"llmp-qa.txt");
+  if(!in)return;
+  const int count=llmp_native::load_qa_switches(in,[](const std::string& name,const std::string& value){_putenv_s(name.c_str(),value.c_str());});
+  if(count<0)log::warn("LLMP: QA switch file rejected; every experiment stays off");
+  else log::info("LLMP: QA switch file active, {} experiment switches",count);
+}
 const LLMPNativeConfig& llmp_native_config(){
   static const LLMPNativeConfig cfg=[] {
+    llmp_load_qa_switches();
     LLMPNativeConfig c;
     if(const char* env=std::getenv("LLMP_NATIVE_HOST");env){c.requested=true;c.host=env;c.cars=llmp_native::vehicles_enabled();c.nickname=llmp_native::configured_nickname();return c;}
     wchar_t exe[MAX_PATH]{};DWORD len=GetModuleFileNameW(nullptr,exe,MAX_PATH);
