@@ -1,0 +1,116 @@
+name: LibertyLink exact 8499 Windows native and corrected UDP test proxy
+on:
+  push:
+    branches:
+      - validation/qa-f10-win-native-proxy-20261226
+permissions:
+  contents: read
+env:
+  SOURCE_SHA: 8499b0eef88d5af10357ab93a83e19d5589a0f0b
+concurrency:
+  group: liberty-trainer-names-win-repair
+  cancel-in-progress: false
+jobs:
+  windows-native:
+    if: github.repository == 'thomasek983-maker/LibertyLink' && github.event_name == 'push' && github.ref == 'refs/heads/validation/qa-f10-win-native-proxy-20261226' && github.actor == 'thomasek983-maker'
+    runs-on: windows-2025
+    timeout-minutes: 42
+    env:
+      DOTNET_CLI_TELEMETRY_OPTOUT: '1'
+      GOTOOLCHAIN: local
+      LIBERTYLINK_CMAKE_GENERATOR: Visual Studio 18 2026
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
+          ref: ${{ env.SOURCE_SHA }}
+      - uses: actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16
+        with:
+          go-version: '1.26.12'
+          cache: false
+      - uses: actions/setup-dotnet@26b0ec14cb23fa6904739307f278c14f94c95bf1
+        with:
+          dotnet-version: '8.0.416'
+      - name: Require exact current source and ephemeral Windows
+        shell: pwsh
+        run: |
+          if ($env:RUNNER_ENVIRONMENT -ne 'github-hosted' -or (git rev-parse HEAD) -ne $env:SOURCE_SHA) { throw 'Unexpected runner or source' }
+      - name: Apply exact test-only correction from 22899e3
+        shell: pwsh
+        run: |
+          $path = Join-Path (Get-Location) 'tests/verify_acl_epoch_recovery.py'
+          [IO.File]::WriteAllBytes($path,[Convert]::FromBase64String('IyEvdXNyL2Jpbi9lbnYgcHl0aG9uMwoiIiJEcm9wIG9uZSByZWFsIEFDTCBtdXRhdGlvbiBhbmQgcmVwbGF5IGl0IG9ubHkgYWZ0ZXIgdGhlIEdvIHJlbGF5IGFkdmFuY2VzIGVwb2NoLiIiIgppbXBvcnQgc29ja2V0CmltcG9ydCBzdWJwcm9jZXNzCmltcG9ydCBzeXMKaW1wb3J0IHRocmVhZGluZwppbXBvcnQgdGltZQoKCmRlZiBydW4ocmVsYXksIGZpeHR1cmUpOgogICAgd2l0aCBzb2NrZXQuc29ja2V0KHNvY2tldC5BRl9JTkVULCBzb2NrZXQuU09DS19ER1JBTSkgYXMgcHJvYmU6CiAgICAgICAgcHJvYmUuYmluZCgoIjEyNy4wLjAuMSIsIDApKQogICAgICAgIHBvcnQgPSBwcm9iZS5nZXRzb2NrbmFtZSgpWzFdCiAgICBhZGRyID0gKCIxMjcuMC4wLjEiLCBwb3J0KQogICAgd2l0aCBzb2NrZXQuc29ja2V0KHNvY2tldC5BRl9JTkVULCBzb2NrZXQuU09DS19ER1JBTSkgYXMgcHJveHk6CiAgICAgICAgcHJveHkuYmluZCgoIjEyNy4wLjAuMSIsIDApKQogICAgICAgIHByb3h5LnNldHRpbWVvdXQoLjAyKQogICAgICAgIHByb3h5X3BvcnQgPSBwcm94eS5nZXRzb2NrbmFtZSgpWzFdCiAgICAgICAgc3RvcCA9IHRocmVhZGluZy5FdmVudCgpCiAgICAgICAgb3V0Y29tZSA9IHsiZHJvcHBlZCI6IEZhbHNlLCAicmVwbGF5ZWQiOiBGYWxzZX0KICAgICAgICBlcnJvcnMgPSBbXQoKICAgICAgICBkZWYgZm9yd2FyZCgpOgogICAgICAgICAgICBob3N0ID0gb2xkID0gTm9uZQogICAgICAgICAgICB0cnk6CiAgICAgICAgICAgICAgICB3aGlsZSBub3Qgc3RvcC5pc19zZXQoKToKICAgICAgICAgICAgICAgICAgICB0cnk6CiAgICAgICAgICAgICAgICAgICAgICAgIGRhdGEsIHNlbmRlciA9IHByb3h5LnJlY3Zmcm9tKDIwNDgpCiAgICAgICAgICAgICAgICAgICAgZXhjZXB0IHNvY2tldC50aW1lb3V0OgogICAgICAgICAgICAgICAgICAgICAgICBjb250aW51ZQogICAgICAgICAgICAgICAgICAgIGV4Y2VwdCBDb25uZWN0aW9uUmVzZXRFcnJvciBhcyBlcnJvcjoKICAgICAgICAgICAgICAgICAgICAgICAgIyBXaW5zb2NrIHJlcG9ydHMgSUNNUCBQb3J0IFVucmVhY2hhYmxlIGZvciBhbiBlYXJsaWVyCiAgICAgICAgICAgICAgICAgICAgICAgICMgVURQIHNlbmQgYXMgV1NBRUNPTk5SRVNFVCBvbiB0aGUgbmV4dCByZWN2ZnJvbS4gVGhlCiAgICAgICAgICAgICAgICAgICAgICAgICMgZml4dHVyZSBjbG9zZXMgaXRzIGVwaGVtZXJhbCBjbGllbnQgYmVmb3JlIHRoZSBwcm94eQogICAgICAgICAgICAgICAgICAgICAgICAjIHN0b3BzLCBzbyBrZWVwIGZvcndhcmRpbmcganVzdCBsaWtlIHVuY29ubmVjdGVkIFVEUAogICAgICAgICAgICAgICAgICAgICAgICAjIG9uIExpbnV4LiBBbGwgcHJvdG9jb2wgYXNzZXJ0aW9ucyBzdGlsbCBtdXN0IHBhc3MuCiAgICAgICAgICAgICAgICAgICAgICAgIGlmIHN5cy5wbGF0Zm9ybSA9PSAid2luMzIiIGFuZCBnZXRhdHRyKGVycm9yLCAid2luZXJyb3IiLCBOb25lKSA9PSAxMDA1NDoKICAgICAgICAgICAgICAgICAgICAgICAgICAgIGNvbnRpbnVlCiAgICAgICAgICAgICAgICAgICAgICAgIHJhaXNlCiAgICAgICAgICAgICAgICAgICAgaWYgc2VuZGVyID09IGFkZHI6CiAgICAgICAgICAgICAgICAgICAgICAgIGlmIGhvc3QgaXMgTm9uZToKICAgICAgICAgICAgICAgICAgICAgICAgICAgIGNvbnRpbnVlCiAgICAgICAgICAgICAgICAgICAgICAgIGlmIChvbGQgaXMgbm90IE5vbmUgYW5kIG5vdCBvdXRjb21lWyJyZXBsYXllZCJdIGFuZAogICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgIGxlbihkYXRhKSA9PSAxMjggYW5kIGRhdGFbOjhdID09IGIiTExBMUROMDAiIGFuZAogICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgIGRhdGFbMjQ6MjhdICE9IG9sZFsyNDoyOF0pOgogICAgICAgICAgICAgICAgICAgICAgICAgICAgcHJveHkuc2VuZHRvKG9sZCwgYWRkcikKICAgICAgICAgICAgICAgICAgICAgICAgICAgIG91dGNvbWVbInJlcGxheWVkIl0gPSBUcnVlCiAgICAgICAgICAgICAgICAgICAgICAgIHByb3h5LnNlbmR0byhkYXRhLCBob3N0KQogICAgICAgICAgICAgICAgICAgIGVsc2U6CiAgICAgICAgICAgICAgICAgICAgICAgIGhvc3QgPSBzZW5kZXIKICAgICAgICAgICAgICAgICAgICAgICAgaWYgKG9sZCBpcyBOb25lIGFuZCBsZW4oZGF0YSkgPT0gMTI4IGFuZAogICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgIGRhdGFbOjhdID09IGIiTExBMVVQMDAiIGFuZCBkYXRhWzldID09IDEpOgogICAgICAgICAgICAgICAgICAgICAgICAgICAgYXNzZXJ0IGRhdGFbMTA6MTJdID09IGIiXHgwMFx4MDEiLCAiZXhwZWN0ZWQgZmlyc3QgcmVxdWVzdCBIZWFsIgogICAgICAgICAgICAgICAgICAgICAgICAgICAgb2xkID0gZGF0YQogICAgICAgICAgICAgICAgICAgICAgICAgICAgb3V0Y29tZVsiZHJvcHBlZCJdID0gVHJ1ZQogICAgICAgICAgICAgICAgICAgICAgICAgICAgY29udGludWUKICAgICAgICAgICAgICAgICAgICAgICAgcHJveHkuc2VuZHRvKGRhdGEsIGFkZHIpCiAgICAgICAgICAgIGV4Y2VwdCBFeGNlcHRpb24gYXMgZXJyb3I6CiAgICAgICAgICAgICAgICBlcnJvcnMuYXBwZW5kKGVycm9yKQoKICAgICAgICB3aXRoIHN1YnByb2Nlc3MuUG9wZW4oW3JlbGF5LCAiLS1iaW5kIiwgIjEyNy4wLjAuMSIsICItLXBvcnQiLCBzdHIocG9ydCksCiAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAiLS1kaXNjb3ZlcnktcG9ydCIsICIwIl0sIHN0ZG91dD1zdWJwcm9jZXNzLkRFVk5VTEwpIGFzIHByb2M6CiAgICAgICAgICAgIHdvcmtlciA9IHRocmVhZGluZy5UaHJlYWQodGFyZ2V0PWZvcndhcmQsIGRhZW1vbj1UcnVlKQogICAgICAgICAgICB3b3JrZXIuc3RhcnQoKQogICAgICAgICAgICB0cnk6CiAgICAgICAgICAgICAgICB0aW1lLnNsZWVwKC4yNSkKICAgICAgICAgICAgICAgIHN1YnByb2Nlc3MucnVuKFtmaXh0dXJlLCBzdHIocG9ydCksIHN0cihwcm94eV9wb3J0KV0sIGNoZWNrPVRydWUsIHRpbWVvdXQ9MzApCiAgICAgICAgICAgICAgICBhc3NlcnQgb3V0Y29tZVsiZHJvcHBlZCJdIGFuZCBvdXRjb21lWyJyZXBsYXllZCJdCiAgICAgICAgICAgIGZpbmFsbHk6CiAgICAgICAgICAgICAgICBzdG9wLnNldCgpCiAgICAgICAgICAgICAgICB3b3JrZXIuam9pbih0aW1lb3V0PTMpCiAgICAgICAgICAgICAgICBwcm9jLnRlcm1pbmF0ZSgpCiAgICAgICAgICAgICAgICBwcm9jLndhaXQodGltZW91dD01KQogICAgICAgICAgICBpZiBlcnJvcnM6CiAgICAgICAgICAgICAgICByYWlzZSBlcnJvcnNbMF0KCgppZiBfX25hbWVfXyA9PSAiX19tYWluX18iOgogICAgaWYgbGVuKHN5cy5hcmd2KSAhPSAzOgogICAgICAgIHJhaXNlIFN5c3RlbUV4aXQoInVzYWdlOiB2ZXJpZnlfYWNsX2Vwb2NoX3JlY292ZXJ5LnB5IFJFTEFZX0JJTkFSWSBDTElFTlRfRklYVFVSRSIpCiAgICBydW4oKnN5cy5hcmd2WzE6XSkK'))
+          if ((git hash-object --no-filters $path) -ne '1e487e2a5356e42011f5aaa75fb74307adc5f775') { throw 'Unexpected test correction' }
+          if ((git diff --name-only) -ne 'tests/verify_acl_epoch_recovery.py') { throw 'Unexpected source changes' }
+      - name: Actual Windows native F10/F3 and fast relay restart regressions
+        shell: cmd
+        run: |
+          for /f "usebackq tokens=*" %%I in (`"%ProgramFiles(x86)%\Microsoft Visual Studio\Installer\vswhere.exe" -latest -products * -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath`) do set "VSROOT=%%I"
+          if not defined VSROOT exit /b 1
+          call "%VSROOT%\Common7\Tools\VsDevCmd.bat" -arch=x86 -host_arch=x64 || exit /b 1
+          python -X utf8 tests/run_native_regressions.py --compiler cl --jobs 2 --case native_menu_layout_test --case native_menu_layout_test_cs --case trainer_ui_layout_test --case trainer_ui_layout_test_cs --case relay_acl_epoch_recovery_integration --case f10_permission_visibility_test --case f10_permission_visibility_test_cs --case lan_menu_connection_test --case online_minigame_config_relay_test --case relay_acl_restart_integration --case host_permissions_client_test --case relay_terminal_lifecycle_integration --case relay_waypoint_lifecycle_integration --case relay_mission_result_expiry_integration --case relay_mission_vehicle_seats_integration --case mac_community_frame_test --case relay_mission_hits_integration --case relay_mission_actors_integration --case native_named_discovery_test || exit /b 1
+      - name: Restore exact release candidate source before building
+        shell: pwsh
+        run: |
+          git restore -- tests/verify_acl_epoch_recovery.py
+          if ((git rev-parse HEAD) -ne $env:SOURCE_SHA -or (git status --porcelain)) { throw 'Source is not exact' }
+      - name: Publish standalone development launcher internally
+        shell: pwsh
+        run: |
+          Set-Content -Encoding ascii global.json '{"sdk":{"version":"8.0.416","rollForward":"disable"}}'
+          dotnet publish desktop/windows/LibertyLink.csproj -c Release -r win-x64 --self-contained true -o "$env:RUNNER_TEMP/launcher" -p:DebugType=None
+          if ($LASTEXITCODE) { throw 'Launcher build failed' }
+          Get-FileHash "$env:RUNNER_TEMP/launcher/LibertyLink.exe" -Algorithm SHA256
+      - name: Windows game status and installation fixture
+        shell: pwsh
+        run: |
+          dotnet run --project tests/windows_install_fixture/Fixture.csproj -c Release
+          if ($LASTEXITCODE) { throw 'Windows installer fixture failed' }
+          dotnet run --project tests/windows_dashboard_bridge_fixture/Fixture.csproj -c Release
+          if ($LASTEXITCODE) { throw 'Dashboard bridge fixture failed' }
+      - name: Build patched native Win32 game adapter from pinned source
+        timeout-minutes: 18
+        shell: pwsh
+        run: |
+          cmake --version
+          & ./tools/build-engine.ps1
+          if ($LASTEXITCODE) { throw 'Win32 adapter build failed' }
+          Get-FileHash dist/game-client/iv-coop.asi -Algorithm SHA256
+      - name: Assemble portable Windows package and pinned ASI loader
+        timeout-minutes: 8
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force dist-windows/portable/payload,release-win | Out-Null
+          Copy-Item "$env:RUNNER_TEMP/launcher/*" dist-windows/portable/
+          Copy-Item dist/game-client/* dist-windows/portable/payload/
+          Copy-Item VERSION dist-windows/portable/payload/LibertyLink-Version.txt
+          Copy-Item docs/COMMUNITY-PREVIEW-1.md dist-windows/portable/README-COMMUNITY-PREVIEW.md
+          $manifest = Get-Content dist-windows/portable/payload/LibertyLink-Version.txt
+          if ($manifest -notcontains 'LibertyLink=0.4.0' -or $manifest -notcontains 'Protocol=LLN3') { throw 'Invalid native payload version' }
+          Push-Location dedicated-server
+          go test -count=1 ./...
+          if ($LASTEXITCODE) { throw 'LAN server tests failed' }
+          go build -trimpath -o ../dist-windows/portable/LibertyLink-Server.exe .
+          if ($LASTEXITCODE) { throw 'LAN server build failed' }
+          Pop-Location
+          dotnet run --project tests/windows_relay_lifetime_fixture/Fixture.csproj -c Release -- (Resolve-Path dist-windows/portable/LibertyLink-Server.exe).Path
+          if ($LASTEXITCODE) { throw 'Classic relay parent lifetime fixture failed' }
+          $loader = Join-Path $env:RUNNER_TEMP 'll-preview-loader.zip'
+          curl.exe --fail --location --show-error --retry 2 --max-time 180 --output $loader 'https://github.com/ThirteenAG/Ultimate-ASI-Loader/releases/download/v10.1.4/Ultimate-ASI-Loader-NoPDB.zip'
+          if ($LASTEXITCODE) { throw 'ASI loader download failed' }
+          if ((Get-FileHash $loader -Algorithm SHA256).Hash.ToLowerInvariant() -ne '3b4b3a491ae0a55cb9c2a4ad0106dc4126368a7efb2e02d39d4f7119fd129a0a') { throw 'ASI loader checksum mismatch' }
+          Expand-Archive $loader "$env:RUNNER_TEMP/ll-preview-loader"
+          $dlls = @(Get-ChildItem "$env:RUNNER_TEMP/ll-preview-loader" -Recurse -File -Filter dinput8.dll)
+          if ($dlls.Count -ne 1) { throw 'Expected one pinned ASI loader' }
+          Copy-Item $dlls[0].FullName dist-windows/portable/payload/dinput8.dll
+          $h = (Get-FileHash dist-windows/portable/payload/dinput8.dll -Algorithm SHA256).Hash.ToLowerInvariant()
+          Set-Content -Encoding ascii dist-windows/portable/payload/LOADER-SHA256.txt "$h  dinput8.dll"
+          Copy-Item desktop/windows/ASI-LOADER-LICENSE.txt dist-windows/portable/payload/
+          Copy-Item LICENSE dist-windows/portable/LICENSE
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: validation-windows-engine
+          path: dist-windows/portable/
+          retention-days: 1
+          compression-level: 0
+          if-no-files-found: error
