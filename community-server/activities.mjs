@@ -154,6 +154,10 @@ export function createActivities(db,{enabled=false,routes=[],verifyCurrent,clock
     if(receipt)state.lastResult=receipt;
   }
   function terminate(state,status){state.run=null;state.lastResult={status};state.pendingReceipt=null;}
+  // Evidence/scene lifecycle is independent of the last activity outcome.
+  // Only an active attempt can be interrupted; idle events must not erase a
+  // completed/aborted result or an exact receipt whose commit is unresolved.
+  function interruptActive(state,status){if(state.run)terminate(state,status);}
   function complete(state,time){
     // Advancing the final checkpoint consumed the attempt, even if auth,
     // the wall clock or BEGIN fails. Never leave an active cursor pointing
@@ -189,13 +193,13 @@ export function createActivities(db,{enabled=false,routes=[],verifyCurrent,clock
     const t=timeNow();const current=authorize(grant);const state=ensureState(current,t,true);
     recoverPendingReceipt(state);
     if(!evidenceValid(e,t)){
-      state.latest=null;terminate(state,'unsafe-or-stale');fail('unsafe-evidence');
+      state.latest=null;interruptActive(state,'unsafe-or-stale');fail('unsafe-evidence');
     }
     const old=state.latest;
     if(e.sequence<=state.lastSequence||e.observedAtMs<=state.lastObservedAtMs)fail('stale-sequence');
     state.lastSequence=e.sequence;state.lastObservedAtMs=e.observedAtMs;
     // Receiving a new packet after a freshness gap is not continuity proof.
-    if(old&&e.observedAtMs-old.observedAtMs>MAX_SAMPLE_AGE_MS){terminate(state,'sample-gap');state.latest=evidenceCopy(e);return resultView(state,t);}
+    if(old&&e.observedAtMs-old.observedAtMs>MAX_SAMPLE_AGE_MS){interruptActive(state,'sample-gap');state.latest=evidenceCopy(e);return resultView(state,t);}
     const run=state.run;
     if(run){
       if(t-run.started>=run.route.timeLimitMs){terminate(state,'expired');}
@@ -239,13 +243,13 @@ export function createActivities(db,{enabled=false,routes=[],verifyCurrent,clock
   // replacement. An obsolete binding cannot cancel the replacement's run.
   function invalidate(grant){
     ready();if(!validGrant(grant))fail('invalid-grant');const state=states.get(grant.accountId);
-    if(state&&sameGrant(state.grant,grant)){state.latest=null;terminate(state,'adapter-invalidated');}
+    if(state&&sameGrant(state.grant,grant)){state.latest=null;interruptActive(state,'adapter-invalidated');}
   }
   // A transport disconnect is terminal for this attempt. A later socket must
   // complete Entry reconnect (and rotate binding) before submitting evidence.
   function disconnect(grant){
     ready();if(!validGrant(grant))fail('invalid-grant');const state=states.get(grant.accountId);
-    if(state&&sameGrant(state.grant,grant)&&state.closedAt===null){state.closedAt=timeNow();state.latest=null;terminate(state,'disconnected');}
+    if(state&&sameGrant(state.grant,grant)&&state.closedAt===null){state.closedAt=timeNow();state.latest=null;interruptActive(state,'disconnected');}
   }
   function sweep(){
     ready();const t=timeNow();prune(t);
