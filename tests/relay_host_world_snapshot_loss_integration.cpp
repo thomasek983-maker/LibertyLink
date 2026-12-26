@@ -45,9 +45,9 @@ int main(int argc,char** argv){if(argc!=2)return 2;const unsigned port=unsigned(
  assert(until([&](auto now){const auto r=host.host_world_receipts(now);return r.size()==1&&r[0].applied==1&&r[0].eligible==1;},8));
  // The entity moves; snapshots to the guest are now lost, status still flows.
  drop_snapshots=true;entity.x=150;
- const auto first_new=[&](auto now){return host.host_world_status(now).committed;};
- std::this_thread::sleep_for(std::chrono::milliseconds(100));
- uint32_t moved_commit=0;assert(until([&](auto now){moved_commit=first_new(now);return guest.host_world_status(now).committed==moved_commit&&dropped>3;},6));
+ // The first upload after the move is the first commit carrying x150.
+ const uint32_t moved_commit=host.host_world_upload_sequence()+1;
+ assert(until([&](auto now){return int32_t(guest.host_world_status(now).committed-moved_commit)>=0&&dropped>3;},6));
  {const auto* e=guest.world_entity(applied().front().id);assert(e&&e->x<111.f);} // guest really holds the old x110 record
  // For the whole lossy window: no receipt names a commit at or after the move.
  unsigned checks=0;const auto end=Clock::now()+std::chrono::seconds(2);

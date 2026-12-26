@@ -633,7 +633,7 @@ void LLMPNativeFrame(bool trainer_toggle) {
       const bool host_world_natives=natives::Find(*g_c,0x05801768u)&&natives::Find(*g_c,0x37C85316u)&&natives::Find(*g_c,0x6A6B4F18u)&&natives::Find(*g_c,0x3B977FD4u)&&
         natives::Find(*g_c,exists)&&natives::Find(*g_c,get_model)&&natives::Find(*g_c,coords)&&natives::Find(*g_c,uint32_t(GET_CHAR_HEADING))&&natives::Find(*g_c,uint32_t(IS_CHAR_IN_ANY_CAR));
       const uint16_t host_world_scope=host_world_cut_enabled()&&host_world_natives&&participation_ready?
-        uint16_t((scan_peds?host_world_peds:0)|(scan_parked&&!moving_traffic&&natives::Find(*g_c,0x0A7E36E5u)?host_world_vehicles:0)):uint16_t(0);
+        uint16_t((scan_peds?host_world_peds:0)|(scan_parked&&natives::Find(*g_c,0x0A7E36E5u)?host_world_vehicles:0)):uint16_t(0);
       if(!host_world_scope)host_world.reset();
       else if(host_world.due(now)){
         auto known_ped=[&](uint32_t h){return ambient_peds.uses(h)||objective_visuals.uses_ped(h)||online_zombie_wave().owns(h)||std::any_of(avatars.begin(),avatars.end(),[&](const auto& a){return a.ped==h;});};
@@ -665,9 +665,20 @@ void LLMPNativeFrame(bool trainer_toggle) {
           // The player's own current car must be known to be excluded.
           const uint32_t current=CurrentCar();if(B(IS_CHAR_IN_ANY_CAR,{g.ped})&&!current)return HostRead::Unreadable;
           if(h==local_car||h==current||known_car(h)||B(0x7A422E14,{h})||B(0x2AAB340A,{h}))return HostRead::Excluded;
-          const auto seats=occupancy(h);if(seats==Seats::Unknown)return HostRead::Unreadable;if(seats==Seats::Occupied)return HostRead::Excluded;
+          const auto seats=occupancy(h);if(seats==Seats::Unknown)return HostRead::Unreadable;
           e.model=get_car_model(h);if(!e.model)return HostRead::Unreadable;if(!car_id(e.model))return HostRead::Excluded;
-          read_pose(car_coords,car_heading,h,e);e.vx=e.vy=e.vz=0;e.flags=0;return HostRead::Eligible;
+          e.flags=0;
+          if(seats==Seats::Occupied){
+            // Moving host traffic (opt-in): an ambient civilian driver, every
+            // passenger seat free, a civilian model. Anything else is excluded.
+            if(!moving_traffic||!civilian_traffic_model(e.model))return HostRead::Excluded;
+            Wr32(Out(6),0xffffffffu);N(driver,{h,Out(6)});const uint32_t d=OutVal(6);if(!d||d==0xffffffffu)return HostRead::Unreadable;
+            if(d==g.ped||known_ped(d)||!B(exists,{d})||B(0x6A6B4F18u,{d})||B(0x05801768u,{d})||B(0x37C85316u,{d})||ped_car(d)!=h)return HostRead::Excluded;
+            const uint32_t capacity=raw_seats(h);if(capacity>8u)return HostRead::Unreadable;
+            for(uint32_t seat=0;seat<capacity;++seat)if(!seat_free(h,seat))return HostRead::Excluded;
+            e.flags=world_host_moving_vehicle;
+          }
+          read_pose(car_coords,car_heading,h,e);e.vx=e.vy=e.vz=0;return HostRead::Eligible;
         },[&](uint8_t kind,const EntityPoolCut& c){return (kind==WorldPed?host_ped_pool:host_car_pool).unchanged(LLMPGuestRead,c);});
         static Clock::time_point host_world_notice{};static HostCut host_world_noted=HostCut::Idle;
         if(result!=host_world_noted||host_world_notice==Clock::time_point{}||now<host_world_notice||now-host_world_notice>=std::chrono::seconds(5)){

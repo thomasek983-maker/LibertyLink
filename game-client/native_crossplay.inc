@@ -1265,7 +1265,7 @@ void llmp_native_tick() {
     static HostWorldPublisher host_world;
     static EntityPoolReader host_ped_pool{windows_entity_pools().peds},host_car_pool{windows_entity_pools().vehicles};
     const uint16_t host_world_scope=host_world_cut_enabled()&&participation_ready&&windows_entity_pools().peds&&n::handler(0x0A7E36E5u)?
-      uint16_t((scan_peds?host_world_peds:0)|(scan_parked&&!moving_traffic?host_world_vehicles:0)):uint16_t(0);
+      uint16_t((scan_peds?host_world_peds:0)|(scan_parked?host_world_vehicles:0)):uint16_t(0);
     if(!host_world_scope)host_world.reset();
     else if(host_world.due(now)){
       auto known_ped=[&](uint32_t h){return ambient_peds.uses(h)||objective_visuals.uses_ped(h)||online_zombie_wave().owns(h)||
@@ -1300,9 +1300,20 @@ void llmp_native_tick() {
         // The player's own current car must be known to be excluded.
         if(n::IsCharInAnyCar(me)&&!n::StoreCarCharIsInNoSave(me))return HostRead::Unreadable;
         if(!windows_ambient_car_candidate(car,me,local_car,known_car))return HostRead::Excluded;
-        const auto seats=occupancy(car);if(seats==Seats::Unknown)return HostRead::Unreadable;if(seats==Seats::Occupied)return HostRead::Excluded;
+        const auto seats=occupancy(car);if(seats==Seats::Unknown)return HostRead::Unreadable;
         e.model=n::GetCarModel(car);if(!e.model)return HostRead::Unreadable;if(!car_id(e.model))return HostRead::Excluded;
-        const auto p=windows_ambient_sample_pose(car,true);e.x=p.x;e.y=p.y;e.z=p.z;e.heading=p.h;e.vx=e.vy=e.vz=0;e.flags=0;return HostRead::Eligible;
+        e.flags=0;
+        if(seats==Seats::Occupied){
+          // Moving host traffic (opt-in): an ambient civilian driver, every
+          // passenger seat free, a civilian model. Anything else is excluded.
+          if(!moving_traffic||!civilian_traffic_model(e.model))return HostRead::Excluded;
+          n::Ped d=-1;n::invoke(0x22457083u,car,&d);if(d<=0)return HostRead::Unreadable;
+          if(!windows_ambient_ped_candidate(d,me,false,known_ped)||!n::IsCharInAnyCar(d)||n::StoreCarCharIsInNoSave(d)!=car)return HostRead::Excluded;
+          uint32_t capacity=0xffffffffu;n::invoke(0x554014F1u,car,&capacity);if(capacity>8u)return HostRead::Unreadable;
+          for(uint32_t seat=0;seat<capacity;++seat)if(!n::IsCarPassengerSeatFree(car,seat))return HostRead::Excluded;
+          e.flags=world_host_moving_vehicle;
+        }
+        const auto p=windows_ambient_sample_pose(car,true);e.x=p.x;e.y=p.y;e.z=p.z;e.heading=p.h;e.vx=e.vy=e.vz=0;return HostRead::Eligible;
       },[&](uint8_t kind,const EntityPoolCut& c){return (kind==WorldPed?host_ped_pool:host_car_pool).unchanged(windows_guest_read,c);});
       static Clock::time_point host_world_notice{};static HostCut host_world_noted=HostCut::Idle;
       if(result!=host_world_noted||host_world_notice==Clock::time_point{}||now<host_world_notice||now-host_world_notice>=std::chrono::seconds(5)){

@@ -28,7 +28,7 @@ struct HostWorldStats {
 // host_world_status(now), reserve_entity_id(), send_host_world(scope,records,now)
 // and host_world_upload_sequence().
 class HostWorldPublisher {
- struct Track {uint64_t id=0;uint32_t model=0;uint16_t flags=0;bool kept=false;};
+ struct Track {uint64_t id=0;uint32_t model=0;uint16_t flags=0;bool kept=false;Pose last{};Clock::time_point at{};};
  std::unordered_map<uint64_t,Track> tracks_;
  uint64_t own_=0,incarnation_=0;uint32_t epoch_=0;
  // Correlation of our uploads with the relay's committed sequence. IDs in
@@ -112,7 +112,18 @@ public:
    auto& track=tracks_[key(c.kind,c.handle)];
    // The relay binds an ID to one model and visual class.
    if(!track.id||track.model!=c.record.model||track.flags!=c.record.flags)track={client.reserve_entity_id(),c.record.model,c.record.flags};
-   track.kept=true;auto e=c.record;e.id=track.id;e.owner=own;records.push_back(e);++(c.kind==WorldPed?stats_.peds:stats_.cars);
+   track.kept=true;auto e=c.record;e.id=track.id;e.owner=own;
+   // Moving host traffic: velocity from this track's previous complete cut
+   // (0.15-0.9 s apart), never from the game's own velocity natives. A first
+   // sighting or a discontinuity is sent as momentarily still.
+   if(moving_traffic_record(e)){
+    e.vx=e.vy=e.vz=0;
+    const float dt=track.at==Clock::time_point{}?0.f:std::chrono::duration<float>(now-track.at).count();
+    if(dt>=.15f&&dt<=.9f&&valid(track.last)){e.vx=(e.x-track.last.x)/dt;e.vy=(e.y-track.last.y)/dt;e.vz=(e.z-track.last.z)/dt;}
+    if(!valid_moving_traffic(e)){e.vx=e.vy=e.vz=0;}
+    track.last={e.x,e.y,e.z,e.heading};track.at=now;
+   }
+   records.push_back(e);++(c.kind==WorldPed?stats_.peds:stats_.cars);
   }
   for(auto it=tracks_.begin();it!=tracks_.end();){
    if(it->second.kept){++it;continue;}

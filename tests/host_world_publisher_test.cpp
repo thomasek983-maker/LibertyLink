@@ -68,6 +68,15 @@ int main(){
  step(200ms);assert(pub.stats().radius==HostWorldPublisher::max_radius&&c.sent.back().size()==1);
  // 6. A pool slot that vanished is counted as left_pool, never as "destroyed".
  peds.erase(1<<8|1);step(200ms);assert(pub.stats().left_pool==1&&pub.stats().withdrawn==0);
+ // 8. Moving host traffic: velocity from consecutive cuts, first sighting still.
+ {HostWorldPublisher mp;FakeClient mc;mc.status=c.status;mc.relay_committed(1);float x=0;const auto futo=model_hash("futo");
+  auto car=[&](){EntityPoolCut k;k.failure=PoolFailure::None;k.handles={7<<8|1};return k;};
+  auto rd=[&](uint8_t,uint32_t,WorldEntity& e){e.model=futo;e.x=x;e.y=0;e.z=0;e.flags=world_host_moving_vehicle;return HostRead::Eligible;};
+  auto st=[&](auto dt){now+=dt;return mp.publish(mc,centre,host_world_vehicles,now,none,car,rd,same);};
+  assert(st(200ms)==HostCut::Sent&&mc.sent.back()[0].vx==0.f);
+  x=2;st(200ms);assert(std::abs(mc.sent.back()[0].vx-10.f)<.01f&&moving_traffic_record(mc.sent.back()[0]));
+  x=60;st(200ms);assert(mc.sent.back().size()==1&&mc.sent.back()[0].vx==0.f); // 290 m/s is a discontinuity, not speed
+  x=62;st(2000ms);assert(mc.sent.back().size()==1&&mc.sent.back()[0].vx==0.f);} // too long a gap: no inferred speed
  // 7. Authority loss resets; mission host never enumerates.
  c.host.active=true;const auto e0=enumerations;assert(step(200ms)==HostCut::Idle&&enumerations==e0);
  std::puts("Publisher: status gating before enumeration, bounded attempts, lost confirmation recovery, stale commit, unknown read, frozen radius PASS");
