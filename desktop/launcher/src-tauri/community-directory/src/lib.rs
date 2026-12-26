@@ -8,6 +8,7 @@ mod account;
 pub use account::{AccountClient, AccountError, AccountView, Identity, PreferredMode};
 
 const MAX_JSON: usize = 65_536;
+const OFFICIAL_COMMUNITY_ORIGIN: &str = "https://144.24.204.196";
 const ACTIVITIES: &[&str] = &["Jobs", "Apartments", "Garages", "Racing", "Minigames"];
 
 #[derive(Debug, Deserialize)]
@@ -145,10 +146,17 @@ struct Endpoint {
 }
 
 impl Endpoint {
+    fn selected_origin(config: Result<String, std::env::VarError>) -> Result<Url, &'static str> {
+        let raw = match config {
+            Ok(value) if value.is_empty() => return Err("Community HTTPS endpoint is not configured."),
+            Ok(value) => value,
+            Err(std::env::VarError::NotPresent) => OFFICIAL_COMMUNITY_ORIGIN.to_owned(),
+            Err(_) => return Err("Community HTTPS configuration is invalid."),
+        };
+        validated_origin(&raw)
+    }
     fn configured() -> Result<Self, &'static str> {
-        let raw = std::env::var("LL_COMMUNITY_ORIGIN")
-            .map_err(|_| "Community HTTPS endpoint is not configured.")?;
-        let origin = validated_origin(&raw)?;
+        let origin = Self::selected_origin(std::env::var("LL_COMMUNITY_ORIGIN"))?;
         let client = Client::builder()
             .redirect(Policy::none())
             .no_proxy()
@@ -199,6 +207,13 @@ mod tests {
         for bad in ["http://example.test", "https://user:pass@example.test", "https://example.test/admin", "https://example.test/?q=1", "https://example.test/#secret", "https://example.test/../", "https://example.test:443", " https://example.test"] {
             assert!(validated_origin(bad).is_err(), "{bad}");
         }
+    }
+    #[test]
+    fn official_origin_and_explicit_override_are_fail_closed() {
+        assert_eq!(Endpoint::selected_origin(Err(std::env::VarError::NotPresent)).unwrap().as_str(), "https://144.24.204.196/");
+        assert_eq!(Endpoint::selected_origin(Ok("https://fixture.invalid".to_owned())).unwrap().host_str(), Some("fixture.invalid"));
+        assert!(Endpoint::selected_origin(Ok("".to_owned())).is_err());
+        assert!(Endpoint::selected_origin(Ok("http://fixture.invalid".to_owned())).is_err());
     }
     #[test]
     fn honest_offline_directory() {

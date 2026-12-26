@@ -13,9 +13,12 @@ internal sealed partial class Launcher
         AllowAutoRedirect = false, UseCookies = false, UseProxy = false
     }) { Timeout = TimeSpan.FromSeconds(8), MaxResponseContentBufferSize = 65536 };
 
+    // Official operator-owned HTTPS service; explicit empty/invalid override
+    // disables the account client. Never fall back after a failed override.
+    private const string OfficialCommunityOrigin = "https://144.24.204.196";
     private static Uri? CommunityOrigin()
     {
-        var value = Environment.GetEnvironmentVariable("LL_COMMUNITY_ORIGIN");
+        var value = Environment.GetEnvironmentVariable("LL_COMMUNITY_ORIGIN") ?? OfficialCommunityOrigin;
         return Uri.TryCreate(value, UriKind.Absolute, out var u) && u.Scheme == "https"
             && u.UserInfo == "" && u.GetLeftPart(UriPartial.Authority) == value ? u : null;
     }
@@ -34,16 +37,62 @@ internal sealed partial class Launcher
 
     private static async Task<JsonElement> CommunityRequest(Uri origin, string route, string? token, object? payload)
     {
-        if (origin != CommunityOrigin() || route is not ("servers" or "login" or "accounts") && !CommunityAuthenticatedRoute(route))
+        if (origin != CommunityOrigin() || route is not ("health" or "servers" or "login" or "accounts") && !CommunityAuthenticatedRoute(route))
             throw new InvalidOperationException("Invalid Community request");
-        var method = route == "servers" ? HttpMethod.Get : route == "me" ? HttpMethod.Patch : HttpMethod.Post;
-        using var request = new HttpRequestMessage(method, new Uri(origin, "/v1/" + route));
+        var method = route is "health" or "servers" ? HttpMethod.Get : route == "me" ? HttpMethod.Patch : HttpMethod.Post;
+        using var request = new HttpRequestMessage(method, new Uri(origin, route == "health" ? "/health" : "/v1/" + route));
+        request.Headers.Accept.ParseAdd("application/json");
+        request.Headers.CacheControl = new() { NoStore = true };
         if (token != null && CommunityAuthenticatedRoute(route)) request.Headers.Authorization = new("Bearer", token);
         if (payload != null) request.Content = JsonContent.Create(payload);
         using var response = await CommunityHttp.SendAsync(request);
         if (response.StatusCode != HttpStatusCode.OK && response.StatusCode != HttpStatusCode.Created)
             throw new HttpRequestException(null, null, response.StatusCode);
+        if (!string.Equals(response.Content.Headers.ContentType?.MediaType, "application/json", StringComparison.OrdinalIgnoreCase))
+            throw new InvalidDataException("Invalid Community response content type");
         return await response.Content.ReadFromJsonAsync<JsonElement>();
+    }
+
+    // Companion to the Tauri and Mac strict directory checks. Anonymous
+    // health/list traffic cannot authorize gameplay or revoke a session.
+    internal static (JsonElement Row, bool RegistrationOpen) ValidateCommunityDirectory(JsonElement health, JsonElement directory)
+    {
+        static string CheckedText(JsonElement row, string key, int max, bool allowEmpty)
+        {
+            var value = row.GetProperty(key).GetString() ?? throw new InvalidDataException("Missing Community text");
+            if ((!allowEmpty && string.IsNullOrWhiteSpace(value)) || value.Length > max || value.Any(char.IsControl))
+                throw new InvalidDataException("Invalid Community text");
+            return value;
+        }
+        if (health.GetProperty("status").GetString() != "ok" || health.GetProperty("service").GetString() != "libertylink-community" || health.GetProperty("version").GetInt32() != 1)
+            throw new InvalidDataException("Invalid Community health");
+        var registrationOpen = health.GetProperty("registrationOpen").GetBoolean();
+        var rows = directory.GetProperty("servers");
+        if (rows.GetArrayLength() != 1) throw new InvalidDataException("Unexpected Community directory");
+        var row = rows[0];
+        var capacity = row.GetProperty("maxPlayers").GetInt32();
+        var players = row.GetProperty("players");
+        int? count = players.ValueKind == JsonValueKind.Null ? null : players.GetInt32();
+        bool online = row.GetProperty("online").GetBoolean(), joinable = row.GetProperty("joinable").GetBoolean();
+        var activities = row.GetProperty("plannedActivities").EnumerateArray().Select(a => a.GetString()).ToArray();
+        if (row.GetProperty("id").GetString() != "official-community" || row.GetProperty("mode").GetString() != "Freeroam" ||
+            !row.GetProperty("persistent").GetBoolean() || row.GetProperty("campaign").GetBoolean() ||
+            !row.GetProperty("equalPlayerAccess").GetBoolean() || row.GetProperty("playerOperators").GetBoolean() || row.GetProperty("privilegedTrainer").GetBoolean() ||
+            capacity is < 1 or > 4 || (count.HasValue && (count.Value < 0 || count.Value > capacity)) ||
+            (!online && (count.HasValue || joinable)) || (joinable && !count.HasValue) ||
+            activities.Length != 5 || !new HashSet<string?>(activities).SetEquals(new[] { "Jobs", "Apartments", "Garages", "Racing", "Minigames" }))
+            throw new InvalidDataException("Invalid Community directory policy");
+        _ = CheckedText(row, "name", 64, false);
+        _ = CheckedText(row, "description", 280, true);
+        _ = CheckedText(row, "reason", 280, true);
+        return (row, registrationOpen);
+    }
+
+    private static async Task<(JsonElement Row, bool RegistrationOpen)> ReadCommunityDirectory(Uri origin)
+    {
+        var health = await CommunityRequest(origin, "health", null, null);
+        var listing = await CommunityRequest(origin, "servers", null, null);
+        return ValidateCommunityDirectory(health, listing);
     }
 
     // Called only from an authenticated Community connection. Never route this through Play().

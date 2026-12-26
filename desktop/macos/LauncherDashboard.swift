@@ -918,8 +918,8 @@ enum CommunityDirectoryState { case unknown, checking, offline, entryClosed, uns
     var signedIn: Bool { token != nil }
     let origin: URL?
     private static func configuredOrigin() -> URL? {
-        guard let raw = ProcessInfo.processInfo.environment["LL_COMMUNITY_ORIGIN"],
-              let url = URL(string: raw), url.scheme == "https", url.host?.isEmpty == false,
+        let raw = ProcessInfo.processInfo.environment["LL_COMMUNITY_ORIGIN"] ?? "https://144.24.204.196"
+        guard let url = URL(string: raw), url.scheme == "https", url.host?.isEmpty == false,
               url.user == nil, url.password == nil, url.path.isEmpty, url.query == nil,
               url.fragment == nil, url.absoluteString == raw else { return nil }
         return url
