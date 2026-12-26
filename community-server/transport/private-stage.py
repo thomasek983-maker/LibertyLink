@@ -20,7 +20,7 @@ import {createCommunity} from './server.mjs';
 const catalog={apartments:[{id:'stage-apartment',label:'Stage apartment'}],garages:[{id:'stage-garage',label:'Stage garage',capacity:2}],vehicleModels:[]};
 const server=createCommunity({database:process.env.STAGE_DB,adminKey:process.env.LL_COMMUNITY_ADMIN_KEY,entryKey:process.env.LL_COMMUNITY_ENTRY_KEY,
  registrationLocked:process.env.STAGE_QA_LOCKED==='1',
- domainConfig:{key:process.env.LL_COMMUNITY_DOMAIN_KEY,catalog,routes:[],verifiedNativeAdapter:false}});
+ ...(process.env.STAGE_POSE_ONLY==='1'?{}:{domainConfig:{key:process.env.LL_COMMUNITY_DOMAIN_KEY,catalog,routes:[],verifiedNativeAdapter:false}})});
 server.listen(Number(process.env.STAGE_API),'127.0.0.1',()=>console.log('private stage issuer ready'));
 '''
 class Edge(http.server.BaseHTTPRequestHandler):
@@ -130,9 +130,10 @@ def provision_qa(folder,issuer,env,count):
     return files
 
 @contextmanager
-def stage(binary,api_port,relay_port,qa_users=0):
+def stage(binary,api_port,relay_port,qa_users=0,pose_only=False):
     if api_port==relay_port or not all(1024<=p<=65535 for p in (api_port,relay_port)):raise ValueError('Distinct loopback ports required')
     if qa_users not in (0,2,3,4):raise ValueError('QA roster must contain 2–4 testers')
+    if pose_only and not qa_users:raise ValueError('Pose-only mode requires a closed QA roster')
     with tempfile.TemporaryDirectory(prefix='ll-private-stage-') as work,ExitStack() as stack:
         folder=Path(work);os.chmod(folder,0o700)
         pem,key,der=[folder/x for x in ('public.pem','private.key','public.der')]
@@ -142,7 +143,9 @@ def stage(binary,api_port,relay_port,qa_users=0):
         edge=BoundedEdge((HOST,api_port),Edge);stack.callback(edge.server_close)
         issuer=free_port()
         while issuer==relay_port:issuer=free_port()
-        env={**{k:os.environ[k] for k in ('PATH','SystemRoot','WINDIR','TEMP','TMP','COMSPEC','PATHEXT') if k in os.environ},'STAGE_DB':str(folder/'stage.sqlite'),'STAGE_API':str(issuer),**{k:secrets.token_urlsafe(32) for k in ('LL_COMMUNITY_ADMIN_KEY','LL_COMMUNITY_ENTRY_KEY','LL_COMMUNITY_DOMAIN_KEY')}}
+        env={**{k:os.environ[k] for k in ('PATH','SystemRoot','WINDIR','TEMP','TMP','COMSPEC','PATHEXT') if k in os.environ},'STAGE_DB':str(folder/'stage.sqlite'),'STAGE_API':str(issuer),**{k:secrets.token_urlsafe(32) for k in ('LL_COMMUNITY_ADMIN_KEY','LL_COMMUNITY_ENTRY_KEY')}}
+        if pose_only:env['STAGE_POSE_ONLY']='1'
+        else:env['LL_COMMUNITY_DOMAIN_KEY']=secrets.token_urlsafe(32)
         node=start(stack,['node','--input-type=module','-e',ISSUER],env,b'private stage issuer ready',cwd=HERE.parent)
         testers=[]
         if qa_users:
@@ -154,7 +157,8 @@ def stage(binary,api_port,relay_port,qa_users=0):
             node=start(stack,['node','--input-type=module','-e',ISSUER],env,b'private stage issuer ready',cwd=HERE.parent)
             if issuer_request(issuer,'GET','/health').get('registrationOpen') is not False:
                 raise RuntimeError('Private QA issuer is not registration locked')
-        relay_args=[str(binary),'-api',str(issuer),'-port',str(relay_port),'-cert',str(pem),'-key',str(key),'-domain']
+        relay_args=[str(binary),'-api',str(issuer),'-port',str(relay_port),'-cert',str(pem),'-key',str(key)]
+        if not pose_only:relay_args.append('-domain')
         if qa_users:relay_args.append('-generation-only')
         relay_env={k:v for k,v in env.items() if k not in ('LL_COMMUNITY_ADMIN_KEY','STAGE_DB')}
         relay=start(stack,relay_args,relay_env,b'LCT1 test listener ready on loopback')
@@ -163,19 +167,20 @@ def stage(binary,api_port,relay_port,qa_users=0):
         worker=threading.Thread(target=edge.serve_forever,daemon=True);worker.start()
         def finish():edge.shutdown();worker.join(timeout=5)
         stack.callback(finish)
-        yield {'api':api_port,'relay':relay_port,'pem':pem,'der':der,'sha256':hashlib.sha256(der.read_bytes()).hexdigest(),'node':node,'transport':relay,'testers':testers}
+        yield {'api':api_port,'relay':relay_port,'pem':pem,'der':der,'sha256':hashlib.sha256(der.read_bytes()).hexdigest(),'node':node,'transport':relay,'testers':testers,'poseOnly':pose_only}
 
 def main():
-    parser=argparse.ArgumentParser(description=__doc__);parser.add_argument('--go-binary',type=Path,required=True);parser.add_argument('--api-port',type=int,required=True);parser.add_argument('--transport-port',type=int,required=True);parser.add_argument('--minutes',type=int,default=10);parser.add_argument('--qa-users',type=int,choices=(2,3,4),help='Pre-provision a closed generation-only roster; credentials in private per-tester files')
+    parser=argparse.ArgumentParser(description=__doc__);parser.add_argument('--go-binary',type=Path,required=True);parser.add_argument('--api-port',type=int,required=True);parser.add_argument('--transport-port',type=int,required=True);parser.add_argument('--minutes',type=int,default=10);parser.add_argument('--qa-users',type=int,choices=(2,3,4),help='Pre-provision a closed generation-only roster; credentials in private per-tester files');parser.add_argument('--pose-only',action='store_true',help='Omit the entire domain adapter for read-only native pose QA; requires --qa-users')
     args=parser.parse_args()
     if not 1<=args.minutes<=30:parser.error('Stage duration must be 1–30 minutes')
+    if args.pose_only and not args.qa_users:parser.error('--pose-only requires --qa-users')
     binary=args.go_binary.resolve(strict=True)
     done=threading.Event()
     for name in ('SIGTERM','SIGINT','SIGHUP'):
         if hasattr(signal,name):signal.signal(getattr(signal,name),lambda *_:done.set())
-    with stage(binary,args.api_port,args.transport_port,args.qa_users or 0) as s:
+    with stage(binary,args.api_port,args.transport_port,args.qa_users or 0,args.pose_only) as s:
         info={'stage':'isolated visual/virtual only','api':s['api'],'transport':s['relay'],'publicCertificateDER':str(s['der']),'publicCertificateSHA256':s['sha256'],'expiresInMinutes':args.minutes}
-        if s['testers']:info.update({'registration':'closed','generationOnly':True,'privateTesterFiles':[str(x) for x in s['testers']]})
+        if s['testers']:info.update({'registration':'closed','generationOnly':True,'poseOnly':s['poseOnly'],'privateTesterFiles':[str(x) for x in s['testers']]})
         print(json.dumps(info,indent=2),flush=True)
         deadline=time.monotonic()+args.minutes*60
         while time.monotonic()<deadline and not done.wait(.5):

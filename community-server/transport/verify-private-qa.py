@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: GPL-3.0-only
 """Actual closed QA roster using real Node/Go and independent TCP forwards."""
-import argparse, contextlib, importlib.util, json, os, socket, ssl, struct, time
+import argparse, contextlib, importlib.util, json, os, socket, ssl, sqlite3, struct, time
 from pathlib import Path
 
 HERE=Path(__file__).resolve().parent
@@ -11,12 +11,20 @@ from verify_domain import claim, command, exact, closed, SCOPE
 module=shared.module
 HOST=module.HOST
 
+def no_domain_schema(stage):
+    db=stage['der'].parent/'stage.sqlite'
+    with contextlib.closing(sqlite3.connect(db.as_uri()+'?mode=ro',uri=True)) as c:
+        tables={name for name, in c.execute("SELECT name FROM sqlite_master WHERE type='table'")}
+        assert 'community_profiles' in tables
+        assert not any(name.startswith(('community_activity_','community_property_')) for name in tables),tables
+        assert c.execute("SELECT count(*) FROM community_profiles WHERE world_state IS NOT NULL").fetchone()[0]==0
+
 def main():
     parser=argparse.ArgumentParser(description=__doc__)
-    parser.add_argument('go',type=Path);args=parser.parse_args()
+    parser.add_argument('go',type=Path);parser.add_argument('--pose-only',action='store_true');args=parser.parse_args()
     a,b=module.free_port(),module.free_port()
     while a==b:b=module.free_port()
-    with module.stage(args.go.resolve(strict=True),a,b,qa_users=2) as stage,contextlib.ExitStack() as stack:
+    with module.stage(args.go.resolve(strict=True),a,b,qa_users=2,pose_only=args.pose_only) as stage,contextlib.ExitStack() as stack:
         ap=shared.forward(stack,a);rp=shared.forward(stack,b)
         ctx=ssl.create_default_context(cafile=str(stage['pem']))
         assert len(stage['testers'])==2
@@ -62,11 +70,18 @@ def main():
             shared.api(ctx,ap,'/v1/entry',dict(SCOPE,challenge=challenge,previous=bind1),tokens[1],expected=403)
         # Same virtual rules for both. No cross-account claim or release,
         # physical effects, trusted actor evidence or client point awards.
-        assert command(one,1)['revision']==command(two,1)['revision']==0
-        first=claim(one,3,0,'stage-apartment')
-        assert first['revision']==1 and first['nativeEffects'] is False
-        claim(two,3,0,'stage-apartment',409)
-        claim(two,5,0,first['apartment']['ownershipId'],403)
+        if args.pose_only:
+            assert command(one,1,status=503) is None
+            assert claim(one,3,0,'stage-apartment',503) is None
+            assert command(two,2,status=503) is None
+            assert stage['poseOnly'] is True
+            no_domain_schema(stage)
+        else:
+            assert command(one,1)['revision']==command(two,1)['revision']==0
+            first=claim(one,3,0,'stage-apartment')
+            assert first['revision']==1 and first['nativeEffects'] is False
+            claim(two,3,0,'stage-apartment',409)
+            claim(two,5,0,first['apartment']['ownershipId'],403)
         assert command(one,7,status=503) is None
         assert command(two,9,status=503) is None
         # Reconnect only the original binding with fresh generation.
@@ -74,17 +89,33 @@ def main():
         again,k3,bind3=shared.join(stack,ctx,ap,rp,tokens[0],bind1)
         assert k3[:16]==k1[:16] and int.from_bytes(k3[16:],'big')>int.from_bytes(k1[16:],'big')
         assert bind3!=bind1
-        state=command(again,1);assert state==first
-        assert claim(again,5,1,first['apartment']['ownershipId'])['apartment'] is None
-        other=claim(two,3,0,'stage-apartment')
-        assert other['revision']==1 and other['nativeEffects'] is False
+        if args.pose_only:
+            assert command(again,1,status=503) is None
+            assert claim(again,3,0,'stage-apartment',503) is None
+            assert claim(two,3,0,'stage-apartment',503) is None
+            # New connection can still produce real generation samples; no
+            # domain success or progression is required to participate.
+            # Domain denial probes can exceed the allowed two-second pose
+            # gap; reconnect explicitly rather than pretending stale poses live.
+            two.close()
+            two,k4,_=shared.join(stack,ctx,ap,rp,tokens[1],bind2)
+            assert k4!=k2 and k4[:16]==k3[:16]
+            shared.pose(again,1,3)
+            time.sleep(.16)
+            assert shared.pose(two,1,2)=={k3:(1,3.,0.,0.)}
+        else:
+            state=command(again,1);assert state==first
+            assert claim(again,5,1,first['apartment']['ownershipId'])['apartment'] is None
+            other=claim(two,3,0,'stage-apartment')
+            assert other['revision']==1 and other['nativeEffects'] is False
         shared.api(ctx,ap,'/v1/logout',{},tokens[0])
         # Revocation immediately fails the next game frame, no post-logout output.
-        closed(again,b'P'+struct.pack('!Ifff',1,1.,0.,0.))
+        closed(again,b'P'+struct.pack('!Ifff',2 if args.pose_only else 1,1.,0.,0.))
         closed(two,b'Q')
         assert stage['node'].poll() is None and stage['transport'].poll() is None
+        if args.pose_only:no_domain_schema(stage)
         root=stage['der'].parent
-        print('PASS two isolated roster logins, generation-only TLS, reciprocal poses, reconnect, property equality, no rewards, logout and responsive HTTPS')
+        print('PASS two isolated roster logins, generation-only TLS, reciprocal poses, reconnect, '+('domain unavailable' if args.pose_only else 'virtual property equality')+', no rewards, logout and responsive HTTPS')
     assert not root.exists() and all(not p.exists() for p in files)
     assert stage['node'].poll() is not None and stage['transport'].poll() is not None
     for port in (a,b):

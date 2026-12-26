@@ -90,3 +90,20 @@ roster login, same-generation snapshots, rejected legacy admission,
 cross-account binding/ownership denials, rotating reconnect identity,
 logout, disabled rewards, responsive API despite one stalled TLS handshake,
 and cleanup. It does not run a GTA executable or an actual SSH daemon.
+
+For the first real-game **read-only pose observation** run, use the narrower
+`--pose-only` variant with the closed roster (the default QA stage still tests
+virtual properties):
+
+```sh
+python3 verify-private-qa.py /tmp/libertylink-private-stage-lct1 --pose-only
+python3 private-stage.py --go-binary /tmp/libertylink-private-stage-lct1 \
+  --api-port 19443 --transport-port 19444 --minutes 20 --qa-users 2 --pose-only
+```
+
+Pose-only mode creates **neither** a Node domain adapter nor its secret, and
+does not enable Go domain dispatch. A valid `D` operation returns status
+`503` with no payload; all property, activity and progression operations
+are unavailable, while authorized generation P/T and revocation still work.
+This mode is intended for a reviewed read-only native pose observer that
+does not write game state, render entities, touch saves, or report rewards.
