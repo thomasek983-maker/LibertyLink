@@ -139,13 +139,21 @@ class MiniGamesMenu {
  std::string notice;
  bool online_view=false;
  OnlineMiniController online;
- void select_view(bool on){if(online_view!=on){online_view=on;cursor=0;notice.clear();}}
+ OnlineConfigWrite config_write;
+ struct PresentedOnline{
+  bool valid=false,event=false;
+  size_t row=0;
+  uint64_t self=0,host=0;
+  uint32_t epoch=0,revision=0;
+  uint16_t enabled=0;
+ } presented;
+ void select_view(bool on){if(online_view!=on){online_view=on;cursor=0;notice.clear();presented={};}}
  public:
  bool open()const{return shown;}
  bool needs_draw()const{return shown||animation>.004f;}
- void close_immediate(){shown=false;animation=0;minigame_menu_open=false;}
- void reset_online(){online.sync({},false);online_view=false;cursor=0;notice.clear();}
- void toggle(){shown=!shown;cursor=0;notice.clear();minigame_menu_open=shown;}
+ void close_immediate(){shown=false;animation=0;minigame_menu_open=false;presented={};}
+ void reset_online(){online.sync({},false);online_view=false;cursor=0;notice.clear();presented={};} // pending full-mask write survives suspension
+ void toggle(){shown=!shown;cursor=0;notice.clear();presented={};minigame_menu_open=shown;}
  template<class Rect,class Text> void frame(Clock::time_point now,MiniAccess access,bool on_foot,const MiniGameKeyFrame& input,bool toggled,Rect rect,Text text){
   select_view(false);online.sync({},false);
   const float dt=last_frame==Clock::time_point{}?.016f:std::clamp(std::chrono::duration<float>(now-last_frame).count(),0.f,.10f);
@@ -196,21 +204,41 @@ class MiniGamesMenu {
   const ModuleState state=compatible?received:ModuleState{};
   const bool local_free=access==MiniAccess::Ready;
   online.sync(state,local_free&&compatible);
+  const auto previous_config_status=config_write.status(now);
+  if(config_write.observe(state,self))notice=mini_label("Configuration confirmed by server","Nastaveni potvrzeno serverem");
+  else if(previous_config_status!=OnlineConfigStatus::Idle&&config_write.status(now)==OnlineConfigStatus::Idle)notice.clear();
   const float dt=last_frame==Clock::time_point{}?.016f:std::clamp(std::chrono::duration<float>(now-last_frame).count(),0.f,.10f);
   last_frame=now;animation+=((shown?1.f:0.f)-animation)*(1.f-std::exp(-dt*14.f));
   if(!shown&&animation<.004f){animation=0;return;}
   enum {Gps,Party,TrialToggle,CopsToggle,Police,Runner,LeaveRole,StartCops,JoinParty,AddCheckpoint,ClearCheckpoints,LapCount,StartRace,StartTrial,StopRace,VIPToggle,VIPDriver,Escort,StartVIP,ZombieToggle,StartZombie,ObserveZombie,JobToggle,JobPoint,JobClear,StartJob,AcceptJob,CompleteJob,AbortJob,Close,Rows};
+  const auto config_mask=[&](size_t row)->uint16_t{
+   switch(row){case Gps:return module_gps;case Party:return module_party|module_race;case TrialToggle:return module_trial;
+    case CopsToggle:return module_cops;case VIPToggle:return module_vip;case ZombieToggle:return module_zombie;case JobToggle:return module_jobs;
+    default:return 0;}
+  };
   if(shown&&!toggled){
-   if(input.pressed(0x26))cursor=(cursor+Rows-1)%Rows;
-   if(input.pressed(0x28))cursor=(cursor+1)%Rows;
-   if(input.pressed(0x08)|| (input.pressed(0x0d)&&cursor==Close)){shown=false;minigame_menu_open=false;}
-   else if(input.pressed(0x0d)){
+   const bool up=input.pressed(0x26),down=input.pressed(0x28),move=up||down;
+   if(up!=down)cursor=(cursor+(down?1:Rows-1))%Rows;
+   if(input.pressed(0x08)|| (!move&&input.pressed(0x0d)&&cursor==Close)){shown=false;minigame_menu_open=false;presented={};}
+   else if(!move&&input.pressed(0x0d)){
     static constexpr OnlineMiniAction actions[]={OnlineMiniAction::GToggle,OnlineMiniAction::PartyToggle,OnlineMiniAction::TrialToggle,OnlineMiniAction::CopsToggle,OnlineMiniAction::Police,OnlineMiniAction::Runner,OnlineMiniAction::LeaveRole,OnlineMiniAction::StartCops,OnlineMiniAction::Join,OnlineMiniAction::AddPoint,OnlineMiniAction::ClearCourse,OnlineMiniAction::Laps,OnlineMiniAction::Start,OnlineMiniAction::StartTrial,OnlineMiniAction::Stop,OnlineMiniAction::VIPToggle,OnlineMiniAction::VIPDriver,OnlineMiniAction::Escort,OnlineMiniAction::StartVIP,OnlineMiniAction::ZombieToggle,OnlineMiniAction::StartZombie,OnlineMiniAction::ObserveZombie,OnlineMiniAction::JobToggle,OnlineMiniAction::JobPoint,OnlineMiniAction::JobClear,OnlineMiniAction::StartJob,OnlineMiniAction::AcceptJob,OnlineMiniAction::CompleteJob,OnlineMiniAction::AbortJob};
     const bool requires_driver=cursor==AddCheckpoint||cursor==StartRace||cursor==StartTrial||cursor==StartVIP;
-    if(local_free&&compatible&&state.host==self&&requires_driver&&(!vehicle_supported||!driver_pose))
+    const bool same_presented=presented.valid&&presented.row==cursor&&presented.self==self&&presented.host==state.host&&presented.epoch==state.epoch;
+    const bool mask_changed=config_mask(cursor)&&(!same_presented||presented.enabled!=state.enabled||presented.event!=state.race_active);
+    const bool event_changed=cursor==StopRace&&state.race_active&&(!same_presented||!presented.event||presented.revision!=state.revision);
+    if(config_write.locked(now))
+     notice=mini_label("Configuration unresolved; no new action sent","Nastaveni nepotvrzeno; nic neodeslano");
+    else if(local_free&&compatible&&state.host==self&&(mask_changed||event_changed))
+     notice=mini_label("Server state changed; review and press Enter again","Stav serveru zmenen; zkontroluj a stiskni Enter znovu");
+    else if(local_free&&compatible&&state.host==self&&requires_driver&&(!vehicle_supported||!driver_pose))
      notice=mini_label("Use a supported driver vehicle","Pouzij podporovane vozidlo jako ridic");
     else if(cursor<Rows-1){
-     const auto result=online.act(actions[cursor],state,self,local_free&&compatible,vehicle_supported&&driver_pose,pos,send);
+     auto guarded_send=[&](ModuleCommand cmd,uint16_t mask,uint8_t laps,const std::vector<ModulePoint>& points){
+      if(config_write.locked(now)||!send(cmd,mask,laps,points))return false;
+      if(cmd==ModuleCommand::Configure)config_write.begin(state,self,mask,now);
+      return true;
+     };
+     const auto result=online.act(actions[cursor],state,self,local_free&&compatible,vehicle_supported&&driver_pose,pos,guarded_send);
      notice=online_mini_status(result,czech_ui());
     }
    }
@@ -224,27 +252,37 @@ class MiniGamesMenu {
   const auto status=!local_free?mini_access_label(access):!compatible?mini_label("Waiting for compatible relay","Cekam na kompatibilni server"):state.host==self?mini_label("HOST / PARTY CONTROL","HOSTITEL / OVLADANI PARTY"):mini_label("PLAYER / PARTY","HRAC / PARTY");
   text(x+.023f,y+.128f,status,.245f,local_free&&compatible?104u:240u,local_free&&compatible?216u:178u,local_free&&compatible?162u:102u);
   const auto onoff=[&](uint16_t option){return (state.enabled&option)==option?mini_label("ON","ZAP"):mini_label("OFF","VYP");};
-  const auto host_detail=[&](std::string value){return compatible&&state.host==self?value:mini_label("Host only","Pouze hostitel");};
+  const auto host_detail=[&](std::string value){return !local_free?mini_access_label(access):!compatible?mini_label("Waiting for relay","Cekam na server"):state.host==self?value:mini_label("Host only","Pouze hostitel");};
+  const auto config_detail=[&](uint16_t flags){return host_detail((state.supported&flags)!=flags?mini_label("Unavailable on relay","Server nepodporuje"):state.race_active?mini_label("Locked during event","Zamceno behem minihry"):onoff(flags));};
   const auto vehicle_detail=vehicle_supported?driver_pose?mini_label("Driver pose ready","Ridic pripraven"):mini_label("Enter supported car as driver","Nastup do podporovaneho vozu jako ridic"):mini_label("Vehicle replication unavailable","Synchronizace vozidel nedostupna");
   const std::string titles[]={mini_label("Shared GPS","Sdilena GPS"),mini_label("Party and racing","Party a zavody"),mini_label("Solo Time Trial","Solo casovka"),mini_label("Cops & Robbers","Policajti a lupici"),mini_label("Join police team","Hrat za policisty"),mini_label("Join runner team","Hrat za lupice"),mini_label("Leave team","Opustit tym"),mini_label("Start Cops & Robbers","Spustit policajty a lupice"),mini_label("Join party","Pripojit do party"),mini_label("Add checkpoint here","Pridat checkpoint zde"),mini_label("Clear course","Smazat trasu"),mini_label("Number of laps","Pocet kol"),mini_label("Start race","Spustit zavod"),mini_label("Start Time Trial","Spustit casovku"),mini_label("Stop current event","Ukoncit minihru"),mini_label("VIP Convoy","VIP konvoj"),mini_label("Select VIP driver","Hrat jako VIP ridic"),mini_label("Join escort","Hrat jako doprovod"),mini_label("Start VIP Convoy","Spustit VIP konvoj"),mini_label("Zombie waves (host preview)","Zombie vlny (hostitelsky test)"),mini_label("Start host waves","Spustit vlny hostitele"),mini_label("Observe host score","Sledovat skore hostitele"),mini_label("Taxi checkpoint jobs","Taxi checkpoint zakazky"),mini_label("Capture taxi route point","Zaznamenat bod taxi trasy"),mini_label("Clear taxi route","Smazat taxi trasu"),mini_label("Offer taxi job","Nabidnout taxi zakazku"),mini_label("Accept taxi job","Prijmout taxi zakazku"),mini_label("Complete taxi job","Dokoncit taxi zakazku"),mini_label("Abort taxi job","Zrusit taxi zakazku"),mini_label("Close menu","Zavrit menu")};
   const auto event_status=state.job_active?mini_label("Taxi job in progress","Taxi zakazka probiha"):state.zombie_active?mini_label("Host zombie preview","Test zombie u hostitele"):state.vip_active?mini_label("VIP Convoy in progress","VIP konvoj probiha"):state.cops_active?mini_label("Cops & Robbers in progress","Policajti a lupici probihaji"):state.trial_active?mini_label("Time Trial in progress","Casovka probiha"):mini_label("Race in progress","Zavod probiha");
-  const std::string details[]={host_detail(onoff(module_gps)),host_detail(onoff(module_party|module_race)),host_detail(onoff(module_trial)),host_detail(onoff(module_cops)),state.role==1?mini_label("Selected","Vybrano"):mini_label("Select role","Vybrat roli"),state.role==2?mini_label("Selected","Vybrano"):mini_label("Select role","Vybrat roli"),mini_label("Spectate","Divak"),host_detail(state.race_active?event_status:mini_label("Both teams; 90 second round","Oba tymy; kolo 90 sekund")),
+  const std::string details[]={config_detail(module_gps),config_detail(module_party|module_race),config_detail(module_trial),config_detail(module_cops),state.role==1?mini_label("Selected","Vybrano"):mini_label("Select role","Vybrat roli"),state.role==2?mini_label("Selected","Vybrano"):mini_label("Select role","Vybrat roli"),mini_label("Spectate","Divak"),host_detail(state.race_active?event_status:mini_label("Both teams; 90 second round","Oba tymy; kolo 90 sekund")),
    (state.trial_active?mini_label("Solo event; party locked","Solo minihra; party uzamcena"):((state.joined?mini_label("Joined / players: ","Pripojeno / hraci: "):mini_label("Players: ","Hraci: "))+std::to_string(state.count)+"/4")),
    host_detail(vehicle_detail),host_detail(std::to_string(online.course.size())+"/8  "+mini_label("checkpoints","checkpointu")),host_detail(std::to_string(online.laps)+"/3"),
    host_detail(state.race_active?event_status:mini_label("2+ joined players / 2+ points","2+ hraci / 2+ checkpointy")),
    host_detail(state.race_active?event_status:mini_label("Host only / 2+ points","Pouze hostitel / 2+ checkpointy")),
-   host_detail(state.race_active?event_status:mini_label("No event active","Minihra neprobiha")),host_detail(onoff(module_vip)),host_detail(state.role==3?mini_label("Selected","Vybrano"):mini_label("Select role","Vybrat roli")),state.role==4?mini_label("Selected","Vybrano"):mini_label("Select role","Vybrat roli"),host_detail(state.race_active?event_status:mini_label("VIP + escort / 2+ points","VIP + doprovod / 2+ checkpointy")),host_detail(onoff(module_zombie)),host_detail(state.race_active?event_status:mini_label("On foot / host only","Pesky / jen hostitel")),state.zombie_active&&state.joined&&state.host!=self?mini_label("Stop observing","Ukoncit sledovani"):mini_label("Score only; not shared NPCs","Jen skore; bez sdilenych NPC"),host_detail(onoff(module_jobs)),host_detail(std::to_string(state.job_draft)+"/2 "+mini_label("captured server points","body ze serveru")),host_detail(mini_label("Clear draft","Smazat navrh")),host_detail(state.job_active?event_status:mini_label("2 points / actual taxi only","2 body / jen skutecne taxi")),mini_label("Actual taxi driver required","Ridic skutecneho taxi nutny"),mini_label("At destination","V cili"),mini_label("Driver only","Jen ridic"),mini_label("Return to game","Zpet do hry")};
+   host_detail(state.race_active?event_status:mini_label("No event active","Minihra neprobiha")),config_detail(module_vip),host_detail(state.role==3?mini_label("Selected","Vybrano"):mini_label("Select role","Vybrat roli")),state.role==4?mini_label("Selected","Vybrano"):mini_label("Select role","Vybrat roli"),host_detail(state.race_active?event_status:mini_label("VIP + escort / 2+ points","VIP + doprovod / 2+ checkpointy")),config_detail(module_zombie),host_detail(state.race_active?event_status:mini_label("On foot / host only","Pesky / jen hostitel")),state.zombie_active&&state.joined&&state.host!=self?mini_label("Stop observing","Ukoncit sledovani"):mini_label("Score only; not shared NPCs","Jen skore; bez sdilenych NPC"),config_detail(module_jobs),host_detail(std::to_string(state.job_draft)+"/2 "+mini_label("captured server points","body ze serveru")),host_detail(mini_label("Clear draft","Smazat navrh")),host_detail(state.job_active?event_status:mini_label("2 points / actual taxi only","2 body / jen skutecne taxi")),mini_label("Actual taxi driver required","Ridic skutecneho taxi nutny"),mini_label("At destination","V cili"),mini_label("Driver only","Jen ridic"),mini_label("Return to game","Zpet do hry")};
   constexpr size_t visible=7;
   const size_t first=cursor>=visible?cursor-visible+1:0;
   for(size_t i=first;i<Rows&&i<first+visible;++i){
    const float ry=y+.172f+float(i-first)*.066f;
    if(i==cursor)HudTheme::selection(rect,x+.013f,ry-.002f,w-.026f,.06f,e,.5f+.5f*std::sin(std::chrono::duration<float>(now.time_since_epoch()).count()*3.8f));
-   text(x+.029f,ry+.002f,titles[i],.30f,246,249,253);
-   text(x+.029f,ry+.030f,details[i],.215f,207,206,197);
+   const bool config_locked=config_write.locked(now)&&i!=Close;
+   const bool unavailable_config=config_mask(i)&&(!compatible||!local_free||state.host!=self||state.race_active||(state.supported&config_mask(i))!=config_mask(i));
+   const bool disabled=config_locked||unavailable_config||(i==StopRace&&(!compatible||!local_free||state.host!=self||!state.race_active));
+   text(x+.029f,ry+.002f,titles[i],.30f,disabled?171u:246u,disabled?180u:249u,disabled?179u:253u);
+   text(x+.029f,ry+.030f,config_locked?(config_write.status(now)==OnlineConfigStatus::Unconfirmed?mini_label("Unconfirmed - reconnect to edit","Nepotvrzeno - pripoj se znovu"):mini_label("Waiting for server confirmation","Cekam na potvrzeni serveru")):details[i],.215f,207,206,197);
   }
-  if(!notice.empty())text(x+.025f,y+.65f,notice,.20f,244,190,106);
+  if(config_write.status(now)==OnlineConfigStatus::Pending)
+   text(x+.025f,y+.65f,mini_label("Configuration pending - wait for relay","Nastaveni ceka na potvrzeni serveru"),.20f,244,190,106);
+  else if(config_write.status(now)==OnlineConfigStatus::Unconfirmed)
+   text(x+.025f,y+.65f,mini_label("Configuration unconfirmed - reconnect to edit","Nastaveni nepotvrzeno - pripoj se znovu"),.20f,244,190,106);
+  else if(!notice.empty())text(x+.025f,y+.65f,notice,.20f,244,190,106);
   else if(compatible&&!vehicle_supported)text(x+.025f,y+.65f,mini_label("Vehicle sync unavailable: race progress disabled","Synchronizace vozidel nedostupna: zavod nelze merit"),.18f,242,160,91);
   text(x+.025f,y+.69f,mini_label("F3 / BACKSPACE CLOSE  |  ENTER SELECT","F3 / BACKSPACE ZAVRIT  |  ENTER VYBER"),.19f,232,141,58);
+  text(x+.37f,y+.69f,std::to_string(cursor+1)+"/"+std::to_string(Rows),.19f,195,192,185);
+  presented={local_free&&compatible,state.race_active,cursor,self,state.host,state.epoch,state.revision,state.enabled};
  }
 
 };

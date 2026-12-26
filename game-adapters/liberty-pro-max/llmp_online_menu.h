@@ -4,7 +4,39 @@
 #include "llmp_native_net.h"
 namespace llmp_native {
 enum class OnlineMiniAction:uint8_t {GToggle,PartyToggle,TrialToggle,CopsToggle,Police,Runner,LeaveRole,StartCops,VIPToggle,VIPDriver,Escort,StartVIP,ZombieToggle,StartZombie,ObserveZombie,JobToggle,JobPoint,JobClear,StartJob,AcceptJob,CompleteJob,AbortJob,Join,AddPoint,ClearCourse,Laps,Start,StartTrial,Stop,Close};
-enum class OnlineMiniResult:uint8_t {RequestSent,CourseChanged,Closed,Unavailable,HostOnly,NeedTwoPoints,NeedParty,NeedTrial,NeedTeams,NeedConvoy,NeedJobRoute,NeedTaxi,NeedSafePosition,TooClose,Full,Busy,Retry};
+enum class OnlineMiniResult:uint8_t {RequestSent,CourseChanged,Closed,Unavailable,HostOnly,NeedTwoPoints,NeedParty,NeedTrial,NeedTeams,NeedConvoy,NeedJobRoute,NeedTaxi,NeedSafePosition,TooClose,Full,Busy,Retry,NoEvent,AlreadyJoined};
+// A Configure request is a full-mask write. A later unrelated revision or
+// repeated old heartbeat is not confirmation; never send another UI edit
+// while this write is unresolved. No automatic retry is performed.
+enum class OnlineConfigStatus {Idle,Pending,Confirmed,Unconfirmed};
+class OnlineConfigWrite{
+ uint64_t self_=0,host_=0;
+ uint32_t epoch_=0,revision_=0;
+ uint16_t expected_=0;
+ Clock::time_point sent_{};
+ bool confirmed_=false;
+ public:
+ void begin(const ModuleState& s,uint64_t self,uint16_t mask,Clock::time_point now){
+  self_=self;host_=s.host;epoch_=s.epoch;revision_=s.revision;expected_=mask;sent_=now;confirmed_=false;
+ }
+ bool observe(const ModuleState& s,uint64_t self){
+  if(!self_)return false;
+  // Missing or stale state is not an authority change. A genuinely new
+  // identity/host epoch cannot inherit the old pending configuration.
+  if((self&&self!=self_)||(s.host&&(s.host!=host_||s.epoch!=epoch_))){*this={};return false;}
+  if(!confirmed_&&self==self_&&s.host==host_&&s.epoch==epoch_&&
+     int32_t(s.revision-revision_)>0&&s.enabled==expected_){confirmed_=true;return true;}
+  return false;
+ }
+ OnlineConfigStatus status(Clock::time_point now)const{
+  if(!self_)return OnlineConfigStatus::Idle;
+  if(confirmed_)return OnlineConfigStatus::Confirmed;
+  return now<sent_||now-sent_>=std::chrono::seconds(2)?OnlineConfigStatus::Unconfirmed:OnlineConfigStatus::Pending;
+ }
+ bool locked(Clock::time_point now)const{
+  const auto s=status(now);return s==OnlineConfigStatus::Pending||s==OnlineConfigStatus::Unconfirmed;
+ }
+};
 struct OnlineMiniController{
  uint64_t host=0;uint32_t epoch=0;std::vector<ModulePoint> course;uint8_t laps=1;
  void sync(const ModuleState& s,bool local_free_roam){
@@ -20,7 +52,7 @@ struct OnlineMiniController{
   if(action==OnlineMiniAction::Join){
    if(s.race_active)return OnlineMiniResult::Busy;
    if(!(s.enabled&module_party))return OnlineMiniResult::NeedParty;
-   if(s.joined)return OnlineMiniResult::RequestSent;
+   if(s.joined)return OnlineMiniResult::AlreadyJoined;
    return send(ModuleCommand::JoinParty,0,0,{})?OnlineMiniResult::RequestSent:OnlineMiniResult::Retry;
   }
   if(action==OnlineMiniAction::Police||action==OnlineMiniAction::Runner||action==OnlineMiniAction::LeaveRole||action==OnlineMiniAction::VIPDriver||action==OnlineMiniAction::Escort){
@@ -43,8 +75,10 @@ struct OnlineMiniController{
    return send(cmd,0,0,{})?OnlineMiniResult::RequestSent:OnlineMiniResult::Retry;
   }
   if(s.host!=self)return OnlineMiniResult::HostOnly;
-  if(action==OnlineMiniAction::Stop)
+  if(action==OnlineMiniAction::Stop){
+   if(!s.race_active)return OnlineMiniResult::NoEvent;
    return send(ModuleCommand::StopRace,0,0,{})?OnlineMiniResult::RequestSent:OnlineMiniResult::Retry;
+  }
   if(s.race_active)return OnlineMiniResult::Busy;
   switch(action){
   case OnlineMiniAction::GToggle:
@@ -120,7 +154,7 @@ struct OnlineMiniController{
 };
 inline std::string online_mini_status(OnlineMiniResult result,bool cs){
  switch(result){
- case OnlineMiniResult::RequestSent:return cs?"Pozadavek odeslan":"Request sent";
+ case OnlineMiniResult::RequestSent:return cs?"Pozadavek odeslan (nepotvrzeno)":"Request sent (not confirmed)";
  case OnlineMiniResult::CourseChanged:return cs?"Trasa upravena":"Course updated";
  case OnlineMiniResult::Closed:return {};
  case OnlineMiniResult::Unavailable:return cs?"Neni dostupne v teto relaci":"Unavailable in this session";
@@ -137,6 +171,8 @@ inline std::string online_mini_status(OnlineMiniResult result,bool cs){
  case OnlineMiniResult::Full:return cs?"Maximalne 8 checkpointu":"Maximum 8 checkpoints";
  case OnlineMiniResult::Busy:return cs?"Minihra probiha":"Event in progress";
  case OnlineMiniResult::Retry:return cs?"Zkus znovu za okamzik":"Try again shortly";
+ case OnlineMiniResult::NoEvent:return cs?"Minihra neprobiha":"No event active";
+ case OnlineMiniResult::AlreadyJoined:return cs?"Jiz jsi v party":"Already joined the party";
  }return {};
 }
 }
