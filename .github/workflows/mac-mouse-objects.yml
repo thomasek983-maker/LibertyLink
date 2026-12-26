@@ -1,0 +1,62 @@
+name: LibertyLink optional Apple mouse source object validation
+on:
+  push:
+    branches:
+      - validation/mac-mouse-objects-20261226
+permissions:
+  contents: read
+env:
+  SOURCE_SHA: 3e8e17f8fa9522d0baef9b2a029591430977c644
+jobs:
+  apple-mouse-source:
+    if: github.repository == 'thomasek983-maker/LibertyLink' && github.event_name == 'push' && github.ref == 'refs/heads/validation/mac-mouse-objects-20261226' && github.actor == 'thomasek983-maker'
+    runs-on: [self-hosted, macOS, ARM64, libertylink-mac-build]
+    timeout-minutes: 12
+    steps:
+      - name: Require authorized isolated nonpersonal Mac account
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$RUNNER_ENVIRONMENT" = self-hosted
+          test "$RUNNER_NAME" = LibertyBuild-Mac-persistent
+          test "$(uname -m)" = arm64
+          test "$(id -un)" = libertybuild
+          test "$(id -u)" -ne 0
+          test "$HOME" = /Users/libertybuild
+          if id -Gn | tr ' ' '\n' | grep -qx admin; then exit 1; fi
+          for home in /Users/*; do
+            case "$home" in /Users/libertybuild|/Users/Shared) continue ;; esac
+            test ! -d "$home" || test ! -x "$home" || exit 1
+          done
+          for path in "$RUNNER_TEMP" "$GITHUB_WORKSPACE"; do
+            canonical="$(cd -P -- "$path" && pwd -P)"
+            case "$canonical" in /Users/libertybuild/*) ;; *) exit 1 ;; esac
+          done
+          test "$(uname -s)" = Darwin
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
+          ref: ${{ env.SOURCE_SHA }}
+      - name: Exact clean public runtime and real Apple object-only compile
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$SOURCE_SHA"
+          command -v brew >/dev/null
+          export SDL3_PREFIX="$(brew --prefix sdl3)"
+          test -f "$SDL3_PREFIX/include/SDL3/SDL.h" || { echo 'Approved SDL3 headers unavailable on this isolated runner'; exit 1; }
+          stage="$(mktemp -d "$RUNNER_TEMP/ll-mouse-source.XXXXXX")"
+          trap 'rm -rf "$stage"' EXIT
+          git init "$stage/runtime"
+          git -C "$stage/runtime" remote add origin https://github.com/Awis13/x86recomp.git
+          git -C "$stage/runtime" fetch --no-tags --depth=1 origin 81f4bd71c2bf61ebb39fc3ec361c2be406ad91e3
+          git -C "$stage/runtime" checkout --detach FETCH_HEAD
+          mkdir mouse-source-evidence
+          bash experiments/mac-trainer-mouse/validate_apple.sh objects "$stage/runtime" "$stage/out" | tee mouse-source-evidence/validation.txt
+          cp "$stage/out/window-symbols.txt" "$stage/out/input-symbols.txt" "$stage/out/dinput-imports.txt" mouse-source-evidence/
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: mac-mouse-source-object-evidence
+          path: mouse-source-evidence/
+          retention-days: 1
+          if-no-files-found: error
