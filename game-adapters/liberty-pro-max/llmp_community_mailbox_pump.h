@@ -79,17 +79,17 @@ public:
                             continue;
                         }
                         if(!box_.capture_current(*captured))break;
-                        if(!box_.can_send(*captured,Clock::now()))continue;
+                        if(!box_.can_send_now(*captured))continue;
                         const auto deadline=captured->at+std::chrono::seconds(2);
                         const auto maySend=[&]() noexcept {
-                            return alive()&&box_.can_send(*captured,Clock::now());
+                            return alive()&&box_.can_send_now(*captured);
                         };
                         const auto mayReceive=[&]() noexcept {
                             return alive()&&box_.capture_current(*captured)&&Clock::now()<deadline;
                         };
                         auto snapshot=channel.exchange(captured->position,deadline,maySend,mayReceive);
                         if(!snapshot||!mayReceive()||!valid_snapshot(*snapshot)||
-                           !box_.publish(*captured,*snapshot,Clock::now()))break;
+                           !box_.publish_now(*captured,*snapshot))break;
                         last=Clock::now();
                         next=last+std::chrono::milliseconds(100);
                     }

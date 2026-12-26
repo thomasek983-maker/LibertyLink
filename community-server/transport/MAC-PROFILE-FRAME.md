@@ -41,8 +41,8 @@ native hashes, checks ped/mission/cutscene/interior and reads coordinates
 only on the game script thread. Pause, loading, cutscene and invalid frames
 suspend all observations. The `FrameMailbox` uses try-lock calls on the
 game thread, a monotonically increasing local generation and suspension epoch,
-120 stable frames, a 250 ms outgoing sample window and 500 ms local snapshot
-window. No network I/O or wait in the frame hook; no peds, vehicles, saves,
+120 distinct stable frame timestamps, a 250 ms outgoing sample window,
+ongoing 250 ms game-frame heartbeat and 500 ms local snapshot window. No network I/O or wait in the frame hook; no peds, vehicles, saves,
 commands, story changes or trainer actions on Community branch.
 
 A future **authenticated** IPC worker owns `begin(generation)` and `end()`,
@@ -52,6 +52,62 @@ authorized. The game thread must not consume peers for replica creation yet.
 The launcher remains responsible for ensuring the same account/origin across
 admission, every sample and native handoff. No worker starts in this candidate;
 therefore no native Community frame exchange occurs in real GTA.
+
+## Pinned local role and allocation audit: continuity, not authority
+
+The exact verified upstream `9bc800e54577fe1d6b11d122e1e016a362473b6e`
+contains public source references, not a trusted Community evidence adapter:
+
+- `src/pad_feedback.cpp`, its `Read` and `Out` functions, use the script-thread
+  native calls `IS_PLAYER_PLAYING`, `IS_PLAYER_CONTROL_ON`,
+  `IS_CHAR_IN_ANY_CAR`, `GET_CAR_CHAR_IS_USING` and `GET_DRIVER_OF_CAR`.
+  `src/now_playing.cpp` checks playing, pause, faded screen and cutscene;
+  `src/script_natives.h` defines the bounded scratch/out-slot calling ABI.
+- `src/vehicles_misc.cpp` documents `PlayerPed`, `PlayerVehicle`, driver
+  pointer, `Handle` and `VehicleAt`: a local vehicle handle comprises a
+  pool slot and one flag byte, rechecked against that slot. Its
+  `Update` function resets local indicators when that handle changes.
+  `src/rt_lights.cpp`'s `TrainPlaces` skips the pool free bit.
+  This is a useful **local** slot/reuse observation, but that bounded
+  flag can recycle; the source does not expose an unbounded, independently
+  authenticated allocation serial or a complete ownership history. Same
+  handle after an unobserved reuse/ABA, arbitrary client modification and
+  remote owner/driver authorization are not proven. We therefore did not
+  add raw pool offsets, pointer handles or model classification to Community.
+- The read-only Community frame uses the above named playing/control/in-car/
+  current-car/driver native patterns with its existing mission/fade/death/
+  interior gates. It requires two coherent scene reads surrounding finite
+  coordinates; an absent/ambiguous driver or changed player, ped, vehicle
+  or driver invalidates the local epoch. The local stamp distinguishes
+  outside-car, local driver and other driver. Outside-car is merely the
+  negative in-car predicate, not verified on-foot activity; driver is not
+  ownership, road-vehicle type or evidence of rewards. The stamp is
+  never serialized. Existing worker IPC still sends **only position P**.
+- The frame mailbox now resets the 120-frame qualification after a scene
+  stamp change, a duplicate/rollback timestamp, a >250 ms callback gap,
+  or coordinator invalidation of the current epoch. Even an otherwise valid
+  pending network response cannot publish when the game-frame heartbeat
+  goes stale; a later new frame cannot resurrect the former capture epoch.
+  Only one response per captured frame is admitted in an epoch, so replay
+  cannot re-stamp snapshot age. The worker checks time after reading its
+  atomic heartbeat, and a successful transport reply may take up to 2 s
+  only while coherent frame callbacks continue.
+- The fixture currently terminates on a revoked/unsafe in-flight capture;
+  live scene transition/requalification policy must be reviewed as part
+  of future actual game-worker integration. No real GTA worker, account
+  entry, scene/ownership verification or reward provider was activated.
+
+Verified without GTA files on disposable Linux: exact LPM source fingerprint
+and pinned x86recomp `81f4bd71c2bf61ebb39fc3ec361c2be406ad91e3`; the actual
+pinned-source transform copied the changed headers and the full transformed
+trainer passed C++20 `-fsyntax-only` with the pinned runtime headers and a
+test-only minimal TargetConditionals header. This is not an Apple native build
+or game launch. The native pure fixture covers coherent driver/scene changes,
+lost heartbeat, rollback/duplicate timestamps, asynchronous invalidation,
+response replay and generation rotation. Both actual Entry/Go TLS inherited
+CIP1/CIP2 fixture suites passed, including a deliberately withheld T after a
+fresh TLS admission and no further native callbacks: the native channel
+closes on the heartbeat deadline, with no stale snapshot or reconnect.
 
 ## No-game validation
 
@@ -91,7 +147,7 @@ source ref. The transport-independent `llmp_community_mailbox_pump.h` owns the
 single local generation, drives the mailbox on a dedicated worker and gives
 Martin's IPC implementation four narrow operations: `authorized`,
 `exchange(position, deadline, maySend, mayReceive)`, `idle_until`, `close`.
-It rechecks the mailbox's capture epoch immediately before each exchange and
+It rechecks the mailbox's capture epoch and live frame heartbeat immediately before each exchange and
 after response, passes cancellation predicates to the bounded I/O, spaces
 samples at least 100 ms apart, and closes after an idle timeout or any
 malformed/stale/revoked exchange. A coordinator can revoke its own generation
@@ -154,7 +210,7 @@ admitted server peer key. The server epoch/generation never serves as a local
 authorization or a save/account ID. The native codec rejects duplicates, zero
 generation/sequence, self, other epochs, invalid coordinates and S downgrade.
 Mailbox publication additionally rejects mismatched admission or local capture
-epoch; stale/revoked snapshots never become frame data. A reconnect uses a new
+epoch and live frame heartbeat; stale/revoked snapshots never become frame data. A reconnect uses a new
 authenticated B identity and a freshly inherited child channel; no old visual
 observation is copied forward.
 

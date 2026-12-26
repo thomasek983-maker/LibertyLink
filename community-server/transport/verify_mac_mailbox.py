@@ -148,9 +148,15 @@ def run(binary, tokens, join, post, exact, pose, closed):
             row = struct.pack("!BIfff", 1, 1, 7, 2, 3)
             local.sendall(b"S\2" + row + row)
             assert local.recv(1) == b""
+        # Synthetic negative IPC test: no explicit suspend or revoke, simply
+        # stop game-frame callbacks while the response is withheld.
+        with child_session("stalled") as local:
+            local.sendall(b"CIP1")
+            assert exact(local,13)[:1] == b"P"
+            assert local.recv(1) == b"", "stalled heartbeat must close IPC"
         assert canary.read_bytes() == b"untouched"
     print("MAC MAILBOX IPC PASS: ACTUAL ENTRY/TLS witness -> launcher socketpair -> native mailbox; "
-          "launcher logout, bounded cancellation, unsafe frame suspension, malformed S, profile/PID refusal")
+          "launcher logout, bounded cancellation, unsafe frame suspension, stalled heartbeat, malformed S, profile/PID refusal")
 
 def run_generation(binary, tokens, join_generation, post, exact, pose, closed):
     """Actual authenticated B/T sessions; a fresh child per CIP2 admission."""
@@ -271,6 +277,20 @@ def run_generation(binary, tokens, join_generation, post, exact, pose, closed):
             finally:
                 remote.close()
 
+        # Actual fresh TLS admission with a real T available, but no more
+        # native frame callbacks. Never deliver the pending T after heartbeat
+        # expiry. No explicit revoke/suspend is supplied to this child.
+        stalled, stalled_key, _ = join_generation(tokens[0])
+        try:
+            with child_session("stalled") as local:
+                packet = native_position(local, stalled_key)
+                withheld = get_snapshot(stalled, 1, packet[1:])
+                assert withheld[:1] == b"T"
+                assert local.recv(1) == b"", "stalled heartbeat must close native IPC"
+            closed(stalled, b"Q")
+        finally:
+            stalled.close()
+
         # Deliberately malformed fixture launcher frames; native must refuse
         # duplicates, self, another epoch, zero generation/sequence or S.
         self_key = b"e"*16 + struct.pack("!Q", 1)
@@ -287,4 +307,4 @@ def run_generation(binary, tokens, join_generation, post, exact, pose, closed):
                 assert local.recv(1) == b""
         assert canary.read_bytes() == b"untouched"
     print("MAC CIP2 MAILBOX PASS: actual B/T TLS -> inherited IPC -> native; "
-          "rotating reconnect, logout, cancellation, unsafe frame, malformed keys and no downgrade")
+          "rotating reconnect, logout, cancellation, unsafe frame, stalled heartbeat, malformed keys and no downgrade")
