@@ -1,0 +1,268 @@
+name: LibertyLink cross-platform internal LAN QA
+on:
+  push:
+    branches:
+      - validation/quality-crossplatform-qa-20261226
+permissions:
+  contents: read
+  actions: read
+env:
+  SOURCE_SHA: 52e8d259c73c0158deaf562c8dd8827ad8ffeb93
+concurrency:
+  group: liberty-quality-crossplatform-qa
+  cancel-in-progress: false
+jobs:
+  mac-validation:
+    if: github.repository == 'thomasek983-maker/LibertyLink' && github.event_name == 'push' && github.ref == 'refs/heads/validation/quality-crossplatform-qa-20261226' && github.actor == 'thomasek983-maker'
+    runs-on: [self-hosted, macOS, ARM64, libertylink-mac-build]
+    timeout-minutes: 30
+    steps:
+      - name: Require authorized isolated nonpersonal Mac account before checkout
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$RUNNER_ENVIRONMENT" = self-hosted
+          test "$RUNNER_NAME" = LibertyBuild-Mac-persistent
+          test "$(uname -s)" = Darwin
+          test "$(uname -m)" = arm64
+          test "$(id -un)" = libertybuild
+          test "$(id -u)" -ne 0
+          test "$HOME" = /Users/libertybuild
+          if id -Gn | tr ' ' '\n' | grep -qx admin; then
+            echo "Runner must not use an administrative account"; exit 1
+          fi
+          for home in /Users/*; do
+            case "$home" in /Users/libertybuild|/Users/Shared) continue ;; esac
+            test ! -d "$home" || test ! -x "$home" || { echo "Another home is traversable; aborting."; exit 1; }
+          done
+          for path in "$RUNNER_TEMP" "$GITHUB_WORKSPACE"; do
+            canonical="$(cd -P -- "$path" && pwd -P)"
+            case "$canonical" in /Users/libertybuild/*) ;; *) echo "Workspace outside dedicated build account"; exit 1 ;; esac
+          done
+          xcrun --find swiftc
+          xcrun --find clang++
+          command -v python3
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
+          ref: ${{ env.SOURCE_SHA }}
+      - name: Verify frozen source and prepare isolated Go tool cache
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$SOURCE_SHA"
+          cache="$RUNNER_TEMP/ll-preview-toolcache"
+          mkdir -p "$cache"
+          echo "RUNNER_TOOL_CACHE=$cache" >> "$GITHUB_ENV"
+      - uses: actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16
+        with:
+          go-version: '1.26.12'
+          cache: false
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
+        with:
+          node-version: '24.24.0'
+      - name: Test profile, native frame, exact pinned hook, and server-first launcher
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$(id -un)" = libertybuild
+          if [[ -x /opt/homebrew/bin/python3 ]]; then export PATH="/opt/homebrew/bin:$PATH"; fi
+          tmp="$(mktemp -d "$RUNNER_TEMP/ll-community.XXXXXXXX")"
+          trap 'rm -rf -- "$tmp"' EXIT
+          mkdir "$tmp/fixture-tmp"
+          chmod 700 "$tmp/fixture-tmp"
+          export TMPDIR="$tmp/fixture-tmp"
+          xcrun clang++ -arch arm64 -std=c++20 -Wall -Wextra -Werror tests/mac_community_profile_probe.cpp -o "$tmp/probe"
+          xcrun clang++ -arch arm64 -std=c++20 -Wall -Wextra -Werror -pthread tests/mac_community_frame_test.cpp -o "$tmp/frame"
+          python3 tests/mac_community_profile_probe.py "$tmp/probe"
+          "$tmp/frame"
+          xcrun clang++ -arch arm64 -std=c++20 -Wall -Wextra -Werror -pthread tests/mac_community_mailbox_ipc_fixture.cpp -o "$tmp/mailbox"
+          test "$(node --version)" = v24.24.0
+          if [[ -x /opt/homebrew/opt/openssl@3/bin/openssl ]]; then export PATH="/opt/homebrew/opt/openssl@3/bin:$PATH"; fi
+          (cd community-server/transport && go build -trimpath -o "$tmp/lct1" .)
+          LLMP_MAC_MAILBOX_FIXTURE="$tmp/mailbox" python3 community-server/transport/verify.py "$tmp/lct1"
+          LLMP_MAC_GENERATION_MAILBOX_FIXTURE="$tmp/mailbox" python3 community-server/transport/verify.py "$tmp/lct1"
+          xcrun swiftc -disable-sandbox -swift-version 5 -parse-as-library desktop/macos/MacCommunityProfile.swift tests/macos_community_profile_test.swift -o "$tmp/launcher"
+          "$tmp/launcher" "$tmp/probe"
+          upstream="$tmp/lpm"
+          git init "$upstream"
+          git -C "$upstream" fetch --no-tags --depth 1 https://github.com/Awis13/liberty-pro-max.git 9bc800e54577fe1d6b11d122e1e016a362473b6e
+          git -C "$upstream" checkout --detach FETCH_HEAD
+          python3 tools/verify_upstream.py macos "$upstream"
+          python3 tests/trainer_permission_fixture.py "$upstream"
+          python3 tools/patch_liberty_pro_max.py "$upstream" 9bc800e54577fe1d6b11d122e1e016a362473b6e
+          runtime="$tmp/x86recomp"
+          test "$(cut -d' ' -f2 "$upstream/X86RECOMP")" = 81f4bd71c2bf61ebb39fc3ec361c2be406ad91e3
+          git init "$runtime"
+          git -C "$runtime" fetch --no-tags --depth 1 https://github.com/Awis13/x86recomp.git 81f4bd71c2bf61ebb39fc3ec361c2be406ad91e3
+          git -C "$runtime" checkout --detach FETCH_HEAD
+          test "$(git -C "$runtime" rev-parse HEAD)" = 81f4bd71c2bf61ebb39fc3ec361c2be406ad91e3
+          xcrun clang++ -std=c++20 -arch arm64 -O2 -I "$runtime/src" -I "$upstream/src" -c "$upstream/src/trainer.cpp" -o "$tmp/trainer.o"
+          xcrun clang++ -std=c++20 -arch arm64 -I "$runtime/src" -I "$upstream/src" -fsyntax-only "$upstream/src/main.cpp"
+          file "$tmp/trainer.o" | grep -i arm64
+          python3 tests/macos_dashboard_contract.py
+          xcrun swiftc -disable-sandbox -swift-version 5 -parse-as-library -O -target arm64-apple-macos15.0 desktop/macos/LibertyLink.swift desktop/macos/MacSaveProtection.swift desktop/macos/LauncherDashboard.swift desktop/macos/StructuredDiagnostics.swift desktop/macos/MacCommunityProfile.swift -o "$tmp/LibertyLink"
+          test -x "$tmp/LibertyLink"
+          echo "MAC COMMUNITY VALIDATION PASSED: no game launch or personal data"
+      - name: Package actual Apple Silicon LAN QA app (no game)
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$(id -un)" = libertybuild
+          test "$(go env GOOS)" = darwin
+          test "$(go env GOARCH)" = arm64
+          (cd dedicated-server && go test -count=1 ./...)
+          bash desktop/macos/package.sh
+          app="dist-mac/LibertyLink.app"
+          test "$(lipo -archs "$app/Contents/MacOS/LibertyLink")" = arm64
+          test "$(lipo -archs "$app/Contents/Resources/project/bin/LibertyLink-Server")" = arm64
+          codesign --verify --deep --strict "$app"
+          unzip -tq dist-mac/LibertyLink-macOS-arm64.zip
+          mkdir mac-qa
+          cp dist-mac/LibertyLink-macOS-arm64.zip mac-qa/LibertyLink-macOS-LAN-QA.zip
+          cp docs/MACOS-SERVER-FIRST-DASHBOARD.md mac-qa/README-MAC-QA.md
+          (cd mac-qa && shasum -a 256 LibertyLink-macOS-LAN-QA.zip > SHA256SUMS.txt)
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: LibertyLink-macOS-QA
+          path: mac-qa/
+          retention-days: 1
+          compression-level: 0
+          if-no-files-found: error
+  windows-qa:
+    if: github.repository == 'thomasek983-maker/LibertyLink' && github.event_name == 'push' && github.ref == 'refs/heads/validation/quality-crossplatform-qa-20261226' && github.actor == 'thomasek983-maker'
+    runs-on: windows-2025
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
+          ref: ${{ env.SOURCE_SHA }}
+      - name: Verify unchanged prior artifact provenance
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          if ((git rev-parse HEAD) -ne $env:SOURCE_SHA) { throw 'Unexpected source commit' }
+          $items = @(
+            @{ id=17891211785; name='validation-windows-dashboard'; digest='sha256:2f1550c7d2a3c3b2b1ae17665f73b1ef54be08a427127ef0e05dae402cfec408'; run=51894780527; sha='42e73d99ffd66c47db232b691572a176e1069447' },
+            @{ id=17891124581; name='validation-windows-engine'; digest='sha256:60d46a134edab5d421ace26e07a8e1656410e541b1f2a50311fe04ad43af24a1'; run=51894780527; sha='42e73d99ffd66c47db232b691572a176e1069447' },
+            @{ id=17892410531; name='LibertyLink-Windows-QA'; digest='sha256:7d3f24c82729330d597e6308400b8a4b2edcb2c9ddedd020b9021e3b51a3204b'; run=51896494231; sha='ac0a2f29213237dfd6a0b781fac967534e059f23' }
+          )
+          foreach ($item in $items) {
+            $a = gh api "repos/$env:GITHUB_REPOSITORY/actions/artifacts/$($item.id)" | ConvertFrom-Json
+            if ($LASTEXITCODE -or $a.expired -or $a.name -ne $item.name -or $a.digest -ne $item.digest -or $a.workflow_run.id -ne [long]$item.run -or $a.workflow_run.head_sha -ne $item.sha) { throw 'Unexpected preserved artifact' }
+          }
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
+        with:
+          name: validation-windows-engine
+          path: qa-portable
+          run-id: 51894780527
+          github-token: ${{ github.token }}
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
+        with:
+          name: validation-windows-dashboard
+          path: dashboard-input
+          run-id: 51894780527
+          github-token: ${{ github.token }}
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
+        with:
+          name: LibertyLink-Windows-QA
+          path: prior-qa
+          run-id: 51896494231
+          github-token: ${{ github.token }}
+      - uses: actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16
+        with:
+          go-version: '1.26.12'
+          cache: false
+      - name: Build current actual Win32 ASI and LAN relay
+        shell: pwsh
+        run: |
+          & ./tools/build-engine.ps1
+          if ($LASTEXITCODE) { throw 'Win32 adapter build failed' }
+          Copy-Item dist/game-client/* qa-portable/payload/ -Force
+          Copy-Item VERSION qa-portable/payload/LibertyLink-Version.txt -Force
+          Push-Location dedicated-server
+          go test -count=1 ./...
+          if ($LASTEXITCODE) { throw 'LAN server tests failed' }
+          go build -trimpath -o ../qa-portable/LibertyLink-Server.exe .
+          if ($LASTEXITCODE) { throw 'LAN server build failed' }
+          Pop-Location
+          Get-FileHash qa-portable/payload/iv-coop.asi -Algorithm SHA256
+      - name: Assemble QA bundle (reuse unchanged Tauri and observer, no GTA launch)
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          & ./desktop/windows/integrate-dashboard.ps1 -PortableDirectory qa-portable -DashboardExecutable dashboard-input/libertylink-launcher.exe
+          New-Item -ItemType Directory -Force qa-output | Out-Null
+          $observer='prior-qa/LibertyLink-Windows-Profile-Observer-QA.zip'
+          if ((Get-FileHash $observer -Algorithm SHA256).Hash.ToLowerInvariant() -ne 'c5faadddcc8af525f1592ababa2b0ebf10d649dbbb6310af644f0499b43ceddd') { throw 'Observer ZIP mismatch' }
+          Copy-Item $observer qa-output/
+          Copy-Item docs/COMMUNITY-QUALITY-CANDIDATE.md qa-portable/README-QUALITY.md
+          Set-Content -Encoding ascii qa-portable/START-HERE.txt @'
+          INTERNAL LAN QA ONLY; NOT A PUBLIC RELEASE
+          Start LibertyLink-Dashboard.exe from this folder. LibertyLink.exe is
+          the classic fallback. Use a legitimate supported GTA IV installation.
+          Back up story saves before trying LAN. Community is still locked.
+          '@
+          Compress-Archive qa-portable/* qa-output/LibertyLink-Windows-LAN-QA.zip
+          $files=@('LibertyLink-Windows-LAN-QA.zip','LibertyLink-Windows-Profile-Observer-QA.zip')
+          $lines=foreach($name in $files){
+            "$((Get-FileHash (Join-Path qa-output $name) -Algorithm SHA256).Hash.ToLowerInvariant())  $name"
+          }
+          Set-Content -Encoding ascii qa-output/SHA256SUMS.txt $lines
+          Get-Content qa-output/SHA256SUMS.txt
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: LibertyLink-Windows-QA
+          path: qa-output/
+          retention-days: 1
+          compression-level: 0
+          if-no-files-found: error
+  linux-lan-regressions:
+    if: github.repository == 'thomasek983-maker/LibertyLink' && github.event_name == 'push' && github.ref == 'refs/heads/validation/quality-crossplatform-qa-20261226' && github.actor == 'thomasek983-maker'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
+          ref: ${{ env.SOURCE_SHA }}
+      - uses: actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16
+        with:
+          go-version: '1.26.12'
+          cache: false
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
+        with:
+          node-version: '24.24.0'
+      - uses: actions/setup-dotnet@26b0ec14cb23fa6904739307f278c14f94c95bf1
+        with:
+          dotnet-version: '8.0.416'
+      - name: Actual Go UDP relay plus shared server-first menu and ACL regressions
+        shell: bash
+        run: |
+          set -euo pipefail
+          tmp="$(mktemp -d "$RUNNER_TEMP/ll-lan.XXXXXXXX")"
+          trap 'rm -rf -- "$tmp"' EXIT
+          (cd dedicated-server && go test -race -count=1 ./... && go build -trimpath -o "$tmp/relay" .)
+          for test in native_menu host_permissions_client lan_chat_client lan_social_client session_admin_client; do
+            c++ -std=c++20 -pthread "tests/${test}_test.cpp" -o "$tmp/$test"
+          done
+          "$tmp/native_menu"
+          python3 - "$tmp" <<'PY'
+          import pathlib,socket,subprocess,sys,time
+          root=pathlib.Path(sys.argv[1])
+          for name in ("host_permissions_client","lan_chat_client","lan_social_client","session_admin_client"):
+              with socket.socket(socket.AF_INET,socket.SOCK_DGRAM) as probe:
+                  probe.bind(("127.0.0.1",0));port=probe.getsockname()[1]
+              with subprocess.Popen([str(root/"relay"),"--bind","127.0.0.1","--port",str(port),"--discovery-port","0"],stdout=subprocess.DEVNULL,stderr=subprocess.PIPE) as relay:
+                  try:
+                      time.sleep(.25)
+                      if relay.poll() is not None: raise RuntimeError("relay failed")
+                      subprocess.run([str(root/name),str(port)],check=True,timeout=60)
+                  finally:
+                      relay.terminate()
+                      try: relay.wait(timeout=5)
+                      except subprocess.TimeoutExpired: relay.kill();relay.wait()
+          PY
+          python3 tests/verify_acl_delayed.py "$tmp/relay" "$tmp/host_permissions_client"
