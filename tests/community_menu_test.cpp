@@ -20,11 +20,12 @@ static Bytes frame(Key key,Op op,Status status,Bytes body={}){
     b.insert(b.end(),body.begin(),body.end());return b;
 }
 constexpr std::string_view ownership="0123456789abcdef0123456789abcdef";
-static Bytes property(std::uint64_t revision,bool apartment=false,bool garage=false){
+static Bytes property(std::uint64_t revision,bool apartment=false,bool garage=false,std::uint8_t vehicles=2,
+    std::string_view garageId="dukes-garage",std::string_view garageOwner=ownership,std::uint8_t capacity=4){
     Bytes b;be(b,revision,8);b.push_back(apartment);
     if(apartment){id(b,"broker-loft");id(b,ownership);}
-    b.push_back(garage);if(garage){id(b,"dukes-garage");id(b,ownership);b.push_back(4);}
-    b.push_back(garage?2:0);return b;
+    b.push_back(garage);if(garage){id(b,garageId);id(b,garageOwner);b.push_back(capacity);}
+    b.push_back(garage?vehicles:0);return b;
 }
 static Bytes catalog(bool occupied=false){
     Bytes b;be(b,2,2);id(b,"broker-loft");b.push_back(!occupied);
@@ -78,8 +79,8 @@ struct Driver {
     void ok(Key key,Op op,Bytes payload){
         assert(menu.accept(key,frame(key,op,Status::Ok,std::move(payload)),time++));
     }
-    void refresh(Key key,std::uint64_t rev,bool apartment=false,bool garage=false,bool active=false){
-        take(Op::Properties,key);ok(key,Op::Properties,property(rev,apartment,garage));
+    void refresh(Key key,std::uint64_t rev,bool apartment=false,bool garage=false,bool active=false,std::uint8_t vehicles=2){
+        take(Op::Properties,key);ok(key,Op::Properties,property(rev,apartment,garage,vehicles));
         take(Op::Catalog,key);ok(key,Op::Catalog,catalog(apartment));
         take(Op::Activities,key);ok(key,Op::Activities,routes());
         take(Op::Status,key);ok(key,Op::Status,status(active));
@@ -124,6 +125,10 @@ int main(){
     assert(!d.menu.accept(k,frame(k,Op::ReleaseApartment,Status::Ok,property(6)),d.time++));
     d.refresh(next,6,false,true);
     d.down(3);d.enter();assert(d.seen("GARAGES")&&d.seen("2/4 slots")&&d.seen("dukes-garage"));
+    d.down(3);d.enter();d.none();assert(!d.seen("REVIEW REQUEST")); // nonempty garage cannot be released
+    d.draw(Keys{.back=true});d.down(3);d.enter(); // return to garage page
+    // Re-read a synthetic empty garage before exercising release freshness.
+    d.enter();d.refresh(next,6,false,true,false,0);
     // Freshness expires even in confirmation; Enter cannot submit old revision.
     d.down(3);d.enter();assert(d.seen("REVIEW REQUEST"));
     d.down(1);d.time+=15000;d.enter();d.none();assert(d.seen("Expired snapshot"));
@@ -158,12 +163,40 @@ int main(){
     // Hiding the menu during the request does not cause retransmission or confirmation.
     garage.draw(Keys{.toggle=true});garage.none();
     garage.draw(Keys{.toggle=true});garage.none();assert(garage.seen("Request pending"));
-    garage.ok(k,Op::ClaimGarage,property(13,false,true));garage.refresh(k,13,false,true);
+    garage.ok(k,Op::ClaimGarage,property(13,false,true,0));garage.refresh(k,13,false,true,false,0);
     garage.down(3);garage.enter();garage.down(1);garage.enter();
     auto garage_release=garage.take(Op::ReleaseGarage,k);
     assert(garage_release.command.revision==13&&garage_release.command.id.text()==ownership);
     garage.ok(k,Op::ReleaseGarage,property(14));garage.refresh(k,14);
     assert(garage.seen("No virtual property")&&!garage.seen(ownership));
+
+    // A retired/nonempty garage can move only to a suitable available unit,
+    // with explicit confirmation and no old ownership token displayed.
+    constexpr std::string_view newerOwner="fedcba9876543210fedcba9876543210";
+    Driver move;
+    assert(move.menu.admit(k,move.time++));move.draw(Keys{.toggle=true});
+    move.take(Op::Properties,k);move.ok(k,Op::Properties,property(22,false,true,2,"retired-garage",ownership,0));
+    Bytes replacements;be(replacements,0,2);be(replacements,3,2);
+    id(replacements,"tiny");replacements.push_back(1);replacements.push_back(1);
+    id(replacements,"busy");replacements.push_back(0);replacements.push_back(3);
+    id(replacements,"replacement");replacements.push_back(1);replacements.push_back(3);
+    be(replacements,0,2);
+    move.take(Op::Catalog,k);move.ok(k,Op::Catalog,replacements);
+    move.take(Op::Activities,k);move.ok(k,Op::Activities,routes());
+    move.take(Op::Status,k);move.ok(k,Op::Status,status());
+    move.take(Op::Profile,k);move.ok(k,Op::Profile,profile());move.draw();
+    move.draw(Keys{.left=true});
+    assert(move.seen("retired catalog garage")&&move.seen("Insufficient capacity")&&!move.seen(ownership));
+    move.down(4);move.enter();move.none();assert(!move.seen("REVIEW REQUEST")); // too small
+    move.down(1);move.enter();move.none(); // occupied
+    move.down(1);move.enter();assert(move.seen("Transfer virtual garage")&&move.seen("retired-garage -> replacement"));
+    move.enter();move.none(); // default Cancel
+    move.down(6);move.enter();move.down(1);move.enter();
+    const auto transfer=move.take(Op::TransferGarage,k);
+    assert(transfer.command.revision==22&&transfer.command.id.text()=="replacement"&&transfer.command.ownership.text()==ownership);
+    // Changed count must poison even a syntactically valid successful response.
+    assert(!move.menu.accept(k,frame(k,Op::TransferGarage,Status::Ok,property(23,false,true,1,"replacement",newerOwner,3)),move.time++));
+    move.draw();assert(move.seen("Outcome unknown")&&!move.seen(ownership));move.none();
 
     // Large catalogs are scrollable; only visible draw callbacks stay on-screen.
     Driver large;

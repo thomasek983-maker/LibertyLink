@@ -9,7 +9,7 @@ namespace LibertyLink;
 // Results are descriptive virtual records; no local game effects are authorized.
 internal static class CommunityNativeDomain
 {
-    internal const int MaxCommand = 57;
+    internal const int MaxCommand = 89;
     internal const int MaxBody = 24 * 1024;
     internal const int HeaderSize = 30;
     private static InvalidDataException Invalid() => new("Invalid Community native domain frame");
@@ -102,6 +102,15 @@ internal static class CommunityNativeDomain
                 _ => throw Invalid()
             }).ConfigureAwait(false);
             reply = Encode(key,op,result,WriteProperties);
+        }
+        else if (op==12)
+        {
+            if (request.Length < 42) throw Invalid();
+            ulong revision = BinaryPrimitives.ReadUInt64BigEndian(request.AsSpan(1));
+            if (revision>9007199254740990UL) throw Invalid();
+            string ownership = ReadId(request.AsSpan(9,32),ownership:true);
+            string target = ReadId(request.AsSpan(41),property:true);
+            reply = Encode(key,op,await transport.TransferGarageAsync(revision,ownership,target,ct).ConfigureAwait(false),WriteProperties);
         }
         else if (op==10)
         {

@@ -31,6 +31,25 @@ const routes = [{id:'test-taxi',kind:'Taxi',checkpoints:[[0,0,0],[60,0,0]],radiu
 const domainConfig = {key:process.env.LL_COMMUNITY_DOMAIN_KEY,catalog,routes,verifiedNativeAdapter:process.env.FIXTURE_NATIVE==='1'};
 const server=createCommunity({database:process.env.FIXTURE_DB,adminKey:process.env.LL_COMMUNITY_ADMIN_KEY,
  entryKey:process.env.LL_COMMUNITY_ENTRY_KEY,domainConfig});
+// Deliberately drop one committed transfer's HTTP receipt, only in the
+// independently enabled disposable fixture. The action has already returned
+// from its SQLite transaction when this response body is produced.
+if(process.env.FIXTURE_LOST_TRANSFER==='1'){
+ let dropped=false;
+ server.prependListener('request',(req,res)=>{
+   if(req.url!=='/internal/v1/domain')return;
+   const end=res.end;
+   res.end=function(body,...args){
+     if(!dropped && res.statusCode===200 && typeof body==='string'){
+       let value;try{value=JSON.parse(body);}catch{}
+       if(value?.revision===4 && value?.garage?.id==='garage-a' && value?.nativeEffects===false){
+         dropped=true;res.destroy();return res;
+       }
+     }
+     return end.call(this,body,...args);
+   };
+ });
+}
 server.listen(Number(process.env.FIXTURE_API),'127.0.0.1',()=>console.log('fixture ready'));
 """
 
@@ -109,6 +128,10 @@ def command(s,action,tail=b"",status=200):
 def claim(s,action,revision,id,status=200):
     return command(s,action,struct.pack("!Q",revision)+id.encode(),status)
 
+def transfer(s,revision,ownership,target,status=200):
+    return command(s,12,struct.pack("!Q",revision)+ownership.encode()+target.encode(),status)
+
+
 def pose(s,n,x,y,z):
     s.sendall(b"P"+struct.pack("!Ifff",n,x,y,z))
     assert exact(s,1)==b"T"
@@ -127,11 +150,11 @@ def main():
         secret=secrets.token_urlsafe(32);domain=secrets.token_urlsafe(32);admin=secrets.token_urlsafe(32)
         env=dict(PATH=os.environ["PATH"],LL_COMMUNITY_ENTRY_KEY=secret,LL_COMMUNITY_DOMAIN_KEY=domain,
                  LL_COMMUNITY_ADMIN_KEY=admin,FIXTURE_DB=str(tmp/'fixture.sqlite'),FIXTURE_NATIVE='0')
-        def services(stack,enabled=True,native=False,wrong_key=False):
+        def services(stack,enabled=True,native=False,wrong_key=False,lost_transfer=False):
             api,port=free_port(),free_port()
             while port==api:port=free_port()
             start(stack,["node","--input-type=module","-e",ISSUER],
-                  dict(env,FIXTURE_API=str(api),FIXTURE_NATIVE='1' if native else '0'),cwd=ROOT.parent)
+                  dict(env,FIXTURE_API=str(api),FIXTURE_NATIVE='1' if native else '0',FIXTURE_LOST_TRANSFER='1' if lost_transfer else '0'),cwd=ROOT.parent)
             args=executable+["-api",str(api),"-port",str(port),"-cert",str(cert),"-key",str(key)]
             # Explicit opt-in with missing/same entry key refuses startup.
             for bad in ("",secret):
@@ -156,7 +179,7 @@ def main():
             command(s,1,status=403)
             closed(s,b"Q")
         with contextlib.ExitStack() as stack:
-            api,port=services(stack)
+            api,port=services(stack,lost_transfer=True)
             a=post(api,"/v1/login",dict(username="fixture-a",password=password))["token"]
             b=post(api,"/v1/accounts",dict(username="fixture-b",password=password),status=201)["token"]
             left,first,prior=join(stack,ctx,api,port,a)
@@ -176,9 +199,36 @@ def main():
             claim(left,6,1,garage,409) # stale revision rejected
             claim(right,6,1,garage,403) # cross-account garage release denied
             claim(right,4,1,"garage-a",409)
+            occupied=claim(right,4,1,"garage-b")
+            transfer(left,2,garage,"garage-b",409)
+            transfer(right,2,garage,"garage-a",403)
+            transfer(left,1,garage,"garage-b",409)
+            transfer(left,2,garage,"garage-a",409)
+            command(left,12,struct.pack("!Q",2)+garage.encode()+b"../garage",400)
+            command(left,12,struct.pack("!Q",2)+garage.encode(),400)
+            command(left,12,struct.pack("!Q",2)+b"A"*32+b"garage-b",400)
+            command(left,4,struct.pack("!Q",2)+b"x"*49,400) # old opcode retains its ID bound
             assert command(left,1)==owned
+            claim(right,6,2,occupied["garage"]["ownershipId"])
+            moved=transfer(left,2,garage,"garage-b")
+            assert moved["revision"]==3 and moved["garage"]["id"]=="garage-b"
+            assert moved["garage"]["ownershipId"]!=garage and moved["vehicles"]==owned["vehicles"]
+            assert moved["apartment"]==owned["apartment"] and not moved["nativeEffects"]
+            transfer(left,2,garage,"garage-a",409)
+            transfer(left,3,garage,"garage-a",403)
+            # Real Node commit -> deliberately lost issuer HTTP receipt -> Go
+            # returns no success. Reconnect and read, never repeat the mutation.
+            moved_token=moved["garage"]["ownershipId"]
+            transfer(left,3,moved_token,"garage-a",503)
+            next_socket,new_generation,next_binding=join(stack,ctx,api,port,a,prior)
+            closed(left)
+            left=next_socket;first=new_generation;prior=next_binding
+            owned=command(left,1);garage=owned["garage"]["ownershipId"]
+            assert owned["revision"]==4 and owned["garage"]["id"]=="garage-a" and garage!=moved_token
+            assert owned["vehicles"]==moved["vehicles"] and owned["apartment"]==moved["apartment"]
+            transfer(left,3,moved_token,"garage-b",409)
             command(left,1,b'forged-account-id',400)
-            command(left,12,status=400) # no observe/award/native/privilege opcodes
+            command(left,13,status=400) # still no observe/award/native/privilege opcodes
             command(left,7,status=503);command(left,10,b"test-taxi",503)
             # Reconnect rotates the seat generation; old socket cannot issue domain commands.
             new,rotated,new_binding=join(stack,ctx,api,port,a,prior)
@@ -215,9 +265,9 @@ def main():
             assert command(s,9)=={"points":0,"completions":0,"best":[]}
             assert command(s,8)=={"active":None,"lastResult":None}
             assert command(s,11)=={"active":None,"lastResult":None}
-            assert claim(s,6,2,garage)["revision"]==3
-            after=claim(s,5,3,apartment)
-            assert after["revision"]==4 and after["apartment"] is None and after["garage"] is None
+            assert claim(s,6,4,garage)["revision"]==5
+            after=claim(s,5,5,apartment)
+            assert after["revision"]==6 and after["apartment"] is None and after["garage"] is None
             closed(s,b"D\xff\xff")  # bounded frame length
-        print("PASS real TLS domain: opt-in, separate key, virtual claims, isolation, revision, reconnect/revoke, persistence, no sample rewards")
+        print("PASS real TLS domain: opt-in, separate key, virtual claims and transfers, lost committed receipt, isolation, revision, reconnect/revoke, persistence, no sample rewards")
 if __name__=="__main__":main()

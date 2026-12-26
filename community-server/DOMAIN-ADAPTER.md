@@ -3,7 +3,7 @@
 The activity and property modules are now composed with the real Entry-v1
 issuer and account SQLite database in the opt-in `createCommunity` domain
 adapter. A disposable trusted adapter can execute persistent virtual property
-claims and verified job/race progression over the loopback-only internal
+claims, atomic garage transfers and verified job/race progression over the loopback-only internal
 `POST /internal/v1/domain` endpoint. The adapter envelope is
 `{actor, action, payload}`; actor is the bound Entry-v1 scope with account ID and
 binding from the trusted relay, never a player-supplied identity.

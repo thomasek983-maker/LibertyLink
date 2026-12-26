@@ -68,3 +68,52 @@ func TestDomainAdapterExactGrantAndKey(t *testing.T) {
 		t.Fatal("scope or response mismatch")
 	}
 }
+
+func TestTransferGarageCommandAndReceipt(t *testing.T) {
+	owner := strings.Repeat("a", 32)
+	target := strings.Repeat("g", 48)
+	request := append(be.AppendUint64([]byte{12}, 4), []byte(owner+target)...)
+	action, payload, ok := domainCommand(request)
+	if len(request) != domainMaxRequest || !ok || action != "properties.transferGarage" ||
+		payload["revision"] != uint64(4) || payload["ownershipId"] != owner || payload["catalogId"] != target || len(payload) != 3 {
+		t.Fatal("typed garage transfer not decoded exactly")
+	}
+	for _, b := range [][]byte{
+		request[:41], append(append([]byte{}, request...), 'x'),
+		append(be.AppendUint64([]byte{12}, 9007199254740991), []byte(owner+"garage")...),
+		append(be.AppendUint64([]byte{12}, 4), []byte(strings.Repeat("A", 32)+"garage")...),
+		append(be.AppendUint64([]byte{12}, 4), []byte(owner+"../garage")...),
+		append(be.AppendUint64([]byte{12}, 4), []byte(owner+"-garage")...),
+		append(be.AppendUint64([]byte{12}, 4), []byte(owner+"Garage")...),
+		{13}, append(be.AppendUint64([]byte{4}, 4), []byte(strings.Repeat("g", 49))...),
+	} {
+		if _, _, ok := domainCommand(b); ok {
+			t.Fatal("invalid transfer or expanded legacy grammar accepted")
+		}
+	}
+	old := strings.Repeat("a", 32)
+	next := strings.Repeat("b", 32)
+	payload = object{"revision": uint64(4), "ownershipId": old, "catalogId": "garage-d"}
+	state := `{"revision":5,"apartment":null,"garage":{"id":"garage-d","label":"G","ownershipId":"` + next +
+		`","capacity":2},"vehicles":[{"vehicleId":"cccccccccccccccccccccccccccccccc","model":{"id":"model","label":"M"},"status":"virtual-entitlement"}],"nativeEffects":false}`
+	if _, ok := domainResult(action, []byte(state), payload); !ok {
+		t.Fatal("correct transfer receipt rejected")
+	}
+	for _, bad := range []string{
+		strings.Replace(state, `"revision":5`, `"revision":4`, 1),
+		strings.Replace(state, `"revision":5`, `"revision":6`, 1),
+		strings.Replace(state, "garage-d", "garage-other", 1),
+		strings.Replace(state, next, old, 1),
+		strings.Replace(state, `"capacity":2`, `"available":false`, 1),
+		strings.Replace(state, `"capacity":2`, `"capacity":2,"available":false`, 1),
+		strings.Replace(state, `"nativeEffects":false`, `"nativeEffects":true`, 1),
+		strings.Replace(state, `"capacity":2`, `"capacity":0`, 1),
+	} {
+		if _, ok := domainResult(action, []byte(bad), payload); ok {
+			t.Fatal("wrong transfer receipt projected")
+		}
+	}
+	if _, ok := domainResult(action, []byte(state)); ok {
+		t.Fatal("receipt projected without exact command")
+	}
+}

@@ -31,7 +31,7 @@ Do not pass through arbitrary HTTP routes, proxy headers or error text.
 ## Binary wire
 
 After B, the peer sends `D + length:u16 BE + opcode:u8 + arguments` where length
-includes the opcode and is **1–57** bytes. Wait for the response before sending
+includes the opcode and is **1–89** bytes. Wait for the response before sending
 another D, P or Q. One domain command per 250 ms minimum per admitted account
 seat; rapid requests close the connection without spending issuer calls.
 The last command time transfers on explicit reconnect of that seat. Domain
@@ -59,6 +59,15 @@ digits, hyphen/underscore, 1–48 chars.
 |9|none|activities.profile|
 |10|route ID|activities.start|
 |11|none|activities.abort|
+|12|revision + ownership ID (32 bytes) + target catalog ID|properties.transferGarage|
+
+Opcodes 1–11 retain their exact argument lengths. Opcode 12 alone extends
+the previous frame bound: it changes the virtual garage atomically only if
+the account owns the specified old token, the exact revision matches, and the
+target is different, available and large enough for all vehicle entitlements.
+A successful receipt has the next exact revision, target garage, rotated
+ownership token and sufficient capacity; vehicles are retained, not spawned.
+Old peers reject this additive command rather than interpreting it as a claim.
 
 Response: `d + status:u16 BE + bodyLength:u32 BE + body`. On 200 the body is
 bounded UTF-8 JSON (at most 256 KiB) matching the existing Node action's
@@ -98,7 +107,7 @@ python3 community-server/transport/verify_domain.py /tmp/lct1-domain
 The Python fixture starts real Node SQLite and Go TLS peers with unique
 temporary credentials and database. It tests default-off, missing/same/wrong
 service key, virtual apartment/garage exclusivity and revision,
-cross-account release, exact reconnect, revocation, persistence through a
+cross-account release/transfer, a lost committed transfer receipt, exact reconnect, revocation, persistence through a
 service restart, malformed/legacy/rate limits, and no evidence/rewards from P
 even with a disposable fixture's domain activity engine enabled for reads.
 It uses no actual profiles, live server credentials or GTA data. The game

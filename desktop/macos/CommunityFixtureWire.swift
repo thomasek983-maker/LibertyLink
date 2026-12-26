@@ -229,27 +229,37 @@ func llFixtureEntryTicket(_ bytes: [UInt8], challenge: String, previous: String?
 }
 
 let llFixtureMaxRevision: UInt64 = 9_007_199_254_740_990
-enum LLFixtureOpcode: UInt8 { case properties=1, catalog=2, claimApartment=3, claimGarage=4, releaseApartment=5, releaseGarage=6, routes=7, status=8, profile=9, start=10, abort=11
-    var propertyMutation: Bool { (3...6).contains(rawValue) }
+enum LLFixtureOpcode: UInt8 { case properties=1, catalog=2, claimApartment=3, claimGarage=4, releaseApartment=5, releaseGarage=6, routes=7, status=8, profile=9, start=10, abort=11, transferGarage=12
+    var propertyMutation: Bool { (3...6).contains(rawValue) || self == .transferGarage }
     var mutation: Bool { propertyMutation || self == .start || self == .abort }
 }
 struct LLFixtureCommand: Equatable {
     let op: LLFixtureOpcode
     let revision: UInt64?
     let id: String?
-    init(_ op: LLFixtureOpcode, revision: UInt64? = nil, id: String? = nil) throws {
-        if op.propertyMutation {
-            guard let r = revision, r <= llFixtureMaxRevision, let i = id,
+    // Transfer's id is the new catalog target, this is the exact old garage token.
+    let ownershipID: String?
+    init(_ op: LLFixtureOpcode, revision: UInt64? = nil, id: String? = nil, ownershipID: String? = nil) throws {
+        if op == .transferGarage {
+            guard let r = revision, r <= llFixtureMaxRevision, let i = id, llFixtureID(i,.catalog),
+                  let old = ownershipID, llFixtureID(old,.ownership) else { throw LLFixtureFailure.invalid }
+        } else if op.propertyMutation {
+            guard ownershipID == nil, let r = revision, r <= llFixtureMaxRevision, let i = id,
                   llFixtureID(i, op.rawValue < 5 ? .catalog : .ownership) else { throw LLFixtureFailure.invalid }
         } else if op == .start {
-            guard revision == nil, let i = id, llFixtureID(i,.route) else { throw LLFixtureFailure.invalid }
-        } else { guard revision == nil, id == nil else { throw LLFixtureFailure.invalid } }
-        self.op = op; self.revision = revision; self.id = id
+            guard ownershipID == nil, revision == nil, let i = id, llFixtureID(i,.route) else { throw LLFixtureFailure.invalid }
+        } else { guard revision == nil, id == nil, ownershipID == nil else { throw LLFixtureFailure.invalid } }
+        self.op = op; self.revision = revision; self.id = id; self.ownershipID = ownershipID
     }
     static func parse(_ body: [UInt8]) throws -> LLFixtureCommand {
-        guard (1...57).contains(body.count) else { throw LLFixtureFailure.invalid }
+        guard (1...89).contains(body.count) else { throw LLFixtureFailure.invalid }
         var r = LLFixtureReader(body)
         guard let op = LLFixtureOpcode(rawValue: try r.u8()) else { throw LLFixtureFailure.invalid }
+        if op == .transferGarage {
+            guard body.count >= 42 else { throw LLFixtureFailure.invalid }
+            let revision = try r.u64(), ownershipID = try llFixtureASCII(r.read(32)), id = try llFixtureASCII(r.read(body.count-41))
+            return try LLFixtureCommand(op, revision:revision, id:id, ownershipID:ownershipID)
+        }
         if op.propertyMutation {
             let revision = try r.u64(), id = try llFixtureASCII(r.read(body.count-9))
             return try LLFixtureCommand(op, revision:revision, id:id)
@@ -259,13 +269,20 @@ struct LLFixtureCommand: Equatable {
     }
     var frame: [UInt8] {
         var body = [op.rawValue]
-        if let r = revision { body += llFixtureBE(r,8) }; if let i = id { body += Array(i.utf8) }
+        if let r = revision { body += llFixtureBE(r,8) }; if let old = ownershipID { body += Array(old.utf8) }; if let i = id { body += Array(i.utf8) }
         return [68] + llFixtureBE(UInt64(body.count),2) + body
     }
 }
 enum LLFixtureDomainStatus: UInt16 { case ok=200, malformed=400, refused=403, unavailable=404, conflict=409, limited=429, disabled=503 }
-struct LLFixtureOwned: Equatable { let id: String; let ownership: String; let capacity: UInt8 }
-struct LLFixtureProperties: Equatable { let revision: UInt64; let apartment: LLFixtureOwned?; let garage: LLFixtureOwned?; let vehicleCount: UInt8 }
+struct LLFixtureOwned: Equatable { let id: String; let ownership: String; let capacity: UInt8; let available: Bool? }
+// Retain verified row identity internally to check that transfer did not
+// replace any entitlements. CID2 still exposes only the bounded count.
+struct LLFixtureVehicle: Equatable { let id: String; let modelID: String }
+struct LLFixtureProperties: Equatable {
+    let revision: UInt64; let apartment: LLFixtureOwned?; let garage: LLFixtureOwned?
+    let vehicles: [LLFixtureVehicle]
+    var vehicleCount: UInt8 { UInt8(vehicles.count) }
+}
 struct LLFixtureCatalogRecord: Equatable { let id: String; let available: Bool; let capacity: UInt8 }
 struct LLFixtureCatalog: Equatable { let apartments: [LLFixtureCatalogRecord]; let garages: [LLFixtureCatalogRecord]; let models: [String] }
 struct LLFixtureRoute: Equatable { let id: String; let kind: UInt8; let duration: UInt32; let descriptivePoints: UInt32; let count: UInt8 }
@@ -292,20 +309,21 @@ private func llDescriptor(_ v: LLFixtureJSON, owned: Bool, garage: Bool, availab
 private func llOwned(_ v: LLFixtureJSON, garage: Bool) throws -> LLFixtureOwned? {
     if v.isNull { return nil }
     let m = try llDescriptor(v,owned:true,garage:garage,available:false)
-    return try LLFixtureOwned(id:m.field("id").id(.catalog), ownership:m.field("ownershipId").id(.ownership), capacity: UInt8(m["capacity"]?.uint(1,16) ?? 0))
+    return try LLFixtureOwned(id:m.field("id").id(.catalog), ownership:m.field("ownershipId").id(.ownership), capacity: UInt8(m["capacity"]?.uint(1,16) ?? 0), available:m["available"]?.bool())
 }
 private func llProperties(_ v: LLFixtureJSON) throws -> LLFixtureProperties {
     let m = try v.object(["revision","apartment","garage","vehicles","nativeEffects"])
     guard try !m.field("nativeEffects").bool() else { throw LLFixtureFailure.invalid }
-    let vehicles = try m.field("vehicles").values(0,16); var seen = Set<String>()
-    for row in vehicles {
-        let a = try row.object(["vehicleId","model","status"])
-        guard try a.field("status").text() == "virtual-entitlement", try seen.insert(a.field("vehicleId").id(.ownership)).inserted else { throw LLFixtureFailure.invalid }
-        _ = try llDescriptor(a.field("model"),owned:false,garage:false,available:false)
+    let rows = try m.field("vehicles").values(0,16); var seen = Set<String>(), vehicles = [LLFixtureVehicle]()
+    for row in rows {
+        let a = try row.object(["vehicleId","model","status"]), id = try a.field("vehicleId").id(.ownership)
+        guard try a.field("status").text() == "virtual-entitlement", seen.insert(id).inserted else { throw LLFixtureFailure.invalid }
+        let model = try llDescriptor(a.field("model"),owned:false,garage:false,available:false)
+        vehicles.append(try LLFixtureVehicle(id:id,modelID:model.field("id").id(.catalog)))
     }
     let apartment = try llOwned(m.field("apartment"),garage:false), garage = try llOwned(m.field("garage"),garage:true)
     if let a = apartment, let g = garage { guard a.ownership != g.ownership else { throw LLFixtureFailure.invalid } }
-    return try LLFixtureProperties(revision:m.field("revision").uint(0,llFixtureMaxRevision), apartment:apartment, garage:garage, vehicleCount: UInt8(vehicles.count))
+    return try LLFixtureProperties(revision:m.field("revision").uint(0,llFixtureMaxRevision), apartment:apartment, garage:garage, vehicles:vehicles)
 }
 private func llCatalogRows(_ value: LLFixtureJSON, garage: Bool) throws -> [LLFixtureCatalogRecord] {
     var seen = Set<String>()
@@ -373,7 +391,7 @@ private func llProfile(_ v: LLFixtureJSON) throws -> LLFixtureProfile {
 func llFixtureDomainValue(_ op: LLFixtureOpcode, _ bytes: [UInt8]) throws -> LLFixtureDomainValue {
     let value = try llFixtureJSON(bytes)
     switch op {
-    case .properties,.claimApartment,.claimGarage,.releaseApartment,.releaseGarage: return .properties(try llProperties(value))
+    case .properties,.claimApartment,.claimGarage,.releaseApartment,.releaseGarage,.transferGarage: return .properties(try llProperties(value))
     case .catalog: return .catalog(try llCatalog(value))
     case .routes: return .routes(try llRoutes(value))
     case .status,.start,.abort: return .activity(try llActivity(value))
@@ -424,7 +442,7 @@ struct LLFixtureDomainReply {
     func cid2(_ op: LLFixtureOpcode, peer: LLFixturePeer) throws -> [UInt8] {
         if let v = value {
             switch (op,v) {
-            case (.properties,.properties),(.claimApartment,.properties),(.claimGarage,.properties),(.releaseApartment,.properties),(.releaseGarage,.properties),
+            case (.properties,.properties),(.claimApartment,.properties),(.claimGarage,.properties),(.releaseApartment,.properties),(.releaseGarage,.properties),(.transferGarage,.properties),
                  (.catalog,.catalog),(.routes,.routes),(.status,.activity),(.start,.activity),(.abort,.activity),(.profile,.profile): break
             default: throw LLFixtureFailure.invalid
             }

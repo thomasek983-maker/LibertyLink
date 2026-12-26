@@ -49,12 +49,14 @@ internal sealed partial class CommunityTransport
     private const ulong DomainMaxRevision = 9007199254740990;
     private static readonly UTF8Encoding StrictUtf8 = new(false, true);
     private long lastDomainResponse; // deliberately retained across reconnect
-    private ulong? propertyRevision;
+    private PropertyState? propertyView;
+    private PropertyCatalog? propertyCatalog;
     private bool activityStatusRead;
 
     private void ResetDomainViews()
     {
-        propertyRevision = null;
+        propertyView = null;
+        propertyCatalog = null;
         activityStatusRead = false;
     }
 
@@ -72,6 +74,18 @@ internal sealed partial class CommunityTransport
         body[0] = opcode;
         BinaryPrimitives.WriteUInt64BigEndian(body.AsSpan(1), revision);
         Encoding.ASCII.GetBytes(id.AsSpan(), body.AsSpan(9));
+        return body;
+    }
+    private static byte[] GarageTransferCommand(ulong revision, string ownershipId, string catalogId)
+    {
+        if (revision > DomainMaxRevision || !OwnershipId(ownershipId) || !CatalogId(catalogId))
+            throw new ArgumentException("Invalid Community garage transfer");
+        // Fixed-width ownership ID followed by the bounded target catalog ID.
+        var body = new byte[41 + catalogId.Length];
+        body[0] = 12;
+        BinaryPrimitives.WriteUInt64BigEndian(body.AsSpan(1), revision);
+        Encoding.ASCII.GetBytes(ownershipId.AsSpan(), body.AsSpan(9,32));
+        Encoding.ASCII.GetBytes(catalogId.AsSpan(), body.AsSpan(41));
         return body;
     }
     private static byte[] RouteCommand(string route)
@@ -95,6 +109,9 @@ internal sealed partial class CommunityTransport
         => DomainAsync(PropertyCommand(5, revision, ownershipId, true), ParseProperties, ct, revision);
     internal Task<DomainResult<PropertyState>> ReleaseGarageAsync(ulong revision, string ownershipId, CancellationToken ct = default)
         => DomainAsync(PropertyCommand(6, revision, ownershipId, true), ParseProperties, ct, revision);
+    internal Task<DomainResult<PropertyState>> TransferGarageAsync(ulong revision, string ownershipId, string catalogId,
+        CancellationToken ct = default)
+        => DomainAsync(GarageTransferCommand(revision, ownershipId, catalogId), ParseProperties, ct, revision);
     internal Task<DomainResult<ActivityCatalog>> ListActivitiesAsync(CancellationToken ct = default)
         => DomainAsync(new byte[] {7}, v => new ActivityCatalog(Array(v, 0, 128, ParseRoute)), ct);
     internal Task<DomainResult<ActivityStatus>> ReadActivityStatusAsync(CancellationToken ct = default)
@@ -147,8 +164,18 @@ internal sealed partial class CommunityTransport
             if (sharedGeneration && (lastResponse == 0 ||
                 Stopwatch.GetElapsedTime(lastResponse) > TimeSpan.FromMilliseconds(750)))
                 throw new InvalidOperationException("A recent native exchange is required");
-            if (expectedRevision is { } revision && propertyRevision != revision)
+            var previousProperty = propertyView;
+            if (expectedRevision is { } revision && previousProperty?.Revision != revision)
                 throw new InvalidOperationException("Refresh Community property revision before changing ownership");
+            if (request[0] == 12)
+            {
+                var ownership = Encoding.ASCII.GetString(request,9,32);
+                var target = Encoding.ASCII.GetString(request,41,request.Length-41);
+                if (previousProperty?.Garage is not { } garage || garage.OwnershipId != ownership ||
+                    garage.Id == target || propertyCatalog?.Garages.Any(item => item.Id == target &&
+                        item.Available == true && item.Capacity >= previousProperty.Vehicles.Count) != true)
+                    throw new InvalidOperationException("Refresh and review a suitable virtual garage before transfer");
+            }
             if (activityMutation && !activityStatusRead)
                 throw new InvalidOperationException("Refresh Community activity status before changing activity");
             using var timeout = CancellationTokenSource.CreateLinkedTokenSource(ct);
@@ -162,7 +189,8 @@ internal sealed partial class CommunityTransport
                 }
                 RequireIdentity();
                 // Invalidate prior reads before writing any potentially committing request.
-                if (request[0] == 1 || expectedRevision.HasValue) propertyRevision = null;
+                if (request[0] == 1 || expectedRevision.HasValue) propertyView = null;
+                if (request[0] == 2 || expectedRevision.HasValue) propertyCatalog = null;
                 if (request[0] == 8 || activityMutation) activityStatusRead = false;
                 var frame = new byte[3 + request.Length];
                 frame[0] = (byte)'D';
@@ -193,6 +221,13 @@ internal sealed partial class CommunityTransport
                             4 => property.Garage?.Id == id,
                             5 => property.Apartment == null,
                             6 => property.Garage == null,
+                            12 => previousProperty is { Garage: { } oldGarage } &&
+                                property.Garage is { } newGarage &&
+                                newGarage.Id == Encoding.ASCII.GetString(request,41,request.Length-41) &&
+                                newGarage.OwnershipId != oldGarage.OwnershipId && newGarage.Available != false &&
+                                newGarage.Capacity is > 0 && newGarage.Capacity >= property.Vehicles.Count &&
+                                property.Apartment == previousProperty.Apartment &&
+                                property.Vehicles.SequenceEqual(previousProperty.Vehicles),
                             _ => false
                         })) throw InvalidDomain();
                     }
@@ -203,9 +238,13 @@ internal sealed partial class CommunityTransport
                                              : activity.Active != null)) throw InvalidDomain();
                     }
                 }
+                // A transfer may commit before the relay rejects a malformed
+                // response or times out. 503 is not a definite negative receipt.
+                if (request[0] == 12 && status == DomainStatus.Unavailable) throw InvalidDomain();
                 RequireIdentity();
                 lastDomainResponse = Stopwatch.GetTimestamp();
-                if (value is PropertyState properties) propertyRevision = properties.Revision;
+                if (value is PropertyState properties) propertyView = properties;
+                if (value is PropertyCatalog catalog) propertyCatalog = catalog;
                 if (value is ActivityStatus) activityStatusRead = true;
                 return new DomainResult<T>(status, value);
             }

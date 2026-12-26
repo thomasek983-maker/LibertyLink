@@ -27,7 +27,7 @@ the managed shared underlying session requires a recent T and never opens a
 second account connection just for a command.
 
 D request: `D + length:u16 BE + opcode:u8 + typed arguments`, total body
-1–57 bytes, same typed grammar as [DOMAIN-WIRE.md](DOMAIN-WIRE.md).
+1–89 bytes, same typed grammar as [DOMAIN-WIRE.md](DOMAIN-WIRE.md).
 The managed bridge independently validates lengths, opcode and ASCII IDs, then
 dispatches exclusively to the existing typed CommunityTransport methods.
 No JSON or untrusted identity data is forwarded from native. Invalid or
@@ -46,11 +46,17 @@ Booleans exactly u8 0/1; counts and numbers unsigned big endian. Deliberately
 omit raw configured labels, game coordinates and ledger run IDs from native
 IPC. UI may render safe internal IDs or locally mapped display names.
 
-- **Properties** (op 1,3,4,5,6): revision:u64 (<=9007199254740990),
+- **Properties** (op 1,3,4,5,6,12): revision:u64 (<=9007199254740990),
   apartment present:u8, if present catalogID + ownershipID; garage same plus
   capacity:u8 (0 means former unavailable catalog entry, otherwise 1–16);
   virtual vehicle count:u8 (0–16). Successful mutation requires exact revision
-  increment and expected claim/release result, not a physical effect.
+  increment and expected claim/release/transfer result, not a physical effect.
+  Transfer requires the exact existing ownership ID and target catalog ID,
+  fresh property/catalog views and explicit confirmation. The bridge checks
+  that the returned token rotated, target and revision match, every virtual
+  vehicle and apartment are retained and capacity fits. Native verifies the
+  projected count; a garage with vehicles cannot be released. A lost or 503
+  transfer response invalidates the view without retry.
 - **Catalog** (op 2): apartment group count:u16 (<=128) + repeated catalogID,
   available:u8; garage group same plus capacity:u8 (1–16); model group count
   and IDs only. Reject duplicate IDs.
@@ -105,7 +111,7 @@ and generation-bound typed dispatcher but **does not** establish OS peer
 identity. Neither variant claims actual Windows process identity or GTA.
 No native child environment includes an account/service credential.
 Fixture cases include virtual catalog/claim, cross-account occupied property,
-fresh admission rotation/persistence, uncertain committed IPC reply (refresh
+fresh admission rotation/persistence, uncertain committed transfer IPC reply (refresh
 shows exactly one mutation), revoked account, local identity change, malformed
 command, no reward from raw P. Legacy and existing generation fixtures remain.
 

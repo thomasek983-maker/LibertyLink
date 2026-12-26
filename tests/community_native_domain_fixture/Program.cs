@@ -29,10 +29,10 @@ internal static class NativeDomainFixture
         res.EnsureSuccessStatusCode();
         using var doc=JsonDocument.Parse(await res.Content.ReadAsByteArrayAsync(ct));return doc.RootElement.Clone();
     }
-    private sealed class DropClaimReply : Stream
+    private sealed class DropTransferReply : Stream
     {
         private readonly Stream source;
-        internal DropClaimReply(Stream source)=>this.source=source;
+        internal DropTransferReply(Stream source)=>this.source=source;
         internal bool Dropped{get;private set;}
         public override bool CanRead=>true;public override bool CanWrite=>true;public override bool CanSeek=>false;
         public override long Length=>throw new NotSupportedException();
@@ -42,7 +42,7 @@ internal static class NativeDomainFixture
         public override void Write(byte[] b,int o,int n)=>throw new NotSupportedException();
         public override ValueTask WriteAsync(ReadOnlyMemory<byte> b,CancellationToken ct=default)
         {
-            if(b.Length>=30&&b.Span[0]=='d'&&b.Span[1]==3&&b.Span[2]==0&&b.Span[3]==200)
+            if(b.Length>=30&&b.Span[0]=='d'&&b.Span[1]==12&&b.Span[2]==0&&b.Span[3]==200)
             { Dropped=true;throw new IOException("Synthetic lost committed IPC reply"); }
             return source.WriteAsync(b,ct);
         }
@@ -127,7 +127,7 @@ internal static class NativeDomainFixture
                 if(tcpFixture)Check(socket.RemoteEndPoint is System.Net.IPEndPoint remote&&System.Net.IPAddress.IsLoopback(remote.Address)&&!child.HasExited,"Unexpected fixture loopback peer");
                 else VerifyChild(socket,child);
                 using var local=new NetworkStream(socket,ownsSocket:false);
-                var loss=new DropClaimReply(local);
+                var loss=new DropTransferReply(local);
                 Stream stream=mode=="uncertain"?loss:local;
                 await stream.WriteAsync(CommunityNativeDomain.Greeting(key,true),ct);
                 int frames=0;
@@ -150,7 +150,7 @@ internal static class NativeDomainFixture
                     failed=true;
                 }
                 Check(failed==(mode is "uncertain" or "revoked" or "identity" or "malformed"),"Expected native IPC boundary result");
-                if(mode=="uncertain")Check(loss.Dropped,"Mutation reply wasn't withheld");
+                if(mode=="uncertain")Check(loss.Dropped,"Transfer reply wasn't withheld");
                 // Close actual local socket before waiting for child, never fake EOF.
                 socket.Dispose();
                 await transport.LeaveAsync();
@@ -172,6 +172,6 @@ internal static class NativeDomainFixture
         await Session(b,"revoked");
         await Session(a,"identity");
         await Session(c,"malformed");
-        Console.WriteLine("PASS native CID2 C++/C# real "+(tcpFixture?"loopback TCP (no OS PID claim)":"PID-pinned Unix socket")+" + TLS: virtual catalog, claims, identity, stale generation, uncertain reply, revocation");
+        Console.WriteLine("PASS native CID2 C++/C# real "+(tcpFixture?"loopback TCP (no OS PID claim)":"PID-pinned Unix socket")+" + TLS: virtual catalog, claims, transfer, identity, stale generation, uncertain reply, revocation");
     }
 }

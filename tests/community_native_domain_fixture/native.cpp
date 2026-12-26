@@ -56,8 +56,10 @@ struct Client {
     }
     bool quit(){std::uint8_t q='Q';return exact(fd,&q,1,true);}
 };
-Command command(Op op,std::uint64_t revision=0,std::string_view id={}){
-    Command c{};c.op=op;c.revision=revision;if(!id.empty()&&!set_id(id,c.id))std::abort();return c;
+Command command(Op op,std::uint64_t revision=0,std::string_view id={},std::string_view ownership={}){
+    Command c{};c.op=op;c.revision=revision;
+    if((!id.empty()&&!set_id(id,c.id))||(!ownership.empty()&&!set_id(ownership,c.ownership)))std::abort();
+    return c;
 }
 bool check_result(Client& c,MenuState& menu,Command op,Status expect=Status::Ok){
     Status status{};return c.exchange(op,&menu,status)&&status==expect;
@@ -102,12 +104,14 @@ int main(int argc,char**argv){
     if(!check_result(client,menu,command(Op::Properties)))return 14;
     auto p=menu.properties();if(!p)return 15;
     if(mode=="restored"||mode=="uncertain-restored"){
-        if(p->revision!=1||!p->apartment.present||p->apartment.catalog.text()!=(mode=="restored"?"unit-a":"unit-b"))return 16;
-        if(mode=="uncertain-restored"){
-            // Exact single committed mutation, refresh before releasing.
-            auto token=p->apartment.ownership.text();
-            if(!check_result(client,menu,command(Op::ReleaseApartment,p->revision,token)))return 17;
-            if(!menu.properties()||menu.properties()->revision!=2||menu.properties()->apartment.present)return 18;
+        if(mode=="restored"){
+            if(p->revision!=4||!p->apartment.present||p->apartment.catalog.text()!="unit-a"||p->garage.present)return 16;
+        }else{
+            // One retained transfer after the committed IPC response was lost.
+            if(p->revision!=2||p->apartment.present||!p->garage.present||p->garage.catalog.text()!="garage-b")return 17;
+            auto token=p->garage.ownership.text();
+            if(!check_result(client,menu,command(Op::ReleaseGarage,p->revision,token)))return 18;
+            if(!menu.properties()||menu.properties()->revision!=3||menu.properties()->garage.present)return 19;
         }
         return client.quit()?0:19;
     }
@@ -124,15 +128,27 @@ int main(int argc,char**argv){
         return client.quit()?0:26;
     }
     if(mode=="uncertain"){
+        if(!check_result(client,menu,command(Op::ClaimGarage,0,"garage-a"))||!menu.properties()||
+            menu.properties()->revision!=1||!menu.properties()->garage.present)return 27;
+        if(!check_result(client,menu,command(Op::Catalog)))return 28;
+        auto move=command(Op::TransferGarage,1,"garage-b",menu.properties()->garage.ownership.text());
         Status status{};
-        if(client.exchange(command(Op::ClaimApartment,0,"unit-b"),&menu,status)||menu.can_use()||menu.properties()||!client.peer_closed)return 27;
-        if(menu.begin(command(Op::ClaimApartment,0,"unit-b")))return 28;
+        if(client.exchange(move,&menu,status)||menu.can_use()||menu.properties()||!client.peer_closed)return 37;
+        if(menu.begin(move))return 38;
         return 0;
     }
     if(mode!="normal")return 29;
     if(!check_result(client,menu,command(Op::ClaimApartment,0,"unit-a"))||!menu.properties()||
         menu.properties()->revision!=1||!menu.properties()->apartment.present)return 30;
     if(menu.begin(command(Op::ReleaseApartment,0,menu.properties()->apartment.ownership.text())))return 31;
+    if(!check_result(client,menu,command(Op::Catalog))||!check_result(client,menu,command(Op::ClaimGarage,1,"garage-a"))||
+        !menu.properties()||!menu.properties()->garage.present||menu.properties()->revision!=2)return 39;
+    if(!check_result(client,menu,command(Op::Catalog)))return 40;
+    auto move=command(Op::TransferGarage,2,"garage-b",menu.properties()->garage.ownership.text());
+    if(!check_result(client,menu,move)||!menu.properties()||menu.properties()->revision!=3||
+        menu.properties()->garage.catalog.text()!="garage-b"||menu.properties()->garage.ownership==move.ownership)return 41;
+    if(!check_result(client,menu,command(Op::ReleaseGarage,3,menu.properties()->garage.ownership.text()))||
+        !menu.properties()||menu.properties()->revision!=4||menu.properties()->garage.present)return 42;
     if(!check_result(client,menu,command(Op::Activities))||!menu.routes()||menu.routes()->count!=1)return 32;
     if(!check_result(client,menu,command(Op::Status))||!menu.activity()||menu.activity()->state!=0)return 33;
     if(!check_result(client,menu,command(Op::Start,0,"test-taxi"),Status::Conflict))return 34; // no trusted evidence

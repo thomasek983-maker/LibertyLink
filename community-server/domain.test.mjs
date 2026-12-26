@@ -13,7 +13,7 @@ import { cleanup, trackServer } from './fixture-cleanup.mjs';
 const adminKey='A'.repeat(43),entryKey='B'.repeat(43),domainKey='C'.repeat(43);
 const scope={version:1,server:'official-community',context:'Community',mode:'Freeroam'};
 const catalog={apartments:[{id:'test-unit',label:'Fixture apartment'}],
- garages:[{id:'test-garage',label:'Fixture garage',capacity:1}],vehicleModels:[]};
+ garages:[{id:'test-garage',label:'Fixture garage',capacity:1},{id:'test-replacement',label:'Fixture replacement',capacity:2}],vehicleModels:[]};
 const routes=[{id:'test-taxi',kind:'Taxi',checkpoints:[[0,0,0],[60,0,0]],radiusM:5,timeLimitMs:30000,points:25}];
 function configuration(verifiedNativeAdapter=false){return {key:domainKey,routes,catalog,verifiedNativeAdapter};}
 
@@ -123,4 +123,34 @@ test('domain reads do not refresh even their own lease; only bound transport che
   monotonic=90001;wall+=10001;
   await api.domain(a,'properties.view',{},403);
   await api.domain(b,'properties.view');
+});
+
+test('typed garage relocation is an authenticated virtual ledger mutation only',async t=>{
+  const api=await start(t,{domainConfig:configuration()});
+  const ta=await api.newAccount('TransferA'),a=await api.entry(ta);
+  const tb=await api.newAccount('TransferB'),b=await api.entry(tb);
+  const owned=await api.domain(a,'properties.claimGarage',{revision:0,catalogId:'test-garage'});
+  const prior=owned.garage.ownershipId;
+  const move={revision:1,ownershipId:prior,catalogId:'test-replacement'};
+  await api.domain(a,'properties.transferGarage',{...move,accountId:b.accountId},400);
+  await api.domain(a,'properties.transferGarage',move,403,ta); // no player HTTP authority
+  await api.domain(b,'properties.transferGarage',{...move,revision:0},403);
+  await api.domain(a,'properties.transferGarage',{...move,revision:0},409);
+  await api.domain(a,'properties.transferGarage',{...move,catalogId:'test-garage'},409);
+  const occupied=await api.domain(b,'properties.claimGarage',{revision:0,catalogId:'test-replacement'});
+  await api.domain(a,'properties.transferGarage',move,409);
+  await api.domain(b,'properties.releaseGarage',{revision:1,ownershipId:occupied.garage.ownershipId});
+  assert.deepEqual(await api.domain(a,'properties.view'),owned);
+  const relocated=await api.domain(a,'properties.transferGarage',move);
+  assert.equal(relocated.revision,2);
+  assert.equal(relocated.garage.id,'test-replacement');
+  assert.notEqual(relocated.garage.ownershipId,prior);
+  assert.deepEqual(relocated.vehicles,owned.vehicles);
+  assert.equal(relocated.nativeEffects,false);
+  await api.domain(a,'properties.transferGarage',move,409);
+  await api.domain(a,'properties.transferGarage',{...move,revision:2,catalogId:'test-garage'},403);
+  const claimedByOther=await api.domain(b,'properties.claimGarage',{revision:2,catalogId:'test-garage'});
+  assert.equal(claimedByOther.garage.id,'test-garage');
+  await api.require('/v1/logout',{},ta);
+  await api.domain(a,'properties.transferGarage',{revision:2,ownershipId:relocated.garage.ownershipId,catalogId:'test-garage'},403);
 });

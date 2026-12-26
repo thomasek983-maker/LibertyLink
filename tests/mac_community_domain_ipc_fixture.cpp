@@ -94,6 +94,13 @@ int main(int argc,char**argv){
     if(!client.exchange(menu,command(Op::ClaimApartment,0,"unit-a"),Status::Ok)||!menu.properties()||
        menu.properties()->revision!=1||!menu.properties()->apartment.present)return 7;
     if(menu.begin(command(Op::ReleaseApartment,0,menu.properties()->apartment.ownership.text())))return 8;
+    if(!client.exchange(menu,command(Op::Catalog),Status::Ok)||
+       !client.exchange(menu,command(Op::ClaimGarage,1,"garage-a"),Status::Ok)||!menu.properties()||
+       menu.properties()->revision!=2||!menu.properties()->garage.present)return 14;
+    if(!client.exchange(menu,command(Op::Catalog),Status::Ok))return 15;
+    auto move=command(Op::TransferGarage,2,"garage-b");move.ownership=menu.properties()->garage.ownership;
+    if(!client.exchange(menu,move,Status::Ok)||!menu.properties()||menu.properties()->revision!=3||
+        menu.properties()->garage.catalog!=move.id||menu.properties()->garage.ownership==move.ownership)return 16;
     if(!client.exchange(menu,command(Op::Activities),Status::Ok)||!menu.routes()||menu.routes()->count!=1)return 9;
     if(!client.exchange(menu,command(Op::Status),Status::Ok)||!menu.activity()||menu.activity()->state!=0)return 10;
     if(!client.exchange(menu,command(Op::Start,0,"test-taxi"),Status::Conflict))return 11; // no independent native evidence

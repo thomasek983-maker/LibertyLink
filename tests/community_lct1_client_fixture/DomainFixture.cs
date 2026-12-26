@@ -15,7 +15,7 @@ internal sealed partial class Launcher
 
     static async Task ExerciseDomainAsync(string[] args)
     {
-        Check(args.Length >= 5, "Expected actual local TLS fixture and malformed response ports");
+        Check(args.Length >= 7, "Expected actual local TLS fixture and malformed response ports");
         int enabled = int.Parse(args[1]), disabled = int.Parse(args[2]);
         var origin = CommunityOrigin();
         Check(origin is not null && origin.Host == "127.0.0.1", "Fixture HTTPS origin only");
@@ -67,10 +67,20 @@ internal sealed partial class Launcher
         var restored = Ok(await a.ReadPropertiesAsync());
         Check(restored.Revision == 2 && restored.Garage?.OwnershipId == garage.Garage!.OwnershipId &&
             restored.Apartment?.OwnershipId == apartment.Apartment!.OwnershipId, "Same account owns the same virtual records after reconnect");
-        var releasedGarage = Ok(await a.ReleaseGarageAsync(2, garage.Garage.OwnershipId));
-        Check(releasedGarage.Revision == 3 && releasedGarage.Garage == null, "Garage release");
-        var released = Ok(await a.ReleaseApartmentAsync(3, apartment.Apartment!.OwnershipId));
-        Check(released.Revision == 4 && released.Apartment == null, "Apartment release");
+        await ExpectFailure(() => a.TransferGarageAsync(2,garage.Garage.OwnershipId,"garage-b"), "Refresh catalog after reconnect before transfer");
+        _ = Ok(await a.ReadPropertyCatalogAsync());
+        await ExpectFailure(() => a.TransferGarageAsync(2,new string('f',32),"garage-b"), "Old garage token must match");
+        await ExpectFailure(() => a.TransferGarageAsync(2,garage.Garage.OwnershipId,"garage-a"), "Cannot transfer to current garage");
+        try { await a.TransferGarageAsync(2,garage.Garage.OwnershipId,"../garage"); throw new Exception("Malformed transfer accepted"); }
+        catch (ArgumentException) { }
+        var moved = Ok(await a.TransferGarageAsync(2,garage.Garage.OwnershipId,"garage-b"));
+        Check(moved.Revision==3 && moved.Garage?.Id=="garage-b" && moved.Garage.OwnershipId!=garage.Garage.OwnershipId &&
+            moved.Apartment==garage.Apartment && moved.Vehicles.SequenceEqual(garage.Vehicles) && !moved.NativeEffects, "Exact virtual garage transfer");
+        await ExpectFailure(() => a.TransferGarageAsync(2,garage.Garage.OwnershipId,"garage-a"), "No stale transfer retry");
+        var releasedGarage = Ok(await a.ReleaseGarageAsync(3, moved.Garage!.OwnershipId));
+        Check(releasedGarage.Revision == 4 && releasedGarage.Garage == null, "Garage release");
+        var released = Ok(await a.ReleaseApartmentAsync(4, apartment.Apartment!.OwnershipId));
+        Check(released.Revision == 5 && released.Apartment == null, "Apartment release");
 
         await ExpectFailure(() => a.StartActivityAsync("test-taxi"), "Read activity status before mutation");
         var routes = Ok(await a.ListActivitiesAsync()).Routes;
@@ -101,17 +111,33 @@ internal sealed partial class Launcher
             generationWire:true, domainOnly:true))
         {
             await uncertain.JoinFixtureAsync(int.Parse(args[3]));
-            _ = Ok(await uncertain.ReadPropertiesAsync());
-            await ExpectFailure(() => uncertain.ClaimApartmentAsync(0,"unit-a"), "Mutation may commit before transport loss");
+            var initialGarage = Ok(await uncertain.ReadPropertiesAsync());
+            _ = Ok(await uncertain.ReadPropertyCatalogAsync());
+            await ExpectFailure(() => uncertain.TransferGarageAsync(1,initialGarage.Garage!.OwnershipId,"garage-b"), "Transfer may commit before transport loss");
             Check(uncertain.State == CommunityTransport.ConnectionState.Interrupted, "Lost mutation reply closes socket");
             await uncertain.ReconnectFixtureAsync();
-            await ExpectFailure(() => uncertain.ClaimApartmentAsync(0,"unit-a"), "No retry on old revision");
+            await ExpectFailure(() => uncertain.TransferGarageAsync(1,initialGarage.Garage!.OwnershipId,"garage-b"), "No retry on old revision");
             var known = Ok(await uncertain.ReadPropertiesAsync());
-            Check(known.Revision == 1 && known.Apartment?.Id == "unit-a", "Refresh detects already committed virtual ownership");
-            var cleared = Ok(await uncertain.ReleaseApartmentAsync(1,known.Apartment!.OwnershipId));
-            Check(cleared.Revision == 2 && cleared.Apartment == null, "Explicit next mutation after refresh");
+            Check(known.Revision == 2 && known.Garage?.Id == "garage-b" &&
+                known.Garage.OwnershipId!=initialGarage.Garage!.OwnershipId &&
+                known.Vehicles.SequenceEqual(initialGarage.Vehicles), "Refresh detects one already committed garage transfer");
+            _ = Ok(await uncertain.ReadPropertyCatalogAsync());
+            var cleared = Ok(await uncertain.TransferGarageAsync(2,known.Garage!.OwnershipId,"garage-a"));
+            Check(cleared.Revision == 3 && cleared.Garage?.Id == "garage-a" &&
+                cleared.Vehicles.SequenceEqual(known.Vehicles), "Explicit next transfer after refresh");
         }
-        foreach (var target in args.Skip(4).Select(int.Parse))
+        foreach (var target in args.Skip(4).Take(2).Select(int.Parse))
+        {
+            await using var fakeTransfer = new CommunityTransport((_,_,_) => Task.FromResult(Opaque()),
+                generationWire:true, domainOnly:true);
+            await fakeTransfer.JoinFixtureAsync(target);
+            var prior = Ok(await fakeTransfer.ReadPropertiesAsync());
+            _ = Ok(await fakeTransfer.ReadPropertyCatalogAsync());
+            await ExpectFailure(() => fakeTransfer.TransferGarageAsync(1,prior.Garage!.OwnershipId,"garage-b"),
+                "Changed entitlement or unavailable transfer receipt is uncertain");
+            Check(fakeTransfer.State == CommunityTransport.ConnectionState.Interrupted, "Bad transfer receipt closes transport");
+        }
+        foreach (var target in args.Skip(6).Select(int.Parse))
         {
             await using var fake = new CommunityTransport((_,_,_) => Task.FromResult(Opaque()),
                 generationWire:true, domainOnly:true);
@@ -128,7 +154,7 @@ internal sealed partial class Launcher
         await using var legacy = new CommunityTransport((_,_,_) => Task.FromResult(Opaque()));
         await ExpectFailure(() => legacy.ReadPropertiesAsync(), "Legacy client cannot issue D");
         Check(legacy.State == CommunityTransport.ConnectionState.New, "Legacy no wire side effects");
-        Console.WriteLine("WINDOWS DOMAIN CLIENT PASSED: actual TLS/HTTPS, typed virtual ownership, rate, reconnect/revoke/disabled, strict malformed response rejection; no gameplay");
+        Console.WriteLine("WINDOWS DOMAIN CLIENT PASSED: actual TLS/HTTPS, typed virtual ownership/transfer, rate, reconnect/revoke/disabled, strict malformed response rejection; no gameplay");
     }
 
     static async Task ExerciseSharedGeneration(Uri origin, int port)

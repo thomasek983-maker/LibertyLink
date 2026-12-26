@@ -107,7 +107,7 @@ private func llRunNative(_ path:String,transport:LLFixtureTransport)throws{
 @main struct LLFixtureExecutable {
     static func main(){
         signal(SIGPIPE,SIG_IGN)
-        do {try run();print("PASS real Swift account HTTPS + LCT1 TLS B/T + generation-bound CID2 inherited native child; virtual claim and no raw-pose rewards")}
+        do {try run();print("PASS real Swift account HTTPS + LCT1 TLS B/T + generation-bound CID2 inherited native child; virtual claim/garage transfer and no raw-pose rewards")}
         catch {fputs("Swift Community fixture refused\n",stderr);exit(2)}
     }
     private static func run()throws{
