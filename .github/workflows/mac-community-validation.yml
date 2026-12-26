@@ -1,0 +1,77 @@
+name: Isolated authorized self-hosted Mac Community validation
+on:
+  push:
+    branches:
+      - validation/mac-selfhosted-community-profile-frame-20261226
+permissions:
+  contents: read
+jobs:
+  mac-profile-frame:
+    if: github.repository == 'thomasek983-maker/LibertyLink' && github.event_name == 'push' && github.ref == 'refs/heads/validation/mac-selfhosted-community-profile-frame-20261226' && (github.actor == 'thomasek983-maker' || github.actor == 'mrtnvltrs')
+    runs-on: [self-hosted, macOS, ARM64, libertylink-mac-build]
+    timeout-minutes: 18
+    steps:
+      - name: Require authorized isolated nonpersonal Mac account before checkout
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$RUNNER_ENVIRONMENT" = self-hosted
+          test "$RUNNER_NAME" = LibertyBuild-Mac-persistent
+          test "$(uname -s)" = Darwin
+          test "$(uname -m)" = arm64
+          test "$(id -un)" = libertybuild
+          test "$(id -u)" -ne 0
+          test "$HOME" = /Users/libertybuild
+          if id -Gn | tr ' ' '\n' | grep -qx admin; then
+            echo "Runner must not use an administrative account"; exit 1
+          fi
+          for home in /Users/*; do
+            case "$home" in /Users/libertybuild|/Users/Shared) continue ;; esac
+            test ! -d "$home" || test ! -x "$home" || { echo "Another home is traversable; aborting."; exit 1; }
+          done
+          for path in "$RUNNER_TEMP" "$GITHUB_WORKSPACE"; do
+            canonical="$(cd -P -- "$path" && pwd -P)"
+            case "$canonical" in /Users/libertybuild/*) ;; *) echo "Workspace outside dedicated build account"; exit 1 ;; esac
+          done
+          xcrun --find swiftc
+          xcrun --find clang++
+          command -v python3
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
+      - name: Test profile, native frame, exact pinned hook, and launcher source only
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$(id -un)" = libertybuild
+          if [[ -x /opt/homebrew/bin/python3 ]]; then export PATH="/opt/homebrew/bin:$PATH"; fi
+          tmp="$(mktemp -d "$RUNNER_TEMP/ll-community.XXXXXXXX")"
+          trap 'rm -rf -- "$tmp"' EXIT
+          mkdir "$tmp/fixture-tmp"
+          chmod 700 "$tmp/fixture-tmp"
+          export TMPDIR="$tmp/fixture-tmp"
+          xcrun clang++ -arch arm64 -std=c++20 -Wall -Wextra -Werror tests/mac_community_profile_probe.cpp -o "$tmp/probe"
+          xcrun clang++ -arch arm64 -std=c++20 -Wall -Wextra -Werror -pthread tests/mac_community_frame_test.cpp -o "$tmp/frame"
+          python3 tests/mac_community_profile_probe.py "$tmp/probe"
+          "$tmp/frame"
+          xcrun swiftc -disable-sandbox -swift-version 5 -parse-as-library desktop/macos/MacCommunityProfile.swift tests/macos_community_profile_test.swift -o "$tmp/launcher"
+          "$tmp/launcher" "$tmp/probe"
+          upstream="$tmp/lpm"
+          git init "$upstream"
+          git -C "$upstream" fetch --no-tags --depth 1 https://github.com/Awis13/liberty-pro-max.git 9bc800e54577fe1d6b11d122e1e016a362473b6e
+          git -C "$upstream" checkout --detach FETCH_HEAD
+          python3 tools/verify_upstream.py macos "$upstream"
+          python3 tests/trainer_permission_fixture.py "$upstream"
+          python3 tools/patch_liberty_pro_max.py "$upstream" 9bc800e54577fe1d6b11d122e1e016a362473b6e
+          runtime="$tmp/x86recomp"
+          test "$(cut -d' ' -f2 "$upstream/X86RECOMP")" = 81f4bd71c2bf61ebb39fc3ec361c2be406ad91e3
+          git init "$runtime"
+          git -C "$runtime" fetch --no-tags --depth 1 https://github.com/Awis13/x86recomp.git 81f4bd71c2bf61ebb39fc3ec361c2be406ad91e3
+          git -C "$runtime" checkout --detach FETCH_HEAD
+          test "$(git -C "$runtime" rev-parse HEAD)" = 81f4bd71c2bf61ebb39fc3ec361c2be406ad91e3
+          xcrun clang++ -std=c++20 -arch arm64 -O2 -I "$runtime/src" -I "$upstream/src" -c "$upstream/src/trainer.cpp" -o "$tmp/trainer.o"
+          xcrun clang++ -std=c++20 -arch arm64 -I "$runtime/src" -I "$upstream/src" -fsyntax-only "$upstream/src/main.cpp"
+          file "$tmp/trainer.o" | grep -i arm64
+          xcrun swiftc -disable-sandbox -swift-version 5 -parse-as-library -O -target arm64-apple-macos15.0 desktop/macos/LibertyLink.swift desktop/macos/MacSaveProtection.swift desktop/macos/LauncherDashboard.swift desktop/macos/StructuredDiagnostics.swift desktop/macos/MacCommunityProfile.swift -o "$tmp/LibertyLink"
+          test -x "$tmp/LibertyLink"
+          echo "MAC COMMUNITY VALIDATION PASSED: no game launch or personal data"
