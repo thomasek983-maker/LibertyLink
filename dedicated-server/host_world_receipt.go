@@ -32,6 +32,8 @@ type hostWorldReceipt struct {
 	seen              time.Time
 }
 
+type hostWorldAckMark struct{ seq, snapshot uint32 }
+
 type hostWorldAckWire struct {
 	guest, inc, host                uint64
 	epoch, seq, snapshot, committed uint32
@@ -73,13 +75,18 @@ func (s *hostWorldAuthority) acknowledge(p nativePeer, h storyHost, v hostWorldA
 	if s.receipts == nil {
 		s.receipts = map[uint64]hostWorldReceipt{}
 	}
-	old, had := s.receipts[v.guest]
+	_, had := s.receipts[v.guest]
 	if !had && len(s.receipts) >= hostWorldReceiptMax {
 		return false
 	}
-	if had && (int32(v.seq-old.seq) <= 0 || int32(v.snapshot-old.snapshot) < 0) {
+	// Outlives the receipt's display TTL: kept while the guest is registered.
+	if mark, seen := s.ackMarks[v.guest]; seen && (int32(v.seq-mark.seq) <= 0 || int32(v.snapshot-mark.snapshot) < 0) {
 		return false // duplicate, replay or reorder
 	}
+	if s.ackMarks == nil {
+		s.ackMarks = map[uint64]hostWorldAckMark{}
+	}
+	s.ackMarks[v.guest] = hostWorldAckMark{v.seq, v.snapshot}
 	applied := uint16(0)
 	seen := map[uint64]bool{}
 	for _, id := range v.ids {

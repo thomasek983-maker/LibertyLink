@@ -119,6 +119,28 @@ func TestHostWorldReceiptBoundToRecipientSnapshot(t *testing.T) {
 	if c, applied, _, _ := receiptOf(t, s.receiptPacket(1, 9, h, peers, now), 2); c != 78 || applied != 0 {
 		t.Fatalf("replay credited: c=%d applied=%d", c, applied)
 	}
+	// The replay watermark outlives the receipt's display TTL.
+	later := now.Add(hostWorldReceiptTTL + time.Millisecond)
+	s.seen = later
+	guest.seen = later
+	peers["g"] = guest
+	if b := s.receiptPacket(1, 9, h, peers, later); len(b) != hostWorldReceiptHeader || len(s.receipts) != 0 {
+		t.Fatal("receipt did not expire")
+	}
+	if v, _ := parseHostWorldAck(full); s.acknowledge(guest, h, v, 9, later) {
+		t.Fatal("old receipt replayed after TTL purge")
+	}
+	// Moving after delivery changes nothing: membership is what was sent.
+	moved := peerAt(2, 2, 400, 0, 0, later)
+	if v, _ := parseHostWorldAck(ackWire(2, 9, 1, 4, 9, 501, 78, 3, 10, 13)); !s.acknowledge(moved, h, v, 9, later) {
+		t.Fatal("fresh receipt refused")
+	}
+	if _, applied, eligible, _ := receiptOf(t, s.receiptPacket(1, 9, h, peers, later), 2); applied != 1 || eligible != 3 {
+		t.Fatalf("membership recalculated: %d/%d", applied, eligible)
+	}
+	guest.seen, s.seen = now, now
+	peers["g"] = guest
+	s.receipts = nil
 	// Bindings expire after the kept rounds; departed peers are forgotten.
 	for seq := uint32(502); seq < 502+hostWorldBindingKeep; seq++ {
 		s.bindSnapshots(peers, world, h, seq, 9, now)

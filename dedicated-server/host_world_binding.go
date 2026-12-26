@@ -89,6 +89,11 @@ func (s *hostWorldAuthority) bindSnapshots(peers map[string]nativePeer, world ma
 			delete(s.bindings, id)
 		}
 	}
+	for id := range s.ackMarks {
+		if !present[id] {
+			delete(s.ackMarks, id)
+		}
+	}
 	return out
 }
 

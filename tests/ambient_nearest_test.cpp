@@ -12,20 +12,23 @@ int main(){
  for(uint64_t i=0;i<20;++i){WorldEntity e{};e.id=1000+i;e.owner=7;e.kind=WorldPed;e.op=WorldSpawn;e.flags=world_host_visual_ped;e.model=5;e.x=200.f-float(i)*10.f;e.y=0;e.z=0;e.seen=now;world.push_back(e);}
  auto tick=[&](){peds.tick(true,7,world,now,[&](const WorldEntity& e){handles[++next]=e.id;return next;},[&](uint32_t h,uint32_t){return handles.count(h)!=0;},
   [&](uint32_t,const WorldEntity&,AmbientFootMotion&){return true;},[&](uint32_t h,uint32_t){handles.erase(h);++released;});};
+ // Slots change hands one per tick and only beyond the 20 m hysteresis.
+ auto settled=[&](float at){float far=0,near_out=1e9f;for(const auto& e:world){if(e.op==WorldDespawn)continue;const float d=std::abs(e.x-at);
+   if(std::any_of(handles.begin(),handles.end(),[&](const auto& h){return h.second==e.id;}))far=std::max(far,d);else near_out=std::min(near_out,d);}
+  return handles.size()==9&&far<=near_out+20.f;};
  auto ids=[&](){std::vector<uint64_t> v;for(auto& [h,id]:handles)v.push_back(id);std::sort(v.begin(),v.end());return v;};
  // Without a focus: legacy map order, nine replicas.
  tick();assert(handles.size()==9);assert(peds.stats().candidates==20&&peds.stats().live==9);
  // Guest at the origin: the nine nearest (x=10..90, ids 1011..1019) replace far ones.
  peds.focus({0,0,0,0});
- for(int i=0;i<6;++i){now+=std::chrono::milliseconds(350);for(auto& e:world)e.seen=now;tick();}
- std::vector<uint64_t> want;for(uint64_t i=11;i<20;++i)want.push_back(1000+i);
- assert(ids()==want);
+ for(int i=0;i<14;++i){now+=std::chrono::milliseconds(350);for(auto& e:world)e.seen=now;tick();}
+ assert(settled(0));auto want=ids();
  // A small move does not churn (hysteresis): no releases for 5 m changes.
  const auto before=released;peds.focus({5,0,0,0});for(int i=0;i<4;++i){now+=std::chrono::milliseconds(350);for(auto& e:world)e.seen=now;tick();}
  assert(released==before&&ids()==want);
  // Far move: the other end of the line takes over.
- peds.focus({200,0,0,0});for(int i=0;i<8;++i){now+=std::chrono::milliseconds(350);for(auto& e:world)e.seen=now;tick();}
- want.clear();for(uint64_t i=0;i<9;++i)want.push_back(1000+i);assert(ids()==want);
+ peds.focus({200,0,0,0});for(int i=0;i<14;++i){now+=std::chrono::milliseconds(350);for(auto& e:world)e.seen=now;tick();}
+ assert(settled(200));
  // Held is not applied: a replica whose identity check fails is not reported.
  {AmbientPedVisuals v;std::map<uint32_t,uint64_t> hs;uint32_t n=500;bool ok=true;
   std::vector<WorldEntity> w{world[5]};
@@ -74,5 +77,34 @@ int main(){
   for(auto& e:w)e.op=WorldDespawn;
   for(uint64_t i=0;i<9;++i){WorldEntity e=world[0];e.op=WorldSpawn;e.id=9000+i;e.x=float(i)+.5f;e.seen=now;w.push_back(e);}
   t();const auto ids=v.live_ids();assert(ids.size()==9&&ids.front()==9000);}
+ // Domi #8104115136: 111 uncreatable nearer records never starve the last one.
+ {AmbientPedVisuals v;std::map<uint32_t,uint64_t> hs;uint32_t n=1200;std::vector<WorldEntity> w;
+  for(uint64_t i=0;i<112;++i){WorldEntity e=world[1];e.id=20000+i;e.x=float(i);e.seen=now;w.push_back(e);}
+  v.focus({0,0,0,0});
+  v.tick(true,7,w,now,[&](const WorldEntity& e)->uint32_t{if(e.id!=20111)return 0;hs[++n]=e.id;return n;},[&](uint32_t h,uint32_t){return hs.count(h)!=0;},
+   [&](uint32_t,const WorldEntity&,AmbientFootMotion&){return true;},[&](uint32_t h,uint32_t){hs.erase(h);});
+  assert(v.live_ids()==std::vector<uint64_t>{20111});}
+ // Nine uncreatable nearest records never cost a live farther replica; once
+ // one becomes creatable it replaces exactly one.
+ {AmbientPedVisuals v;std::map<uint32_t,uint64_t> hs;uint32_t n=1400;unsigned created=0,deleted=0;bool near_ok=false;std::vector<WorldEntity> w;
+  for(uint64_t i=0;i<9;++i){WorldEntity e=world[1];e.id=30000+i;e.x=float(i);e.seen=now;w.push_back(e);}
+  for(uint64_t i=0;i<9;++i){WorldEntity e=world[1];e.id=31000+i;e.x=100.f+float(i);e.seen=now;w.push_back(e);}
+  v.focus({0,0,0,0});
+  auto t=[&](){v.tick(true,7,w,now,[&](const WorldEntity& e)->uint32_t{if(e.id<31000&&!near_ok)return 0;++created;hs[++n]=e.id;return n;},[&](uint32_t h,uint32_t){return hs.count(h)!=0;},
+   [&](uint32_t,const WorldEntity&,AmbientFootMotion&){return true;},[&](uint32_t h,uint32_t){hs.erase(h);++deleted;});assert(hs.size()<=9);};
+  for(int i=0;i<60;++i){now+=std::chrono::milliseconds(50);for(auto& e:w)e.seen=now;t();}
+  assert(created==9&&deleted==0&&v.live_ids().size()==9);
+  near_ok=true;for(int i=0;i<400;++i){now+=std::chrono::milliseconds(50);for(auto& e:w)e.seen=now;t();}
+  assert(created==18&&deleted==9&&v.live_ids().back()==30008);}
+ // Handle lost during the move itself: position alone is no credit.
+ {AmbientPedVisuals v;bool alive=true;std::vector<WorldEntity> w{world[1]};w[0].seen=now;
+  v.tick(true,7,w,now,[&](const WorldEntity&){return 77u;},[&](uint32_t,uint32_t){return alive;},
+   [&](uint32_t,const WorldEntity&,AmbientFootMotion&){alive=false;return true;},[](uint32_t,uint32_t){});
+  assert(v.verified_records().empty());}
+ // A newer proven cut that omits a record frees it in that tick, without a tombstone.
+ {AmbientPedVisuals v;std::map<uint32_t,uint64_t> hs;uint32_t n=1600;std::vector<WorldEntity> w{world[1],world[2]};w[0].seen=w[1].seen=now;
+  auto t=[&](){v.tick(true,7,w,now,[&](const WorldEntity& e){hs[++n]=e.id;return n;},[&](uint32_t h,uint32_t){return hs.count(h)!=0;},[&](uint32_t,const WorldEntity&,AmbientFootMotion&){return true;},[&](uint32_t h,uint32_t){hs.erase(h);});};
+  v.members(std::nullopt);t();assert(hs.size()==2);
+  v.members(std::vector<uint64_t>{w[1].id});t();assert(hs.size()==1&&v.live_ids()==std::vector<uint64_t>{w[1].id});}
  std::puts("Guest replicas: nearest-first within cap, hysteresis, far handover, despawn and authority release PASS");
 }

@@ -92,6 +92,7 @@ type hostWorldAuthority struct {
 	// in O(1) memory and without a lifetime cap (host IDs are monotonic).
 	maxID    uint64
 	receipts map[uint64]hostWorldReceipt
+	ackMarks map[uint64]hostWorldAckMark
 	bindings map[uint64]map[uint32]hostWorldSnapshotBinding // per guest: snapshot seq -> membership
 }
 

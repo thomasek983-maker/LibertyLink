@@ -35,7 +35,8 @@ def part(s, a, b):
 
 def build(rev):
     frame = frame_source(rev)
-    matches = part(frame, 'bool LLMPPeerRadarMatches(', 'void LLMPPeerRadarClear(')
+    typed = 'LLMPPeerRadarTypes()' in frame
+    matches = part(frame, 'std::unordered_map<uint32_t,uint32_t>& LLMPPeerRadarTypes()' if typed else 'bool LLMPPeerRadarMatches(', 'void LLMPPeerRadarClear(')
     radar_call = part(frame, 'LLMPPeerRadar().tick(client.peers,peer_hud,now,', ',LLMPPeerRadarMatches);')
     radar_lambdas = radar_call[len('LLMPPeerRadar().tick(client.peers,peer_hud,now,'):]
     read_coordinate = part(frame, 'auto read_coordinate=', '\n    if(mission_coordinates_enabled())')
@@ -102,6 +103,15 @@ int main(){
    if(!blips.empty()){std::printf("orphan arrow after unproven create, round %d\n",round);++bugs;break;}
    now+=std::chrono::seconds(4);r2.tick(ps,true,now,''' + radar_lambdas + r''',LLMPPeerRadarMatches);}
   colour_broken=false;}
+ // A recycled handle with our colour and position but another native type or
+ // display is foreign: never moved, never removed.
+ for(int change=0;change<2;++change){blips.clear();PeerPlayerMarkers r3;std::array<Remote,2> ps{};ps[0].id=500;ps[0].goal={10,0,5,0};ps[0].seen=now;
+  auto t3=[&](){r3.tick(ps,true,now,''' + radar_lambdas + r''',LLMPPeerRadarMatches);};
+  t3();if(blips.size()!=1){++bugs;continue;}
+  auto& foreign=blips.begin()->second;if(change)foreign.display=1;else foreign.type=99;
+  now+=std::chrono::milliseconds(300);ps[0].goal.x=50;ps[0].seen=now;t3();
+  now+=std::chrono::seconds(4);t3();
+  if(blips.size()!=1||blips.begin()->second.x!=10.f){std::puts("foreign recycled arrow touched");++bugs;}}
  // Story marker: created, styled, proven, else removed.
  const bool coordinate_read_natives=true;(void)coordinate_read_natives;
  ''' + read_coordinate + r'''

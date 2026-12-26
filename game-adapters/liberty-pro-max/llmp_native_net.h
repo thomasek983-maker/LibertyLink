@@ -13,6 +13,7 @@
 #include <unordered_map>
 #include "llmp_chat.h"
 #include "llmp_social.h"
+#include <optional>
 #include <initializer_list>
 #include <utility>
 #include <type_traits>
@@ -1051,7 +1052,7 @@ class AmbientVehicleWitness {
 template<uint8_t Kind> class AmbientVisuals {
  // verified: in the latest tick the handle passed the identity check and the
  // mover read it back at its record. Held is not applied.
- struct Replica {uint32_t handle=0,model=0;Clock::time_point seen{},attempt{};bool retired=false,verified=false;WorldEntity applied{};AmbientPoseFollower pose;AmbientFootMotion foot;AmbientVehicleWitness vehicle;};
+ struct Replica {uint32_t handle=0,model=0;Clock::time_point seen{},attempt{};unsigned failures=0;bool retired=false,verified=false;WorldEntity applied{};AmbientPoseFollower pose;AmbientFootMotion foot;AmbientVehicleWitness vehicle;};
  std::unordered_map<uint64_t,Replica> replicas;
  uint64_t authority=0;
  static constexpr size_t cap=9;
@@ -1059,10 +1060,18 @@ template<uint8_t Kind> class AmbientVisuals {
  // records than the replica cap, the nearest ones win instead of map order.
  Pose focus_{};bool focus_known_=false;
  static constexpr float focus_hysteresis=20.f;
+ std::optional<std::vector<uint64_t>> members_;
+ // Failed allocations back off (0.3 s doubling to 4.8 s) and hold no capacity.
+ // The entry bound exceeds the largest possible host cut, so it cannot starve.
+ static constexpr size_t entry_cap=256;
+ static Clock::duration retry_delay(unsigned failures){return std::chrono::milliseconds(300u<<std::min(failures?failures-1:0u,4u));}
  float distance(const WorldEntity& e)const{const float x=e.x-focus_.x,y=e.y-focus_.y,z=e.z-focus_.z;return std::sqrt(x*x+y*y+z*z);}
 public:
  struct Stats {size_t candidates=0,live=0,evicted=0;};
  bool uses(uint32_t handle)const{for(const auto& item:replicas)if(item.second.handle==handle&&handle)return true;return false;}
+ // Exact membership of the current host cut, if proven this frame. Records
+ // outside it are withdrawn at once instead of waiting for a tombstone/TTL.
+ void members(std::optional<std::vector<uint64_t>> ids){members_=std::move(ids);}
  // Call once per frame before tick(); an invalid pose keeps legacy order.
  void focus(Pose p){focus_=p;focus_known_=valid(p);}
  const Stats& stats()const{return stats_;}
@@ -1091,11 +1100,12 @@ public:
    if constexpr(Kind==WorldPed){if(e.flags!=world_host_visual_ped)return false;}
    if constexpr(Kind==WorldVehicle){if(moving_traffic_record(e)&&(!moving_traffic_sync_enabled()||!moving_traffic_visual_test_enabled()))return false;}
    return true;};
-  const auto live_candidate=[&](const WorldEntity& e){return e.op!=WorldDespawn&&valid_world(e)&&(Kind!=WorldVehicle||car_id(e.model))&&e.seen!=Clock::time_point{}&&now>=e.seen&&now-e.seen<std::chrono::seconds(3);};
+  const auto live_candidate=[&](const WorldEntity& e){return e.op!=WorldDespawn&&(!members_||std::binary_search(members_->begin(),members_->end(),e.id))&&valid_world(e)&&(Kind!=WorldVehicle||car_id(e.model))&&e.seen!=Clock::time_point{}&&now>=e.seen&&now-e.seen<std::chrono::seconds(3);};
   for(auto& item:replicas)item.second.verified=false;
   // Removals first: a newer complete cut that retires records frees their
   // slots before any allocation of this tick.
   for(const auto& e:world)if(relevant(e)&&e.op==WorldDespawn){auto it=replicas.find(e.id);if(it!=replicas.end()){discard(it->second);replicas.erase(it);}}
+  if(members_)for(auto it=replicas.begin();it!=replicas.end();){if(!std::binary_search(members_->begin(),members_->end(),it->first)){discard(it->second);it=replicas.erase(it);}else ++it;}
   std::vector<const WorldEntity*> order;order.reserve(world.size());
   for(const auto& e:world)if(relevant(e))order.push_back(&e);
   stats_.candidates=size_t(std::count_if(order.begin(),order.end(),[&](const auto* e){return live_candidate(*e);}));
@@ -1104,20 +1114,21 @@ public:
   const auto held=[&](){return size_t(std::count_if(replicas.begin(),replicas.end(),[](const auto& r){return r.second.handle!=0;}));};
   if(focus_known_){
    std::stable_sort(order.begin(),order.end(),[&](const auto* a,const auto* b){const bool la=live_candidate(*a),lb=live_candidate(*b);if(la!=lb)return la;return distance(*a)<distance(*b);});
-   size_t rank=0;float cutoff=-1.f;
-   for(const auto* e:order){if(!live_candidate(*e))break;if(++rank==cap){cutoff=distance(*e);break;}}
-   if(cutoff>=0.f&&held()>=cap)for(auto it=replicas.begin();it!=replicas.end();){
-    const auto at=std::find_if(order.begin(),order.end(),[&](const auto* e){return e->id==it->first;});
-    if(it->second.handle&&at!=order.end()&&live_candidate(**at)&&distance(**at)>cutoff+focus_hysteresis){discard(it->second);it=replicas.erase(it);++stats_.evicted;}else ++it;
-   }
   }
+  // At capacity, a clearly nearer record may take the farthest replica's slot,
+  // but only after its own allocation succeeded: an uncreatable near record
+  // never costs a live one. One such probe per tick (cap+1 momentarily).
+  bool probed=false;
+  const auto farthest=[&](){auto best=replicas.end();float d=-1.f;for(auto it=replicas.begin();it!=replicas.end();++it){if(!it->second.handle)continue;
+   const auto at=std::find_if(order.begin(),order.end(),[&](const auto* e){return e->id==it->first;});if(at==order.end())continue;
+   const float x=distance(**at);if(x>d){d=x;best=it;}}return std::pair{best,d};};
   for(const auto* entry:order){
    const auto& e=*entry;
    auto found=replicas.find(e.id);
    if(e.op==WorldDespawn){if(found!=replicas.end()){discard(found->second);replicas.erase(found);}continue;}
    if(!live_candidate(e))continue;
    if(found==replicas.end()){
-    if(held()>=cap||replicas.size()>=4*cap)continue;
+    if(replicas.size()>=entry_cap)continue;
     found=replicas.emplace(e.id,Replica{}).first;
    }
    auto& replica=found->second;replica.seen=e.seen;
@@ -1125,7 +1136,13 @@ public:
    replica.model=e.model;
    if(replica.retired)continue;
    if(replica.handle&&!checked(replica)){discard(replica);replica.retired=true;continue;}
-   if(!replica.handle&&held()<cap&&(replica.attempt==Clock::time_point{}||now-replica.attempt>=std::chrono::milliseconds(300))){
+   if(!replica.handle&&(replica.attempt==Clock::time_point{}||now<replica.attempt||now-replica.attempt>=retry_delay(replica.failures))){
+    uint64_t victim=0;
+    if(held()>=cap){
+     if(!focus_known_||probed)continue;
+     const auto far=farthest();if(far.first==replicas.end()||far.second<=distance(e)+focus_hysteresis)continue;
+     victim=far.first->first;probed=true;
+    }
     replica.attempt=now;
     if constexpr(Kind==WorldVehicle&&std::is_same_v<std::invoke_result_t<Create,const WorldEntity&>,AmbientVehicleAllocation>){
      const auto result=create(e);replica.handle=result.handle;
@@ -1133,6 +1150,9 @@ public:
     }else replica.handle=create(e);
     if constexpr(Kind==WorldVehicle)if(replica.handle)replica.vehicle.allocated({e.x,e.y,e.z,e.heading});
     if(replica.handle&&!checked(replica)){discard(replica);replica.retired=true;continue;}
+    if(!replica.handle){++replica.failures;continue;}
+    replica.failures=0;
+    if(victim){const auto it=replicas.find(victim);if(it!=replicas.end()){discard(it->second);replicas.erase(it);++stats_.evicted;}}
    }
    if(replica.handle){
     auto frame=replica.pose.follow(e,now);
@@ -1146,7 +1166,8 @@ public:
     }else{
      if constexpr(std::is_same_v<std::invoke_result_t<Move,uint32_t,const WorldEntity&>,bool>)placed=move(replica.handle,frame);else move(replica.handle,frame);
     }
-    replica.verified=placed;if(placed)replica.applied=e; // the received record it was verified at
+    // The handle can be lost during the move itself: prove identity again.
+    replica.verified=placed&&checked(replica);if(replica.verified)replica.applied=e; // the received record it was verified at
    }
   }
   for(auto it=replicas.begin();it!=replicas.end();){
@@ -2741,6 +2762,27 @@ class Client {
   const auto h=story(now);const auto inc=relay_incarnation_.value();if(!connected(now)||fd==invalid||!inc||host_world_status(now).incarnation!=inc||h.id!=own||h.active||!h.epoch||(host_world_uploaded_!=Clock::time_point{}&&(now<host_world_uploaded_||now-host_world_uploaded_<std::chrono::milliseconds(100))))return false;
   auto batch=host_world_upload(own,inc,h.epoch,host_world_upload_seq_+1,flags,records);if(batch.empty())return false;++host_world_upload_seq_;host_world_uploaded_=now;bool ok=true;for(const auto& b:batch)if(send(fd,reinterpret_cast<const char*>(b.data()),static_cast<int>(b.size()),0)!=static_cast<int>(b.size()))ok=false;return ok;
  }
+private:
+ std::pair<const CompleteSnapshot*,const HostWorldBinding*> newest_bound_snapshot(const HostWorldObservation& o,Clock::time_point now)const{
+  std::pair<const CompleteSnapshot*,const HostWorldBinding*> best{};
+  for(const auto& c:complete_snapshots_){
+   if(!c.seq)continue;
+   const auto& bi=host_world_bindings_[c.seq%host_world_bindings_.size()];
+   if(bi.snapshot!=c.seq||bi.host!=o.host||bi.epoch!=o.epoch||bi.inc!=o.incarnation||bi.seen==Clock::time_point{}||now<bi.seen||now-bi.seen>std::chrono::seconds(1))continue;
+   if(!std::all_of(bi.ids.begin(),bi.ids.end(),[&](uint64_t id){const auto it=c.records.find(id);return it!=c.records.end()&&it->second.owner==o.host&&it->second.op!=WorldDespawn;}))continue;
+   if(!best.first||int32_t(c.seq-best.first->seq)>0)best={&c,&bi};
+  }
+  return best;
+ }
+public:
+ // Guest: exact host-cut IDs of the newest complete bound snapshot, or nothing
+ // when no such proof is current (then no record may be treated as withdrawn).
+ std::optional<std::vector<uint64_t>> host_world_members(Clock::time_point now=Clock::now())const{
+  const auto o=host_world_status(now);const auto h=story(now);
+  if(!own||!o.incarnation||!o.host||o.host==own||h.id!=o.host||h.active)return std::nullopt;
+  const auto best=newest_bound_snapshot(o,now);if(!best.first)return std::nullopt;
+  return best.second->ids;
+ }
  // Guest: acknowledge the newest complete snapshot that has a binding for this
  // host/epoch/relay and holds every bound record. applied: the records the
  // replicas were verified at in the latest tick; only those equal to that
@@ -2749,14 +2791,7 @@ class Client {
   const auto o=host_world_status(now);const auto h=story(now);
   if(fd==invalid||!own||!o.incarnation||!o.host||o.host==own||h.id!=o.host||h.active||
      (host_world_acked_!=Clock::time_point{}&&now>=host_world_acked_&&now-host_world_acked_<std::chrono::milliseconds(500)))return false;
-  const CompleteSnapshot* best=nullptr;const HostWorldBinding* bound=nullptr;
-  for(const auto& c:complete_snapshots_){
-   if(!c.seq)continue;
-   const auto& bi=host_world_bindings_[c.seq%host_world_bindings_.size()];
-   if(bi.snapshot!=c.seq||bi.host!=o.host||bi.epoch!=o.epoch||bi.inc!=o.incarnation||bi.seen==Clock::time_point{}||now<bi.seen||now-bi.seen>std::chrono::seconds(1))continue;
-   if(!std::all_of(bi.ids.begin(),bi.ids.end(),[&](uint64_t id){const auto it=c.records.find(id);return it!=c.records.end()&&it->second.owner==o.host&&it->second.op!=WorldDespawn;}))continue;
-   if(!best||int32_t(c.seq-best->seq)>0){best=&c;bound=&bi;}
-  }
+  const auto newest=newest_bound_snapshot(o,now);const auto* best=newest.first;const auto* bound=newest.second;
   if(!best)return false;
   std::vector<uint64_t> ids;
   for(const auto& e:applied){

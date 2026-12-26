@@ -132,19 +132,33 @@ llmp_native::Client& LLMPNativeClient(){static llmp_native::Client client;return
 llmp_native::PeerPlayerMarkers& LLMPPeerRadar(){static llmp_native::PeerPlayerMarkers value;return value;}
 static bool peer_radar_reset_pending=false;
 bool LLMPPeerRadarProofReady(){
- return g_c&&natives::Find(*g_c,0x590A6FF4u)&&natives::Find(*g_c,0x59B425DAu)&&natives::Find(*g_c,0x4C1E75DBu)&&natives::Find(*g_c,0x7BBF3625u);
+ return g_c&&natives::Find(*g_c,0x590A6FF4u)&&natives::Find(*g_c,0x59B425DAu)&&natives::Find(*g_c,0x4C1E75DBu)&&natives::Find(*g_c,0x7BBF3625u)&&natives::Find(*g_c,0x6A9E5CE5u)&&natives::Find(*g_c,0x1B731C3Fu);
 }
+// Native type captured when we allocated the marker (same contract as Windows):
+// equal colour and position alone do not prove the handle was not recycled.
+std::unordered_map<uint32_t,uint32_t>& LLMPPeerRadarTypes(){static std::unordered_map<uint32_t,uint32_t> value;return value;}
+uint32_t LLMPPeerRadarCreate(llmp_native::Pose p){
+ Wr32(Out(0),0);N(0x3E7D3074u,{Bits(p.x),Bits(p.y),Bits(p.z),Out(0)});const uint32_t h=OutVal(0);
+ if(h&&B(0x590A6FF4u,{h})){
+  const uint32_t type=N(0x6A9E5CE5u,{h});
+  if(type&&type!=0xffffffffu){LLMPPeerRadarTypes()[h]=type;N(0x3ACC1794u,{h,2});N(0x1D8800E3u,{h,6});N(0x2ED90276u,{h,0});}
+ }
+ return h; // raw handle: PeerPlayerMarkers removes it if the proof fails
+}
+void LLMPPeerRadarRemove(uint32_t h){if(h&&B(0x590A6FF4u,{h}))N(0x7BBF3625u,{h});LLMPPeerRadarTypes().erase(h);}
 bool LLMPPeerRadarMatches(uint32_t h,llmp_native::Pose expected){
- if(!h||!B(0x590A6FF4u,{h}))return false;
+ const auto it=LLMPPeerRadarTypes().find(h);if(it==LLMPPeerRadarTypes().end())return false;
+ if(!B(0x590A6FF4u,{h})||N(0x6A9E5CE5u,{h})!=it->second||N(0x1B731C3Fu,{h})!=2){LLMPPeerRadarTypes().erase(it);return false;}
  Wr32(Out(5),0xffffffffu);N(0x59B425DAu,{h,Out(5)});const int colour=int(OutVal(5));
  for(int i=0;i<3;++i)Wr32(Out(i),0x7fc00000u);
  N(0x4C1E75DBu,{h,Out(0)});
- return llmp_native::peer_marker_matches(expected,{Float(OutVal(0)),Float(OutVal(1)),Float(OutVal(2)),0},colour);
+ if(!llmp_native::peer_marker_matches(expected,{Float(OutVal(0)),Float(OutVal(1)),Float(OutVal(2)),0},colour)){LLMPPeerRadarTypes().erase(h);return false;}
+ return true;
 }
 void LLMPPeerRadarClear(){
  auto& radar=LLMPPeerRadar();if(radar.empty()){peer_radar_reset_pending=false;return;}
  if(!LLMPPeerRadarProofReady()){peer_radar_reset_pending=true;return;}
- radar.clear([](uint32_t h){N(0x7BBF3625u,{h});},LLMPPeerRadarMatches);peer_radar_reset_pending=false;
+ radar.clear(LLMPPeerRadarRemove,LLMPPeerRadarMatches);LLMPPeerRadarTypes().clear();peer_radar_reset_pending=false;
 }
 void LLMPEnvironmentSuspend(){
  llmp_native::guest_mission_visual_gate().suspend();
@@ -806,11 +820,9 @@ void LLMPNativeFrame(bool trainer_toggle) {
       Wr32(Out(6),0xffffffffu);N(0x028227F7u,{g.ped,Out(6)});peer_outdoors=OutVal(6)==0;
     }
     const bool peer_hud=connected&&menu.active()&&peer_outdoors;
-    if(blip_natives&&LLMPPeerRadarProofReady())LLMPPeerRadar().tick(client.peers,peer_hud,now,
-      [&](const Pose& p)->uint32_t{Wr32(Out(0),0);N(0x3E7D3074,{Bits(p.x),Bits(p.y),Bits(p.z),Out(0)});const uint32_t h=OutVal(0);
-        if(h){N(0x3ACC1794,{h,2});N(0x1D8800E3,{h,6});N(0x2ED90276,{h,0});}return h;}, // colour 6 = peer proof (GET_BLIP_COLOUR)
+    if(blip_natives&&LLMPPeerRadarProofReady())LLMPPeerRadar().tick(client.peers,peer_hud,now,LLMPPeerRadarCreate,
       [&](uint32_t h,const Pose& p){N(0x3D91564E,{h,Bits(p.x),Bits(p.y),Bits(p.z)});},
-      [&](uint32_t h){N(0x7BBF3625,{h});},LLMPPeerRadarMatches);
+      LLMPPeerRadarRemove,LLMPPeerRadarMatches);
     else LLMPPeerRadarClear();
     static PeerMapMarkers waypoint_marks;
     std::array<Remote,1> waypoint_peers{};const auto shared_waypoint=client.waypoint(now);
@@ -1140,9 +1152,9 @@ void LLMPNativeFrame(bool trainer_toggle) {
     const bool ambient_ped_motion_safe=ambient_ped_guest&&LLMPMiniAccess(false)==MiniAccess::Ready;
     ambient_peds.focus(own);
     parked_visuals.focus(own);
+    {const auto members=client.host_world_members(now);ambient_peds.members(members);parked_visuals.members(members);}
     {static Clock::time_point guest_world_notice{};if((ambient_ped_guest||ambient_vehicle_guest_allowed(parked_allowed&&connected,client.identity(),parked_story))&&(guest_world_notice==Clock::time_point{}||now<guest_world_notice||now-guest_world_notice>=std::chrono::seconds(5))){guest_world_notice=now;const auto ps=ambient_peds.stats();const auto vs=parked_visuals.stats();
      WarnF("LLMP: guest host-world replicas peds %zu/%zu vehicles %zu/%zu (live/received), nearest-first evictions %zu\n",ps.live,ps.candidates,vs.live,vs.candidates,ps.evicted+vs.evicted);}}
-    if(ambient_ped_guest||ambient_vehicle_guest_allowed(parked_allowed&&connected,client.identity(),parked_story)){const auto ps=ambient_peds.stats();const auto vs=parked_visuals.stats();auto applied=ambient_peds.verified_records();const auto cars=parked_visuals.verified_records();applied.insert(applied.end(),cars.begin(),cars.end());client.send_host_world_receipt(applied,now);(void)ps;(void)vs;}
     ambient_peds.tick(ambient_ped_guest,parked_story.id,client.world_entities,now,
       [&](const WorldEntity& e)->uint32_t{
         if(!B(IS_MODEL_IN_CDIMAGE,{e.model})||!B(is_ped,{e.model}))return 0;
@@ -1280,6 +1292,8 @@ void LLMPNativeFrame(bool trainer_toggle) {
     for(size_t i=0;i<car_requested.size();++i)if(car_requested[i]&&!car_needed[i]){N(MARK_MODEL_AS_NO_LONGER_NEEDED,{car_hash(uint32_t(i+1))});car_requested[i]=false;}
     avatar_models.finish([&](uint32_t hash){N(MARK_MODEL_AS_NO_LONGER_NEEDED,{hash});});
     if(!menu.active()&&std::none_of(avatars.begin(),avatars.end(),[](const Avatar& a){return a.ped||a.car||a.ped_retire.active||a.car_retire.active;}))ever_joined=false;
+    // After both replica ticks: only what this frame created, moved and read back.
+    if(ambient_ped_guest||ambient_vehicle_guest_allowed(parked_allowed&&connected,client.identity(),parked_story)){auto applied=ambient_peds.verified_records();const auto cars=parked_visuals.verified_records();applied.insert(applied.end(),cars.begin(),cars.end());client.send_host_world_receipt(applied,now);}
     // Grant scope is evaluated from current relay state at the end of the
     // gameplay frame, after replica creation/removal and any seat transfer.
     const auto trainer_now=Clock::now();

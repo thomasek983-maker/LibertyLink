@@ -1770,9 +1770,9 @@ void llmp_native_tick() {
   const bool ambient_ped_motion_safe=ambient_ped_guest&&LLMPMiniAccess(false,me)==MiniAccess::Ready;
   ambient_peds.focus(own);
   parked_visuals.focus(own);
+  {const auto members=client.host_world_members(now);ambient_peds.members(members);parked_visuals.members(members);}
   {static Clock::time_point guest_world_notice{};if((ambient_ped_guest||ambient_vehicle_guest_allowed(parked_allowed&&connected,client.identity(),parked_story))&&(guest_world_notice==Clock::time_point{}||now<guest_world_notice||now-guest_world_notice>=std::chrono::seconds(5))){guest_world_notice=now;const auto ps=ambient_peds.stats();const auto vs=parked_visuals.stats();
    log::info("LLMP: guest host-world replicas peds {}/{} vehicles {}/{} (live/received), nearest-first evictions {}",ps.live,ps.candidates,vs.live,vs.candidates,ps.evicted+vs.evicted);}}
-  if(ambient_ped_guest||ambient_vehicle_guest_allowed(parked_allowed&&connected,client.identity(),parked_story)){const auto ps=ambient_peds.stats();const auto vs=parked_visuals.stats();auto applied=ambient_peds.verified_records();const auto cars=parked_visuals.verified_records();applied.insert(applied.end(),cars.begin(),cars.end());client.send_host_world_receipt(applied,now);(void)ps;(void)vs;}
   ambient_peds.tick(ambient_ped_guest,parked_story.id,client.world_entities,now,
     [&](const WorldEntity& e)->uint32_t{
       if(!ordinary_ped_model_allowed(e.model)||!n::IsModelInCdimage(e.model)||!n::IsThisModelAPed(e.model))return 0;
@@ -1921,4 +1921,6 @@ void llmp_native_tick() {
   for(size_t i=0;i<car_requested.size();++i)if(car_requested[i]&&!car_needed[i]){n::MarkModelAsNoLongerNeeded(car_hash(uint32_t(i+1)));car_requested[i]=false;}
   avatar_models.finish([&](uint32_t h){n::MarkModelAsNoLongerNeeded(h);});
   if(!menu.active()&&std::none_of(avatars.begin(),avatars.end(),[](const Avatar& a){return a.ped||a.car||a.ped_retire.active||a.car_retire.active;}))ever_joined=false;
+  // After both replica ticks: only what this frame created, moved and read back.
+  if(ambient_ped_guest||ambient_vehicle_guest_allowed(parked_allowed&&connected,client.identity(),parked_story)){auto applied=ambient_peds.verified_records();const auto cars=parked_visuals.verified_records();applied.insert(applied.end(),cars.begin(),cars.end());client.send_host_world_receipt(applied,now);}
 }
