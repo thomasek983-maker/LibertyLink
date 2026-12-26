@@ -757,15 +757,28 @@ void llmp_native_tick() {
   static Client client;
   static PeerPlayerMarkers peer_map;
   static bool peer_radar_pending=false;
-  auto proof_ready=[](){return n::available()&&n::handler(0x590A6FF4u)&&n::handler(0x59B425DAu)&&n::handler(0x4C1E75DBu)&&n::handler(0x7BBF3625u);};
+  auto proof_ready=[](){return n::available()&&n::handler(0x590A6FF4u)&&n::handler(0x59B425DAu)&&n::handler(0x4C1E75DBu)&&n::handler(0x7BBF3625u)&&n::handler(0x6A9E5CE5u)&&n::handler(0x1B731C3Fu);};
+  // Capture the actual native type at allocation; a matching colour and
+  // coordinate do not prove that the engine has not reused a blip handle.
+  static std::unordered_map<uint32_t,uint32_t> peer_marker_types;
   auto peer_matches=[](uint32_t h,Pose expected){
-    if(!h||!n::invoke<bool>(0x590A6FF4u,h))return false;
+    const auto it=peer_marker_types.find(h);
+    if(it==peer_marker_types.end())return false;
+    if(!n::invoke<bool>(0x590A6FF4u,h)||n::invoke<uint32_t>(0x6A9E5CE5u,h)!=it->second||
+       n::invoke<uint32_t>(0x1B731C3Fu,h)!=2){peer_marker_types.erase(it);return false;}
     int colour=-1;n::invoke(0x59B425DAu,h,&colour);
     const float nan=std::nanf("");n::Vector3 v{nan,nan,nan};n::invoke(0x4C1E75DBu,h,&v);
-    return peer_marker_matches(expected,{v.x,v.y,v.z,0},colour);
+    if(!peer_marker_matches(expected,{v.x,v.y,v.z,0},colour)){peer_marker_types.erase(it);return false;}
+    return true;
   };
-  auto clear_peer_map=[&](){if(peer_map.empty()){peer_radar_pending=false;return;}if(!proof_ready()){peer_radar_pending=true;return;}
-    peer_map.clear([](uint32_t h){n::invoke(0x7BBF3625u,h);},peer_matches);peer_radar_pending=false;};
+  auto peer_remove=[](uint32_t h){
+    // Shared layer only calls this synchronously for its fresh allocation,
+    // or after an existing handle has passed the ownership readback.
+    if(h&&n::invoke<bool>(0x590A6FF4u,h))n::invoke(0x7BBF3625u,h);
+    peer_marker_types.erase(h);
+  };
+  auto clear_peer_map=[&](){if(peer_map.empty()){peer_marker_types.clear();peer_radar_pending=false;return;}if(!proof_ready()){peer_radar_pending=true;return;}
+    peer_map.clear(peer_remove,peer_matches);peer_marker_types.clear();peer_radar_pending=false;};
   static const bool nickname_initialized=client.set_nickname(llmp_native_config().nickname);
   (void)nickname_initialized;
   static WindowsTrainer trainer;
@@ -926,7 +939,7 @@ void llmp_native_tick() {
   if((!radar_native||!blip_natives||!tag_native)&&(last_hud_probe==Clock::time_point{}||now-last_hud_probe>=std::chrono::seconds(2))){
     last_hud_probe=now;
     radar_native=bool(n::handler(0x17920FA7u));
-    blip_natives=bool(n::handler(0x3E7D3074u))&&bool(n::handler(0x3D91564Eu))&&bool(n::handler(0x590A6FF4u))&&bool(n::handler(0x7BBF3625u))&&bool(n::handler(0x3ACC1794u))&&bool(n::handler(0x6A90123Du))&&bool(n::handler(0x2ED90276u));
+    blip_natives=bool(n::handler(0x3E7D3074u))&&bool(n::handler(0x3D91564Eu))&&bool(n::handler(0x590A6FF4u))&&bool(n::handler(0x7BBF3625u))&&bool(n::handler(0x3ACC1794u))&&bool(n::handler(0x6A90123Du))&&bool(n::handler(0x1D8800E3u))&&bool(n::handler(0x2ED90276u));
     tag_native=bool(n::handler(0x287A49A5u))&&bool(n::handler(0x25271044u));
     if(!radar_native||!blip_natives||!tag_native)log::warn("LLMP: some player HUD natives are unavailable; retrying");
   }
@@ -1452,9 +1465,19 @@ void llmp_native_tick() {
   const bool peer_hud=connected&&menu.active()&&peer_outdoors;
   if(blip_natives&&proof_ready())peer_map.tick(client.peers,peer_hud,now,
     [&](const Pose& p)->uint32_t{int handle=0;n::invoke(0x3E7D3074,p.x,p.y,p.z,&handle);if(handle<=0)return 0;
-      n::invoke(0x3ACC1794,handle,2);n::invoke(0x6A90123D,handle,6);n::invoke(0x2ED90276,handle,false);return uint32_t(handle);},
+      const uint32_t h=uint32_t(handle);
+      if(n::invoke<bool>(0x590A6FF4u,h)){
+        const auto type=n::invoke<uint32_t>(0x6A9E5CE5u,h);
+        if(type&&type!=0xffffffffu){
+          peer_marker_types[h]=type;
+          n::invoke(0x3ACC1794,h,2);n::invoke(0x6A90123D,h,6);n::invoke(0x1D8800E3u,h,6);n::invoke(0x2ED90276,h,false);
+        }
+      }
+      // Return the raw allocation even if its style/ownership proof fails;
+      // PeerPlayerMarkers owns the immediate failed-create cleanup.
+      return h;},
     [&](uint32_t h,const Pose& p){n::invoke(0x3D91564E,h,p.x,p.y,p.z);},
-    [&](uint32_t h){n::invoke(0x7BBF3625,h);},peer_matches);
+    peer_remove,peer_matches);
   else clear_peer_map();
   static PeerMapMarkers waypoint_marks;
   std::array<Remote,1> waypoint_peers{};const auto shared_waypoint=client.waypoint(now);
@@ -1471,7 +1494,7 @@ void llmp_native_tick() {
     int raw=0;n::invoke(0x3E7D3074,p.x,p.y,p.z,&raw);if(raw<=0)return {};const uint32_t h=uint32_t(raw);
     if(!n::invoke<bool>(0x590A6FF4u,h))return {};
     const uint32_t type=n::invoke<uint32_t>(0x6A9E5CE5u,h);if(!type||type==0xffffffffu)return {};
-    n::invoke(0x3ACC1794,h,2);n::invoke(0x6A90123D,h,4);n::invoke(0x2ED90276,h,false);return {h,type};
+    n::invoke(0x3ACC1794,h,2);n::invoke(0x6A90123D,h,4);n::invoke(0x1D8800E3u,h,4);n::invoke(0x2ED90276,h,false);return {h,type};
   };
   auto owns_story_marker=[&](uint32_t h,const Pose& expected,uint32_t type){
     if(!h||!type||!n::invoke<bool>(0x590A6FF4u,h)||n::invoke<uint32_t>(0x6A9E5CE5u,h)!=type)return false;

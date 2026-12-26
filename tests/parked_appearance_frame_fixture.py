@@ -88,7 +88,15 @@ for platform,path,decl in [('Mac','game-adapters/liberty-pro-max/llmp_native_fra
  def part(a,b):
   i=frame.index(a);return frame[i:frame.index(b,i)]
  actual_read=part('auto parked_appearance_read=','if(menu.active()&&client.waypoint_due')
- actual_host=part('if(!is_moving&&civilian_traffic_model(model)&&client.parked_appearance_capable(now)','e.id=client.track_local_entity(WorldVehicle,candidate)')
+ # Extract exactly the optional appearance block. Windows now follows it
+ # with a separate ambient sample revalidation/retirement guard (covered by
+ # windows_ambient_sampling_guard_fixture and vehicle_capture_frame_fixture).
+ # Do not accidentally splice that enclosing loop's continues into this lambda.
+ host_start='if(!is_moving&&civilian_traffic_model(model)&&client.parked_appearance_capable(now)'
+ first=frame.index(host_start);opening=frame.index('{',first);depth=1;end=opening+1
+ while depth:
+  depth+=(frame[end]=='{')-(frame[end]=='}');end+=1
+ actual_host=frame[first:end]
  actual_guest=part('auto parked_vehicle_position=','if(cars_ready){')
  source=common+decl+r'''
 int main(){
