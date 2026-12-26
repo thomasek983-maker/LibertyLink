@@ -855,6 +855,13 @@ struct ACLWrite {
  }
  void observe(const ACLState& state,const HostStoryState& h,uint64_t self,Clock::time_point now){
   if(result!=ACLWriteStatus::Pending&&result!=ACLWriteStatus::Unconfirmed)return;
+  // A strict newer relay story epoch makes the old mutation permanently
+  // ineligible. Only a fresh matching ACL snapshot for this same live
+  // host may retire the obsolete write; it is not a confirmation of it.
+  // A timeout, authority gap or same-epoch heartbeat still fails closed.
+  if(self&&host==self&&h.id==self&&state.host==self&&state.recipient==self&&
+     state.epoch==h.epoch&&state.supported&&now>=sent&&
+     int32_t(h.epoch-epoch)>0&&int32_t(state.revision-base_revision)>0){*this={};return;}
   if(!self||host!=self||host!=h.id||epoch!=h.epoch||now<sent){result=ACLWriteStatus::Unconfirmed;return;}
   if(status(h,self,now)==ACLWriteStatus::Unconfirmed)result=ACLWriteStatus::Unconfirmed;
   if(state.host!=host||state.epoch!=epoch||state.recipient!=self)return;
