@@ -33,3 +33,5 @@ After the write timeout, it verifies that the old mask is still fresh, but
 both the C++ client and F10 are locked; a subsequent matching relay revision
 restores editing. No LAN broadcasts, actual game process, or real saved data
 are used.
+
+A rapid restart of an updated LAN relay now causes the client to retire the old network identity on a fresh changed LLR1 incarnation receipt (see [host story status](HOST-STORY-STATUS.md)). Cached grants and unconfirmed edits are cleared, never rolled forward into the new relay. Host/guest can renegotiate permissions from the new default-deny state.

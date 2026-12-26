@@ -2,6 +2,7 @@
 // LLN3 native LAN relay extracted from the LibertyLink 0.3.0 launcher.
 package main
 import (
+ "crypto/rand"
  "encoding/binary"
  "encoding/json"
  "errors"
@@ -182,6 +183,15 @@ func parseStorySequencedUp(b []byte)(uint64,bool,uint32,bool){
  if len(b)!=storyPacketSize||string(b[:8])!="LLS1UP01"||b[16]>1||b[21]!=0||b[22]!=0||b[23]!=0{return 0,false,0,false}
  id:=binary.BigEndian.Uint64(b[8:16]);return id,b[16]==1,binary.BigEndian.Uint32(b[17:21]),id!=0
 }
+// Optional receipt for a sequenced story poll. The random incarnation is
+// local to this relay lifetime, never an authority grant or account identity.
+// Old clients ignore this distinct datagram; all LLS1/LLA1 fields are unchanged.
+const relayIncarnationSize=32
+func relayIncarnationPacket(id uint64,sequence uint32,incarnation uint64)[]byte{
+ b:=make([]byte,relayIncarnationSize);copy(b,"LLR1DN00")
+ binary.BigEndian.PutUint64(b[8:16],id);binary.BigEndian.PutUint32(b[16:20],sequence)
+ binary.BigEndian.PutUint64(b[20:28],incarnation);return b
+}
 func storyStatePacket(h storyHost)[]byte{
  b:=make([]byte,storyPacketSize);copy(b,"LLS1DN00");binary.BigEndian.PutUint64(b[8:16],h.id)
  binary.BigEndian.PutUint32(b[16:20],h.epoch)
@@ -330,6 +340,10 @@ func applyHostWaypoint(w *hostWaypoint,in hostWaypoint,host storyHost,p nativePe
 }
 func nativeServe(c *net.UDPConn)error{return nativeServeCount(c,nil)}
 func nativeServeCount(c *net.UDPConn,count *atomic.Int32)error{
+ // Reset per serving lifetime, including a restart on the same IP/port.
+ // A zero incarnation is invalid; do not fall back to the wall clock.
+ var bootBytes [8]byte;var incarnation uint64
+ for incarnation==0{if _,err:=rand.Read(bootBytes[:]);err!=nil{return err};incarnation=binary.BigEndian.Uint64(bootBytes[:])}
  movingTrafficEnabled:=os.Getenv("LLMP_SYNC_MOVING_TRAFFIC")=="1"
  peers:=map[string]nativePeer{}
  world:=map[uint64]WorldEntity{}
@@ -445,6 +459,9 @@ func nativeServeCount(c *net.UDPConn,count *atomic.Int32)error{
    if sequenced{id,active,sequence,valid=parseStorySequencedUp(buf[:n])}else{id,active,valid=parseStoryUp(buf[:n])}
    key:=a.String();p,registered:=peers[key]
    if !valid||!registered||p.id!=id||now.Sub(p.seen)>nativeTTL{continue}
+   // Echo the exact request from every registered sequenced peer, including
+   // guest polls. The receipt is not a substitute for the story authority check.
+   if sequenced{_,_=c.WriteToUDP(relayIncarnationPacket(id,sequence,incarnation),a)}
    priorHost,priorActive:=hostStory.id,hostStory.active
    if applyStorySample(&hostStory,c.LocalAddr().(*net.UDPAddr).IP,&p,id,active,sequence,sequenced,now){peers[key]=p}
    modules.sync(hostStory,peers,now)

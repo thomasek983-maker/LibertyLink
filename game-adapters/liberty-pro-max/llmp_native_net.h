@@ -254,6 +254,34 @@ inline bool accept_host_story(HostStoryState& current, HostStoryState next, Cloc
  current = next;
  return true;
 }
+// Optional LLR1 receipt accompanies a sequenced LLS1 sample. A fresh receipt
+// from the same connected relay reporting a different serving lifetime is a
+// reason to discard ALL cached authority with the old socket/peer identity,
+// not permission to accept lower story epochs or ACL revisions.
+inline constexpr size_t relay_incarnation_size=32;
+struct RelayIncarnationReceipt{uint64_t recipient=0;uint32_t sequence=0;uint64_t incarnation=0;};
+inline bool parse_relay_incarnation(const uint8_t* b,size_t n,RelayIncarnationReceipt& out){
+ if(n!=relay_incarnation_size||std::memcmp(b,"LLR1DN00",8)||b[28]||b[29]||b[30]||b[31])return false;
+ RelayIncarnationReceipt r{};r.recipient=get64(b+8);for(size_t i=16;i<20;++i)r.sequence=(r.sequence<<8)|b[i];r.incarnation=get64(b+20);
+ if(!r.recipient||!r.incarnation)return false;out=r;return true;
+}
+class RelayIncarnation {
+ struct Request{uint32_t sequence=0;Clock::time_point sent{};};
+ std::array<Request,8> requests_{};uint32_t received_=0;uint64_t incarnation_=0;
+ public:
+ enum class Status:uint8_t {Ignored,Current,Changed};
+ void sent(uint32_t request,Clock::time_point now){requests_[request%requests_.size()]={request,now};}
+ Status observe(const RelayIncarnationReceipt& r,uint64_t own,Clock::time_point now){
+  // A small recent-request window tolerates delayed replies across a virtual
+  // LAN without allowing an older or duplicate accepted receipt to roll back.
+  const auto& request=requests_[r.sequence%requests_.size()];
+  if(!own||r.recipient!=own||!r.incarnation||request.sequence!=r.sequence||request.sent==Clock::time_point{}||
+     now<request.sent||now-request.sent>=std::chrono::seconds(2)||
+     (incarnation_&&int32_t(r.sequence-received_)<=0))return Status::Ignored;
+  if(incarnation_&&r.incarnation!=incarnation_)return Status::Changed;
+  received_=r.sequence;incarnation_=r.incarnation;return Status::Current;
+ }
+};
 // Preserve observed active-state edges between ordinary heartbeats. An edge
 // remains queued until the relay acknowledges a newer host epoch in that
 // state, even if the local game has already restarted the mission. Only the
@@ -1079,7 +1107,7 @@ class Client {
  std::string nickname_=configured_nickname();
  std::unordered_map<uint64_t,WorldEntity> world_map;
  WorldChunkWindow snapshot_window;
- HostStoryState host_story{};StorySampleQueue story_samples_{};
+ HostStoryState host_story{};StorySampleQueue story_samples_{};RelayIncarnation relay_incarnation_{};
  HostMissionCandidate host_mission_candidate{};uint32_t mission_seq=0;
  HostMissionCue host_mission_cue{};uint32_t cue_seq=0;Clock::time_point cue_sent{};
  HostWaypoint host_waypoint{};uint32_t waypoint_seq=0;
@@ -1116,7 +1144,8 @@ class Client {
  }
  void send_story_sample(bool active,Clock::time_point now){
   bool sample=false;if(fd==invalid||!own||!connected(now)||!story_samples_.next(own,story(now),active,now,sample))return;
-  auto b=story_sample_sequenced(own,sample,++story_seq);(void)send(fd,reinterpret_cast<const char*>(b.data()),static_cast<int>(b.size()),0);
+  auto b=story_sample_sequenced(own,sample,++story_seq);
+  if(send(fd,reinterpret_cast<const char*>(b.data()),static_cast<int>(b.size()),0)==static_cast<int>(b.size()))relay_incarnation_.sent(story_seq,now);
   auto legacy=story_sample(own,sample);(void)send(fd,reinterpret_cast<const char*>(legacy.data()),static_cast<int>(legacy.size()),0);
  }
  uint8_t observed_host_mission(Clock::time_point now)const {
@@ -1302,7 +1331,7 @@ class Client {
   }
   chat_.reset();social_.reset();
   kicked_=false;kick_pending_={};kick_confirmed_={};kick_sent_=kick_confirmed_at_={};kick_sequence_=0;
-  own=0;seq=ack_seq=world_seq=story_seq=0;sent=attempt=ack=world_sent=nickname_sent=mission_sent=waypoint_sent=environment_sent={};host_environment={};environment_seq=0;environment_published=false;modules_={};modules_seq=0;modules_sent={};acl_={};acl_write_={};acl_seq=0;acl_sent={};host_story={};story_samples_={};host_mission_candidate={};mission_seq=0;host_mission_cue={};cue_seq=0;cue_sent={};host_waypoint={};waypoint_seq=0;host_route={};route_seq=0;route_sent={};host_result={};result_sent={};host_actors={};actors_sent={};actors_seq=0;reset_hits();host_scene_camera={};scene_camera_seq=0;scene_camera_sent={};peers={};world_map.clear();snapshot_window={};world_entities.clear();local_tracks.clear();local_entity_sequence=1;acknowledged={};acknowledged_at={};history={};rtt=-1;
+  own=0;seq=ack_seq=world_seq=story_seq=0;sent=attempt=ack=world_sent=nickname_sent=mission_sent=waypoint_sent=environment_sent={};host_environment={};environment_seq=0;environment_published=false;modules_={};modules_seq=0;modules_sent={};acl_={};acl_write_={};acl_seq=0;acl_sent={};host_story={};story_samples_={};relay_incarnation_={};host_mission_candidate={};mission_seq=0;host_mission_cue={};cue_seq=0;cue_sent={};host_waypoint={};waypoint_seq=0;host_route={};route_seq=0;route_sent={};host_result={};result_sent={};host_actors={};actors_sent={};actors_seq=0;reset_hits();host_scene_camera={};scene_camera_seq=0;scene_camera_sent={};peers={};world_map.clear();snapshot_window={};world_entities.clear();local_tracks.clear();local_entity_sequence=1;acknowledged={};acknowledged_at={};history={};rtt=-1;
  }
  Client()=default;Client(const Client&)=delete;Client& operator=(const Client&)=delete;
  ~Client(){if(fd!=invalid)close_socket(fd);
@@ -1457,6 +1486,11 @@ class Client {
     HostWaypoint w{};if(!parse_host_waypoint(data.data(),size_t(n),w))continue;
     if(host_waypoint.id==w.id&&host_waypoint.seen!=Clock::time_point{}&&int32_t(w.seq-host_waypoint.seq)<0&&now-host_waypoint.seen<std::chrono::seconds(3))continue;
     w.seen=now;host_waypoint=w;continue;
+   }
+   if(n==static_cast<decltype(n)>(relay_incarnation_size)&&!std::memcmp(data.data(),"LLR1DN00",8)){
+    RelayIncarnationReceipt receipt{};
+    if(connected(now)&&parse_relay_incarnation(data.data(),size_t(n),receipt)&&relay_incarnation_.observe(receipt,own,now)==RelayIncarnation::Status::Changed){disconnect();return;}
+    continue;
    }
    if(n==static_cast<decltype(n)>(story_packet_size)&&std::memcmp(data.data(),"LLS1DN00",8)==0){
     HostStoryState state{};if(!parse_host_story(data.data(),size_t(n),state))continue;

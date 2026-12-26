@@ -13,6 +13,7 @@ from pathlib import Path
 import shutil
 import socket
 import subprocess
+import sys
 import tempfile
 import threading
 import time
@@ -35,7 +36,8 @@ NETWORK=(
     'zombie_preview_client_test','session_admin_client_test','relay_expanded_mission_coverage_integration',
     'taxi_job_client_test','f3_party_race_lifecycle','lan_menu_connection_test','online_minigame_config_relay_test',
 )
-TESTS=PURE+NETWORK
+RESTART=("relay_acl_restart_integration",)
+TESTS=PURE+NETWORK+RESTART
 PORT_LOCK=threading.Lock()
 USED_PORTS=set()
 
@@ -97,11 +99,13 @@ def test_fixture(name,compiler,relay,root):
         with logpath.open('wb') as log:
             compile_fixture(compiler,ROOT/'tests'/f'{name}.cpp',exe,folder,log)
             args=[str(exe)]
-            if name in NETWORK:
+            if name in RESTART:
+                args=[sys.executable,str(ROOT/'tests/verify_relay_acl_restart.py'),str(relay),str(exe)]
+            elif name in NETWORK:
                 child,port=start_relay(relay,folder);args.append(str(port))
                 if name=='lan_menu_connection_test': args.append(str(folder/'menu-request.txt'))
             subprocess.run(args,cwd=folder,stdout=log,stderr=subprocess.STDOUT,check=True,
-                timeout=120 if name in NETWORK else 40)
+                timeout=120 if name in NETWORK+RESTART else 40)
         return {'name':name,'passed':True,'seconds':round(time.monotonic()-started,2)}
     except (OSError,RuntimeError,subprocess.SubprocessError) as error:
         return {'name':name,'passed':False,'seconds':round(time.monotonic()-started,2),
@@ -127,7 +131,7 @@ def main():
     with tempfile.TemporaryDirectory(prefix='ll-native-regressions-') as name:
         work=Path(name)
         relay=work/('relay.exe' if os.name=='nt' else 'relay')
-        if any(c in NETWORK for c in cases):
+        if any(c in NETWORK+RESTART for c in cases):
             subprocess.run(['go','build','-trimpath','-o',str(relay),'.'],cwd=ROOT/'dedicated-server',check=True,timeout=180)
         results=[]
         with concurrent.futures.ThreadPoolExecutor(max_workers=args.jobs) as pool:
