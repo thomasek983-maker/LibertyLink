@@ -1,0 +1,49 @@
+name: LibertyLink 8499 exact Windows and Mac QA pair verification
+on:
+  push:
+    branches:
+      - validation/qa-f10-exact-pair-20261226
+permissions:
+  contents: read
+  actions: read
+env:
+  SOURCE_SHA: 8499b0eef88d5af10357ab93a83e19d5589a0f0b
+jobs:
+  exact-pair-verification:
+    if: github.repository == 'thomasek983-maker/LibertyLink' && github.event_name == 'push' && github.ref == 'refs/heads/validation/qa-f10-exact-pair-20261226' && github.actor == 'thomasek983-maker'
+    runs-on: ubuntu-latest
+    timeout-minutes: 8
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
+          ref: ${{ env.SOURCE_SHA }}
+      - name: Fetch exact successful integrated Windows package and verify digest
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$SOURCE_SHA"
+          curl --fail --location --silent --show-error --max-time 180 --header "Authorization: Bearer $GH_TOKEN" --output "$RUNNER_TEMP/windows-frozen.zip" 'https://api.github.com/repos/thomasek983-maker/LibertyLink/actions/artifacts/17921451368/zip'
+          printf 'e0e90dfa313531e0a5d018ba6a458f3a0b690d5e49ae32e6c52fe1f07841ed4c  %s\n' "$RUNNER_TEMP/windows-frozen.zip" | sha256sum -c -
+          unzip -q "$RUNNER_TEMP/windows-frozen.zip" -d pair-windows
+      - name: Fetch original verified Apple package and check artifact digest
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$SOURCE_SHA"
+          curl --fail --location --silent --show-error --max-time 120 --header "Authorization: Bearer $GH_TOKEN" --output "$RUNNER_TEMP/mac-frozen.zip" 'https://api.github.com/repos/thomasek983-maker/LibertyLink/actions/artifacts/17921840078/zip'
+          printf '00b514234dfd12e8f632d9122e1a5dc56528788c4402957b9f3a5ddeac0398b1  %s\n' "$RUNNER_TEMP/mac-frozen.zip" | sha256sum -c -
+          unzip -q "$RUNNER_TEMP/mac-frozen.zip" -d pair-mac
+      - name: Verify exact already-built pair, no gameplay claim
+        run: |
+          set -euo pipefail
+          python3 tests/verify_qa_pair_test.py
+          python3 tools/verify_qa_pair.py --source-sha "$SOURCE_SHA" --windows-dir pair-windows --mac-dir pair-mac | tee QA-PAIR.json
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: exact-qa-pair-report
+          path: QA-PAIR.json
+          retention-days: 1
+          if-no-files-found: error
