@@ -358,6 +358,7 @@ func nativeServeCount(c *net.UDPConn,count *atomic.Int32)error{
   if snapshotClock.take(now){sendWorldSnapshots(c,peers,world,&worldSnapshotSequence)}
  }
  var hostStory storyHost
+ var hostWorld hostWorldAuthority
  var missionCandidate hostMissionCandidate
  var missionCue hostMissionCue
  var hits missionHitState
@@ -391,6 +392,7 @@ func nativeServeCount(c *net.UDPConn,count *atomic.Int32)error{
   if expireWorldEntities(world,peers,now){snapshotClock.request()}
   priorStoryHost:=hostStory.id
   expireStoryHost(&hostStory,peers,now)
+  if hostWorld.sync(world,hostStory,now){snapshotClock.request()}
   clearReservedPassengerClaims(peers,world,hostStory,now)
   if priorStoryHost!=hostStory.id{restrictParkedVehicles(world,hostStory,now);snapshotClock.request()}
   modules.sync(hostStory,peers,now)
@@ -482,6 +484,7 @@ func nativeServeCount(c *net.UDPConn,count *atomic.Int32)error{
    if sequenced{_,_=c.WriteToUDP(relayIncarnationPacket(id,sequence,incarnation),a)}
    priorHost,priorActive:=hostStory.id,hostStory.active
    if applyStorySample(&hostStory,c.LocalAddr().(*net.UDPAddr).IP,&p,id,active,sequence,sequenced,now){peers[key]=p}
+   if hostWorld.sync(world,hostStory,now){snapshotClock.request()}
    modules.sync(hostStory,peers,now)
    permissions.sync(hostStory,peers,!modules.start.IsZero(),now)
    if priorHost!=hostStory.id&&hostStory.id!=0{restrictAmbientToHost(world,hostStory.id,now)}
@@ -602,12 +605,23 @@ func nativeServeCount(c *net.UDPConn,count *atomic.Int32)error{
    _,_=c.WriteToUDP(waypointPacket(waypoint,"LLS2DN00"),a)
    continue
   }
+  // Negotiated complete host visual cut; old LLW1 clients never send this path.
+  if n>=hostWorldHeader&&string(buf[:8])==hostWorldUp{
+   p,ok:=peers[a.String()];v,valid:=parseHostWorldChunk(buf[:n]);if !ok||!valid{continue}
+   if hostWorld.apply(world,peers,hostStory,p,v,incarnation,movingTrafficEnabled,now){snapshotClock.request();flushWorld(now)}
+   continue
+  }
+  if n==hostWorldPollSize&&string(buf[:8])==hostWorldPoll{
+   p,ok:=peers[a.String()];if !ok||p.id!=binary.BigEndian.Uint64(buf[8:16])||incarnation!=binary.BigEndian.Uint64(buf[16:24])||now.Sub(p.seen)>nativeTTL{continue}
+   _,_=c.WriteToUDP(hostWorld.status(p.id,incarnation,hostStory,binary.BigEndian.Uint32(buf[24:28]),now),a);continue
+  }
   // LLW1 carries bounded, owner-authenticated snapshots of original-world entities.
   if n>=worldHeaderSize&&string(buf[:8])==worldMagic{
    key:=a.String();p,ok:=peers[key];if !ok{continue}
    seq,chunk,chunks,records,ok:=parseWorldPacket(buf[:n],p.id);if !ok{continue}
    if !acceptWorldChunk(&p,seq,chunk,chunks){continue}
    for _,entity:=range records{
+    if hostWorld.latched&&isAmbientKind(entity){continue}
     if !worldEntityIDAvailable(entity,peers,now)||!hostAmbientAllowed(entity,hostStory.id){continue}
     if movingTraffic(entity)&&(!movingTrafficEnabled||now.Sub(p.seen)>nativeTTL||now.Sub(hostStory.seen)>nativeTTL){continue}
     if isHostVisual(entity)&&entity.Op!=worldDespawn&&hostStory.active{continue}

@@ -1,0 +1,290 @@
+// SPDX-License-Identifier: GPL-3.0-only
+package main
+
+import (
+	"encoding/binary"
+	"time"
+)
+
+// LLW2 is an explicit host observation lease, not proof of guest rendering,
+// local population suppression, police AI, damage, or shared physics.
+const (
+	hostWorldUp                 = "LLW2UP00"
+	hostWorldPoll               = "LLW2QRY0"
+	hostWorldDown               = "LLW2DN00"
+	hostWorldHeader             = 40
+	hostWorldStatusSize         = 52
+	hostWorldPollSize           = 28
+	hostWorldPed         uint16 = 1
+	hostWorldVehicle     uint16 = 2
+	hostWorldAll                = hostWorldPed | hostWorldVehicle
+	hostWorldMax                = 112
+	hostWorldMaxChunks          = 8
+	hostWorldLease              = 1200 * time.Millisecond
+	hostWorldPendingTTL         = 400 * time.Millisecond
+	hostWorldLifetimeIDs        = 4096
+)
+
+type hostWorldChunk struct {
+	owner, incarnation   uint64
+	epoch, seq           uint32
+	flags, index, chunks uint16
+	records              []WorldEntity
+}
+
+func parseHostWorldChunk(b []byte) (hostWorldChunk, bool) {
+	var v hostWorldChunk
+	if len(b) < hostWorldHeader || string(b[:8]) != hostWorldUp {
+		return v, false
+	}
+	v.owner = binary.BigEndian.Uint64(b[8:16])
+	v.incarnation = binary.BigEndian.Uint64(b[16:24])
+	v.epoch = binary.BigEndian.Uint32(b[24:28])
+	v.seq = binary.BigEndian.Uint32(b[28:32])
+	v.flags = binary.BigEndian.Uint16(b[32:34])
+	count := binary.BigEndian.Uint16(b[34:36])
+	v.index = binary.BigEndian.Uint16(b[36:38])
+	v.chunks = binary.BigEndian.Uint16(b[38:40])
+	if v.owner == 0 || v.incarnation == 0 || v.epoch == 0 || v.flags&^hostWorldAll != 0 || v.chunks == 0 || v.chunks > hostWorldMaxChunks || v.index >= v.chunks || count > worldMaxRecords || len(b) != hostWorldHeader+int(count)*worldRecordSize {
+		return v, false
+	}
+	// Canonical full chunks except the last; empty means one explicit empty/disabled observation.
+	if v.index+1 < v.chunks && count != worldMaxRecords || v.chunks > 1 && count == 0 || v.flags == 0 && (v.chunks != 1 || count != 0) {
+		return v, false
+	}
+	for i := 0; i < int(count); i++ {
+		e, ok := decodeWorldRecord(b[hostWorldHeader+i*worldRecordSize : hostWorldHeader+(i+1)*worldRecordSize])
+		if !ok || e.Owner != v.owner || e.ID == e.Owner || e.Op != worldSpawn || !hostWorldKindAllowed(e, v.flags) {
+			return v, false
+		}
+		v.records = append(v.records, e)
+	}
+	return v, true
+}
+func hostWorldKindAllowed(e WorldEntity, flags uint16) bool {
+	if e.Kind == worldPed {
+		return flags&hostWorldPed != 0 && e.Flags == worldHostVisualPed
+	}
+	return e.Kind == worldVehicle && flags&hostWorldVehicle != 0
+}
+func isAmbientKind(e WorldEntity) bool { return e.Kind == worldPed || e.Kind == worldVehicle }
+
+type hostWorldPending struct {
+	seq           uint32
+	flags, chunks uint16
+	mask          uint16
+	parts         [hostWorldMaxChunks][]WorldEntity
+	since         time.Time
+}
+type hostWorldAuthority struct {
+	latched   bool // no legacy ambient downgrade in this relay lifetime after a complete LLW2 commit
+	owner     uint64
+	epoch     uint32
+	endpoint  string
+	seq       uint32
+	seqSeen   bool
+	pending   hostWorldPending
+	seen      time.Time
+	flags     uint16
+	committed uint32
+	active    map[uint64]WorldEntity
+	retired   map[uint64]bool
+}
+
+func (s *hostWorldAuthority) retire(world map[uint64]WorldEntity, now time.Time) bool {
+	changed := false
+	for id := range s.active {
+		if e, ok := world[id]; ok && e.Owner == s.owner && isAmbientKind(e) && e.Op != worldDespawn {
+			e.Op = worldDespawn
+			e.Seen = now
+			world[id] = e
+			changed = true
+		}
+		s.retired[id] = true
+	}
+	s.active = nil
+	s.seen = time.Time{}
+	s.flags = 0
+	return changed
+}
+func (s *hostWorldAuthority) sync(world map[uint64]WorldEntity, h storyHost, now time.Time) bool {
+	if s.owner != h.id || s.epoch != h.epoch || s.endpoint != h.endpoint || h.active {
+		changed := s.retire(world, now)
+		// New epoch requires an entirely new observation. Old datagrams cannot revive it.
+		latch := s.latched
+		*s = hostWorldAuthority{latched: latch, owner: h.id, epoch: h.epoch, endpoint: h.endpoint, retired: map[uint64]bool{}}
+		return changed
+	}
+	if !s.pending.since.IsZero() && (now.Before(s.pending.since) || now.Sub(s.pending.since) > hostWorldPendingTTL) {
+		s.pending = hostWorldPending{}
+	}
+	if !s.seen.IsZero() && (now.Before(s.seen) || now.Sub(s.seen) > hostWorldLease) {
+		return s.retire(world, now)
+	}
+	return false
+}
+func (s *hostWorldAuthority) apply(world map[uint64]WorldEntity, peers map[string]nativePeer, h storyHost, p nativePeer, v hostWorldChunk, inc uint64, movingAllowed bool, now time.Time) bool {
+	if h.id == 0 || h.active || h.epoch == 0 || v.owner != h.id || v.owner != p.id || v.incarnation != inc || v.epoch != h.epoch || p.address == nil || p.address.String() != h.endpoint || now.Before(h.seen) || now.Sub(h.seen) > nativeTTL || now.Before(p.seen) || now.Sub(p.seen) > nativeTTL {
+		return false
+	}
+	if s.owner != h.id || s.epoch != h.epoch || s.endpoint != h.endpoint {
+		return false
+	} // caller synchronizes prior to accepting
+	if !s.seqSeen || nativeNewer(v.seq, s.seq) {
+		s.seqSeen = true
+		s.seq = v.seq
+		s.pending = hostWorldPending{seq: v.seq, flags: v.flags, chunks: v.chunks, since: now}
+	} else if v.seq != s.seq || s.pending.since.IsZero() {
+		return false
+	}
+	q := &s.pending
+	if q.flags != v.flags || q.chunks != v.chunks {
+		s.pending = hostWorldPending{}
+		return false
+	}
+	bit := uint16(1) << v.index
+	if q.mask&bit != 0 {
+		old := q.parts[v.index]
+		same := len(old) == len(v.records)
+		if same {
+			for i := range old {
+				if old[i] != v.records[i] {
+					same = false
+					break
+				}
+			}
+		}
+		if !same {
+			s.pending = hostWorldPending{}
+		}
+		return false
+	}
+	q.parts[v.index] = v.records
+	q.mask |= bit
+	if q.mask != (uint16(1)<<q.chunks)-1 {
+		return false
+	}
+	// Consume the sequence even on invalid complete content. A retry must be a newer complete observation.
+	pending := *q
+	s.pending = hostWorldPending{}
+	next := map[uint64]WorldEntity{}
+	for _, part := range pending.parts {
+		for _, e := range part {
+			// The complete atomic path must obey the same shared ID reserve as
+			// LLW1. Recheck the CURRENT peer set at commit: a player may
+			// have registered after an earlier reordered fragment arrived.
+			if _, duplicate := next[e.ID]; duplicate || s.retired[e.ID] || !worldEntityIDAvailable(e, peers, now) || movingTraffic(e) && !movingAllowed {
+				return false
+			}
+			if old, ok := world[e.ID]; ok && (old.Owner != e.Owner || old.Kind != e.Kind || old.Model != e.Model || old.Flags != e.Flags || old.Op == worldDespawn) {
+				return false
+			}
+			if parkedAppearanceTagged(e) && !validParkedAppearanceSource(e) {
+				stripParkedAppearance(&e)
+			}
+			e.Seen = now
+			next[e.ID] = e
+		}
+	}
+	if len(next) > hostWorldMax {
+		return false
+	}
+	// Reserve space for still-live player/object records and tombstones; no partial eviction to make room.
+	newIDs := 0
+	newLifetime := 0
+	for id := range next {
+		if _, ok := world[id]; !ok {
+			newIDs++
+		}
+		if _, ok := s.active[id]; !ok {
+			newLifetime++
+		}
+	}
+	// LLW2 commits directly, so explicitly preserve LLW1's last four
+	// body slots; refresh/withdrawal of existing IDs remains possible even
+	// if registered bodies have since filled the reserve. All old tombstones
+	// still occupy their actual registry slots, no active eviction.
+	if len(world)+newIDs > worldEntityCap || newIDs > 0 && len(world)+newIDs > worldEntityCap-nativeCap ||
+		len(s.retired)+len(s.active)+newLifetime > hostWorldLifetimeIDs {
+		return false
+	}
+	// The next cut replaces all ambient entries. Only surviving host
+	// non-player objects count in addition to the new ambient cut. Keep
+	// the owner's reserved body slot regardless of legacy object uploads.
+	ownedNonPlayer := len(next)
+	for _, e := range world {
+		if e.Owner == h.id && e.Op != worldDespawn && e.Kind != worldPlayer && !isAmbientKind(e) {
+			ownedNonPlayer++
+		}
+	}
+	if ownedNonPlayer >= worldPeerEntityCap {
+		return false
+	}
+	// Within one accepted batch there must not be overlapping duplicate moving traffic visuals.
+	for id, e := range next {
+		if movingTraffic(e) {
+			for other, v := range next {
+				if id >= other || !movingTraffic(v) || v.Model != e.Model {
+					continue
+				}
+				dx, dy, dz := e.X-v.X, e.Y-v.Y, e.Z-v.Z
+				if dx*dx+dy*dy+dz*dz < 4 {
+					return false
+				}
+			}
+		}
+	}
+	// Commit the bounded host cut atomically in the relay read loop. Retire only network records,
+	// never game entities. WorldPlayer and WorldObject paths remain independent.
+	for id, e := range world {
+		if !isAmbientKind(e) || e.Op == worldDespawn {
+			continue
+		}
+		if _, ok := next[id]; !ok {
+			e.Op = worldDespawn
+			e.Seen = now
+			world[id] = e
+			if e.Owner == s.owner {
+				s.retired[id] = true
+			}
+		}
+	}
+	for id, e := range next {
+		world[id] = e
+	}
+	s.latched = true
+	s.active = next
+	s.flags = pending.flags
+	s.seen = now
+	s.committed = pending.seq
+	return true
+}
+func (s *hostWorldAuthority) status(recipient, inc uint64, h storyHost, request uint32, now time.Time) []byte {
+	b := make([]byte, hostWorldStatusSize)
+	copy(b, hostWorldDown)
+	binary.BigEndian.PutUint64(b[8:16], recipient)
+	binary.BigEndian.PutUint64(b[16:24], inc)
+	binary.BigEndian.PutUint64(b[24:32], h.id)
+	binary.BigEndian.PutUint32(b[32:36], h.epoch)
+	binary.BigEndian.PutUint32(b[36:40], request)
+	if s.latched {
+		b[51] = 1
+	}
+	if h.active || h.id == 0 || s.owner != h.id || s.epoch != h.epoch || s.seen.IsZero() || now.Before(s.seen) || now.Sub(s.seen) > hostWorldLease {
+		return b
+	}
+	binary.BigEndian.PutUint32(b[40:44], s.committed)
+	binary.BigEndian.PutUint16(b[44:46], s.flags)
+	var peds, cars uint16
+	for _, e := range s.active {
+		if e.Kind == worldPed {
+			peds++
+		} else if e.Kind == worldVehicle {
+			cars++
+		}
+	}
+	binary.BigEndian.PutUint16(b[46:48], peds)
+	binary.BigEndian.PutUint16(b[48:50], cars)
+	b[50] = 1
+	return b
+}
