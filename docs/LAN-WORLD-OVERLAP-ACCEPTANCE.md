@@ -15,6 +15,83 @@ cannot safely be instantiated through ordinary CREATE_CHAR. The actual
 story character, save, advertised model, host permissions and relay
 authority are not changed.
 
+## Narrow Windows legacy sample refinement (not a complete cut)
+
+The separate next candidate only narrows existing experimental LLW1 host
+sampling: a verified local exterior/free-roam/control phase, fresh matching
+nearby on-foot peer pose/body sample, ordinary civilian model and candidate
+within 60 m of both local host and that fresh peer. The existing wire has
+**no peer interior/exterior field**; the peer observation is not proof they
+are outdoors. Source-pinned mission/human/seat classifiers, tracked player,
+objective, ambient and zombie exclusions, finite readbacks and same-handle
+model/pose rechecks immediately before metadata registration reject obvious
+misattribution. The repeat pose check (1 m tolerance) is not proof of exact
+allocation identity. The one-candidate-per-cell legacy scan is still
+incomplete, can miss live entities and retains only its existing legacy
+miss/expiry semantics. A zero selection is not an authoritative empty cut.
+The log explicitly says incomplete and does not claim full observation.
+No guest suppression, ordinary/foreign entity mutation, LLW2 publishing or
+broadened ambient flag is introduced.
+
+The exact generated Windows fixture
+`tests/windows_ambient_sampling_guard_fixture.py` uses fake native readback,
+one unused local UDP socket for real metadata ID tracking, and checks old
+admission of protected/unverified candidates against the narrowed sampling
+path. It exercises missing mission/human classifications, changed model/pose,
+known objective and peer/ambient replicas, stale/far peer and local unsafe
+phase. No real world, renderer or game effects are tested.
+
+## Independent read-only lifetime/completeness research boundary
+
+The exact MIT CE upstream's
+[player slot implementation](https://github.com/DanOSG/iv-coop/blob/c81bc1e01d70d6a92242d4b91237d253c4058317/src/game/player_slots.cpp)
+resolves a ped script handle into its engine object; that is neither a
+complete ped/vehicle enumerator nor a lifetime provider. The upstream
+[ambient adapter](https://github.com/DanOSG/iv-coop/blob/c81bc1e01d70d6a92242d4b91237d253c4058317/src/sync/ambient_sync.cpp)
+uses bounded random area queries with mission/human classifiers and cannot
+certify pool absence. The reviewed third-party CE sources listed in the
+[allocation witness notes](../tools/windows-community-allocation/README.md)
+have pool flags and creation/deletion lookup leads, not an independently
+proved allocator-retirement observer. No new offsets or code copied.
+
+A candidate read-only observer can be reviewed before any actual LLW2
+upload, only with a separately authorized exact CE binary and disposable
+profile:
+
+* Prove lawful exact executable version/x86/digest and exact engine source/
+  function provenance. Verify both ped and vehicle pool layout, bounds and
+  entry access, lookup semantics, world/streaming membership, and actual
+  serialization of read-only observation versus allocation/destruction.
+  Merely observing a main-script WAIT is not a proof no engine worker can
+  mutate the pool. Do not dereference unknown guessed addresses.
+* Require independent actual allocation/retirement events or an independently
+  verified engine-owned weak-reference/generation carrier. Observe naturally
+  occurring allocation, disappearance and same raw handle/address reuse
+  without modifying the engine pool, injecting a forced wrap, deleting
+  NPCs or changing normal saves. A candidate token must differ on independently
+  observed reuse, and unknown retirement remains unknown. The finite flag,
+  pointer and model/position alone are insufficient.
+* During the bounded proposed exterior overlap observation, prove that **all**
+  relevant live slots were enumerated and qualified, with no capacity overflow,
+  failed readback, unknown classification, omitted streaming region or
+  unobserved allocation/retirement between start and end of the cut. A
+  verified engine lifecycle/serialization boundary is required; equal
+  start/end flags can hide ABA reuse. Any such uncertainty leaves the
+  producer unavailable; no truncation or synthesized empty cut.
+* The observer reports only fixed counts/category statuses and approved
+  digests while raw handles/addresses/traces remain local. A positive
+  read-only observation is not guest mutation/retirement proof. Use the
+  separate allocation witness and actual guest-local controlled proxy
+  acceptance below before a production effect.
+* Density ownership is likewise unproved. The pinned upstream has
+  density setters (and restores hardcoded 1.0) but no verified prior-value
+  getter or exclusive engine ownership. An eventual disposable-account
+  observer may trace the existing native setter calls without changing the
+  calls/arguments to investigate script ownership transitions, but script
+  observations alone do not establish current density or cover internal
+  engine writes. No suppression or default-value restoration until exact
+  reversible ownership/readback is independently verified.
+
 ## Staged actual local test, with an authorized operator
 
 Use only a separately prepared, disposable standard local Windows user

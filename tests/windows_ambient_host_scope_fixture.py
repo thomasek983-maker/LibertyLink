@@ -32,6 +32,8 @@ def main(upstream):
 #include <cstdio>
 using namespace llmp_native;
 using namespace std::chrono_literals;
+bool windows_ambient_car_readers_ready(){return true;}
+bool windows_ambient_ped_readers_ready(){return true;}
 namespace n{
 using Vehicle=int;using Ped=int;
 bool DoesVehicleExist(uint32_t){return false;}
@@ -55,7 +57,7 @@ int main(){
  FakeClient client;FakeMenu menu;
  assert(client.tracker.open("127.0.0.1",37998));
  const auto me=client.identity();assert(me);
- bool parked_natives=true,full_replica=true;
+ bool parked_natives=true,full_replica=true,host_sample_ready=true;
  std::vector<WorldEntity> ambient_out;
  Clock::time_point last_ambient_scan{};
  TrafficObservations traffic_observations;
