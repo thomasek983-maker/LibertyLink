@@ -102,17 +102,32 @@ static void pairing(){
  send_reply(primary,peer,reply(named,37995,1,std::string(32,'W'),true));
  // A matching title may arrive before its legacy row; named-only results
  // never create a visible row. Flood unmatched titles to test bounded cache.
+ // Give the real nonblocking browser a chance to drain between small
+ // bursts. UDP send success does not prove delivery, and the Darwin
+ // socket receive buffer may drop a synthetic all-at-once 42-packet burst.
+ // This still exceeds max_pending_names (24) and checks admission order.
+ pulse(browser,15);
  send_reply(primary,peer,reply(named,37992,4,"Late Liberty",true));
  send_reply(primary,peer,reply(named,37993,2,"Named Only",true));
- for(unsigned i=0;i<32;++i)send_reply(primary,peer,reply(named,38100+i,1,"Pending",true));
- pulse(browser,80);
+ pulse(browser,15);
+ for(unsigned i=0;i<32;++i){
+  send_reply(primary,peer,reply(named,38100+i,1,"Pending",true));
+  if(i%4==3)pulse(browser,5);
+ }
+ pulse(browser,40);
  assert(browser.results.size()==4&&!find(browser,37992)&&!find(browser,37993));
  const auto* main=find(browser,37990);assert(main&&main->name=="North Liberty 2"&&main->count==1&&main->ping==ping&&main->ip=="127.0.0.1");
  assert(find(browser,37991)->name.empty()&&find(browser,37994)->name.empty());
  assert(find(browser,37995)->name==std::string(32,'W')&&find(browser,37995)->count==4);
- send_reply(primary,peer,reply(legacy,37992,0));send_reply(primary,peer,reply(legacy,38131,2));pulse(browser,25);
- assert(browser.results.size()==6&&find(browser,37992)->name=="Late Liberty"&&find(browser,37992)->count==0);
- assert(find(browser,38131)->name.empty()&&find(browser,38131)->count==2);
+ send_reply(primary,peer,reply(legacy,37992,0));
+ pulse(browser,10);
+ send_reply(primary,peer,reply(legacy,38131,2));
+ const auto delivery_deadline=Clock::now()+std::chrono::milliseconds(200);
+ while(browser.results.size()<6&&browser.scanning()&&Clock::now()<delivery_deadline)pulse(browser,5);
+ assert(browser.results.size()==6&&"both late legacy rows must arrive");
+ const auto* late=find(browser,37992);const auto* capped=find(browser,38131);
+ assert(late&&late->name=="Late Liberty"&&late->count==0);
+ assert(capped&&capped->name.empty()&&capped->count==2);
  // Discovery refresh forgets old titles and nonces; a stale reply cannot
  // attach a name to the freshly discovered endpoint.
  browser.stop();browser.start({"127.0.0.1",37990},DiscoveryScope::LoopbackOnly);

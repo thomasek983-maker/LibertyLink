@@ -206,3 +206,15 @@ capture exports/imports were checked. This is stronger than the instrumented
 facade but is still compile-only: no dylib loading, trainer caller, game input
 or real capture activation was verified. The production build remains
 unchanged.
+
+### Isolated Apple dylib link checkpoint (2026-12-26)
+
+[Validation run 51970195655](https://github.com/thomasek983-maker/LibertyLink/actions/runs/51970195655)
+used the exact same experiment source and the pinned original CORE-MATH commit
+from a verified mirror after the upstream GitLab was unreachable. Both real
+Apple ARM64 dylibs linked and symbol/linkage checks passed. Installed
+SPIRV-Cross static libraries emitted newer macOS version warnings, so this
+result alone is not a compatibility guarantee on macOS 15 or other older
+systems. Nothing was loaded or activated in GTA. An independent
+[caller prototype](../mac-trainer-mouse-caller/README.md) remains outside
+production until real input ownership and no-gameplay-leak tests pass.
