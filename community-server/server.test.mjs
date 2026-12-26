@@ -123,7 +123,9 @@ test('proxy defaults to closed registration and rejects foreign browser writes',
   const patch=extra=>fetch(root+'/v1/admin/settings',{method:'PATCH',
     headers:{...headers,authorization:'Bearer '+key,...extra},body:'{"allowRegistration":true}'});
   assert.equal((await patch({origin:trusted})).status,403);
-  assert.equal((await patch({})).status,200);
+  assert.equal((await patch({})).status,403,'remote proxy client with operator key is still not local');
+  assert.equal((await patch({'x-real-ip':'127.0.0.1','x-forwarded-for':'192.0.2.2'})).status,403);
+  assert.equal((await patch({'x-real-ip':'127.0.0.1'})).status,200);
   assert.equal((await create('https://other.example')).status,403);
   assert.equal((await create(trusted)).status,201);
 });
@@ -236,6 +238,9 @@ test('operator registration lock takes precedence over previously open settings'
   const call=await api(t,{registrationLocked:true});
   assert.equal((await call('/health'))[1].registrationOpen,false);
   assert.equal((await call('/v1/admin/settings',{method:'PATCH',bearer:key,body:{allowRegistration:true}}))[0],403);
+  const [changed,settings]=await call('/v1/admin/settings',{method:'PATCH',bearer:key,body:{name:'Closed test city'}});
+  assert.equal(changed,200,'stored prior open flag must not block unrelated maintenance');
+  assert.equal(settings.allowRegistration,false,'response reflects effective closure, never stored hidden open flag');
   assert.equal((await call('/v1/accounts',{method:'POST',body:creds}))[0],403);
 });
 
@@ -301,4 +306,36 @@ test('current public site styles and licensed fonts are explicitly available in 
   }
   const license=await fetch(root+'/fonts/OFL.txt');assert.equal(license.status,200);assert.match(await license.text(),/SIL OPEN FONT LICENSE/i);
   assert.equal((await fetch(root+'/fonts/private.txt')).status,404);
+});
+
+test('malformed UTF-8 and unpaired surrogate credentials cannot alias a valid replacement-character password',async t=>{
+  const s=createCommunity({adminKey:key});trackServer(t,s);s.listen(0,'127.0.0.1');await once(s,'listening');
+  const root='http://127.0.0.1:'+s.address().port;
+  const post=(path,body,bearer)=>fetch(root+path,{method:'POST',
+    headers:{'content-type':'application/json',...(bearer?{authorization:'Bearer '+bearer}:{})},body});
+  const username='UnicodeFixture',password='independent fixture \ufffd';
+  const registration=await post('/v1/accounts',JSON.stringify({username,password}));
+  assert.equal(registration.status,201);const {token}=await registration.json();
+  const valid=await post('/v1/login',JSON.stringify({username,password}));assert.equal(valid.status,200);
+  const malformed=Buffer.concat([Buffer.from('{"username":"'+username+'","password":"independent fixture '),Buffer.from([0xff]),Buffer.from('"}')]);
+  assert.equal((await post('/v1/login',malformed)).status,400);
+  const surrogate='{"username":"'+username+'","password":"independent fixture \\ud800"}';
+  assert.equal((await post('/v1/login',surrogate)).status,400);
+  const change='{"currentPassword":"independent fixture \\ud800","newPassword":"another fixture password"}';
+  assert.equal((await post('/v1/password',change,token)).status,400);
+  assert.equal((await post('/v1/login',JSON.stringify({username,password}))).status,200);
+});
+
+test('operator and internal credentials alone cannot cross the proxy boundary',async t=>{
+  const entryKey='x'.repeat(43),s=createCommunity({adminKey:key,entryKey,proxy:true});trackServer(t,s);
+  s.listen(0,'127.0.0.1');await once(s,'listening');const root='http://127.0.0.1:'+s.address().port;
+  const admin=(ip,extra={})=>fetch(root+'/v1/admin/settings',{headers:{authorization:'Bearer '+key,'x-real-ip':ip,...extra}});
+  assert.equal((await admin('192.0.2.9')).status,403);
+  assert.equal((await admin('127.0.0.1',{'x-forwarded-for':'192.0.2.9'})).status,403);
+  assert.equal((await admin('127.0.0.1')).status,200);
+  const internal=(ip,extra={})=>fetch(root+'/internal/v1/redeem',{method:'POST',
+    headers:{authorization:'Bearer '+entryKey,'x-real-ip':ip,'content-type':'application/json',...extra},body:'{}'});
+  assert.equal((await internal('192.0.2.9')).status,403);
+  assert.equal((await internal('127.0.0.1',{'x-forwarded-for':'192.0.2.9'})).status,403);
+  assert.notEqual((await internal('127.0.0.1')).status,403,'local service reaches request validation');
 });

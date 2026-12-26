@@ -25,7 +25,7 @@ async function body(req) {
   if ((req.headers['content-type'] ?? '').split(';')[0] !== 'application/json') reject(415,'JSON required');
   let size=0; const chunks=[];
   for await (const chunk of req) { size += chunk.length; if (size>8192) reject(413,'Request too large'); chunks.push(chunk); }
-  let value; try { value=JSON.parse(Buffer.concat(chunks).toString('utf8')); } catch { reject(400,'Invalid JSON'); }
+  let value; try { value=JSON.parse(new TextDecoder('utf-8',{fatal:true,ignoreBOM:true}).decode(Buffer.concat(chunks))); } catch { reject(400,'Invalid JSON'); }
   if (!value || Array.isArray(value) || typeof value !== 'object') reject(400,'Expected JSON object');
   return value;
 }
@@ -109,7 +109,9 @@ export function createCommunity({database=':memory:', adminKey, now=Date.now, pu
     const account=db.prepare('SELECT a.id,a.username FROM sessions s JOIN accounts a ON a.id=s.account_id WHERE s.hash=? AND s.expires>?').get(hashed,now());
     if(!account) reject(401,'Authentication required'); return {account,hashed};
   };
-  const requireAdmin=req=>{if(!sameToken(req.headers.authorization,`Bearer ${adminKey}`)) reject(403,'Admin credentials required');};
+  const directService=(req,ip)=>req.socket.remoteAddress==='127.0.0.1' &&
+    req.headers['x-forwarded-for']===undefined && (!proxy||ip==='127.0.0.1');
+  const requireAdmin=(req,ip)=>{if(!directService(req,ip)||!sameToken(req.headers.authorization,`Bearer ${adminKey}`)) reject(403,'Local admin credentials required');};
   const preferredMode=id=>db.prepare('SELECT mode FROM preferences WHERE account_id=?').get(id)?.mode ?? 'Freeroam';
   const issueSession=account=>{
     const sessionToken=token(); db.prepare('DELETE FROM sessions WHERE expires<=?').run(now());
@@ -169,14 +171,13 @@ export function createCommunity({database=':memory:', adminKey, now=Date.now, pu
           limit('entry-user:'+session.account.id,10,60000);
           return json(res,200,entry.issue(data,session));
         }
-        if(req.socket.remoteAddress!=='127.0.0.1' || !sameToken(req.headers.authorization,'Bearer '+entryKey))
+        if(!directService(req,ip) || !sameToken(req.headers.authorization,'Bearer '+entryKey))
           reject(403,'Game service required');
         const data=await body(req);
         return json(res,200,path==='/internal/v1/redeem'?entry.redeem(data):path==='/internal/v1/inspect'?entry.inspect(data):entry.verify(data,path==='/internal/v1/close'));
       }
       if(domain&&verb==='POST'&&path==='/internal/v1/domain'){
-        if(req.socket.remoteAddress!=='127.0.0.1'||req.headers['x-forwarded-for']!==undefined||
-           (proxy&&ip!=='127.0.0.1')||!sameToken(req.headers.authorization,'Bearer '+domainKey))
+        if(!directService(req,ip)||!sameToken(req.headers.authorization,'Bearer '+domainKey))
           reject(403,'Trusted game domain service required');
         limit('domain:'+ip,120,1000);
         const data=await body(req);
@@ -193,7 +194,7 @@ export function createCommunity({database=':memory:', adminKey, now=Date.now, pu
         const credentials=await body(req);
         if(Object.keys(credentials).some(k=>!['username','password'].includes(k))) reject(400,'Unexpected account field');
         const {username,password}=credentials;
-        if(!validName(username)||(path==='/v1/accounts'?!validPassword(password):typeof password!=='string'||password.length<12||Buffer.byteLength(password)>128)) reject(400,'Username 3–24 letters, numbers, _ or -; password at least 12 characters');
+        if(!validName(username)||(path==='/v1/accounts'?!validPassword(password):typeof password!=='string'||!password.isWellFormed()||password.length<12||Buffer.byteLength(password)>128)) reject(400,'Username 3–24 letters, numbers, _ or -; password at least 12 characters');
         limit('identity:'+digest(username.toLowerCase()),20,60000);
         if(path==='/v1/accounts') {
           if(!registrationOpen()) reject(403,'Registration closed');
@@ -217,7 +218,7 @@ export function createCommunity({database=':memory:', adminKey, now=Date.now, pu
         const input=await body(req);
         const {currentPassword,newPassword}=input;
         if(Object.keys(input).length!==2 || !validPassword(newPassword) ||
-            typeof currentPassword!=='string'||Buffer.byteLength(currentPassword)>128||
+            typeof currentPassword!=='string'||!currentPassword.isWellFormed()||Buffer.byteLength(currentPassword)>128||
             currentPassword===newPassword) reject(400,'Choose a different password, 12+ characters, at most 128 bytes');
         const record=db.prepare('SELECT salt,hash FROM accounts WHERE id=?').get(account.id);
         const current=await passwordHash(currentPassword,record.salt);
@@ -244,9 +245,17 @@ export function createCommunity({database=':memory:', adminKey, now=Date.now, pu
       }
       if(verb==='POST'&&path==='/v1/logout') {const {hashed}=getAccount(req);db.prepare('DELETE FROM sessions WHERE hash=?').run(hashed);room.revoke(hashed);entry?.revoke(hashed);return json(res,200,{ok:true});}
       if(path==='/v1/admin/settings') {
-        requireAdmin(req);
+        requireAdmin(req,ip);
         if(verb==='GET') return json(res,200,{...settings(),allowRegistration:registrationOpen()});
-        if(verb==='PATCH'){const next=validateSettings(await body(req),settings());if(registrationLocked&&next.allowRegistration) reject(403,'Registration locked by operator');db.prepare('UPDATE settings SET data=? WHERE id=1').run(JSON.stringify(next));room.reset();return json(res,200,next);}
+        if(verb==='PATCH'){
+          const input=await body(req),next=validateSettings(input,settings());
+          // A stored open flag can predate today's environment lock. Unrelated
+          // maintenance must work, but only an explicit operator approval can
+          // reopen registration; the response always reflects the effective gate.
+          if(registrationLocked&&input.allowRegistration===true) reject(403,'Registration locked by operator');
+          db.prepare('UPDATE settings SET data=? WHERE id=1').run(JSON.stringify(next));
+          room.reset();return json(res,200,{...next,allowRegistration:registrationOpen()});
+        }
       }
       return json(res,404,{error:'Not found'});
     } catch(e) {
