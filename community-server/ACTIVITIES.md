@@ -49,6 +49,63 @@ route-version table together (the POSIX snapshot fixture verifies both).
 Verified in-game maps, course choice, route rendering, simultaneous
 races/leaderboards and other minigames are separate integration tasks.
 
+## Offline operator route-catalog preflight
+
+After a later isolated, authorized real GTA IV Community session, record the
+actual three-axis world coordinates of the intended pickup/destination or
+ordered checkpoint course using a reviewed native position diagnostic.
+Record the game/build and map context, confirm units and axis order, and
+verify every checkpoint in safe free roam on **both Windows and macOS** with
+the required owning driver or on-foot role. Confirm route traversal, vehicle
+kind, scene safety, and actual checkpoint arrival in-game; do not copy player
+pose messages, guesses, map screenshots or synthetic test coordinates as
+authoritative evidence. Keep any diagnostic logs private and free of
+account/session IDs or secrets. A successful preflight does not verify these
+native requirements or grant the adapter permission to operate.
+
+Prepare a local UTF-8 JSON array containing the operator's recorded route
+definitions. Each object must have exactly these fields:
+
+- `id`: unique versioned route identifier (ASCII letters, digits, underscore
+  or hyphen; 1–48 characters).
+- `kind`: `Taxi`, `Cargo`, `Race` or `CheckpointSprint`.
+- `checkpoints`: ordered arrays of three finite numbers `[x,y,z]`, using only
+  the recorded world coordinates; exactly two for Taxi/Cargo, 2–16 for
+  other kinds.
+- `radiusM`, `timeLimitMs`, `points`: integer radius (4–30m), time budget
+  (30,000–1,800,000ms), and fixed server-owned points (1–100,000).
+
+Run locally from the checkout (Node 24+, no cloud or database access):
+
+```sh
+node community-server/verify-route-catalog.mjs --catalog ./recorded-routes.json
+node community-server/verify-route-catalog.mjs --previous ./previous-routes.json --catalog ./recorded-routes.json
+```
+
+Use an explicit local regular JSON file (max 512 KiB, max 128 routes per
+catalog). Repeat `--previous` for up to sixteen previously pinned **test
+catalogs**, oldest first, including retired definitions. Use complete
+previous catalogs rather than simply the latest active set: a retired ID
+must stay pinned. The preflight invokes the actual activity constructor and
+SQLite route-version pinning in a fresh in-memory database. It has no
+accounts, credentials, evidence, gameplay listener, or production data
+connection; it never awards points. A successful result prints only route
+IDs, kinds, checkpoint counts and the exact canonical SHA-256 fingerprints.
+A rejected input exits nonzero with a sanitized error code. Keep previous
+catalogs and their fingerprints alongside the operator's private release
+records; use a **new route ID** whenever geometry/order, kind, radius, budget
+or points change. Existing IDs may only be reintroduced with their exact
+original definition. This rehearsal cannot infer pins from missing prior
+catalogs or legacy unknown receipts; actual durable ledger startup checks
+remain mandatory and the tool must not be pointed at a production database.
+
+Run `node --test community-server/verify-route-catalog.test.mjs` for the
+offline CLI regression, including malformed/duplicate catalogs, equivalent
+object/catalog ordering, checkpoint reordering, changed parameters and
+retired/reintroduced IDs. Tests use artificial geometry, never a public
+route catalog. Native Windows/macOS game evidence, reviewed production
+activation and actual route rendering/traversal remain separate blockers.
+
 ## In-process adapter contract v1 (no socket or HTTP fields allocated)
 
 Instantiate the activity engine once per official Community issuer/database,
