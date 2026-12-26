@@ -511,7 +511,7 @@ private struct DashboardStaticFieldReadout: View {
                             .frame(width: 36, height: 36).background(Color.llSidebar, in: RoundedRectangle(cornerRadius: 8))
                             .accessibilityHidden(true)
                         VStack(alignment: .leading, spacing: 4) {
-                            Text("Liberty City").font(.system(size: 13, weight: .semibold)).foregroundStyle(Color.llText)
+                            Text(server.advertisedName ?? (cz ? "LAN relace" : "LAN session")).font(.system(size: 13, weight: .semibold)).foregroundStyle(Color.llText).lineLimit(1).help(server.advertisedName ?? server.id)
                             Text(server.id).font(.system(size: 11, design: .monospaced)).foregroundStyle(Color.llMuted).lineLimit(1).truncationMode(.middle)
                                 .help(server.id)
                         }.frame(maxWidth: .infinity, alignment: .leading)
@@ -529,7 +529,7 @@ private struct DashboardStaticFieldReadout: View {
                     .contentShape(Rectangle())
                 }.buttonStyle(.plain).disabled(full || model.busy || model.gameRunning)
                     .opacity(full ? 0.70 : 1)
-                    .accessibilityLabel("Liberty City, \(server.id), \(server.players)/\(server.cap), \(server.pingMs) ms")
+                    .accessibilityLabel("\(server.advertisedName ?? (cz ? "LAN relace" : "LAN session")), \(server.id), \(server.players)/\(server.cap), \(server.pingMs) ms")
                     .accessibilityHint(Text(cz ? "Vybere server; hru spustíš tlačítkem Připojit." : "Selects the server; use Join to launch."))
                     .accessibilityAddTraits(selected ? .isSelected : [])
             }
@@ -633,6 +633,7 @@ private struct DashboardStaticFieldReadout: View {
             hostChip
             if !model.serverEndpoint.isEmpty {
                 VStack(alignment: .leading, spacing: 7) {
+                    if MacDashboardPolicy.lanName(model.serverDisplayName) { Text(model.serverDisplayName).font(.system(size: 15, weight: .semibold)).foregroundStyle(Color.llText).lineLimit(1) }
                     Text(cz ? "Aktuální adresa relay" : "Current relay address").font(.system(size: 11, weight: .semibold)).foregroundStyle(Color.llMuted)
                     Text(model.serverEndpoint).font(.system(size: 22, weight: .semibold, design: .monospaced)).foregroundStyle(Color.llText).textSelection(.enabled)
                     HStack(spacing: 10) {
@@ -645,6 +646,13 @@ private struct DashboardStaticFieldReadout: View {
                     .background(Color.llSurface, in: RoundedRectangle(cornerRadius: 9))
             }
             VStack(alignment: .leading, spacing: 8) {
+                Text(cz ? "Název LAN serveru" : "LAN display name").font(.system(size: 11, weight: .semibold)).foregroundStyle(Color.llMuted)
+                dashboardTextField("LibertyLink Session", text: $model.hostName).textFieldStyle(.roundedBorder)
+                    .disabled(model.busy || model.gameRunning || model.serverRunning)
+                    .onChange(of: model.hostName) { if MacDashboardPolicy.lanName(model.hostName) { model.save() } }
+                Text(cz ? "1–32 ASCII znaků: písmena, číslice, mezera, - a _. Začni a skonči písmenem nebo číslicí; bez osobních údajů."
+                     : "1–32 ASCII letters, numbers, spaces, - or _. Start and end with a letter/number; avoid personal details.")
+                    .font(.system(size: 11)).foregroundStyle(MacDashboardPolicy.lanName(model.hostName) ? Color.llMuted : Color.orange).fixedSize(horizontal:false,vertical:true)
                 Text(cz ? "Síťové rozhraní (LAN / VPN)" : "Network interface (LAN / VPN)").font(.system(size: 11, weight: .semibold)).foregroundStyle(Color.llMuted)
                 HStack(spacing: 10) {
                     Picker(cz ? "Síťové rozhraní" : "Network interface", selection: $model.bind) {

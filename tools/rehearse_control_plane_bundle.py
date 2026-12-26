@@ -39,6 +39,7 @@ TEST_FILES = {
     "community-server/activities.test.mjs", "community-server/domain.test.mjs",
     "community-server/entry.test.mjs", "community-server/properties.test.mjs",
     "community-server/server.test.mjs", "community-server/verify-route-catalog.test.mjs",
+    "community-server/recovery.test.mjs",
 }
 REQUIRED = TEST_FILES | {
     "QA-SOURCE.txt", "SHA256SUMS.txt", "START-HERE.txt", "LICENSE", "VERSION",

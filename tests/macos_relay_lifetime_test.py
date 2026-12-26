@@ -16,7 +16,7 @@ import time
 root = Path(__file__).resolve().parents[1]
 source = (root / "desktop/macos/LibertyLink.swift").read_text()
 lifetime = source.split("// BEGIN MacRelayLifetime", 1)[1].split("// END MacRelayLifetime", 1)[0].split("\n", 1)[1]
-assert 'p.arguments = ["--bind", ip, "--port", port, "--parent-pipe"]' in source
+assert 'p.arguments = ["--bind", ip, "--port", port, "--parent-pipe", "--name", displayName]' in source
 assert "serverLifetime?.stop()" in source
 assert "guard server === process else { return }" in source
 assert "if let former = server { finishServer(former, code: former.terminationStatus) }" in source

@@ -73,3 +73,9 @@ The Python fixtures use fresh in-memory Node servers, temporary self-signed cert
 ### Launcher-owned private relay lifetime
 
 The bundled desktop relay uses an explicit stdin lifetime pipe. Starting a relay waits for its real game/discovery port binds; closing the launcher or explicitly stopping the relay closes the pipe and releases both ports. Manual dedicated-server use without `--parent-pipe` is unaffected. The game process is not shut down by this mechanism. Local invite addresses come from the running relay, not the selected remote server.
+
+Private LAN hosts may choose a 1–32 ASCII-character display label. New relays
+advertise the name through optional nonce-paired discovery; old relays still
+appear with their verified addresses and generic labels. The name is not an
+account identity, public listing, or host permission. Avoid personal details
+in LAN discovery labels. See the [discovery compatibility contract](../../dedicated-server/NAMED-DISCOVERY.md).

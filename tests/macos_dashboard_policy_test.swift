@@ -41,6 +41,12 @@ import Foundation
         func host(busy:Bool=false,game:Bool=false,running:Bool=false,iface:Bool=true,bind:String="10.0.0.1",port:String="27890",phase:MacHostPhase = .idle)->Bool {
             MacDashboardPolicy.canHost(busy:busy,gameRunning:game,running:running,interfaceReady:iface,bind:bind,port:port,phase:phase)
         }
+        precondition(MacDashboardPolicy.lanName("Friends-LAN_2"))
+        let wire = #"[{"ip":"10.0.0.2","port":27890,"players":1,"cap":4,"pingMs":18,"name":"Friends LAN"},{"ip":"10.0.0.3","port":27890,"players":2,"cap":4,"pingMs":20},{"ip":"10.0.0.4","port":27890,"players":0,"cap":4,"pingMs":12,"name":"unsafe/name"}]"#
+        let rows = try! JSONDecoder().decode([LANServer].self,from:Data(wire.utf8))
+        precondition(rows.count==3 && rows[0].advertisedName=="Friends LAN" && rows[1].advertisedName==nil && rows[2].advertisedName==nil)
+
+        for bad in ["", " leading", "trailing-", "bad/name", "bad\nname", "Příliš", String(repeating:"a",count:33)] { precondition(!MacDashboardPolicy.lanName(bad)) }
         precondition(host())
         precondition(!host(busy:true) && !host(game:true) && !host(running:true) && !host(iface:false))
         precondition(!host(bind:"127.0.0.1") && !host(port:"1023") && !host(port:"27891") && !host(phase:.stopping))

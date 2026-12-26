@@ -152,10 +152,9 @@ void ResetTrainerForLAN() {
         ClearTrainerWindscreen();
         if(b){g.windscreen_ped=g.ped;N(SET_CHAR_WILL_FLY_THROUGH_WINDSCREEN,{g.ped,1});}''')
     s=once(s,'llmp_native::trainer_network_active?"Avatar changes are visual for peers":"LOCAL CHEATS / F4"','llmp_native::trainer_network_active?(llmp_native::trainer_session_rights?(llmp_native::czech_ui()?"POVOLENO HOSTITELEM / F4":"HOST PERMITTED / F4"):(llmp_native::czech_ui()?"POUZE AVATAR / F4":"Avatar only / F4")):"LOCAL CHEATS / F4"')
-    s=once(s,'  for(int i=first;i<first+shown;++i){','''  const bool lan=llmp_native::trainer_network_active, free=!lan||TrainerLocalFreeRoam(), own=!lan||TrainerOwnVehicle()!=0;
-  for(int i=first;i<first+shown;++i){''')
-    s=once(s,'    Text(x+.026f,ry+.005f,it.label,.31f,245,245,241);','''    const bool locked=it.page<0&&it.act&&!llmp_native::trainer_permission_allowed(lan,llmp_native::trainer_session_rights,it.permission,free,own);
-    Text(x+.026f,ry+.005f,it.label,.31f,locked?142u:245u,locked?143u:245u,locked?143u:241u);''')
+    s=once(s,'  for(const auto& it:items) {','''  const bool lan=llmp_native::trainer_network_active, free=!lan||TrainerLocalFreeRoam(), own=!lan||TrainerOwnVehicle()!=0;
+  for(const auto& it:items) {''')
+    s=once(s,'    const bool locked=false;','    const bool locked=it.page<0&&it.act&&!llmp_native::trainer_permission_allowed(lan,llmp_native::trainer_session_rights,it.permission,free,own);')
     s=once(s,'''    else if (it.act) it.act(0);
   } else if (!toggle && (left || right) && it.act) {
     it.act(left ? -1 : 1);''','''    else if (it.act) {

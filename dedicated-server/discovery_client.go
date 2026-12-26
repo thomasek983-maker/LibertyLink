@@ -2,9 +2,7 @@
 package main
 import (
  "bytes"
- "crypto/rand"
  "encoding/binary"
- "encoding/json"
  "flag"
  "fmt"
  "net"
@@ -22,6 +20,7 @@ type DiscoveredServer struct {
  Players int `json:"players"`
  Cap int `json:"cap"`
  PingMS int64 `json:"pingMs"`
+ Name string `json:"name,omitempty"`
 }
 func interfaceAddresses()([]InterfaceAddress,[]net.IP){
  addresses:=[]InterfaceAddress{}
@@ -52,14 +51,19 @@ func interfaceAddresses()([]InterfaceAddress,[]net.IP){
 }
 func parseDiscovered(b,q []byte,peer net.IP,elapsed time.Duration)(DiscoveredServer,bool){
  var out DiscoveredServer
- if len(b)!=32||len(q)!=24||string(b[:8])!=ndReply||!bytes.Equal(b[8:24],q[8:24]){return out,false}
+ if len(b)!=32||len(q)!=24||string(b[:8])!=ndReply||string(q[:8])!=ndQuery||!bytes.Equal(b[8:24],q[8:24]){return out,false}
+ return parseDiscoveryEndpoint(b,peer,elapsed)
+}
+func parseDiscoveryEndpoint(b []byte,peer net.IP,elapsed time.Duration)(DiscoveredServer,bool){
+ var out DiscoveredServer
+ if len(b)<32{return out,false}
  ip:=net.IP(b[24:28]);port:=int(binary.BigEndian.Uint16(b[28:30]))
  if !localIP(ip.String())||!localIP(peer.String())||port<1024||int(b[31])!=nativeCap||b[30]>b[31]{return out,false}
  // Prefer the actual sender's address. A server may respond through a
  // different interface than the address on which its game socket listens.
  // The advertised endpoint is authoritative; loopback may never be advertised remotely.
  if ip.IsLoopback()&&!peer.IsLoopback(){return out,false}
- return DiscoveredServer{ip.String(),port,int(b[30]),int(b[31]),elapsed.Milliseconds()},true
+ return DiscoveredServer{IP:ip.String(),Port:port,Players:int(b[30]),Cap:int(b[31]),PingMS:elapsed.Milliseconds()},true
 }
 func discover(args []string)error{
  fs:=flag.NewFlagSet("discover",flag.ContinueOnError)
@@ -71,22 +75,5 @@ func discover(args []string)error{
  _,targets:=interfaceAddresses()
  if *target!=""{if !localIP(*target){return fmt.Errorf("target must be private IPv4")};targets=append(targets,net.ParseIP(*target).To4())}
  c,e:=net.ListenUDP("udp4",&net.UDPAddr{IP:net.IPv4zero});if e!=nil{return e};defer c.Close()
- q:=make([]byte,24);copy(q,ndQuery);if _,e=rand.Read(q[8:]);e!=nil{return e}
- sent:=map[string]bool{}
- start:=time.Now()
- for _,ip:=range targets{if sent[ip.String()]{continue};sent[ip.String()]=true;_,_=c.WriteToUDP(q,&net.UDPAddr{IP:ip,Port:*port})}
- if e=c.SetReadDeadline(start.Add(time.Duration(*timeout)*time.Millisecond));e!=nil{return e}
- found:=map[string]DiscoveredServer{}
- var buf [128]byte
- for {
-  n,peer,e:=c.ReadFromUDP(buf[:]);if e!=nil{if ne,ok:=e.(net.Error);ok&&ne.Timeout(){break};return e}
-  if s,ok:=parseDiscovered(buf[:n],q,peer.IP,time.Since(start));ok{
-   key:=net.JoinHostPort(s.IP,fmt.Sprint(s.Port))
-   if _,exists:=found[key];!exists{found[key]=s}
-  }
- }
- out:=[]DiscoveredServer{}
- for _,s:=range found{out=append(out,s)}
- sort.Slice(out,func(i,j int)bool{return out[i].PingMS<out[j].PingMS})
- return json.NewEncoder(os.Stdout).Encode(out)
+ return scanDiscovered(c,targets,*port,time.Duration(*timeout)*time.Millisecond,os.Stdout)
 }

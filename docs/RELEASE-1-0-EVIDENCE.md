@@ -23,6 +23,8 @@ LAN relay publicly.
 
 **Subsequent checks:** [run 51963798429](https://github.com/thomasek983-maker/LibertyLink/actions/runs/51963798429) (source `3f983fe`) passed 42/42 portable C++/Go and 68 Node, source-only archive, Mac and Tauri jobs. Its Windows native job stopped at a portable test’s constant NaN expression under MSVC; that expression was corrected. [run 51964859940](https://github.com/thomasek983-maker/LibertyLink/actions/runs/51964859940) (source `8468669`) passed Windows actual Rust/Go and C#/Go relay lifetime and MSVC tests, plus compact React layout. Its real Apple ARM64 Swift/Go lifetime tests passed five cases; a static source contract still referenced the old inline exit callback and was updated to check the guarded cleanup function. The full Apple app build was not reached in that targeted run.
 
+**5fe3d9f exact matched package:** [source build 51965962791](https://github.com/thomasek983-maker/LibertyLink/actions/runs/51965962791) passed Windows native, Tauri, Apple ARM64 compile/package, Chromium visuals and control-plane QA (45 portable + 71 Node, actual encrypted restore and 576 TLS exchanges); its integrated Windows native UI test passed with Join visible at 1044×788, but the disposable WebView2 log cleanup initially failed. [Artifact-only package repair 51967654479](https://github.com/thomasek983-maker/LibertyLink/actions/runs/51967654479) reused the exact hashed Windows binaries and original Mac artifact; installer/native window and exact pair verification passed. This is separate from newer trainer, discovery and recovery work.
+
 The exact integrated source changes as defects are fixed. Validation artifacts
 must be associated with their own exact source marker rather than relabeled
 as a later commit.
@@ -47,3 +49,10 @@ as a later commit.
    are met evaluate public exposure and 1.0.
 
 See the full [final acceptance checklist](FINAL-ACCEPTANCE-CHECKLIST.md).
+
+## Additional development evidence (not part of the 5fe3d9f package)
+
+- Optional named LAN discovery: real old/new CLI compatibility and unchanged legacy preflight; desktop labels are bounded and non-authoritative.
+- F4 shared trainer redesign and focus/held-key safeguards: actual generated Windows/Mac dispatch and portable EN/CZ draw and mouse-hit tests pass. No safe exclusive native mouse provider has been proven; both production adapters still use keyboard.
+- Default-off recovery code: 84/84 Node tests, actual disposable Go TLS revocation test, actual Node/JSDOM portal recovery. No CLI/env/Caddy/public activation. Sanitized snapshots remove codes; older passwords may return when restoring a historical snapshot.
+- Operator-only closed-source staging: disposable exact archive simulation, atomic source swap/rollback, verified no private/live service mutations.

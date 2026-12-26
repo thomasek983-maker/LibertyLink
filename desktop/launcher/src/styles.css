@@ -162,3 +162,5 @@ button:focus-visible,input:focus-visible,select:focus-visible{outline:2px solid 
   .server-browser-layout .official-server-row{padding:10px;gap:8px}
   .server-browser-layout .official-server-actions{gap:5px}
 }
+
+.local-relay-name{font-size:14px;font-weight:700;color:#e9f4ed;margin:0 0 12px;overflow-wrap:anywhere}

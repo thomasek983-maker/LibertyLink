@@ -19,6 +19,10 @@
   const accountStatus = $('#account-status'), serverStatus = $('#server-status'), adminStatus = $('#admin-status'), results = $('#server-results');
   const registerButton = accountForm.querySelector('button[value="register"]');
   const logoutButton = $('[data-logout]'), security = $('#security'), passwordForm = $('#password-form'), preferenceForm = $('#preference-form');
+  const recoveryManage=$('#recovery-manage'), recoveryReset=$('#recovery-reset');
+  const recoveryManageForm=$('#recovery-manage-form'), recoveryResetForm=$('#recovery-reset-form');
+  const recoveryManageStatus=$('#recovery-manage-status'), recoveryResetStatus=$('#recovery-reset-status');
+  const recoveryReceipt=$('#recovery-receipt'), recoveryCode=$('#recovery-code'), recoveryCopy=$('#recovery-copy');
   let session = null, adminKey = null, verified = false, registrationOpen = false;
   let generation = 0, authBusy = false, logoutBusy = false, adminBusy = false, accountBusy = false, accountVerified = false;
   const modes = ['Freeroam','Jobs','Racing','Minigames'];
@@ -52,14 +56,15 @@
       online:s.online,players:s.players,joinable:s.joinable,reason:s.reason
     }};
   }
-  async function call(path,{method='GET',body,bearer}={}) {
+  async function call(path,{method='GET',body,bearer,privateResponse=false}={}) {
     if (!origin) throw new Error('configuration');
     const response = await fetch(origin+path,{
       method,headers:{...(body===undefined?{}:{'Content-Type':'application/json'}),...(bearer?{Authorization:'Bearer '+bearer}:{})},
-      body:body===undefined?undefined:JSON.stringify(body),credentials:'omit',redirect:'error',cache:'no-store',
+      body:body===undefined?undefined:JSON.stringify(body),credentials:'omit',redirect:'error',cache:'no-store',referrerPolicy:'no-referrer',
       signal:AbortSignal.timeout(8000)
     });
     if (!response.ok) {const error = new Error('http');error.status=response.status;throw error;}
+    if(privateResponse&&!response.headers.get('cache-control')?.split(',').some(value=>value.trim().toLowerCase()==='no-store'))throw new Error('contract');
     if (response.headers.get('content-type')?.split(';')[0].trim().toLowerCase() !== 'application/json' ||
         Number(response.headers.get('content-length')) > 32768 || !response.body) throw new Error('contract');
     const reader=response.body.getReader(), chunks=[];let size=0;
@@ -89,13 +94,20 @@
     if (server.online&&server.joinable) status.classList.add('success-text');
     article.append(icon,desc,status);return article;
   }
-  function accountReady(){return !!session&&verified&&accountVerified&&Date.now()<session.expiresAt&&!accountBusy&&!logoutBusy;}
+  function accountReady(){return !!session&&verified&&accountVerified&&Date.now()<session.expiresAt&&!accountBusy&&!logoutBusy&&!recoveryBusy;}
   function controls() {
-    lock(accountForm,!verified||authBusy||logoutBusy||!!session);
+    lock(accountForm,!verified||authBusy||logoutBusy||recoveryBusy||!!session);
     registerButton.disabled = registerButton.disabled || !registrationOpen;
-    logoutButton.disabled = logoutBusy || accountBusy;
+    logoutButton.disabled = logoutBusy || accountBusy || recoveryBusy;
     lock(preferenceForm,!accountReady());
     lock(security,!accountReady());
+    const manageVisible=recoveryAvailable()&&!!session&&accountVerified&&Date.now()<session.expiresAt;
+    const resetVisible=recoveryAvailable()&&!session;
+    recoveryManage.hidden=!manageVisible;recoveryReset.hidden=!resetVisible;
+    if(!recoveryReceipt.hidden&&(!manageVisible||!recoveryManage.open||Date.now()>=receiptExpiresAt))clearRecovery();
+    lock(recoveryManageForm,!manageVisible||!accountReady());
+    lock(recoveryResetForm,!resetVisible||authBusy||logoutBusy||accountBusy||recoveryBusy);
+    recoveryCopy.disabled=recoveryReceipt.hidden||!manageVisible||!accountReady()||!recoveryManage.open;
     lock(adminForm,!verified||!localAdmin||adminBusy);
     lock(settingsForm,!verified||!localAdmin||!adminKey||adminBusy);
     settingsForm.elements.mode.disabled = true;
@@ -103,6 +115,7 @@
   }
   function setReady(value,open=false) {
     verified=value;registrationOpen=value&&open;
+    if(!value){recoveryEnabled=false;clearRecovery({close:true});}
     controls();
     if (session&&!value) {accountVerified=false;setStatus(accountStatus,lang('Directory verification is pending; this account has not been rechecked.','Ověřování služby probíhá; tento účet ještě nebyl znovu ověřen.'));}
     if (!session&&!authBusy&&!logoutBusy) {
@@ -112,7 +125,7 @@
     }
   }
   async function refresh() {
-    const request = ++generation;
+    const request = ++generation, interruptedRecovery=recoveryBusy;
     results.replaceChildren();accountVerified=false;setReady(false);
     if (!origin) {
       results.append(row({name:'LibertyLink Community',description:lang('Official community project; gameplay not yet verified','Oficiální komunitní projekt; hra zatím nebyla ověřena')}));
@@ -149,12 +162,62 @@
           }
         }
       }
+      await checkRecoveryCapability(request,interruptedRecovery);
     } catch {
       if (request!==generation) return;
       setStatus(serverStatus,lang('Could not verify the live directory.','Nelze ověřit živý seznam.'),'error');
       setReady(false);
     }
   }
+  // Recovery capability and receipt are deliberately ephemeral. A refresh,
+  // identity transition, hidden page or closed panel invalidates any pending
+  // UI result; a response from that older context cannot reveal a secret.
+  let recoveryEnabled=false,recoveryBusy=false,recoveryEpoch=0,receiptTimer=null,receiptExpiresAt=0;
+  const exact=(value,key,expected)=>object(value)&&Object.keys(value).length===1&&Object.hasOwn(value,key)&&value[key]===expected;
+  const canonicalRecoveryCode=value=>typeof value==='string'&&value.length===43&&/^[A-Za-z0-9_-]{42}[AEIMQUYcgkosw048]$/.test(value);
+  const wellFormedPassword=value=>typeof value==='string'&&!Array.from(value).some(ch=>ch.length===1&&ch.charCodeAt(0)>=0xd800&&ch.charCodeAt(0)<=0xdfff);
+  const recoveryCurrentPassword=value=>wellFormedPassword(value)&&value.length>0&&new TextEncoder().encode(value).length<=128;
+  const recoveryNewPassword=value=>recoveryCurrentPassword(value)&&Array.from(value).length>=12;
+  const recoveryAvailable=()=>!!origin&&verified&&recoveryEnabled;
+  function clearRecovery({close=false}={}){
+    ++recoveryEpoch;
+    // A mutation interrupted before its result is known requires a fresh
+    // capability check before another request, not an automatic retry.
+    if(recoveryBusy){
+      recoveryEnabled=false;
+      if(verified)setStatus(accountStatus,lang("Recovery request interrupted. It may have completed; refresh before using recovery again.","Požadavek na obnovu byl přerušen. Mohl proběhnout; před další obnovou obnov seznam."),"error");
+    }
+    if(receiptTimer!==null){window.clearTimeout(receiptTimer);receiptTimer=null;}
+    receiptExpiresAt=0;recoveryCode.textContent='';recoveryReceipt.hidden=true;recoveryCopy.disabled=true;
+    recoveryManageForm.reset();recoveryResetForm.reset();
+    setStatus(recoveryManageStatus,'');setStatus(recoveryResetStatus,'');
+    if(close){recoveryManage.open=false;recoveryReset.open=false;}
+  }
+  function revealRecoveryCode(code,current){
+    recoveryCode.textContent=code;
+    receiptExpiresAt=Math.min(Date.now()+60000,current.expiresAt);
+    recoveryReceipt.hidden=false;
+    const stamp=recoveryEpoch;
+    receiptTimer=window.setTimeout(()=>{
+      if(stamp!==recoveryEpoch)return;
+      clearRecovery();controls();
+      if(recoveryAvailable()&&session===current)setStatus(recoveryManageStatus,lang('The displayed code was cleared. If you did not save it, generate a replacement while signed in.','Zobrazený kód byl skryt. Pokud sis ho neuložil, vytvoř nový kód, dokud jsi přihlášen.'),'error');
+    },Math.max(0,receiptExpiresAt-Date.now()));
+  }
+  async function checkRecoveryCapability(request,interruptedRecovery){
+    if(request!==generation||!verified||!origin)return;
+    try{
+      const result=await call('/v1/recovery');
+      if(request!==generation||!verified)return;
+      recoveryEnabled=!interruptedRecovery&&!recoveryBusy&&exact(result,'enabled',true);
+      if(interruptedRecovery)setStatus(accountStatus,lang('Recovery request interrupted. It may have completed; refresh again after it settles.','Požadavek na obnovu byl přerušen. Mohl proběhnout; po dokončení obnov seznam znovu.'),'error');
+    }catch{
+      if(request!==generation||!verified)return;
+      recoveryEnabled=false; // 404 is the normal opt-out response.
+    }
+    controls();
+  }
+
   const usernameValid = value => typeof value==='string' && /^[A-Za-z0-9_-]{3,24}$/.test(value);
   function checkedSession(data,expected) {
     if (!object(data)||!object(data.account)||!usernameValid(data.account.username)||
@@ -169,19 +232,19 @@
       ['Freeroam','Jobs','Racing','Minigames'].includes(profile.preferredMode)&&Date.now()<expected.expiresAt;
   }
   function forgetSession() {
-    session=null;accountVerified=false;passwordForm.reset();preferenceForm.reset();security.open=false;
+    session=null;accountVerified=false;clearRecovery({close:true});passwordForm.reset();preferenceForm.reset();security.open=false;
     $('#account-name').textContent='';$('#account-user').hidden=true;accountForm.hidden=false;controls();
   }
   accountForm.addEventListener('submit',async e=>{
     e.preventDefault();
     const action=e.submitter?.value;
-    if (!verified||authBusy||logoutBusy||session||!['login','register'].includes(action)||(action==='register'&&!registrationOpen)) return;
+    if (!verified||authBusy||logoutBusy||recoveryBusy||session||!['login','register'].includes(action)||(action==='register'&&!registrationOpen)) return;
     const fields=new FormData(accountForm),username=fields.get('username'),password=fields.get('password');
     if (!usernameValid(username)||typeof password!=='string'||(action==='register'?Array.from(password).length:password.length)<12||new TextEncoder().encode(password).length>128) {
       setStatus(accountStatus,authError({status:400}),'error');return;
     }
     const request=generation;
-    authBusy=true;controls();
+    clearRecovery({close:true});authBusy=true;controls();
     try {
       const data=await call(action==='login'?'/v1/login':'/v1/accounts',{method:'POST',body:{username,password}});
       const next=checkedSession(data,username);
@@ -194,7 +257,7 @@
         setStatus(accountStatus,lang('The verification changed. The request may have completed; verify again before retrying.','Ověření se změnilo. Požadavek mohl proběhnout; před opakováním znovu ověř službu.'),'error');
         return;
       }
-      session=next;accountVerified=true;preferenceForm.elements.preferredMode.value=profile.preferredMode;
+      clearRecovery({close:true});session=next;accountVerified=true;preferenceForm.elements.preferredMode.value=profile.preferredMode;
       $('#account-name').textContent=next.username;accountForm.hidden=true;$('#account-user').hidden=false;
       setStatus(accountStatus,lang('Signed in.','Přihlášeno.'),'success');
     } catch(error) {
@@ -202,7 +265,7 @@
     } finally {accountForm.elements.password.value='';authBusy=false;controls();}
   });
   logoutButton.addEventListener('click',async()=>{
-    if (!session||logoutBusy||accountBusy) return;
+    if (!session||logoutBusy||accountBusy||recoveryBusy) return;
     const old=session;logoutBusy=true;forgetSession();
     try {
       const data=await call('/v1/logout',{method:'POST',bearer:old.token});
@@ -227,7 +290,7 @@
   });
   async function revokeAll(route,body){
     if(!accountReady()){controls();return;}
-    const current=session;accountBusy=true;passwordForm.reset();controls();
+    const current=session;clearRecovery({close:true});accountBusy=true;passwordForm.reset();controls();
     try{
       const result=await call('/v1/'+route,{method:'POST',bearer:current.token,body});
       if(!object(result)||result.signedOut!==true)throw new Error('contract');
@@ -248,6 +311,99 @@
     void revokeAll('password',{currentPassword:fields.currentPassword,newPassword:fields.newPassword});
   });
   $('[data-logout-all]').addEventListener('click',()=>void revokeAll('logout-all'));
+  recoveryManageForm.addEventListener('submit',async e=>{
+    e.preventDefault();
+    const action=e.submitter?.value,current=session,request=generation;
+    const allowed=recoveryAvailable()&&accountReady()&&recoveryManage.open&&document.visibilityState!=='hidden';
+    const fields=new FormData(recoveryManageForm),currentPassword=fields.get('currentPassword'),confirmed=fields.has('confirm');
+    clearRecovery();
+    if(!allowed||!current||!['generate','revoke'].includes(action)){controls();return;}
+    if(!confirmed||!recoveryCurrentPassword(currentPassword)){
+      setStatus(recoveryManageStatus,lang('Enter your current password and confirm the operation.','Zadej současné heslo a potvrď operaci.'),'error');controls();return;
+    }
+    const stamp=recoveryEpoch;
+    recoveryBusy=true;controls();
+    const currentContext=()=>request===generation&&stamp===recoveryEpoch&&recoveryAvailable()&&session===current&&accountVerified&&Date.now()<current.expiresAt&&recoveryManage.open&&document.visibilityState!=='hidden';
+    try{
+      const result=await call(action==='generate'?'/v1/recovery/generate':'/v1/recovery/revoke',{method:'POST',bearer:current.token,body:{currentPassword},privateResponse:true});
+      if(!currentContext()){clearRecovery();return;}
+      if(action==='generate'){
+        if(!object(result)||Object.keys(result).length!==1||!Object.hasOwn(result,'recoveryCode')||!canonicalRecoveryCode(result.recoveryCode))throw new Error('contract');
+        revealRecoveryCode(result.recoveryCode,current);
+        setStatus(recoveryManageStatus,lang('Replacement code generated. Save it privately now.','Nový kód byl vytvořen. Ulož si ho soukromě.'),'success');
+      }else{
+        if(!exact(result,'revoked',true))throw new Error('contract');
+        setStatus(recoveryManageStatus,lang('Recovery code revoked.','Záchranný kód byl zrušen.'),'success');
+      }
+    }catch(error){
+      if(!currentContext()){clearRecovery();return;}
+      if(error.status===401){
+        forgetSession();
+        setStatus(accountStatus,lang('Your session could not be verified. Sign in again.','Relaci se nepodařilo ověřit. Přihlas se znovu.'),'error');
+      }else if(!error.status||error.status>=500||error.status===404){
+        clearRecovery(); // result uncertain or capability withdrawn
+        setStatus(accountStatus,lang('Recovery operation not confirmed. It may have completed; refresh before trying again.','Operace obnovy nebyla potvrzena. Mohla proběhnout; před dalším pokusem obnov seznam.'),'error');
+      }else setStatus(recoveryManageStatus,error.status===429?lang('Too many requests. Try again later.','Příliš mnoho požadavků. Zkus to později.'):lang('Recovery request denied. Check your current password.','Požadavek na obnovu byl odmítnut. Zkontroluj současné heslo.'),'error');
+    }finally{recoveryBusy=false;controls();}
+  });
+  recoveryResetForm.addEventListener('submit',async e=>{
+    e.preventDefault();
+    const allowed=recoveryAvailable()&&!session&&!authBusy&&!logoutBusy&&!accountBusy&&!recoveryBusy&&recoveryReset.open&&document.visibilityState!=='hidden';
+    const fields=new FormData(recoveryResetForm);
+    const username=fields.get('username'),code=fields.get('recoveryCode'),newPassword=fields.get('newPassword'),confirmation=fields.get('confirmPassword');
+    clearRecovery();
+    if(!allowed){controls();return;}
+    if(!usernameValid(username)||!canonicalRecoveryCode(code)||!recoveryNewPassword(newPassword)||newPassword!==confirmation){
+      setStatus(recoveryResetStatus,lang('Check your username, recovery code and matching new passwords.','Zkontroluj uživatelské jméno, záchranný kód a shodu nových hesel.'),'error');controls();return;
+    }
+    const request=generation,stamp=recoveryEpoch;
+    recoveryBusy=true;controls();
+    const currentContext=()=>request===generation&&stamp===recoveryEpoch&&recoveryAvailable()&&!session&&recoveryReset.open&&document.visibilityState!=='hidden';
+    try{
+      const result=await call('/v1/recovery/reset',{method:'POST',body:{username,recoveryCode:code,newPassword},privateResponse:true});
+      if(!currentContext()){clearRecovery();return;}
+      if(!exact(result,'signedOut',true))throw new Error('contract');
+      accountForm.reset();
+      setStatus(recoveryResetStatus,lang('Password reset. The code was consumed; sign in with your new password.','Heslo bylo obnoveno. Kód byl spotřebován; přihlas se novým heslem.'),'success');
+      setStatus(accountStatus,lang('Sign in with your new LibertyLink password.','Přihlas se novým heslem LibertyLink.'),'success');
+    }catch(error){
+      if(!currentContext()){clearRecovery();return;}
+      if(!error.status||error.status>=500||error.status===404){
+        clearRecovery();
+        setStatus(accountStatus,lang('Password reset not confirmed. It may have completed; refresh and try signing in before retrying recovery.','Obnova hesla nebyla potvrzena. Mohla proběhnout; obnov seznam a nejprve zkus přihlášení, než zopakuješ obnovu.'),'error');
+      }else setStatus(recoveryResetStatus,error.status===429?lang('Too many requests. Try again later.','Příliš mnoho požadavků. Zkus to později.'):lang('Recovery denied. Check the username, code and new password.','Obnova byla odmítnuta. Zkontroluj uživatelské jméno, kód a nové heslo.'),'error');
+    }finally{recoveryBusy=false;controls();}
+  });
+  recoveryCopy.addEventListener('click',async()=>{
+    if(recoveryReceipt.hidden||!recoveryAvailable()||!accountReady()||!recoveryManage.open||Date.now()>=receiptExpiresAt||document.visibilityState==='hidden'){
+      clearRecovery();controls();return;
+    }
+    const stamp=recoveryEpoch,code=recoveryCode.textContent;
+    if(!canonicalRecoveryCode(code)){clearRecovery();controls();return;}
+    try{
+      if(!navigator.clipboard?.writeText)throw new Error('clipboard');
+      await navigator.clipboard.writeText(code);
+      if(stamp===recoveryEpoch&&!recoveryReceipt.hidden)setStatus(recoveryManageStatus,lang('Copied deliberately. Store safely and clear the clipboard.','Kód byl zkopírován. Bezpečně ho ulož a vymaž schránku.'),'success');
+    }catch{
+      if(stamp===recoveryEpoch&&!recoveryReceipt.hidden)setStatus(recoveryManageStatus,lang('Clipboard unavailable; select the displayed code yourself.','Schránka není dostupná; označ zobrazený kód ručně.'),'error');
+    }
+  });
+  // Clearing on collapse, tab hide, history navigation and pagehide prevents
+  // restoration of a displayed receipt from the back-forward cache.
+  for(const panel of [recoveryManage,recoveryReset]){
+    // Clear as soon as a user activates a closing summary; toggle also
+    // covers keyboard/API state changes and is a fallback for other clients.
+    panel.querySelector('summary').addEventListener('click',()=>{if(panel.open){clearRecovery();controls();}});
+    panel.addEventListener('toggle',()=>{if(!panel.open&&!panel.hidden){clearRecovery();controls();}});
+  }
+  document.addEventListener('visibilitychange',()=>{
+    if(document.visibilityState==='hidden'){clearRecovery();controls();}
+  });
+  window.addEventListener('pagehide',()=>{clearRecovery({close:true});controls();});
+  window.addEventListener('pageshow',e=>{if(e.persisted)void refresh();});
+  window.addEventListener('hashchange',()=>{clearRecovery({close:true});controls();});
+  window.addEventListener('popstate',()=>{clearRecovery({close:true});controls();});
+
   adminForm.addEventListener('submit',async e=>{
     e.preventDefault();if(!verified||!localAdmin||adminBusy)return;
     const entered=adminForm.elements.key.value;const request=generation;adminBusy=true;controls();

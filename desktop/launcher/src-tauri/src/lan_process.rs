@@ -26,7 +26,14 @@ pub(crate) fn stop(child: &mut Child) {
     let _ = child.wait();
 }
 
-pub(crate) fn start(binary: &Path, bind: Ipv4Addr, port: u16, discovery: u16) -> Result<Child, &'static str> {
+pub(crate) fn valid_name(name:&str)->bool {
+    let b=name.as_bytes();
+    !b.is_empty() && b.len()<=32 && b[0].is_ascii_alphanumeric() && b[b.len()-1].is_ascii_alphanumeric() &&
+        b.iter().all(|c|c.is_ascii_alphanumeric()||matches!(*c,b' '|b'_'|b'-'))
+}
+
+pub(crate) fn start(binary: &Path, bind: Ipv4Addr, port: u16, discovery: u16, name:&str) -> Result<Child, &'static str> {
+    if !valid_name(name){return Err("Choose a 1–32 character private LAN display name.");}
     if port < 1024 || (discovery != 0 && (discovery < 1024 || discovery == port)) {
         return Err("Choose a game port distinct from the discovery port.");
     }
@@ -36,7 +43,7 @@ pub(crate) fn start(binary: &Path, bind: Ipv4Addr, port: u16, discovery: u16) ->
         command.creation_flags(0x08000000); // CREATE_NO_WINDOW
     }
     let mut child=command
-        .args(["--bind",&bind.to_string(),"--port",&port.to_string(),"--discovery-port",&discovery.to_string(),"--parent-pipe"])
+        .args(["--bind",&bind.to_string(),"--port",&port.to_string(),"--discovery-port",&discovery.to_string(),"--parent-pipe","--name",name])
         .stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::null())
         .spawn().map_err(|_|"Could not start the bundled LAN relay.")?;
     let Some(stdout)=child.stdout.take() else {
@@ -92,7 +99,7 @@ mod tests {
     #[test]
     fn actual_relay_success_requires_both_binds() {
         let a=socket();let b=socket();let p=port(&a);let d=port(&b);drop((a,b));
-        let mut child=start(&binary(),Ipv4Addr::LOCALHOST,p,d).unwrap();
+        let mut child=start(&binary(),Ipv4Addr::LOCALHOST,p,d,"Fixture LAN").unwrap();
         assert!(child.try_wait().unwrap().is_none());
         assert!(UdpSocket::bind((Ipv4Addr::LOCALHOST,p)).is_err());
         assert!(UdpSocket::bind((Ipv4Addr::LOCALHOST,d)).is_err());
@@ -103,7 +110,7 @@ mod tests {
     #[test]
     fn parent_pipe_eof_releases_both_ports_without_kill() {
         let a=socket();let b=socket();let p=port(&a);let d=port(&b);drop((a,b));
-        let mut child=start(&binary(),Ipv4Addr::LOCALHOST,p,d).unwrap();
+        let mut child=start(&binary(),Ipv4Addr::LOCALHOST,p,d,"Fixture LAN").unwrap();
         let parent=child.stdin.take().expect("launcher must hold the lifetime pipe");
         assert!(child.try_wait().unwrap().is_none());
         drop(parent);
@@ -120,15 +127,23 @@ mod tests {
     fn occupied_game_and_discovery_ports_never_report_success() {
         let occupied=socket();let game=port(&occupied);
         let b=socket();let d=port(&b);drop(b);
-        assert!(start(&binary(),Ipv4Addr::LOCALHOST,game,d).is_err());
+        assert!(start(&binary(),Ipv4Addr::LOCALHOST,game,d,"Fixture LAN").is_err());
         let next=socket();let p=port(&next);drop(next);
-        assert!(start(&binary(),Ipv4Addr::LOCALHOST,p,game).is_err());
+        assert!(start(&binary(),Ipv4Addr::LOCALHOST,p,game,"Fixture LAN").is_err());
         // The helper reaps the failed relay rather than leaving its game port.
         assert!(UdpSocket::bind((Ipv4Addr::LOCALHOST,p)).is_ok());
         assert!(UdpSocket::bind((Ipv4Addr::LOCALHOST,game)).is_err());
     }
     #[test]
+    fn invalid_names_refuse_without_spawn() {
+        for name in ["", " leading", "trailing-", "bad/name", "bad\nname", "Příliš", "123456789012345678901234567890123"] {
+            assert!(!valid_name(name));
+            assert!(start(Path::new("not-a-program"),Ipv4Addr::LOCALHOST,27890,27891,name).is_err());
+        }
+        assert!(valid_name("Friends-LAN_2"));
+    }
+    #[test]
     fn conflicting_ports_refuse_without_spawn() {
-        assert!(start(Path::new("not-a-program"),Ipv4Addr::LOCALHOST,27891,27891).is_err());
+        assert!(start(Path::new("not-a-program"),Ipv4Addr::LOCALHOST,27891,27891,"Fixture LAN").is_err());
     }
 }

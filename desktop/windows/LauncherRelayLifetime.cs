@@ -5,12 +5,16 @@ namespace LibertyLink;
 internal static class LauncherRelayLifetime {
     // Only the launcher-managed private relay receives this flag. Manual
     // dedicated-server processes intentionally remain independent of stdin.
-    internal static ProcessStartInfo StartInfo(string executable,string ip,int port){
+    internal static bool ValidName(string? name)=>name is not null && name.Length is >=1 and <=32 &&
+        char.IsAsciiLetterOrDigit(name[0]) && char.IsAsciiLetterOrDigit(name[^1]) &&
+        name.All(c=>char.IsAsciiLetterOrDigit(c)||c is ' ' or '-' or '_');
+    internal static ProcessStartInfo StartInfo(string executable,string ip,int port,string name="LibertyLink Session"){
+        if(!ValidName(name))throw new ArgumentException("Choose a 1–32 character private LAN display name.",nameof(name));
         var info=new ProcessStartInfo(executable){UseShellExecute=false,CreateNoWindow=true,
             RedirectStandardOutput=true,RedirectStandardError=true,RedirectStandardInput=true};
         info.ArgumentList.Add("--bind");info.ArgumentList.Add(ip);
         info.ArgumentList.Add("--port");info.ArgumentList.Add(port.ToString(System.Globalization.CultureInfo.InvariantCulture));
-        info.ArgumentList.Add("--parent-pipe");
+        info.ArgumentList.Add("--parent-pipe");info.ArgumentList.Add("--name");info.ArgumentList.Add(name);
         return info;
     }
     internal static void Stop(Process child){

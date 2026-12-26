@@ -61,11 +61,28 @@ int main(int argc,char** argv){
  delayed.observe(matching,authority,42,after);
  assert(delayed.status(authority,42,after)==ACLWriteStatus::Confirmed);
  assert(delayed.allows_edits(authority,42,after));
- // Rejected or lost requests remain locked until a verified reconnect;
- // a new Client starts with an empty ACLWrite and needs a fresh snapshot.
+ // Rejected or lost requests stay locked in their epoch unless a later
+ // matching revision confirms them. A verified newer epoch may retire the
+ // obsolete request only after fresh matching authority is observed.
  delayed.begin(authority,matching.revision,ACLCommand::SetDefault,aclHeal,0,after);
  delayed.observe(matching,authority,42,after+std::chrono::seconds(3));
  assert(!delayed.allows_edits(authority,42,after+std::chrono::seconds(3)));
+ // Missing authority, a story-only edge, a wrong recipient, and an
+ // unrelated old revision cannot relinquish an unconfirmed write.
+ auto next=authority;next.epoch++;
+ auto fresh=matching;fresh.epoch=next.epoch;fresh.revision++;
+ assert(!delayed.allows_edits(next,42,after+std::chrono::seconds(3)));
+ delayed.observe(matching,next,42,after+std::chrono::seconds(3));
+ assert(!delayed.allows_edits(next,42,after+std::chrono::seconds(3)));
+ auto wrong_recipient=fresh;wrong_recipient.recipient=55;
+ delayed.observe(wrong_recipient,next,42,after+std::chrono::seconds(3));
+ assert(!delayed.allows_edits(next,42,after+std::chrono::seconds(3)));
+ auto wrong_revision=fresh;wrong_revision.revision=matching.revision;
+ delayed.observe(wrong_revision,next,42,after+std::chrono::seconds(3));
+ assert(!delayed.allows_edits(next,42,after+std::chrono::seconds(3)));
+ delayed.observe(fresh,next,42,after+std::chrono::seconds(3));
+ assert(delayed.status(next,42,after+std::chrono::seconds(3))==ACLWriteStatus::Idle);
+ assert(delayed.allows_edits(next,42,after+std::chrono::seconds(3)));
  delayed={};assert(delayed.allows_edits(authority,42,after));
  if(argc!=2&&argc!=3)return 0;
  const bool delayed_proxy=argc==3;

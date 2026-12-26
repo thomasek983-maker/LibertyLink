@@ -72,7 +72,7 @@ def files(sha):
     for required in ('community-server/server.mjs','community-server/deploy/libertylink-community.service',
                      'community-server/deploy/community-ctl.py','community-server/deploy/check-public.py',
                      'community-server/deploy/verify-community-backup.mjs','community-server/verify-route-catalog.mjs',
-                     'community-server/verify-route-catalog.test.mjs','website/community.html','VERSION','LICENSE'):
+                     'community-server/verify-route-catalog.test.mjs','community-server/recovery.test.mjs','website/community.html','VERSION','LICENSE'):
         if required not in found:raise ValueError('Missing expected control-plane source: '+required)
     return found
 

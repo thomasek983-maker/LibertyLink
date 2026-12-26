@@ -21,14 +21,21 @@ const json = (res, status, data) => {
 };
 class HttpError extends Error { constructor(status, message){ super(message); this.status=status; } }
 const reject = (status, message) => { throw new HttpError(status,message); };
-async function body(req) {
+async function body(req, {uniqueStrings=false}={}) {
   if ((req.headers['content-type'] ?? '').split(';')[0] !== 'application/json') reject(415,'JSON required');
   let size=0; const chunks=[];
   for await (const chunk of req) { size += chunk.length; if (size>8192) reject(413,'Request too large'); chunks.push(chunk); }
-  let value; try { value=JSON.parse(new TextDecoder('utf-8',{fatal:true,ignoreBOM:true}).decode(Buffer.concat(chunks))); } catch { reject(400,'Invalid JSON'); }
+  let value, raw; try { raw=new TextDecoder('utf-8',{fatal:true,ignoreBOM:true}).decode(Buffer.concat(chunks)); value=JSON.parse(raw); } catch { reject(400,'Invalid JSON'); }
   if (!value || Array.isArray(value) || typeof value !== 'object') reject(400,'Expected JSON object');
+  // Recovery messages consist only of string keys and values. JSON.parse
+  // already checked syntax; count lexical JSON strings to reject duplicate
+  // keys (including equivalent escaped names) instead of accepting last-wins.
+  if (uniqueStrings && (Object.values(value).some(v=>typeof v!=='string') ||
+      (raw.match(/"(?:[^"\\\u0000-\u001f]|\\(?:["\\/bfnrt]|u[0-9a-fA-F]{4}))*"/g)?.length??0)!==2*Object.keys(value).length)) reject(400,'Invalid recovery request');
   return value;
 }
+const recoveryCode=value=>typeof value==='string' && /^[A-Za-z0-9_-]{43}$/.test(value) && Buffer.from(value,'base64url').toString('base64url')===value;
+const exactFields=(value,keys)=>Object.keys(value).length===keys.length && keys.every(k=>Object.hasOwn(value,k));
 const sameToken=(a,b)=>typeof a==='string' && typeof b==='string' && timingSafeEqual(Buffer.from(digest(a),'hex'),Buffer.from(digest(b),'hex'));
 const valueFields=['name','description','mode','maxPlayers','allowRegistration'];
 const activities = ['Freeroam','Jobs','Racing','Minigames'];
@@ -46,7 +53,8 @@ function validateSettings(input, existing) {
 }
 const assets = new Map([['index.html','text/html'],['community.html','text/html'],['getting-started.html','text/html'],['server-guide.html','text/html'],['styles.css','text/css'],['experience.css','text/css'],['app.js','text/javascript'],['experience.js','text/javascript'],['community.js','text/javascript'],['community-config.js','text/javascript'],['assets/liberty-city.svg','image/svg+xml'],['libertylink-identity.css','text/css'],['libertylink-redesign.css','text/css'],['fonts/Barlow-Regular.ttf','font/ttf'],['fonts/BarlowCondensed-Black.ttf','font/ttf'],['fonts/OFL.txt','text/plain']]);
 const webRoot=fileURLToPath(new URL('../website/',import.meta.url));
-export function createCommunity({database=':memory:', adminKey, now=Date.now, publicOrigin='', experimentalRoom=false, proxy=false, registrationLocked=false, entryKey, elapsed=()=>performance.now(), domainConfig}={}) {
+export function createCommunity({database=':memory:', adminKey, now=Date.now, publicOrigin='', experimentalRoom=false, proxy=false, registrationLocked=false, entryKey, elapsed=()=>performance.now(), domainConfig, recoveryEnabled=false}={}) {
+  if(typeof recoveryEnabled!=='boolean') throw new Error('Recovery requires explicit boolean opt-in');
   if(publicOrigin && (new URL(publicOrigin).protocol!=='https:' || new URL(publicOrigin).origin!==publicOrigin)) throw new Error('Public Origin must be an HTTPS origin');
   if(typeof adminKey!=='string'||adminKey.length<32) throw new Error('Provide a randomly generated admin key of at least 32 characters');
   if(entryKey!==undefined && (typeof entryKey!=='string' || !/^[A-Za-z0-9_-]{43}$/.test(entryKey) || sameToken(entryKey,adminKey)))
@@ -63,6 +71,7 @@ export function createCommunity({database=':memory:', adminKey, now=Date.now, pu
     CREATE TABLE IF NOT EXISTS sessions (hash TEXT PRIMARY KEY, account_id TEXT NOT NULL REFERENCES accounts(id) ON DELETE CASCADE, expires INTEGER NOT NULL);
     CREATE INDEX IF NOT EXISTS session_expiry ON sessions(expires);
     CREATE INDEX IF NOT EXISTS session_owner ON sessions(account_id);
+    CREATE TABLE IF NOT EXISTS account_recovery_codes (account_id TEXT PRIMARY KEY NOT NULL REFERENCES accounts(id) ON DELETE CASCADE, digest TEXT NOT NULL UNIQUE CHECK(length(digest)=64 AND digest NOT GLOB '*[^0-9a-f]*')) STRICT;
     CREATE TABLE IF NOT EXISTS preferences (account_id TEXT PRIMARY KEY REFERENCES accounts(id) ON DELETE CASCADE, mode TEXT NOT NULL);
     CREATE TABLE IF NOT EXISTS settings (id INTEGER PRIMARY KEY CHECK(id=1), data TEXT NOT NULL);`);
   db.prepare('INSERT OR IGNORE INTO settings VALUES (1,?)').run(JSON.stringify({...defaultSettings,allowRegistration:!proxy}));
@@ -82,17 +91,27 @@ export function createCommunity({database=':memory:', adminKey, now=Date.now, pu
   const revokeSessions=hashes=>{
     for(const {hash} of hashes){room.revoke(hash);entry?.revoke(hash);}
   };
+  const revokeAccount=(id,hashes)=>{
+    revokeSessions(hashes);
+    // Also clear previously removed/expired session reservations that may
+    // still be in the single issuer's in-memory room/Entry maps.
+    room.revokeAccount(id);entry?.revokeAccount(id);
+  };
   function invalidateAccount(req, replacement) {
     // Recheck the session inside the transaction, after any asynchronous scrypt work.
     db.exec('BEGIN IMMEDIATE');
-    let revoked;
+    let revoked, accountId;
     try {
       const {account}=getAccount(req);
+      accountId=account.id;
       if(replacement){
         const {salt,hash,oldHash}=replacement;
         const result=db.prepare('UPDATE accounts SET salt=?,hash=? WHERE id=? AND hash=?')
           .run(salt,hash,account.id,oldHash);
         if(result.changes!==1) reject(401,'Sign in again');
+        // Normal password changes also revoke stored recovery codes even if
+        // recovery routes are currently disabled.
+        db.prepare('DELETE FROM account_recovery_codes WHERE account_id=?').run(account.id);
       }
       revoked=db.prepare('DELETE FROM sessions WHERE account_id=? RETURNING hash').all(account.id);
       db.exec('COMMIT');
@@ -100,7 +119,7 @@ export function createCommunity({database=':memory:', adminKey, now=Date.now, pu
       db.exec('ROLLBACK');
       throw error;
     }
-    revokeSessions(revoked);
+    revokeAccount(accountId,revoked);
   }
   const getAccount=req=>{
     const auth=req.headers.authorization;
@@ -131,6 +150,78 @@ export function createCommunity({database=':memory:', adminKey, now=Date.now, pu
   async function passwordHash(password,salt){
     if(ongoing>=4) reject(429,'Try later'); ongoing++;
     try{return Buffer.from(await derive(password,Buffer.from(salt,'hex'),64,{N:32768,r:8,p:1,maxmem:64*1024*1024})).toString('hex');}finally{ongoing--;}
+  }
+  const recoveryDigest=id=>db.prepare('SELECT digest FROM account_recovery_codes WHERE account_id=?').get(id)?.digest??null;
+  const invalidRecovery=()=>reject(403,'Invalid recovery credentials');
+  async function manageRecovery(req,res,ip,generate) {
+    limit('recovery-manage:'+ip,8,60000);
+    const {account}=getAccount(req);
+    limit('recovery-manage-account:'+account.id,5,60000);
+    const data=await body(req,{uniqueStrings:true});
+    if(!exactFields(data,['currentPassword']) || !validPassword(data.currentPassword))
+      reject(400,'Valid current password required');
+    const initial=db.prepare('SELECT salt,hash FROM accounts WHERE id=?').get(account.id);
+    const oldCode=recoveryDigest(account.id);
+    if(!initial || !sameToken(await passwordHash(data.currentPassword,initial.salt),initial.hash))
+      reject(403,'Current password incorrect');
+    const code=generate?token():null;
+    db.exec('BEGIN IMMEDIATE');
+    try {
+      // Scrypt yields: a concurrent password/reset or logout must invalidate
+      // this authorization. A competing code change must not be overwritten.
+      const current=getAccount(req).account;
+      if(current.id!==account.id || !db.prepare('SELECT 1 FROM accounts WHERE id=? AND hash=?').get(account.id,initial.hash))
+        reject(401,'Sign in again');
+      if(recoveryDigest(account.id)!==oldCode) reject(409,'Recovery code changed; try again');
+      if(generate) db.prepare('INSERT INTO account_recovery_codes VALUES (?,?) ON CONFLICT(account_id) DO UPDATE SET digest=excluded.digest')
+        .run(account.id,digest(code));
+      else db.prepare('DELETE FROM account_recovery_codes WHERE account_id=?').run(account.id);
+      db.exec('COMMIT');
+    } catch(error) {
+      db.exec('ROLLBACK');
+      throw error;
+    }
+    // Never expose the digest or return a previously generated code.
+    return json(res,200,generate?{recoveryCode:code}:{revoked:true});
+  }
+  async function resetRecovery(req,res,ip) {
+    limit('recovery-reset:'+ip,8,60000);
+    const data=await body(req,{uniqueStrings:true});
+    if(!exactFields(data,['username','recoveryCode','newPassword']) || !validName(data.username) ||
+        !recoveryCode(data.recoveryCode) || !validPassword(data.newPassword))
+      reject(400,'Invalid recovery request');
+    limit('recovery-reset-name:'+digest(data.username.toLowerCase()),5,60000);
+    const supplied=digest(data.recoveryCode);
+    const record=db.prepare('SELECT a.id,a.salt,a.hash,r.digest FROM accounts a LEFT JOIN account_recovery_codes r ON r.account_id=a.id WHERE a.username=? COLLATE NOCASE')
+      .get(data.username);
+    // Unknown account, missing code and incorrect code take the same
+    // constant-time digest comparison and return the same error. Do not run
+    // expensive scrypt for arbitrary guesses; only a matching secret may
+    // reach the existing bounded password-hash worker.
+    const matches=sameToken(supplied,record?.digest??'0'.repeat(64));
+    if(!record || !record.digest || !matches) invalidRecovery();
+    if(sameToken(await passwordHash(data.newPassword,record.salt),record.hash)) reject(400,'Choose a different password');
+    const salt=randomBytes(16).toString('hex'), hash=await passwordHash(data.newPassword,salt);
+    db.exec('BEGIN IMMEDIATE');
+    let revoked;
+    try {
+      // Consume exactly the verified code and update exactly the original
+      // password in the same transaction. Rotation or a concurrent reset
+      // cannot succeed against the stale record read before asynchronous work.
+      const consumed=db.prepare('DELETE FROM account_recovery_codes WHERE account_id=? AND digest=?').run(record.id,supplied);
+      if(consumed.changes!==1) invalidRecovery();
+      const changed=db.prepare('UPDATE accounts SET salt=?,hash=? WHERE id=? AND hash=?').run(salt,hash,record.id,record.hash);
+      if(changed.changes!==1) invalidRecovery();
+      revoked=db.prepare('DELETE FROM sessions WHERE account_id=? RETURNING hash').all(record.id);
+      db.exec('COMMIT');
+    } catch(error) {
+      db.exec('ROLLBACK');
+      throw error;
+    }
+    // Same synchronous post-commit path as ordinary password rotation: no
+    // asynchronous gap in which an old ticket or room lease can survive.
+    revokeAccount(record.id,revoked);
+    return json(res,200,{signedOut:true});
   }
   const server=createServer({requestTimeout:10000,headersTimeout:5000,maxHeaderSize:8192},async(req,res)=>{
     try {
@@ -185,6 +276,12 @@ export function createCommunity({database=':memory:', adminKey, now=Date.now, pu
         return json(res,200,domain(data));
       }
       limit(`api:${ip}`,120,60000);
+      if(recoveryEnabled) {
+        if(verb==='GET'&&path==='/v1/recovery') return json(res,200,{enabled:true});
+        if(verb==='POST'&&path==='/v1/recovery/generate') return await manageRecovery(req,res,ip,true);
+        if(verb==='POST'&&path==='/v1/recovery/revoke') return await manageRecovery(req,res,ip,false);
+        if(verb==='POST'&&path==='/v1/recovery/reset') return await resetRecovery(req,res,ip);
+      }
       if(verb==='GET'&&path==='/health') return json(res,200,{status:'ok',service:'libertylink-community',version:1,registrationOpen:registrationOpen()});
       if(verb==='GET'&&path==='/v1/servers') {
         const s=settings(); return json(res,200,{servers:[{id:'official-community',name:s.name,description:s.description,...officialWorld,maxPlayers:s.maxPlayers,online:false,players:null,joinable:false,reason:'Public gameplay transport is not yet verified'}]});

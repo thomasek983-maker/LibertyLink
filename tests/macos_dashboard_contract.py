@@ -96,7 +96,7 @@ assert "#if LL_DASHBOARD_PREVIEW" in field_wrapper and "if isPreview" in field_w
 assert "DashboardStaticFieldReadout(placeholder: placeholder, value: text.wrappedValue)" in field_wrapper
 assert field_wrapper.count("TextField(placeholder, text: text)") == 2
 assert "#else\n        TextField(placeholder, text: text)" in field_wrapper
-for value in ("$model.nickname", "$model.host", "$model.port", "$model.hostPort", "$model.game"):
+for value in ("$model.nickname", "$model.host", "$model.port", "$model.hostPort", "$model.hostName", "$model.game"):
     assert any("dashboardTextField(" in line and value in line for line in ui.splitlines())
 assert 'Picker(cz ? "Síťové rozhraní" : "Network interface", selection: $model.bind)' in ui
 assert "SYNTHETIC PREVIEW · STATIC FIELDS" in ui

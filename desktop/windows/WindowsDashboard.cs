@@ -782,7 +782,10 @@ internal sealed partial class Launcher
         }
 
         var hostCard = Card(multiplayer, cz ? "HOSTOVAT LAN" : "HOST A LAN SESSION",
-            cz ? "Vyber síťové rozhraní, na kterém poběží lokální relay." : "Choose the local network interface for your relay.", 140);
+            cz ? "Vyber síťové rozhraní a bezpečný název pro místní LAN." : "Choose the interface and a display name for the private relay.", 206);
+        StyleField(serverName, cz ? "Název LAN serveru" : "LAN display name");
+        serverName.AccessibleName=cz ? "Název LAN serveru" : "LAN display name";
+        Add(hostCard, Row(serverName), 44);
         Add(hostCard, Row(bind, start, stop), 48);
 
         var safety = Card(multiplayer, cz ? "OCHRANA ULOŽENÝCH POZIC" : "SAVE SAFETY",
@@ -939,7 +942,8 @@ internal sealed partial class Launcher
         play.Enabled=a.Play;
         cancel.Enabled=a.Cancel;
         scan.Enabled=a.Scan;
-        start.Enabled=a.Host;
+        serverName.Enabled=a.Edit&&!ServerRunning;
+        start.Enabled=a.Host&&LauncherRelayLifetime.ValidName(serverName.Text);
         stop.Enabled=a.Stop;
         servers.Enabled=a.SelectServer;
         if(jumpInServers!=null)jumpInServers.Enabled=a.SelectServer;
@@ -994,7 +998,7 @@ internal sealed partial class Launcher
             using var smallFont = new Font("Cascadia Mono", 8, FontStyle.Regular);
             var left = card.X + 60;
             var infoWidth = Math.Max(1, card.Width - 210);
-            TextRenderer.DrawText(e.Graphics, "Liberty City session", titleFont, new Rectangle(left, card.Y+5, infoWidth, 20), DashboardTheme.Text, TextFormatFlags.EndEllipsis | TextFormatFlags.SingleLine);
+            TextRenderer.DrawText(e.Graphics, item.AdvertisedName??(dashboardCzech?"LAN relace":"LAN session"), titleFont, new Rectangle(left, card.Y+5, infoWidth, 20), DashboardTheme.Text, TextFormatFlags.EndEllipsis | TextFormatFlags.SingleLine);
             TextRenderer.DrawText(e.Graphics, $"{item.Ip}:{item.Port}", smallFont, new Rectangle(left, card.Y+28, infoWidth, 17), DashboardTheme.Muted, TextFormatFlags.EndEllipsis | TextFormatFlags.SingleLine);
             TextRenderer.DrawText(e.Graphics, $"{item.Players}/{item.Cap}   ·   {item.PingMs} ms", smallFont, new Rectangle(card.Right-150, card.Y+4, 140, card.Height-8), DashboardTheme.Green, TextFormatFlags.Right | TextFormatFlags.VerticalCenter | TextFormatFlags.EndEllipsis | TextFormatFlags.SingleLine);
             if (selected && (e.State & DrawItemState.Focus) != 0) e.DrawFocusRectangle();

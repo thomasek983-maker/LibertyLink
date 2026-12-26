@@ -44,6 +44,7 @@ internal static class Program {
 }
 internal sealed partial class Launcher:Form {
     readonly TextBox game=new(), host=new(), port=new(), log=new(), nickname=new();
+    readonly TextBox serverName=new(){Text="LibertyLink Session",MaxLength=32};
     readonly string nicknameFile=Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),"LibertyLink","nickname.txt");
     readonly Label state=new();
     readonly ListBox servers=new();
@@ -64,7 +65,10 @@ internal sealed partial class Launcher:Form {
     bool GameActive=>gameProcessRunning||Environment.TickCount64<launchPendingUntil;
     readonly System.Windows.Forms.Timer gamePathTimer=new(){Interval=400};
     readonly string payload=Path.Combine(AppContext.BaseDirectory,"payload");
-    record Server(string Ip,int Port,int Players,int Cap,long PingMs) {public override string ToString()=>$"Liberty City      {Ip}:{Port}       {Players}/{Cap} players      {PingMs} ms";}
+    record Server(string Ip,int Port,int Players,int Cap,long PingMs,string? Name=null) {
+        public string? AdvertisedName=>LauncherRelayLifetime.ValidName(Name)?Name:null;
+        public override string ToString()=>$"{AdvertisedName??"LAN session"}      {Ip}:{Port}       {Players}/{Cap} players      {PingMs} ms";
+    }
     record InterfaceAddress(string Name,string Ip){public override string ToString()=>$"{Ip} — {Name}";}
     record PortDiagnostic(bool Ok,long LatencyMs,string? Error);
     record NetworkDiagnostic(string Protocol,PortDiagnostic GamePort,PortDiagnostic DiscoveryPort,bool Success,string[]? Recommendations);
@@ -88,6 +92,7 @@ internal sealed partial class Launcher:Form {
         host.TextChanged+=(_,_)=>RefreshControls();
         port.TextChanged+=(_,_)=>RefreshControls();
         nickname.TextChanged+=(_,_)=>RefreshControls();
+        serverName.TextChanged+=(_,_)=>RefreshControls();
         bind.SelectedIndexChanged+=(_,_)=>RefreshControls();
         requestTimer.Tick+=(_,_)=>{UpdateGameRunning();PollGameRequest();};
         RefreshControls();
@@ -263,10 +268,11 @@ internal sealed partial class Launcher:Form {
         if(serverStopping)throw new IOException("Local relay is still stopping; retry shortly.");
         if(IPAddress.IsLoopback(IPAddress.Parse(ip)))throw new IOException("Loopback cannot be used for Host LAN.");
         if(n==27891)throw new IOException("Game port must be distinct from LAN discovery UDP 27891.");
+        if(!LauncherRelayLifetime.ValidName(serverName.Text))throw new IOException("Choose a 1–32 character private LAN display name.");
         string address=$"{ip}:{n}";
         if(ServerRunning){if(serverEndpoint!=address)throw new IOException("Another local server is already running on "+serverEndpoint);return;}
         server?.Dispose();server=null;serverEndpoint="";
-        var psi=LauncherRelayLifetime.StartInfo(Path.Combine(AppContext.BaseDirectory,"LibertyLink-Server.exe"),ip,n);
+        var psi=LauncherRelayLifetime.StartInfo(Path.Combine(AppContext.BaseDirectory,"LibertyLink-Server.exe"),ip,n,serverName.Text);
         var instance=new Process{StartInfo=psi,EnableRaisingEvents=true};
         instance.OutputDataReceived+=(_,e)=>{if(e.Data!=null)Append(e.Data);};
         instance.ErrorDataReceived+=(_,e)=>{if(e.Data!=null)Append(e.Data);};

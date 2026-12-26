@@ -8,6 +8,8 @@ import tempfile
 root=Path(__file__).resolve().parents[1]
 text=(root/'desktop/macos/LibertyLink.swift').read_text(encoding='utf-8')
 policy=text.split('// BEGIN MacDashboardPolicy',1)[1].split('// END MacDashboardPolicy',1)[0].split('\n',1)[1]
+server_type='struct LANServer: Codable, Identifiable, Hashable {'+text.split('struct LANServer: Codable, Identifiable, Hashable {',1)[1].split('struct LocalAddress:',1)[0]
+policy+='\n'+server_type
 swift=os.environ.get('SWIFTC','swiftc')
 with tempfile.TemporaryDirectory() as tmp:
     dir=Path(tmp);source=dir/'Policy.swift';exe=dir/'policy-test'

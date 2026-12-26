@@ -14,7 +14,7 @@ import {
 } from "lucide-react";
 
 type Page = "community" | "servers" | "players" | "gameSetup" | "mods" | "diagnostics" | "keybinds" | "settings";
-type ServerInfo = { ip: string; port: number; players: number; cap: number; pingMs: number };
+type ServerInfo = { ip: string; port: number; players: number; cap: number; pingMs: number; name?:string };
 type InterfaceInfo = { name: string; ip: string };
 type PortDiagnostic = { ok: boolean; latencyMs: number; error?: string | null };
 type Diagnostic = { protocol: string; gamePort: PortDiagnostic; discoveryPort: PortDiagnostic; success: boolean; recommendations?: string[] };
@@ -29,8 +29,8 @@ type Settings = {
 type GameInstallState = "missingGame" | "unsupportedGame" | "installRequired" | "updateRequired" | "current" | "repairRequired" | "bridgeUnavailable";
 type GameStatus = { state: GameInstallState; gameDetected: boolean; executableExists: boolean; multiplayerInstalled: boolean; details: string };
 type RuntimeInfo = { os: string; arch: string; version: string; protocol: string };
-type HostResult = { endpoint: string; pid: number; rulesEnforced: boolean };
-type ServerStatus = { running: boolean; pid: number | null; endpoint?:string|null };
+type HostResult = { endpoint: string; pid: number; rulesEnforced: boolean; name?:string };
+type ServerStatus = { running: boolean; pid: number | null; endpoint?:string|null; name?:string|null };
 type NativeLanStatus = { active: boolean; messages: string[]; server: ServerStatus };
 
 const defaults: Settings = {
@@ -133,7 +133,7 @@ function App() {
     mods:"Moduly", diagnostics:"Diagnostika", keybinds:"Klávesy", settings:"Nastavení"
   } satisfies Record<Page,string>)[id]);
   const official = directory.kind === "ready" ? directory.directory.servers[0] : null;
-  const matchingServers = servers.filter(server => !directHost || (server.ip + ":" + server.port).includes(directHost.trim()));
+  const matchingServers = servers.filter(server => !directHost || (server.ip + ":" + server.port + " " + (server.name??"")).toLowerCase().includes(directHost.trim().toLowerCase()));
 
 
   const active = useMemo(() => nav.find(item => item.id === page)!, [page]);
@@ -358,16 +358,16 @@ function App() {
   }
 
   async function hostServer() {
-    if (busy || !serverStatusKnown || serverStatus.running || !trustedLanAddress(settings.bindIp) || !interfaces.some(item=>item.ip===settings.bindIp) || !Number.isInteger(settings.port) || settings.port < 1024 || settings.port > 65535 || settings.port === 27891) return;
+    if (busy || !serverStatusKnown || serverStatus.running || !validLanName(settings.serverRules.serverName) || !trustedLanAddress(settings.bindIp) || !interfaces.some(item=>item.ip===settings.bindIp) || !Number.isInteger(settings.port) || settings.port < 1024 || settings.port > 65535 || settings.port === 27891) return;
     ++relayGeneration.current;setBusy("host");
     try {
       const result = await invoke<HostResult>("host_server", {
-        name: defaults.serverRules.serverName,
+        name: settings.serverRules.serverName,
         bindIp: settings.bindIp,
         port: settings.port,
-        rules: { ...defaults.serverRules, public:false }
+        rules: { ...defaults.serverRules, serverName:settings.serverRules.serverName, public:false }
       });
-      setServerStatus({ running: true, pid: result.pid, endpoint:result.endpoint });setServerStatusKnown(true);
+      setServerStatus({ running: true, pid: result.pid, endpoint:result.endpoint, name:validLanName(result.name)?result.name:null });setServerStatusKnown(true);
       setSelectedLan(null);
       void save({...settings,host:settings.bindIp});
       log("LAN relay started at " + result.endpoint);
@@ -491,7 +491,7 @@ function App() {
                 </div>
                 <p className="server-browser-note" role="status">{official?.joinable ? tr("Directory reports gameplay available; this client does not yet support safe Community entry.","Adresář hlásí dostupnou hru, ale tento klient zatím neumí bezpečné komunitní připojení.") : official?.reason || tr("Community gameplay is not available in this client.","Komunitní hraní zatím není v tomto klientu dostupné.")}</p>
                 <div className="server-section-heading"><Network size={16}/><strong>{tr("LAN / friends","LAN / kamarádi")}</strong><span>{lanState === "ready" ? servers.length.toString() : "—"}{lanCheckedAt !== null && " · " + new Date(lanCheckedAt).toLocaleTimeString(cz ? "cs-CZ" : "en-US")}</span></div>
-                <div className="browser-toolbar"><div className="search-field"><Search size={16}/><input aria-label={tr("Filter LAN servers","Filtrovat LAN servery")} placeholder={tr("Filter by address…","Filtrovat podle adresy…")} value={directHost} onChange={event => setDirectHost(event.target.value)} /></div></div>
+                <div className="browser-toolbar"><div className="search-field"><Search size={16}/><input aria-label={tr("Filter LAN servers","Filtrovat LAN servery")} placeholder={tr("Filter by name or address…","Filtrovat podle názvu či adresy…")} value={directHost} onChange={event => setDirectHost(event.target.value)} /></div></div>
                 {lanState === "loading" ? <EmptyState icon={<RefreshCw size={20}/>} title={tr("Discovering LAN…","Hledám LAN…")} detail={tr("Checking local network and virtual LAN adapters.","Kontroluji síť a virtuální LAN adaptéry.")}/> :
                   lanState === "error" ? <EmptyState icon={<AlertTriangle size={22}/>} title={tr("LAN discovery failed","Vyhledávání LAN selhalo")} detail={tr("Refresh the list or enter a known private address.","Obnov seznam nebo zadej známou privátní adresu.")}/> :
                   matchingServers.length ? <div className="server-list">{matchingServers.map(server => <ServerRow key={server.ip + ":" + server.port} server={server} selected={selectedAtCurrentScan && selectedLan?.host===server.ip && selectedLan?.port===server.port} language={settings.language} onSelect={() => selectLanServer(server)} />)}</div> :
@@ -512,7 +512,7 @@ function App() {
                 </Panel>
                 {serverStatus.running && <Panel>
                   <PanelTitle title={tr("YOUR LAN SERVER","TVŮJ LAN SERVER")} detail={tr("LOCAL RELAY · NO PUBLIC GAMEPLAY","LOKÁLNÍ LAN · BEZ VEŘEJNÉ HRY")} />
-                  {localRelay ? <><Field label={tr("PRIVATE INVITE ADDRESS","PRIVÁTNÍ POZVÁNKA")}><input value={localRelay.endpoint} readOnly onFocus={event=>event.target.select()}/></Field>
+                  {localRelay ? <>{validLanName(serverStatus.name)&&<p className="local-relay-name">{serverStatus.name}</p>}<Field label={tr("PRIVATE INVITE ADDRESS","PRIVÁTNÍ POZVÁNKA")}><input value={localRelay.endpoint} readOnly onFocus={event=>event.target.select()}/></Field>
                     <div className="local-relay-actions"><button className="button button-secondary" onClick={()=>void copyLocalInvite()}><Clipboard size={15}/>{tr("Copy address","Kopírovat adresu")}</button><button className="button button-secondary" onClick={useLocalRelay}><ArrowRight size={15}/>{tr("Use address","Použít adresu")}</button></div>
                     <p className="server-browser-note">{tr("Share with trusted LAN/VPN friends only. Closing the launcher stops this relay. Set host permissions in F10 after joining.","Sdílej jen v důvěryhodné LAN/VPN. Zavřením launcheru tento server zastavíš. Oprávnění nastav po připojení v F10.")}</p></>
                     : <p className="server-browser-note">{tr("Running relay address unavailable. Refresh status.","Adresa běžícího serveru není dostupná. Obnov stav.")}</p>}
@@ -651,25 +651,26 @@ function privateEndpoint(value:unknown):{host:string;port:number;endpoint:string
   const port=Number(portText);
   return port>=1024&&port<=65535&&port!==27891?{host,port,endpoint:value}:null;
 }
+function validLanName(value:unknown):value is string {return typeof value==="string" && !/[^A-Za-z0-9 _-]/.test(value) && /^[A-Za-z0-9](?:[A-Za-z0-9 _-]{0,30}[A-Za-z0-9])?$/.test(value);}
 function validLanNickname(value:string):boolean {return value.length<=24&&!value.startsWith(" ")&&!value.endsWith(" ")&&/^[A-Za-z0-9 _-]*$/.test(value);}
 function checkedLanRows(value:unknown):ServerInfo[] {
   if(!Array.isArray(value)||value.length>256) throw new Error("Invalid discovery response");
   const unique=new Map<string,ServerInfo>();const duplicates=new Set<string>();
   for(const item of value) {
     if(!item||typeof item!=="object")continue;
-    const {ip,port,players,cap,pingMs}=item as Partial<ServerInfo>;
+    const {ip,port,players,cap,pingMs,name}=item as Partial<ServerInfo>;
     if(typeof ip!=="string"||!trustedLanAddress(ip)||typeof port!=="number"||!Number.isInteger(port)||port<1024||port>65535||
        port===27891||cap!==4||typeof players!=="number"||!Number.isInteger(players)||players<0||players>cap||
        typeof pingMs!=="number"||!Number.isFinite(pingMs)||pingMs<0||pingMs>60000)continue;
     const key=ip+":"+port;if(unique.has(key)){duplicates.add(key);continue;}
-    unique.set(key,{ip,port,players,cap,pingMs});
+    unique.set(key,{ip,port,players,cap,pingMs,...(validLanName(name)?{name}:{})});
   }
   return [...unique.entries()].filter(([key])=>!duplicates.has(key)).map(([,row])=>row);
 }
 function ServerRow({ server, onSelect, selected, language }: { server: ServerInfo; onSelect: () => void; selected: boolean; language: string }) {
   const cs = language === "cs";
   const full=server.players===server.cap;
-  return <button className={"server-row " + (selected ? "server-row-selected " : "")+(full?"server-row-full":"")} aria-pressed={selected} disabled={full} onClick={onSelect}><div className="server-symbol"><Server size={17} /></div><div className="server-main"><strong>{cs ? "LAN relace" : "LAN session"}</strong><span>{server.ip}:{server.port}</span></div><div className="server-metric"><Users size={14} /><span>{server.players}/{server.cap}</span></div><div className="server-metric"><Activity size={14} /><span>{server.pingMs} ms</span></div><span className="join-label">{full?(cs?"PLNO":"FULL"):selected?(cs?"VYBRÁNO":"SELECTED"):(cs?"VYBRAT":"SELECT")} {full?<LockKeyhole size={14}/>:selected?<Check size={14}/>:<ArrowRight size={14}/>}</span></button>;
+  return <button className={"server-row " + (selected ? "server-row-selected " : "")+(full?"server-row-full":"")} aria-pressed={selected} disabled={full} onClick={onSelect}><div className="server-symbol"><Server size={17} /></div><div className="server-main"><strong title={server.name || undefined}>{server.name || (cs ? "LAN relace" : "LAN session")}</strong><span>{server.ip}:{server.port}</span></div><div className="server-metric"><Users size={14} /><span>{server.players}/{server.cap}</span></div><div className="server-metric"><Activity size={14} /><span>{server.pingMs} ms</span></div><span className="join-label">{full?(cs?"PLNO":"FULL"):selected?(cs?"VYBRÁNO":"SELECTED"):(cs?"VYBRAT":"SELECT")} {full?<LockKeyhole size={14}/>:selected?<Check size={14}/>:<ArrowRight size={14}/>}</span></button>;
 }
 
 function EmptyState({ icon, title, detail, action }: { icon: React.ReactNode; title: string; detail: string; action?: React.ReactNode }) {
@@ -695,11 +696,13 @@ function AboutItem({ icon, label, value }: { icon: React.ReactNode; label: strin
 }
 function HostWizard({ settings, interfaces, patch, onClose, onHost, busy, reduced, statusKnown }: { settings: Settings; interfaces: InterfaceInfo[]; patch: (partial:Partial<Settings>)=>void; onClose: () => void; onHost: () => void; busy: boolean; reduced: boolean; statusKnown:boolean }) {
   const tr = (en:string,cs:string)=>settings.language==="cs"?cs:en;
-  const ready=statusKnown&&trustedLanAddress(settings.bindIp) && interfaces.some(item=>item.ip===settings.bindIp) && Number.isInteger(settings.port) && settings.port>=1024 && settings.port<=65535 && settings.port!==27891;
+  const ready=statusKnown&&validLanName(settings.serverRules.serverName)&&trustedLanAddress(settings.bindIp) && interfaces.some(item=>item.ip===settings.bindIp) && Number.isInteger(settings.port) && settings.port>=1024 && settings.port<=65535 && settings.port!==27891;
   return <motion.div className="modal-backdrop" initial={reduced?false:{opacity:0}} animate={{opacity:1}} exit={reduced?{opacity:1}:{opacity:0}} transition={{duration:reduced?0:.18}} onMouseDown={event => { if (!busy && event.target === event.currentTarget) onClose(); }}>
     <motion.div className="host-modal" role="dialog" aria-modal="true" aria-label={tr("Host LAN","Hostovat LAN")} initial={reduced?false:{opacity:0,y:18,scale:.98}} animate={{opacity:1,y:0,scale:1}} exit={reduced?{opacity:1}:{opacity:0,y:12,scale:.98}} transition={{duration:reduced?0:.18}}>
       <div className="modal-head"><div><div className="eyebrow">{tr("PRIVATE LAN ONLY","POUZE PRIVÁTNÍ LAN")}</div><h2>{tr("Host LAN server","Hostovat LAN server")}</h2><p>{tr("Start a local relay for friends. This is not a public Community server.","Spusť lokální server pro kamarády. Nejde o veřejný komunitní server.")}</p></div><button className="icon-button" disabled={busy} aria-label={tr("Close","Zavřít")} onClick={onClose}><X size={18}/></button></div>
       <div className="modal-body">
+        <Field label={tr("LAN DISPLAY NAME","NÁZEV LAN SERVERU")}><input disabled={busy} maxLength={32} value={settings.serverRules.serverName} onChange={event=>patch({serverRules:{...settings.serverRules,serverName:event.target.value}})}/></Field>
+        <p className="server-browser-note">{tr("1–32 ASCII letters, numbers, spaces, - or _. Start and end with a letter/number. This label is visible only to LAN discovery; avoid personal details.","1–32 ASCII znaků: písmena, číslice, mezery, - nebo _. Začni a skonči písmenem či číslicí. Název uvidí hráči v LAN; nepoužívej osobní údaje.")}</p>
         <Field label={tr("PRIVATE NETWORK INTERFACE","PRIVÁTNÍ SÍŤOVÝ ADAPTÉR")}><select disabled={busy} value={settings.bindIp} onChange={event=>patch({bindIp:event.target.value})}><option value="">{tr("Choose interface","Vyber adaptér")}</option>{interfaces.filter(item=>trustedLanAddress(item.ip)).map(item=><option key={item.ip} value={item.ip}>{item.ip} — {item.name}</option>)}</select></Field>
         <Field label="PORT"><input disabled={busy} value={settings.port || ""} type="number" min={1024} max={65535} onChange={event=>patch({port:Number(event.target.value)})}/></Field>
         {ready && <div className="notice-box"><Network size={16}/><span>{tr("Give friends this private address after starting:","Po spuštění pošli kamarádům tuto privátní adresu:")} <strong>{settings.bindIp}:{settings.port}</strong></span></div>}

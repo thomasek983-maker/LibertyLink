@@ -22,7 +22,7 @@ ROOT=Path(__file__).resolve().parents[1]
 PURE=(
     'native_frame_compile','zombie_mode_test','minigame_menu_test',
     'online_minigame_view_test','local_driver_capture_test','native_menu_test',
-    'native_menu_layout_test','native_menu_layout_test_cs','online_menu_controller_test','mac_draw_copy_guard_test',
+    'native_menu_layout_test','native_menu_layout_test_cs','trainer_ui_layout_test','trainer_ui_layout_test_cs','online_menu_controller_test','mac_draw_copy_guard_test',
     'trainer_permission_policy_test','moving_traffic_test','community_frame_bridge_test',
     'community_generation_replicas_test','community_pipe_codec_test','community_native_domain_test',
     'community_menu_test','mac_community_frame_test',
@@ -37,7 +37,7 @@ NETWORK=(
     'taxi_job_client_test','f3_party_race_lifecycle','lan_menu_connection_test','online_minigame_config_relay_test',
     'relay_waypoint_lifecycle_integration','f10_permission_visibility_test','f10_permission_visibility_test_cs',
 )
-RESTART=("relay_acl_restart_integration",)
+RESTART=("relay_acl_restart_integration","relay_acl_epoch_recovery_integration")
 TESTS=PURE+NETWORK+RESTART
 PORT_LOCK=threading.Lock()
 USED_PORTS=set()
@@ -98,16 +98,17 @@ def test_fixture(name,compiler,relay,root):
     started=time.monotonic()
     try:
         with logpath.open('wb') as log:
-            source_name=name.removesuffix('_cs') if name in ('native_menu_layout_test_cs','f10_permission_visibility_test_cs') else name
+            source_name=name.removesuffix('_cs') if name in ('native_menu_layout_test_cs','f10_permission_visibility_test_cs','trainer_ui_layout_test_cs') else name
             compile_fixture(compiler,ROOT/'tests'/f'{source_name}.cpp',exe,folder,log)
             args=[str(exe)]
             if name in RESTART:
-                args=[sys.executable,str(ROOT/'tests/verify_relay_acl_restart.py'),str(relay),str(exe)]
+                harness='verify_relay_acl_restart.py' if name=='relay_acl_restart_integration' else 'verify_acl_epoch_recovery.py'
+                args=[sys.executable,str(ROOT/'tests'/harness),str(relay),str(exe)]
             elif name in NETWORK:
                 child,port=start_relay(relay,folder);args.append(str(port))
                 if name=='lan_menu_connection_test': args.append(str(folder/'menu-request.txt'))
             env=os.environ.copy()
-            if source_name in ('native_menu_layout_test','f10_permission_visibility_test'):
+            if source_name in ('native_menu_layout_test','f10_permission_visibility_test','trainer_ui_layout_test'):
                 env['LLMP_UI_LANGUAGE']='cs' if name.endswith('_cs') else 'en'
             subprocess.run(args,cwd=folder,stdout=log,stderr=subprocess.STDOUT,check=True,env=env,
                 timeout=120 if name in NETWORK+RESTART else 40)

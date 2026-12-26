@@ -8,11 +8,14 @@ if(args.Length!=1)throw new ArgumentException("Supply the exact built Go relay."
 static UdpClient Bind(int port=0)=>new(new IPEndPoint(IPAddress.Loopback,port));
 static int Port(UdpClient socket)=>((IPEndPoint)socket.Client.LocalEndPoint!).Port;
 static void Require(bool value,string message){if(!value)throw new Exception(message);}
+Require(LauncherRelayLifetime.ValidName("Friends-LAN_2"),"Valid display name refused");
+foreach(var bad in new string?[]{null,""," leading","trailing-","bad/name","bad\nname","Příliš",new string('a',33)})
+    Require(!LauncherRelayLifetime.ValidName(bad),"Invalid display name accepted");
 // Do not use the fixed discovery port in this disposable fixture.
 for(int pass=0;pass<2;pass++){
     int game,discovery;
     using(var a=Bind())using(var b=Bind()){game=Port(a);discovery=Port(b);}
-    var info=LauncherRelayLifetime.StartInfo(args[0],"127.0.0.1",game);
+    var info=LauncherRelayLifetime.StartInfo(args[0],"127.0.0.1",game,"Fixture Friends");
     info.ArgumentList.Add("--discovery-port");info.ArgumentList.Add(discovery.ToString());
     using var child=Process.Start(info)??throw new Exception("Relay did not start");
     try{

@@ -31,3 +31,30 @@ The menu rendering, radar blip and name-tag paths are source-level changes and c
 ## Next trainer revision (source preview)
 
 F4 now offers a shared GTA IV-inspired graphite panel with orange highlights and native HUD transitions. The Avatar page selects a validated model for other LibertyLink peers; your actual story character, inventory and save remain unchanged. Missing local models fall back to the current story character. The selection is session-local, not persisted. New offline free-roam actions include stopping the current vehicle, equipping unarmed, noon/midnight and restoring normal time scale. They are blocked during a mission or active connection. The avatar selection is not a local player-model swap. Existing locomotion and network protocols are unchanged. Live visual and gameplay validation is still required.
+
+## F4 trainer — shared visual redesign
+
+Both generated native adapters use `llmp_trainer_ui.h`: charcoal panels,
+green selected rows, amber locked-state indicators, a consistent header,
+seven visible rows with bounded scrolling, and a distinct action/notice footer.
+[English draw-command preview](assets/f4-trainer-preview-en.svg) ·
+[Czech draw-command preview](assets/f4-trainer-preview-cs.svg). The previews
+are actual shared draw commands, **not screenshots from GTA IV**. Native text
+sizes and usability still need in-game testing on both systems.
+
+The keyboard remains the supported F4 control path. New edge barriers prevent
+held Enter/Left/quick keys from being delivered on opening, submenu changes,
+conflicting menu ownership, foreground-window changes, pause/loading, or
+missed frames. LAN permission checks and offline-only actions are unchanged;
+Community cannot use the trainer. The shared `TrainerMouse` resolves bounded
+hit geometry and only emits a press/release intent on the same presented
+control and page token, after an initial release. Both actual adapters pass
+`mouseAvailable=false`: a raw cursor position/button is not exclusive
+in-game mouse ownership, and an unverified click could also fire in GTA IV.
+Do not enable it until the platform provider proves safe focus, exclusive
+mouse capture/release and real game behavior. The keyboard-only status is
+shown explicitly. `python3 tests/run_native_regressions.py --case
+trainer_ui_layout_test --case trainer_ui_layout_test_cs` checks the current
+shared drawing budget, actual normalized geometry and pointer state machine.
+The pinned Windows and Mac source fixtures test their actual generated action
+and focus/transition paths separately.

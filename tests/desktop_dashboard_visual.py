@@ -12,7 +12,7 @@ INIT=r"""
 (() => {
   const calls=[];
   window.__llPreviewCalls=calls;window.__llInstallState="current";window.__llHostRunning=false;
-  const relay=()=>window.__llHostRunning?{running:true,pid:1001,endpoint:"192.168.10.2:28000"}:{running:false,pid:null,endpoint:null};
+  const relay=()=>window.__llHostRunning?{running:true,pid:1001,endpoint:"192.168.10.2:28000",name:"Local Friends"}:{running:false,pid:null,endpoint:null};
   window.__TAURI_INTERNALS__={invoke:async(name,args)=>{
     calls.push(name);
     switch(name){
@@ -22,7 +22,7 @@ INIT=r"""
       case "poll_lan_bridge": return {active:false,messages:[],server:relay()};
       case "list_interfaces": return [{name:"Synthetic LAN adapter",ip:"192.168.10.2"}];
       case "server_status": return relay();
-      case "discover_servers": return [{ip:"192.168.10.3",port:27890,players:1,cap:4,pingMs:8},{ip:"192.168.10.4",port:27890,players:4,cap:4,pingMs:12},{ip:"192.168.10.5",port:27890,players:2,cap:4,pingMs:28}];
+      case "discover_servers": return [{ip:"192.168.10.3",port:27890,players:1,cap:4,pingMs:8,name:"Broker Friends"},{ip:"192.168.10.4",port:27890,players:4,cap:4,pingMs:12,name:"Full Liberty LAN"},{ip:"192.168.10.5",port:27890,players:2,cap:4,pingMs:28}];
       case "save_settings": return args.settings;
       case "game_status": return {state:window.__llInstallState,gameDetected:window.__llInstallState==="current",executableExists:true,multiplayerInstalled:window.__llInstallState==="current",details:window.__llInstallState==="current"?"Exact current fixture module verified.":"Fixture install cannot be safely verified."};
       case "community_account_me": return {kind:"signedOut"};
@@ -46,6 +46,7 @@ def make_page(browser,width,height,language="en"):
     page.route('https://**/*',lambda route:route.abort())
     page.goto(URL,wait_until='domcontentloaded')
     expect(page.locator('.server-row')).to_have_count(3,timeout=10000)
+    expect(page.get_by_text('Broker Friends',exact=True)).to_be_visible()
     expect(page.get_by_role('button',name='HRÁT / PŘIPOJIT LAN' if language=='cs' else 'PLAY / JOIN LAN')).to_be_enabled()
     expect(page.get_by_role('button',name='KOMUNITA UZAMČENA' if language=='cs' else 'COMMUNITY LOCKED')).to_be_disabled()
     expect(page.locator('.server-row-full')).to_be_disabled()
@@ -82,6 +83,7 @@ with sync_playwright() as p:
     active.evaluate('window.__llHostRunning=true')
     expect(active.get_by_text('YOUR LAN SERVER',exact=True)).to_be_visible(timeout=5000)
     expect(active.locator('input[readonly]')).to_have_value('192.168.10.2:28000')
+    expect(active.get_by_text('Local Friends',exact=True)).to_be_visible()
     active.get_by_role('button',name='Use address',exact=True).click()
     expect(active.get_by_placeholder('192.168.1.10')).to_have_value('192.168.10.2')
     active.screenshot(path=str(OUT/'active-local-relay-en.png'),full_page=True)

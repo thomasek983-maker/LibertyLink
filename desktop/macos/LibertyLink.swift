@@ -75,6 +75,12 @@ enum MacDashboardPolicy {
               let value = UInt16(text), value >= 1024, String(value) == text else { return nil }
         return value
     }
+    static func lanName(_ text:String)->Bool {
+        let bytes=Array(text.utf8)
+        func alnum(_ c:UInt8)->Bool { (65...90).contains(c) || (97...122).contains(c) || (48...57).contains(c) }
+        guard (1...32).contains(bytes.count),let first=bytes.first,let last=bytes.last,alnum(first),alnum(last) else{return false}
+        return bytes.allSatisfy{alnum($0)||[32,45,95].contains($0)}
+    }
     static func hostingPort(_ text: String) -> Bool {
         guard let number = port(text) else { return false }; return number != 27891 // discovery always binds separately
     }
@@ -107,6 +113,8 @@ enum MacDashboardPolicy {
 
 struct LANServer: Codable, Identifiable, Hashable {
     let ip: String; let port: Int; let players: Int; let cap: Int; let pingMs: Int
+    var name:String? = nil
+    var advertisedName:String? { name.flatMap { MacDashboardPolicy.lanName($0) ? $0 : nil } }
     var id: String { "\(ip):\(port)" }
 }
 struct LocalAddress: Codable, Identifiable, Hashable {
@@ -138,6 +146,7 @@ struct NetworkDiagnostic: Decodable {
         didSet { if port != oldValue { selectedServer = nil; selectionNeedsConfirmation = false } }
     }
     @Published var hostPort = UserDefaults.standard.string(forKey: "hostPort") ?? "27890"
+    @Published var hostName = UserDefaults.standard.string(forKey: "hostName").flatMap{MacDashboardPolicy.lanName($0) ? $0 : nil} ?? "LibertyLink Session"
     @Published var nickname = UserDefaults.standard.string(forKey: "nickname") ?? ""
     var nicknameValid: Bool {
         guard nickname.utf8.count <= 24, nickname.first != " ", nickname.last != " " else { return false }
@@ -183,6 +192,7 @@ struct NetworkDiagnostic: Decodable {
     private var gameProcess: Process?
     private var playTask: Task<Void,Never>?
     @Published private(set) var serverEndpoint = ""
+    @Published private(set) var serverDisplayName = ""
     private var requestTimer: Timer?
     private var requestFile: URL?
     private var requestToken = ""
@@ -217,18 +227,18 @@ struct NetworkDiagnostic: Decodable {
         structuredReports = MacStructuredReportQueue(directory: temporaryDirectory, sink: MacDashboardPreviewSink())
         previewState = preview
         game = preview == .setup ? "" : "/Fixture/GTAIV"
-        host = "10.0.0.12"; port = "27890"; hostPort = "27890"; nickname = "Player"
+        host = "10.0.0.12"; port = "27890"; hostPort = "27890"; hostName = "Fixture Friends"; nickname = "Player"
         interfaces = [LocalAddress(name: "Virtual LAN", ip: "10.0.0.20")]
         bind = "10.0.0.20"
         servers = preview == .empty ? [] : [
-            LANServer(ip: "10.0.0.12", port: 27890, players: 2, cap: 4, pingMs: 28),
+            LANServer(ip: "10.0.0.12", port: 27890, players: 2, cap: 4, pingMs: 28, name:"Broker Friends"),
             LANServer(ip: "100.64.0.14", port: 27890, players: 4, cap: 4, pingMs: 76)
         ]
         if preview != .empty { selectedServer = servers.first?.id }
         status = preview == .setup ? "Native build not found" : "Matching local native build"
         networkMessage = preview == .empty ? "No current LAN servers" : "Latest scan: 2 LAN servers"
         if preview == .host {
-            hostPhase = .verified; serverEndpoint = "10.0.0.20:27890"
+            hostPhase = .verified; serverEndpoint = "10.0.0.20:27890"; serverDisplayName=hostName
         }
     }
     #endif
@@ -283,7 +293,7 @@ struct NetworkDiagnostic: Decodable {
             hostedEndpoint: serverEndpoint, phase: hostPhase)
     }
     var canHost: Bool {
-        MacDashboardPolicy.canHost(busy: busy, gameRunning: gameRunning, running: serverRunning,
+        MacDashboardPolicy.lanName(hostName) && MacDashboardPolicy.canHost(busy: busy, gameRunning: gameRunning, running: serverRunning,
             interfaceReady: interfaceReady, bind: bind, port: hostPort, phase: hostPhase)
     }
     func confirmManualAddress() { selectedServer = nil; selectionNeedsConfirmation = false }
@@ -317,6 +327,7 @@ struct NetworkDiagnostic: Decodable {
         UserDefaults.standard.set(host, forKey: "host")
         UserDefaults.standard.set(port, forKey: "port")
         if MacDashboardPolicy.hostingPort(hostPort) { UserDefaults.standard.set(hostPort, forKey: "hostPort") }
+        if MacDashboardPolicy.lanName(hostName) { UserDefaults.standard.set(hostName, forKey: "hostName") }
         if nicknameValid { UserDefaults.standard.set(nickname, forKey: "nickname") }
     }
     func append(_ text: String) {
@@ -426,7 +437,7 @@ struct NetworkDiagnostic: Decodable {
     }
     func startServer() {
         guard canHost else {
-            append("Choose an eligible local IPv4 interface and a valid hosting port.\n")
+            append("Choose a valid LAN display name, eligible local IPv4 interface and hosting port.\n")
             return
         }
         // Hosting does not overwrite the user's independently chosen remote endpoint.
@@ -434,12 +445,13 @@ struct NetworkDiagnostic: Decodable {
         startServerAt(bind, hostPort)
     }
     private func startServerAt(_ ip: String, _ port: String) {
-        guard MacDashboardPolicy.interface(ip), MacDashboardPolicy.hostingPort(port),
+        guard MacDashboardPolicy.lanName(hostName), MacDashboardPolicy.interface(ip), MacDashboardPolicy.hostingPort(port),
               interfaces.contains(where: {$0.ip == ip}), hostPhase != .stopping else {
             append("Host LAN requires an eligible selected non-loopback interface and valid port.\n")
             return
         }
         let address = "\(ip):\(port)"
+        let displayName=hostName
         if serverRunning {
             if serverEndpoint != address { append("Another local server is already running at \(serverEndpoint).\n") }
             return
@@ -450,7 +462,7 @@ struct NetworkDiagnostic: Decodable {
         serverLifetime?.stop(); serverLifetime = nil
         let p = Process(), pipe = Pipe()
         p.executableURL = root.appendingPathComponent("bin/LibertyLink-Server")
-        p.arguments = ["--bind", ip, "--port", port, "--parent-pipe"]
+        p.arguments = ["--bind", ip, "--port", port, "--parent-pipe", "--name", displayName]
         p.standardOutput = pipe; p.standardError = pipe
         pipe.fileHandleForReading.readabilityHandler = { handle in
             let data = handle.availableData
@@ -466,14 +478,14 @@ struct NetworkDiagnostic: Decodable {
         do {
             let lifetime = try MacRelayLifetime(process: p)
             serverLifetime = lifetime
-            try p.run(); server = p; serverEndpoint = address; hostPhase = .verifying
+            try p.run(); server = p; serverEndpoint = address; serverDisplayName=displayName; hostPhase = .verifying
             objectWillChange.send()
             if !busy && !scanBusy && !gameRunning { networkMessage = "Host started; verifying both UDP ports…" }
             Task { await self.verifyServer(ip, port, instance: p) }
         } catch {
             pipe.fileHandleForReading.readabilityHandler = nil
             serverLifetime?.stop(); serverLifetime = nil
-            hostPhase = .failed; serverEndpoint = ""
+            hostPhase = .failed; serverEndpoint = ""; serverDisplayName=""
             reportError(.relayVerification); append("Server failed: \(error)\n")
         }
     }
@@ -482,7 +494,7 @@ struct NetworkDiagnostic: Decodable {
         serverLifetime?.stop(); serverLifetime = nil
         let stopped = serverEndpoint
         let deliberate = hostPhase == .stopping
-        server = nil; serverEndpoint = ""
+        server = nil; serverEndpoint = ""; serverDisplayName=""
         hostPhase = deliberate || code == 0 ? .idle : .failed
         if selectedServer == stopped { selectedServer = nil; selectionNeedsConfirmation = true }
         servers.removeAll { $0.id == stopped }

@@ -86,6 +86,7 @@ win=(root/'game-client/native_crossplay.inc').read_text()
 trainer='struct WindowsTrainer {'+win.split('struct WindowsTrainer {',1)[1].split('\n};',1)[0]+'\n};'
 win_test=r'''
 #include "llmp_menu.h"
+#include "llmp_trainer_ui.h"
 #include "llmp_trainer_policy.h"
 #include <cassert>
 #include <set>

@@ -117,17 +117,17 @@ test("integrated dashboard uses only explicit native LAN Play/Install and never 
   w.__TAURI_INTERNALS__={invoke:async(name,args)=>{
     calls.push({name,args});
     switch(name){
-      case "load_settings": return {language:"en",reducedMotion:true,gamePath:"C:\\Games\\GTAIV",host:"192.168.10.3",port:27890,bindIp:"192.168.10.2",nickname:"Player"};
+      case "load_settings": return {language:"en",reducedMotion:true,gamePath:"C:\\Games\\GTAIV",host:"192.168.10.3",port:27890,bindIp:"192.168.10.2",nickname:"Player",serverRules:{serverName:"Friends LAN"}};
       case "runtime_info": return {os:"windows",arch:"x64"};
       case "lan_bridge_available": return true;
-      case "poll_lan_bridge": return {active,messages:[],server:{running:hosting,pid:hosting?123:null,endpoint:hosting?"192.168.10.2:27890":null}};
+      case "poll_lan_bridge": return {active,messages:[],server:{running:hosting,pid:hosting?123:null,endpoint:hosting?"192.168.10.2:27890":null,name:hosting?"Friends LAN":null}};
       case "list_interfaces": return [{name:"Test adapter",ip:"192.168.10.2"}];
-      case "server_status": return {running:hosting,pid:hosting?123:null,endpoint:hosting?"192.168.10.2:27890":null};
-      case "host_server": hosting=true;return {pid:123,endpoint:"192.168.10.2:27890",rulesEnforced:false};
+      case "server_status": return {running:hosting,pid:hosting?123:null,endpoint:hosting?"192.168.10.2:27890":null,name:hosting?"Friends LAN":null};
+      case "host_server": hosting=true;return {pid:123,endpoint:"192.168.10.2:27890",name:"Friends LAN",rulesEnforced:false};
       case "stop_server": hosting=false;return null;
       case "discover_servers": return [
-        {ip:"192.168.10.3",port:27890,players:1,cap:4,pingMs:5},
-        {ip:"192.168.10.4",port:27890,players:4,cap:4,pingMs:9},
+        {ip:"192.168.10.3",port:27890,players:1,cap:4,pingMs:5,name:"Broker Friends"},
+        {ip:"192.168.10.4",port:27890,players:4,cap:4,pingMs:9,name:"Bad\n"},
         {ip:"8.8.8.8",port:27890,players:1,cap:4,pingMs:4},
         {ip:"192.168.10.5",port:27890,players:1,cap:4,pingMs:8},
         {ip:"192.168.10.5",port:27890,players:3,cap:4,pingMs:20}
@@ -153,6 +153,9 @@ test("integrated dashboard uses only explicit native LAN Play/Install and never 
     assert.equal(w.document.querySelectorAll(".server-row").length,2,"invalid and ambiguous duplicate discovery rows omitted");
     assert.equal(w.document.querySelector(".server-row-full").disabled,true,"full row cannot be selected");
     assert.ok(w.document.querySelector(".server-row-full").textContent.includes("FULL"));
+    assert.ok(w.document.querySelector(".server-row:not(.server-row-full)").textContent.includes("Broker Friends"));
+    assert.ok(w.document.querySelector(".server-row-full").textContent.includes("LAN session"));
+    assert.ok(!w.document.querySelector(".server-row-full").textContent.includes("Bad"));
     assert.equal(button("COMMUNITY LOCKED").disabled,true);
     assert.ok(calls.some(x=>x.name==="game_status" && x.args.gamePath==="C:\\Games\\GTAIV"),"startup checks the loaded path, not blank defaults");
     assert.ok(calls.some(x=>x.name==="discover_servers" && x.args.target==="192.168.10.3"),"startup discovers the saved target");
@@ -160,6 +163,7 @@ test("integrated dashboard uses only explicit native LAN Play/Install and never 
     const modal=await waitFor(()=>w.document.querySelector('[role="dialog"]'));
     assert.ok(modal.textContent.includes("PRIVATE LAN ONLY"));
     assert.ok(modal.textContent.includes("4 player slots"));
+    assert.equal(modal.querySelector('input[maxlength="32"]').value,"Friends LAN");
     assert.ok(modal.textContent.includes("Host permissions · F10"));
     assert.ok(modal.textContent.includes("Activities · F3"));
     assert.equal(modal.querySelector(".rule-block"),null,"no saved-only gameplay toggles masquerade as real rules");
@@ -168,9 +172,12 @@ test("integrated dashboard uses only explicit native LAN Play/Install and never 
     await waitFor(()=>calls.some(x=>x.name==="host_server"));
     const hostCall=calls.find(x=>x.name==="host_server");
     assert.equal(hostCall.args.rules.public,false);
+    assert.equal(hostCall.args.name,"Friends LAN");
+    assert.equal(hostCall.args.rules.serverName,"Friends LAN");
     assert.equal(hostCall.args.bindIp,"192.168.10.2");
     const invite=await waitFor(()=>w.document.querySelector('input[readonly][value="192.168.10.2:27890"]'));
     assert.equal(invite.value,"192.168.10.2:27890");
+    assert.equal(w.document.querySelector(".local-relay-name").textContent,"Friends LAN");
     (await waitFor(()=>w.document.querySelector(".server-row:not(.server-row-full)"))).click();
     (await waitFor(()=>button("Copy address"))).click();
     await waitFor(()=>copiedInvite==="192.168.10.2:27890");

@@ -121,13 +121,13 @@ impl GameStatus {
 
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
-struct HostResult { endpoint: String, pid: u32, rules_enforced: bool }
+struct HostResult { endpoint: String, name:String, pid: u32, rules_enforced: bool }
 
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
-struct ServerStatus { running: bool, pid: Option<u32>, endpoint: Option<String> }
+struct ServerStatus { running: bool, pid: Option<u32>, endpoint: Option<String>, name:Option<String> }
 
-struct LocalRelay { child:Child, endpoint:String }
+struct LocalRelay { child:Child, endpoint:String, name:String }
 
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -416,21 +416,21 @@ fn host_server_impl(app: &AppHandle, state: State<'_, AppState>, name: String, b
         }
     }
     *slot=None;
-    let mut child=lan_process::start(&resource_server_path(app)?,ip,port,27891).map_err(str::to_string)?;
+    let mut child=lan_process::start(&resource_server_path(app)?,ip,port,27891,&name).map_err(str::to_string)?;
     // Save local preferences only after binding succeeded. They are NOT
     // authoritative gameplay rules; the in-game host ACL owns permissions.
     let saved=(|| -> Result<(),String> {
         let path=app.path().app_config_dir().map_err(|e|e.to_string())?.join("server-rules.json");
         let mut saved_rules=rules;
-        saved_rules.server_name=name;
+        saved_rules.server_name=name.clone();
         saved_rules.public=false;
         write_atomic(&path,&serde_json::to_vec_pretty(&saved_rules).map_err(|e|e.to_string())?)
     })();
     if let Err(error)=saved {lan_process::stop(&mut child);return Err(error);}
     let pid=child.id();
     let endpoint=format!("{}:{}",ip,port);
-    *slot=Some(LocalRelay{child,endpoint:endpoint.clone()});
-    Ok(HostResult { endpoint,pid,rules_enforced:false })
+    *slot=Some(LocalRelay{child,endpoint:endpoint.clone(),name:name.clone()});
+    Ok(HostResult { endpoint,name,pid,rules_enforced:false })
 }
 
 #[tauri::command]
@@ -453,11 +453,11 @@ fn server_status(state: State<'_, AppState>) -> Result<ServerStatus, String> {
     let mut slot = state.server.lock().map_err(|e| e.to_string())?;
     if let Some(relay) = slot.as_mut() {
         match relay.child.try_wait().map_err(|e| e.to_string())? {
-            None => return Ok(ServerStatus { running:true,pid:Some(relay.child.id()),endpoint:Some(relay.endpoint.clone()) }),
+            None => return Ok(ServerStatus { running:true,pid:Some(relay.child.id()),endpoint:Some(relay.endpoint.clone()),name:Some(relay.name.clone()) }),
             Some(_) => { *slot = None; }
         }
     }
-    Ok(ServerStatus { running:false,pid:None,endpoint:None })
+    Ok(ServerStatus { running:false,pid:None,endpoint:None,name:None })
 }
 
 #[tauri::command]
