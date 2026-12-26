@@ -46,7 +46,8 @@ internal sealed class CommunityNativePipe : IAsyncDisposable
         if (Interlocked.Exchange(ref started, 1) != 0) throw new InvalidOperationException("Pipe already used");
         try
         {
-            await transport.EnsureActiveFixtureAsync(cancellationToken).ConfigureAwait(false);
+            var admissionKey = await transport.ClaimPipeFixtureAsync(cancellationToken).ConfigureAwait(false);
+            bool generationWire = admissionKey.Valid;
             if (expectedChild.HasExited) throw new InvalidOperationException("Expected child unavailable");
             // Opening the SafeHandle pins the process object until the caller disposes it.
             _ = expectedChild.SafeHandle;
@@ -60,8 +61,16 @@ internal sealed class CommunityNativePipe : IAsyncDisposable
                     !GetNamedPipeClientSessionId(pipe.SafePipeHandle, out uint sid) ||
                     sid != (uint)expectedChild.SessionId)
                     throw new UnauthorizedAccessException("Unexpected Community pipe peer");
-                await transport.EnsureActiveFixtureAsync(admission.Token).ConfigureAwait(false);
-                await pipe.WriteAsync("CIP1"u8.ToArray().AsMemory(), admission.Token).ConfigureAwait(false);
+                await transport.EnsureActiveFixtureAsync(admission.Token, admissionKey).ConfigureAwait(false);
+                if (generationWire)
+                {
+                    var header = new byte[28];
+                    "CIP2"u8.CopyTo(header);
+                    if (!admissionKey.Epoch.TryWriteBytes(header.AsSpan(4,16))) throw new InvalidDataException("Invalid generation identity");
+                    BinaryPrimitives.WriteUInt64BigEndian(header.AsSpan(20,8), admissionKey.Generation);
+                    await pipe.WriteAsync(header.AsMemory(), admission.Token).ConfigureAwait(false);
+                }
+                else await pipe.WriteAsync("CIP1"u8.ToArray().AsMemory(), admission.Token).ConfigureAwait(false);
             }
             var op = new byte[1];
             var position = new byte[12];
@@ -77,23 +86,32 @@ internal sealed class CommunityNativePipe : IAsyncDisposable
                     BinaryPrimitives.ReadSingleBigEndian(position.AsSpan(4,4)),
                     BinaryPrimitives.ReadSingleBigEndian(position.AsSpan(8,4)));
                 if (!pose.Valid) throw new InvalidDataException("Invalid Community pipe position");
-                var samples = await transport.ExchangeFixturePoseAsync(pose, frame.Token).ConfigureAwait(false);
+                var samples = await transport.ExchangeFixturePoseAsync(pose, frame.Token, admissionKey).ConfigureAwait(false);
                 if (samples.Count > 3) throw new InvalidDataException("Invalid Community pipe snapshot");
-                var reply = new byte[2 + 17 * samples.Count];
-                reply[0] = (byte)'S';
+                int rowSize = generationWire ? 40 : 17;
+                var reply = new byte[2 + rowSize * samples.Count];
+                reply[0] = (byte)(generationWire ? 'T' : 'S');
                 reply[1] = (byte)samples.Count;
                 for (int i = 0; i < samples.Count; i++)
                 {
-                    int offset = 2 + i * 17;
+                    int offset = 2 + i * rowSize;
                     var s = samples[i];
-                    reply[offset] = s.Slot;
-                    BinaryPrimitives.WriteUInt32BigEndian(reply.AsSpan(offset + 1,4), s.Sequence);
-                    BinaryPrimitives.WriteSingleBigEndian(reply.AsSpan(offset + 5,4), s.Position.X);
-                    BinaryPrimitives.WriteSingleBigEndian(reply.AsSpan(offset + 9,4), s.Position.Y);
-                    BinaryPrimitives.WriteSingleBigEndian(reply.AsSpan(offset + 13,4), s.Position.Z);
+                    if (generationWire)
+                    {
+                        if (!s.Key.Valid || s.Key.Epoch != admissionKey.Epoch || s.Key == admissionKey ||
+                            !s.Key.Epoch.TryWriteBytes(reply.AsSpan(offset,16)))
+                            throw new InvalidDataException("Invalid generation snapshot identity");
+                        BinaryPrimitives.WriteUInt64BigEndian(reply.AsSpan(offset + 16,8), s.Key.Generation);
+                        offset += 24;
+                    }
+                    else reply[offset++] = s.Slot;
+                    BinaryPrimitives.WriteUInt32BigEndian(reply.AsSpan(offset,4), s.Sequence);
+                    BinaryPrimitives.WriteSingleBigEndian(reply.AsSpan(offset + 4,4), s.Position.X);
+                    BinaryPrimitives.WriteSingleBigEndian(reply.AsSpan(offset + 8,4), s.Position.Y);
+                    BinaryPrimitives.WriteSingleBigEndian(reply.AsSpan(offset + 12,4), s.Position.Z);
                 }
                 // No token, binding, challenge, account identity or OS save path on the pipe.
-                await transport.EnsureActiveFixtureAsync(frame.Token).ConfigureAwait(false);
+                await transport.EnsureActiveFixtureAsync(frame.Token, admissionKey).ConfigureAwait(false);
                 await pipe.WriteAsync(reply.AsMemory(), frame.Token).ConfigureAwait(false);
             }
         }

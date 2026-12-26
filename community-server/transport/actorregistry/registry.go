@@ -166,7 +166,8 @@ type Config struct {
 	MaxBindingHistory    int              // bounded process lifetime; default 4096
 	VerifyTimeout        time.Duration    // 100ms..5s; default 1s
 	Clock                func() time.Time // monotonic Now; defaults to time.Now
-	Verifier             VerifyCurrent
+	Verifier             VerifyCurrent    // verifies and renews active sender only
+	PassiveVerifier      VerifyCurrent    // verifies without renewing remote or idle actors
 	EnableNativeEvidence bool
 	NativeVerifier       VerifyNative
 }
@@ -201,6 +202,9 @@ func New(cfg Config) (*Registry, error) {
 	}
 	if cfg.VerifyTimeout == 0 {
 		cfg.VerifyTimeout = time.Second
+	}
+	if cfg.PassiveVerifier == nil {
+		return nil, ErrConfig
 	}
 	if cfg.Clock == nil {
 		cfg.Clock = time.Now
@@ -251,7 +255,7 @@ func (r *Registry) active(h *Handle, now time.Time) (*actor, error) {
 	}
 	return a, nil
 }
-func (r *Registry) verify(ctx context.Context, g Grant) (time.Time, error) {
+func (r *Registry) verify(ctx context.Context, g Grant, renew bool) (time.Time, error) {
 	if ctx == nil || !g.valid() {
 		return time.Time{}, ErrGrant
 	}
@@ -263,7 +267,11 @@ func (r *Registry) verify(ctx context.Context, g Grant) (time.Time, error) {
 	}
 	c, cancel := context.WithTimeout(ctx, r.cfg.VerifyTimeout)
 	defer cancel()
-	actual, err := r.cfg.Verifier(c, g.scope())
+	verifier := r.cfg.PassiveVerifier
+	if renew {
+		verifier = r.cfg.Verifier
+	}
+	actual, err := verifier(c, g.scope())
 	if err != nil || c.Err() != nil || !actual.valid() || actual != g {
 		return time.Time{}, ErrVerifier
 	}
@@ -307,7 +315,7 @@ func (r *Registry) newActor(g Grant, deadline time.Time) *Handle {
 // Admit accepts only a freshly redeemed issuer J/R grant on this connection,
 // never a cached or fabricated grant. Reconnecting active actors uses Replace.
 func (r *Registry) Admit(ctx context.Context, g Grant) (*Handle, error) {
-	deadline, err := r.verify(ctx, g)
+	deadline, err := r.verify(ctx, g, true)
 	if err != nil {
 		return nil, err
 	}
@@ -340,7 +348,7 @@ func (r *Registry) Admit(ctx context.Context, g Grant) (*Handle, error) {
 // Replace requires the new grant returned by explicit successful Entry R and
 // the previous active handle. No observation or replica identity transfers.
 func (r *Registry) Replace(ctx context.Context, old *Handle, g Grant) (*Handle, error) {
-	deadline, err := r.verify(ctx, g)
+	deadline, err := r.verify(ctx, g, true)
 	if err != nil {
 		return nil, err
 	}
@@ -369,7 +377,7 @@ func (r *Registry) Replace(ctx context.Context, old *Handle, g Grant) (*Handle, 
 
 // withCurrent verifies outside the global lock then rechecks actor incarnation
 // and prior lease. Callback runs under lock and must not perform I/O.
-func (r *Registry) withCurrent(ctx context.Context, h *Handle, fn func(*actor, time.Time) error) error {
+func (r *Registry) withCurrent(ctx context.Context, h *Handle, renew bool, fn func(*actor, time.Time) error) error {
 	r.mu.Lock()
 	now, err := r.timeLocked()
 	if err != nil {
@@ -383,7 +391,7 @@ func (r *Registry) withCurrent(ctx context.Context, h *Handle, fn func(*actor, t
 	}
 	g := a.grant
 	r.mu.Unlock()
-	deadline, verifyErr := r.verify(ctx, g)
+	deadline, verifyErr := r.verify(ctx, g, renew)
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	now, err = r.timeLocked()
@@ -404,7 +412,7 @@ func (r *Registry) withCurrent(ctx context.Context, h *Handle, fn func(*actor, t
 		}
 		return ErrExpired
 	}
-	if deadline.After(cur.deadline) {
+	if renew && deadline.After(cur.deadline) {
 		cur.deadline = deadline
 	}
 	return fn(cur, now)
@@ -414,7 +422,7 @@ func (r *Registry) withCurrent(ctx context.Context, h *Handle, fn func(*actor, t
 // the game client. Domain service independently rechecks it.
 func (r *Registry) BoundActor(ctx context.Context, h *Handle) (ActorScope, error) {
 	var result ActorScope
-	err := r.withCurrent(ctx, h, func(a *actor, _ time.Time) error { result = a.grant.scope(); return nil })
+	err := r.withCurrent(ctx, h, false, func(a *actor, _ time.Time) error { result = a.grant.scope(); return nil })
 	return result, err
 }
 
@@ -422,18 +430,29 @@ func (r *Registry) BoundActor(ctx context.Context, h *Handle) (ActorScope, error
 // never wraps, cannot replay and resets only by a new generation. Long gaps
 // or impossible movement retire the actor, requiring explicit reconnect.
 func (r *Registry) Observe(ctx context.Context, h *Handle, raw RawObservation) (Observation, error) {
-	// Stamp receipt before verification latency, never restamp queued samples.
+	return r.ObserveAt(ctx, h, raw, r.cfg.Clock())
+}
+
+// ObserveAt takes a timestamp from the trusted relay at full-frame receipt,
+// before waiting for a shared room lock. Never pass a client timestamp.
+// Reject old queued or future samples rather than re-stamping them.
+func (r *Registry) ObserveAt(ctx context.Context, h *Handle, raw RawObservation, received time.Time) (Observation, error) {
 	r.mu.Lock()
-	received, err := r.timeLocked()
+	now, err := r.timeLocked()
 	if err == nil {
-		_, err = r.active(h, received)
+		var a *actor
+		a, err = r.active(h, now)
+		if err == nil && (received.IsZero() || received.After(now) || now.Sub(received) > Freshness) {
+			r.drop(a)
+			err = ErrFreshness
+		}
 	}
 	r.mu.Unlock()
 	if err != nil {
 		return Observation{}, err
 	}
 	var result Observation
-	err = r.withCurrent(ctx, h, func(a *actor, now time.Time) error {
+	err = r.withCurrent(ctx, h, true, func(a *actor, now time.Time) error {
 		if now.Sub(received) > Freshness {
 			r.drop(a)
 			return ErrFreshness
@@ -527,7 +546,7 @@ func (r *Registry) Sweep(ctx context.Context) error {
 		return err
 	}
 	for _, h := range list {
-		err = r.withCurrent(ctx, h, func(_ *actor, _ time.Time) error { return nil })
+		err = r.withCurrent(ctx, h, false, func(_ *actor, _ time.Time) error { return nil })
 		if err == ErrClock {
 			return err
 		}
@@ -553,7 +572,7 @@ func (r *Registry) Snapshot(ctx context.Context, recipient *Handle) ([]Observati
 		if h == recipient {
 			continue
 		}
-		err = r.withCurrent(ctx, h, func(a *actor, now time.Time) error {
+		err = r.withCurrent(ctx, h, false, func(a *actor, now time.Time) error {
 			if a.latest != nil && now.Sub(a.latest.AcceptedAt) <= Freshness {
 				checked[h.ref] = true
 			}
@@ -567,7 +586,7 @@ func (r *Registry) Snapshot(ctx context.Context, recipient *Handle) ([]Observati
 		}
 	}
 	var out []Observation
-	err = r.withCurrent(ctx, recipient, func(_ *actor, now time.Time) error {
+	err = r.withCurrent(ctx, recipient, false, func(_ *actor, now time.Time) error {
 		out = make([]Observation, 0, len(checked))
 		for ref := range checked {
 			if a := r.actors[ref]; a != nil && now.Before(a.deadline) && a.latest != nil && now.Sub(a.latest.AcceptedAt) <= Freshness {
@@ -597,7 +616,7 @@ func (r *Registry) Evidence(ctx context.Context, h *Handle, sequence uint32) (Ac
 		return ActivityEvidence{}, ErrNativeProofUnavailable
 	}
 	var o Observation
-	err := r.withCurrent(ctx, h, func(a *actor, now time.Time) error {
+	err := r.withCurrent(ctx, h, false, func(a *actor, now time.Time) error {
 		if a.latest == nil || a.latest.Sequence != sequence || now.Sub(a.latest.AcceptedAt) > Freshness {
 			return ErrNativeProof
 		}
@@ -618,7 +637,7 @@ func (r *Registry) Evidence(ctx context.Context, h *Handle, sequence uint32) (Ac
 		return ActivityEvidence{}, ErrNativeProof
 	}
 	var result ActivityEvidence
-	err = r.withCurrent(ctx, h, func(a *actor, now time.Time) error {
+	err = r.withCurrent(ctx, h, false, func(a *actor, now time.Time) error {
 		if a.latest == nil || *a.latest != o || now.Sub(o.AcceptedAt) > Freshness {
 			return ErrNativeProof
 		}

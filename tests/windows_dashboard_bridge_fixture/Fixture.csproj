@@ -1,0 +1,8 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup><TargetFramework>net8.0</TargetFramework><OutputType>Exe</OutputType><ImplicitUsings>enable</ImplicitUsings><Nullable>enable</Nullable><Version>0.4.0</Version></PropertyGroup>
+  <ItemGroup>
+    <Compile Include="../../desktop/windows/WindowsDashboardBridge.cs" Link="WindowsDashboardBridge.cs" />
+    <Compile Include="../../desktop/windows/GameInstall.cs" Link="GameInstall.cs" />
+    <Compile Include="../../desktop/windows/LauncherControls.cs" Link="LauncherControls.cs" />
+  </ItemGroup>
+</Project>

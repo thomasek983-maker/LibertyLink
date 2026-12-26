@@ -295,7 +295,10 @@ internal static class WindowsCommunityProfile
                 if(!trusted(owner)&&!(owner=="S-1-3-0"&&inheritOnly))return false;
                 if(owner==sid&&!inheritOnly&&((mask&needed)==needed||(mask&genericAll)!=0))userAllow=true;
             }else if(ace.AceQualifier==AceQualifier.AccessDenied){
-                if(!inheritOnly&&owner==sid&&((mask&needed)!=0||(mask&genericAll)!=0))return false;
+                // Fail closed on any deny ACE. It could apply via an enabled or
+                // deny-only group, or be inherited by a future game-save child.
+                // An explicit user allow is not proof of effective access.
+                if(mask!=0)return false;
             }else return false;
         }
         return userAllow;

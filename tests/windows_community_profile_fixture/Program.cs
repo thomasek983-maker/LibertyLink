@@ -64,6 +64,10 @@ if(OperatingSystem.IsWindows()){
     Check(!Acl($"O:{disposable}D:(A;;FA;;;{disposable})(A;;FW;;;{protectedSid})"),"protected account write access denied");
     Check(!Acl($"O:{protectedSid}D:(A;;FA;;;{disposable})"),"untrusted owner denied");
     Check(!Acl($"O:{disposable}D:(D;;FW;;;{disposable})(A;;FA;;;{disposable})"),"deny to current user rejected");
+    Check(!Acl($"O:{disposable}D:(D;;FW;;;BU)(A;;FA;;;{disposable})"),"group deny cannot be masked by user allow");
+    Check(!Acl($"O:{disposable}D:(A;;FA;;;{disposable})(D;ID;FR;;;AU)"),"inherited group deny rejected");
+    Check(!Acl($"O:{disposable}D:(D;OICIIO;FW;;;BU)(A;;FA;;;{disposable})"),"future child group deny rejected");
+    Check(!Acl($"O:{disposable}D:(D;;GW;;;WD)(A;;FA;;;{disposable})"),"generic write deny rejected");
     Check(!Acl($"O:{disposable}D:(A;;FA;;;SY)(A;;FA;;;BA)"),"current user not granted private directory");
     using var current=WindowsIdentity.GetCurrent();
     string? actualSid=current.User?.Value;

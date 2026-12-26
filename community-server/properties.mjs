@@ -29,7 +29,7 @@ function catalogMap(entries, fields, max, validate) {
 
 /**
  * Internal Community service only. `authorize` is the synchronous, trusted
- * Entry-v1 live-binding verifier (e.g. data => entry.verify(data,false)).
+ * Entry-v1 non-renewing live-binding verifier (e.g. data => entry.inspect(data)).
  * `verifyAward`, if configured, is a server-owned entitlement ledger lookup;
  * it must not treat a client's claimed purchase/job reward as proof.
  * Nothing here enters an interior, stores a physical entity, spawns a car,

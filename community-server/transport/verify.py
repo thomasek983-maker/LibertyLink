@@ -97,6 +97,82 @@ def start(args, env):
     raise RuntimeError("startup timeout")
 
 
+def join_generation(token, previous=None, wire=None):
+    s, challenge = connect()
+    ticket = issue(token, challenge, previous)
+    code = wire or ("r" if previous else "j")
+    s.sendall((code + (previous or "") + ticket).encode())
+    if wire is not None:
+        closed(s)
+        return None
+    assert exact(s, 1) == b"B"
+    peer = exact(s, 24)
+    assert int.from_bytes(peer[16:], "big") != 0
+    return s, peer, exact(s, 43).decode()
+
+
+def snapshot(s, n, x=1):
+    s.sendall(pose(n, x))
+    assert exact(s, 1) == b"T"
+    count = exact(s, 1)[0]
+    assert count <= 3
+    states = {}
+    for _ in range(count):
+        peer = exact(s, 24)
+        assert peer not in states
+        states[peer] = exact(s, 16)
+    return states
+
+
+def generation_checks(a, b, c):
+    left, first, old = join_generation(a)
+    right, second, before = join_generation(b)
+    assert first[:16] == second[:16] and first != second
+    assert snapshot(left, 1) == {}
+    assert snapshot(right, 1, 7) == {first: pose(1)[1:]}
+    time.sleep(.13)
+    assert snapshot(left, 2, 2) == {second: pose(1, 7)[1:]}
+    # Wire negotiation is immutable for a reconnect. Never downgrade to slots.
+    join_generation(b, before, wire="R")
+    current, rotated, next_binding = join_generation(b, before)
+    assert rotated[:16] == second[:16] and rotated != second and next_binding != before
+    closed(right)
+    time.sleep(.13)
+    assert snapshot(left, 3, 3) == {}, "old visual state transferred"
+    assert snapshot(current, 1, 9) == {first: pose(3, 3)[1:]}
+    time.sleep(.13)
+    assert snapshot(left, 4, 4) == {rotated: pose(1, 9)[1:]}
+    # Distance budget protects visuals only, and retires the exact incarnation.
+    time.sleep(.13)
+    closed(current, pose(2, 5000))
+    assert snapshot(left, 5, 5) == {}
+    current, replaced, next_binding = join_generation(b, next_binding)
+    assert replaced not in (first, second, rotated)
+    assert snapshot(current, 1, 8) == {first: pose(5, 5)[1:]}
+    # Third actor's disconnect must retire old observations immediately.
+    third, third_id, third_bind = join_generation(c)
+    assert snapshot(third, 1, 3) == {first: pose(5, 5)[1:], replaced: pose(1, 8)[1:]}
+    third.close()
+    time.sleep(.13)
+    assert snapshot(left, 6, 6) == {replaced: pose(1, 8)[1:]}
+    third, third_new, _ = join_generation(c, third_bind)
+    assert third_new not in (first, second, rotated, replaced, third_id)
+    closed(third, b"Q")
+    # Revocation must be observed without including stale peer state.
+    post("logout", {}, b)
+    time.sleep(.13)
+    assert snapshot(left, 7, 7) == {}
+    closed(current)
+    # Duplicate sequence is refused, and reconnect is explicit.
+    time.sleep(.13)
+    closed(left, pose(7))
+    again, first_new, _ = join_generation(a, old)
+    assert first_new not in (first, second, rotated, replaced, third_id, third_new)
+    assert snapshot(again, 1) == {}
+    closed(again, b"Q")
+    print("PASS TLS generation identities, reciprocal state, no downgrade, rotating reconnect, stale removal, impossible movement rejection, disconnect, logout and sequence replay")
+
+
 with contextlib.ExitStack() as stack:
     tmp = Path(stack.enter_context(tempfile.TemporaryDirectory()))
     api, port = free_port(), free_port()
@@ -130,7 +206,14 @@ with contextlib.ExitStack() as stack:
     accounts = [post("accounts", dict(username="tester" + str(i),
                                      password=secrets.token_urlsafe(24)), status=201)["token"]
                 for i in range(5)]
+    if os.environ.get("LLMP_MAC_MAILBOX_FIXTURE"):
+        from verify_mac_mailbox import run as run_mac_mailbox
+        run_mac_mailbox(os.environ["LLMP_MAC_MAILBOX_FIXTURE"], accounts, join, post, exact, pose, closed)
+        raise SystemExit(0)  # ExitStack still stops both disposable services.
     a, b, c, d, e = accounts
+    if os.environ.get("LL_VERIFY_GENERATIONS") == "1":
+        generation_checks(a, b, c)
+        sys.exit(0)
     first, ch = connect()
     stolen = issue(a, ch)
     other, ch2 = connect()
@@ -170,12 +253,13 @@ with contextlib.ExitStack() as stack:
     # Keep one idle authenticated peer and an actively exchanging peer. The idle
     # connections must be rejected by the sweep without sending their own frames.
     idle, _, _ = join(e)
+    right, _, right_id = join(b, right_id)
     outage = threading.Event()
     traffic_stop = threading.Event()
     traffic_errors = []
     exchanges = []
     def traffic():
-        n = 2
+        n = 1
         try:
             while not traffic_stop.is_set():
                 right.sendall(pose(n))

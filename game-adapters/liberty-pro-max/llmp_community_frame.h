@@ -38,36 +38,55 @@ public:
     // local epoch is mandatory; neither a LAN ID nor the user supplies it.
     bool begin(uint64_t generation) {
         std::scoped_lock lock(mutex_);
-        if(!generation||generation<=last_)return false;
+        if(!generation||generation<=last_||generation<=revokedThrough_.load()||generation_.load()!=0)return false;
         last_=generation;
         capture_.reset(); peers_.reset(); safe_=false;
         ++epoch_;
         generation_=generation;
         return true;
     }
-    void end() {
+    bool end(uint64_t expected_generation) {
         std::scoped_lock lock(mutex_);
+        if(!expected_generation||generation_.load()!=expected_generation)return false;
         generation_=0;
         safe_=false;
         ++epoch_;
         capture_.reset();peers_.reset();
+        return true;
     }
-    bool admitted() const noexcept {return generation_.load()!=0;}
+    void end() { (void)end(generation_.load()); }
+    bool admitted() const noexcept {
+        const auto generation=generation_.load();
+        return generation!=0&&generation>revokedThrough_.load();
+    }
+    // A coordinator can revoke its own generation without taking the mutex
+    // or touching frame-thread state. A late stop for an older generation
+    // cannot invalidate a newer session.
+    void revoke(uint64_t generation) noexcept {
+        if(!generation||generation_.load()!=generation)return;
+        auto revoked=revokedThrough_.load();
+        while(generation>revoked&&!revokedThrough_.compare_exchange_weak(revoked,generation)){}
+    }
 
     // Game frame only. These calls never acquire the worker mutex in blocking mode.
     // The safety bit is invalidated even if a worker briefly holds the mailbox.
-    void suspend() noexcept {
+    // Also usable by the process-lifetime coordinator on another thread.
+    // Unlike suspend(), this never writes the frame-thread stability counter.
+    void invalidate() noexcept {
         safe_.store(false);
-        stable_=0; // frame thread only
         ++epoch_;
+    }
+    void suspend() noexcept {
+        invalidate();
+        stable_=0; // frame thread only
     }
     bool frame(Position p,Clock::time_point now) noexcept {
         const auto generation=generation_.load();
-        if(!generation||!valid(p)){suspend();return false;}
+        if(!generation||generation<=revokedThrough_.load()||!valid(p)){suspend();return false;}
         if(frameGeneration_!=generation){frameGeneration_=generation;suspend();}
         if(stable_<120){++stable_;return false;}
         std::unique_lock lock(mutex_,std::try_to_lock);
-        if(!lock||generation_.load()!=generation)return false;
+        if(!lock||generation_.load()!=generation||generation<=revokedThrough_.load())return false;
         const auto epoch=epoch_.load();
         capture_=Capture{p,now,generation,epoch};
         safe_.store(true);
@@ -82,15 +101,20 @@ public:
         if(!item||!can_send(*item,now))return std::nullopt;
         return item;
     }
+    bool capture_current(const Capture& item) const noexcept {
+        return safe_.load()&&item.generation!=0&&item.generation>revokedThrough_.load()&&
+               generation_.load()==item.generation&&
+               epoch_.load()==item.epoch;
+    }
     bool can_send(const Capture& item,Clock::time_point now) const noexcept {
-        return safe_.load()&&item.generation!=0&&generation_.load()==item.generation&&
-               epoch_.load()==item.epoch&&now>=item.at&&now-item.at<=std::chrono::milliseconds(250);
+        return capture_current(item)&&now>=item.at&&now-item.at<=std::chrono::milliseconds(250);
     }
     // Worker only. Caller validates framing and authorization before invoking.
     bool publish(const Capture& request,const Snapshot& snap,Clock::time_point now) {
         std::scoped_lock lock(mutex_);
         if(!valid_snapshot(snap)||!safe_.load()||generation_.load()!=request.generation||
-           !request.generation||epoch_.load()!=request.epoch||now<request.at||
+           !request.generation||request.generation<=revokedThrough_.load()||
+           epoch_.load()!=request.epoch||now<request.at||
            now-request.at>std::chrono::seconds(2))return false;
         peers_=Received{snap,now,request.generation,request.epoch};return true;
     }
@@ -98,13 +122,14 @@ public:
     std::optional<Snapshot> peers(Clock::time_point now) noexcept {
         std::unique_lock lock(mutex_,std::try_to_lock);
         if(!lock||!peers_||!safe_.load()||!generation_.load()||
-           peers_->generation!=generation_.load()||peers_->epoch!=epoch_.load()||
+           peers_->generation!=generation_.load()||peers_->generation<=revokedThrough_.load()||
+           peers_->epoch!=epoch_.load()||
            now<peers_->at||now-peers_->at>std::chrono::milliseconds(500))return std::nullopt;
         return peers_->snapshot;
     }
 private:
     std::mutex mutex_;
-    std::atomic<uint64_t> generation_{0},epoch_{0};
+    std::atomic<uint64_t> generation_{0},epoch_{0},revokedThrough_{0};
     std::atomic<bool> safe_{false};
     uint64_t last_=0; // worker/mutex only
     uint64_t frameGeneration_=0; // frame thread only

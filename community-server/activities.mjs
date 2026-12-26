@@ -54,7 +54,7 @@ function routeView(route){return {id:route.id,kind:route.kind,radiusM:route.radi
 
 /**
  * `verifyCurrent` must synchronously return the current Entry v1 grant using
- * the *trusted adapter's* bound account + binding. Example: b=>entry.verify(b,false).
+ * the *trusted adapter's* bound account + binding. Use non-renewing validation, e.g. b=>entry.inspect(b).
  * It may not read identity, vehicle, pose or privilege data from a client command.
  * `observe` is called only by a proven authoritative native adapter after accepting
  * a fresh owning-player sample. No current LCT1 or HTTP room frame qualifies.

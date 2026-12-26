@@ -10,7 +10,8 @@ const empty=value=>exact(value,[]);
 export function createDomain(db,entry,config,{now,elapsed,reject}){
   if(!entry||!exact(config,['key','routes','catalog','verifiedNativeAdapter'])||
      typeof config.verifiedNativeAdapter!=='boolean')throw new Error('Invalid internal domain configuration');
-  const authorize=actor=>entry.verify(actor,false);
+  // Domain commands and maintenance must not extend a transport lease.
+  const authorize=actor=>entry.inspect(actor);
   const props=createProperties(db,{authorize,catalog:config.catalog,reject});
   const activities=createActivities(db,{enabled:config.verifiedNativeAdapter,routes:config.routes,
     verifyCurrent:authorize,clock:elapsed,wallClock:now});

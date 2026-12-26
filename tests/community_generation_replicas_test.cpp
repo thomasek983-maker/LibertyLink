@@ -1,0 +1,84 @@
+// SPDX-License-Identifier: GPL-3.0-only
+#include "../game-client/community_replicas.h"
+#include <cassert>
+#include <limits>
+#include <map>
+#include <vector>
+using namespace llct1;
+using namespace std::chrono_literals;
+struct MockOps {
+    struct Entity{std::uint32_t model;Pose pose;};
+    std::map<std::uint32_t,Entity> entities;
+    std::uint32_t next=100;
+    unsigned creates{},moves{},removes{};
+    bool owned(std::uint32_t h,std::uint32_t m,Pose p){
+        auto it=entities.find(h);
+        return it!=entities.end()&&it->second.model==m&&it->second.pose.x==p.x&&it->second.pose.y==p.y&&it->second.pose.z==p.z;
+    }
+    std::uint32_t create(std::uint32_t m,Pose p){++creates;entities.emplace(++next,Entity{m,p});return next;}
+    void move(std::uint32_t h,Pose p){++moves;entities.at(h).pose=p;}
+    void remove(std::uint32_t h){++removes;assert(entities.erase(h)==1);}
+};
+PeerKey key(std::uint64_t gen){PeerKey k{};k.epoch[2]=9;k.generation=gen;return k;}
+void put_key(std::uint8_t* d,PeerKey k){
+    for(unsigned i=0;i<16;++i)d[i]=k.epoch[i];
+    put_u32(d+16,std::uint32_t(k.generation>>32));put_u32(d+20,std::uint32_t(k.generation));
+}
+int main(){
+    std::array<std::uint8_t,82> wire{};wire[0]='T';wire[1]=2;
+    for(unsigned i=0;i<2;++i){
+        auto* row=wire.data()+2+i*40;put_key(row,key((1ull<<40)+i+1));put_u32(row+24,7);
+        put_u32(row+28,std::bit_cast<std::uint32_t>(4.f));put_u32(row+32,std::bit_cast<std::uint32_t>(5.f));put_u32(row+36,std::bit_cast<std::uint32_t>(6.f));
+    }
+    const auto self=key(1);
+    Snapshot snapshot{};
+    assert(decode_generation_snapshot(wire,self,snapshot));
+    assert(snapshot.samples[0].key.generation==(1ull<<40)+1&&snapshot.self==self);
+    assert(!decode_snapshot(wire,snapshot));
+    auto duplicate=wire;put_key(duplicate.data()+42,snapshot.samples[0].key);assert(!decode_generation_snapshot(duplicate,self,snapshot));
+    auto foreign=wire;foreign[42+2]=8;assert(!decode_generation_snapshot(foreign,self,snapshot));
+    auto own=wire;put_key(own.data()+2,self);assert(!decode_generation_snapshot(own,self,snapshot));
+    auto invalid=wire;put_u32(invalid.data()+26,0);assert(!decode_generation_snapshot(invalid,self,snapshot));
+    invalid=wire;put_u32(invalid.data()+30,std::bit_cast<std::uint32_t>(std::numeric_limits<float>::infinity()));assert(!decode_generation_snapshot(invalid,self,snapshot));
+    assert(!decode_generation_snapshot(std::span(wire).first(81),self,snapshot));
+    std::array<std::uint8_t,2> empty{'T',0};Snapshot zero{};assert(decode_generation_snapshot(empty,self,zero)&&zero.count==0&&zero.self==self);
+
+    auto time=ReplicaSet::Clock::now();
+    ReplicaSet replicas;MockOps ops;
+    auto frame=[&](Snapshot* p,std::chrono::milliseconds t){return replicas.frame(p,time+t,time+t,{0,0,0},123,ops);};
+    assert(frame(&snapshot,0ms)&&ops.creates==1);
+    assert(frame(&snapshot,100ms)&&ops.creates==2);
+    auto swapped=snapshot;std::swap(swapped.samples[0],swapped.samples[1]);
+    assert(frame(&swapped,200ms)&&ops.creates==2&&ops.removes==0);
+    swapped.samples[0].sequence=8;swapped.samples[0].pose.x=10;
+    assert(frame(&swapped,300ms)&&ops.moves==1);
+    swapped.samples[0].sequence=9;swapped.samples[0].pose.x=11;
+    assert(frame(&swapped,350ms)&&ops.moves==1);
+    assert(frame(&swapped,400ms)&&ops.moves==2);
+    auto replacement=swapped;replacement.samples[1].key=key(999);replacement.samples[1].sequence=1;
+    assert(frame(&replacement,500ms)&&ops.removes==1&&ops.creates==3);
+    auto outOfRange=replacement;outOfRange.samples[1].sequence++;outOfRange.samples[1].pose.x=250;
+    assert(frame(&outOfRange,600ms)&&ops.removes==2);
+    // Generation identity remains even if presentation is out of range; rollback rejects all.
+    auto rollback=outOfRange;rollback.samples[1].sequence--;
+    assert(!frame(&rollback,700ms)&&ops.removes==3&&ops.entities.empty());
+
+    assert(frame(&snapshot,800ms)&&ops.creates==4);
+    assert(frame(nullptr,1200ms)&&ops.creates==4&&ops.removes==3);
+    assert(frame(nullptr,1551ms)&&ops.removes==4);
+    assert(frame(&snapshot,1600ms));
+    replicas.suspend(); // unsafe frame: no mutation
+    assert(ops.removes==4);
+    assert(frame(nullptr,1650ms)&&ops.removes==5);
+    assert(frame(&snapshot,1700ms));
+    // Simulate recycled handle: model/position guard leaves an unrelated ped intact.
+    auto it=ops.entities.begin();it->second.model=456;
+    assert(frame(&zero,1800ms)&&ops.removes==5&&ops.entities.size()==1);
+    ops.entities.clear();
+    assert(frame(&snapshot,1900ms));
+    Snapshot legacy{};legacy.count=1;legacy.samples[0]={1,1,{1,2,3}};
+    assert(!frame(&legacy,2000ms)&&ops.entities.empty());
+    assert(frame(&snapshot,2100ms));
+    auto sameSequence=snapshot;sameSequence.samples[0].pose.x=77;
+    assert(!frame(&sameSequence,2200ms)&&ops.entities.empty());
+}
