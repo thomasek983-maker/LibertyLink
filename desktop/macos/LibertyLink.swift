@@ -642,6 +642,11 @@ struct NetworkDiagnostic: Decodable {
         guard nicknameValid else { networkMessage = "Nickname: use up to 24 ASCII letters, digits, spaces, - or _."; return }
         let launchGame = game, launchHost = host, launchPort = port, launchNickname = nickname
         let launchBind = bind, launchAutoResume = autoResumeStory
+        let intendedEndpoint = "\(launchHost):\(launchPort)"
+        let intendedHostRelay = !offline && serverEndpoint == intendedEndpoint ? server : nil
+        if intendedHostRelay != nil && !hostedAddressReady {
+            networkMessage = "Local relay is no longer verified; retry join"; return
+        }
         busy = true
         launching = true
         networkMessage = offline ? "Launching offline diagnostic…" : "Checking game, mod and both UDP ports…"
@@ -650,6 +655,8 @@ struct NetworkDiagnostic: Decodable {
             var reportPhase: MacReportPhase = offline ? .gameLaunch : .preflight
             do {
                 var verifiedNative: MacNativeManifest.Evidence?
+                var preparedSave: MacSaveProtection.Prepared?
+                let preparedRole: MacSaveProtection.Role = intendedHostRelay == nil ? .guest : .host
                 if !offline {
                     let executable = URL(fileURLWithPath: launchGame).appendingPathComponent("GTAIV.exe")
                     guard FileManager.default.fileExists(atPath: executable.path) else {
@@ -691,7 +698,7 @@ struct NetworkDiagnostic: Decodable {
                 let p = Process(), pipe = Pipe()
                 p.executableURL = app.appendingPathComponent("Contents/MacOS/gtaiv")
                 p.arguments = ["--no-launcher", "--game-dir", launchGame]
-                var env = ProcessInfo.processInfo.environment
+                var env = try MacSaveProtection.ordinaryGameEnvironment(ProcessInfo.processInfo.environment)
                 env["LLMP_NICKNAME"] = launchNickname
                 env["GTAIV_TRAINER"] = "1"
                 // --no-launcher skips Liberty Pro Max's renderer selection.
@@ -712,13 +719,19 @@ struct NetworkDiagnostic: Decodable {
                     reportPhase = .saveSnapshot
                     // Only the relay launched by this app can opt into the primary profile.
                     // A guest receives an isolated copy of local saves, never the host save.
-                    let role: MacSaveProtection.Role = self.serverRunning && self.serverEndpoint == "\(launchHost):\(launchPort)" ? .host : .guest
+                    if let relay = intendedHostRelay {
+                        guard self.server === relay, relay.isRunning, self.hostPhase == .verified,
+                              self.serverEndpoint == intendedEndpoint else {
+                            throw NSError(domain: "LibertyLink.Network", code: 5, userInfo: [NSLocalizedDescriptionKey: "The selected local relay changed; retry join before using the host profile."])
+                        }
+                    }
                     let sourceDataHome = try MacSaveProtection.dataHome(environment: env, home: FileManager.default.homeDirectoryForCurrentUser)
                     let protectionRoot = self.base
                     let protected = try await Task.detached {
-                        try MacSaveProtection.prepare(role: role, sourceDataHome: sourceDataHome, protectionRoot: protectionRoot)
+                        try MacSaveProtection.prepare(role: preparedRole, sourceDataHome: sourceDataHome, protectionRoot: protectionRoot)
                     }.value
                     try Task.checkCancellation()
+                    preparedSave = protected
                     if let isolated = protected.dataHome {
                         env["XDG_DATA_HOME"] = isolated.path
                         self.append("Guest session: \(protected.slots) local save slots copied; primary profile stays separate. Hosting from the game menu in this session keeps progress in its isolated copy.\n")
@@ -774,6 +787,19 @@ struct NetworkDiagnostic: Decodable {
                           MacNativeManifest.stillCurrent(witness, pointer: self.nativeApp, root: self.root) else {
                         throw NSError(domain: "LibertyLink.Install", code: 6, userInfo: [NSLocalizedDescriptionKey: "The native installation changed during LAN preflight. Retry after rebuilding."])
                     }
+                    guard let preparedSave, let processEnvironment = p.environment else {
+                        throw NSError(domain: "LibertyLink.SaveProtection", code: 2, userInfo: [NSLocalizedDescriptionKey: "Save preparation missing; launch refused."])
+                    }
+                    reportPhase = .saveSnapshot
+                    try MacSaveProtection.validateLaunch(preparedSave, role: preparedRole, environment: processEnvironment,
+                                                         home: FileManager.default.homeDirectoryForCurrentUser)
+                    if let relay = intendedHostRelay {
+                        guard self.server === relay, relay.isRunning, self.hostPhase == .verified,
+                              self.serverEndpoint == intendedEndpoint else {
+                            throw NSError(domain: "LibertyLink.Network", code: 5, userInfo: [NSLocalizedDescriptionKey: "The selected local relay changed; launch cancelled to protect the host profile."])
+                        }
+                    }
+                    reportPhase = .gameLaunch
                 }
                 try p.run()
                 self.gameProcess = p

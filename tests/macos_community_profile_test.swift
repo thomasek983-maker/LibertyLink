@@ -56,16 +56,21 @@ import Glibc
         let second = try MacCommunityProfile.prepare(accountID:otherID,sourceDataHome:story,
                                                      protectionRoot:base,baseEnvironment:fakeEnv)
         precondition(first.root != second.root && first.belongs(to:accountID) && !first.belongs(to:otherID))
-        precondition(first.environment["GTAIV_SAVE_SYNC"]=="0" && first.environment["GTAIV_TRAINER"]=="0")
-        precondition(first.environment["TOKEN"]==nil && first.environment["LLMP_NATIVE_HOST"]==nil &&
-                     first.environment["LL_COMMUNITY_ORIGIN"]==nil)
+        let verifiedEnvironment = try first.validatedProbeEnvironment(currentAccountID:accountID)
+        func reject(_ action: () throws -> Void) {
+            do { try action(); preconditionFailure("Expected probe refusal") } catch { }
+        }
+        reject({_ = try first.validatedProbeEnvironment(currentAccountID:otherID)})
+        precondition(verifiedEnvironment["GTAIV_SAVE_SYNC"]=="0" && verifiedEnvironment["GTAIV_TRAINER"]=="0")
+        precondition(verifiedEnvironment["TOKEN"]==nil && verifiedEnvironment["LLMP_NATIVE_HOST"]==nil &&
+                     verifiedEnvironment["LL_COMMUNITY_ORIGIN"]==nil)
         let tempData = first.root.appendingPathComponent("data")
         guard let dataPath = realpath(tempData.path,nil) else {
             throw NSError(domain:NSPOSIXErrorDomain,code:Int(errno))
         }
         let canonicalData = String(cString:dataPath)
         free(dataPath)
-        precondition(first.environment["XDG_DATA_HOME"]==canonicalData)
+        precondition(verifiedEnvironment["XDG_DATA_HOME"]==canonicalData)
         let empty = try fm.contentsOfDirectory(atPath:tempData.path)
         precondition(empty.isEmpty)
         let original = try Data(contentsOf:canary)
@@ -73,6 +78,13 @@ import Glibc
         let isolated = tempData.appendingPathComponent("gtaiv/new-local-only")
         try fm.createDirectory(at: isolated.deletingLastPathComponent(), withIntermediateDirectories:true)
         try Data("fixture new progress".utf8).write(to:isolated)
+        reject({_ = try first.validatedProbeEnvironment(currentAccountID:accountID)})
+        let secondHome = second.root.appendingPathComponent("home"), moved = second.root.appendingPathComponent("moved-home")
+        try fm.moveItem(at:secondHome,to:moved)
+        try fm.createDirectory(at:secondHome,withIntermediateDirectories:false,attributes:[.posixPermissions:0o700])
+        // Remove the extra entry so the identity check, not only layout, rejects replacement.
+        try fm.moveItem(at:moved,to:root.appendingPathComponent("old-home"))
+        reject({_ = try second.validatedProbeEnvironment(currentAccountID:otherID)})
         let clean = try MacCommunityProfile.prepare(accountID:accountID,sourceDataHome:story,
                                                     protectionRoot:base,baseEnvironment:fakeEnv)
         let cleanContents = try fm.contentsOfDirectory(atPath:clean.root.appendingPathComponent("data").path)
@@ -97,7 +109,7 @@ import Glibc
         if CommandLine.arguments.count == 2 {
             // Call the exact native guard against the real launcher-generated environment,
             // not GTA IV and not a player's existing profile.
-            let status = try spawnProbe(CommandLine.arguments[1],environment:clean.environment)
+            let status = try spawnProbe(CommandLine.arguments[1],environment:try clean.validatedProbeEnvironment(currentAccountID:accountID))
             precondition(status==0,"Native profile probe refused exact launcher environment")
             print("MAC COMMUNITY SWIFT->NATIVE PROFILE PROBE PASSED")
         }

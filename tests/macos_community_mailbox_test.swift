@@ -20,17 +20,18 @@ private func probe(_ exe:URL,_ env:[String:String],_ args:[String]) async throws
         check(access(marker.path,R_OK) != 0)
         let profile=try MacCommunityProfile.prepare(accountID:String(repeating:"a",count:32),sourceDataHome:source,protectionRoot:tmp.appendingPathComponent("protected"),baseEnvironment:["HOME":source.path,"LLMP_NATIVE_HOST":"synthetic.invalid","GTAIV_SAVE_SYNC":"1","LL_COMMUNITY_ORIGIN":"https://synthetic.invalid","LANG":"C"])
         check(profile.belongs(to:String(repeating:"a",count:32)));check(!profile.belongs(to:String(repeating:"b",count:32)))
+        let probeEnvironment=try profile.validatedProbeEnvironment(currentAccountID:String(repeating:"a",count:32))
         let flag="--llmp-community-profile-probe"
-        check(try await probe(exe,profile.environment,[flag])==0)
-        check(try await probe(exe,profile.environment,[])==22) // Community intent without exact probe refused
+        check(try await probe(exe,probeEnvironment,[flag])==0)
+        check(try await probe(exe,probeEnvironment,[])==22) // Community intent without exact probe refused
         check(try await probe(exe,[:],[flag])==22) // missing profile refused
-        check(try await probe(exe,profile.environment,[flag,"extra"])==22)
-        var dirty=profile.environment;dirty["LLMP_NATIVE_HOST"]="synthetic.invalid"
+        check(try await probe(exe,probeEnvironment,[flag,"extra"])==22)
+        var dirty=probeEnvironment;dirty["LLMP_NATIVE_HOST"]="synthetic.invalid"
         check(try await probe(exe,dirty,[flag])==22)
-        dirty=profile.environment;dirty["GTAIV_TRAINER"]="1";check(try await probe(exe,dirty,[flag])==22)
-        dirty=profile.environment;dirty["XDG_DATA_HOME"]=source.path;check(try await probe(exe,dirty,[flag])==22)
+        dirty=probeEnvironment;dirty["GTAIV_TRAINER"]="1";check(try await probe(exe,dirty,[flag])==22)
+        dirty=probeEnvironment;dirty["XDG_DATA_HOME"]=source.path;check(try await probe(exe,dirty,[flag])==22)
         // Audit-only: existing probe blacklist allows an unexpected synthetic credential variable.
-        dirty=profile.environment;dirty["LL_UNEXPECTED_TEST_BEARER"]="synthetic-placeholder"
+        dirty=probeEnvironment;dirty["LL_UNEXPECTED_TEST_BEARER"]="synthetic-placeholder"
         let unknownStatus=try await probe(exe,dirty,[flag]);check(unknownStatus==0 || unknownStatus==22)
         check(access(marker.path,R_OK) != 0);check(try fm.contentsOfDirectory(atPath:campaign.path)==["synthetic-save"])
         for leaf in ["data","home","tmp","config","cache"] {check(try fm.contentsOfDirectory(atPath:profile.root.appendingPathComponent(leaf).path).isEmpty)}

@@ -1668,6 +1668,7 @@ struct ACLWrite {
   const auto dx=expected.x-actual.x,dy=expected.y-actual.y,dz=expected.z-actual.z;
   return dx*dx+dy*dy+dz*dz<=4.f;
  }
+ enum class MissionActorContinuity:uint8_t {Unproven,Blocked,Ready};
  class MissionActorReplicas {
   struct Replica {uint32_t handle=0,model=0;uint8_t kind=0;bool pending=false,retired=false,combat=false;uint16_t baseline=0;Clock::time_point moved{};Pose expected{};bool expected_known=false;};
   uint64_t authority_=0;uint32_t epoch_=0,candidate_revision_=0,snapshot_revision_=0;
@@ -1678,9 +1679,28 @@ struct ACLWrite {
   bool uses_vehicle(uint32_t handle)const{for(const auto& item:replicas_)if(handle&&item.second.handle==handle&&item.second.kind==ActorCar)return true;return false;}
   template<class Create,class Usable,class Move,class Release,class ReleaseModel>
   void tick(bool allowed,const MissionActorSnapshot& snapshot,Pose local,Clock::time_point now,Create create,Usable usable,Move move,Release release,ReleaseModel release_model){
+   // Position-aware consumers can reject an unprovable allocation without
+   // invoking cleanup against a potentially recycled native handle. Retain
+   // its number only as a local exclusion until this exact actor scope ends.
+   constexpr bool continuity=requires(Replica& r){usable(r.kind,r.handle,r.model,r.expected,r.expected_known);};
    auto discard=[&](Replica& r){
-    if(r.handle){if constexpr(requires{release(r.kind,r.handle,r.model,r.expected,r.expected_known);})release(r.kind,r.handle,r.model,r.expected,r.expected_known);else release(r.kind,r.handle,r.model);}
+    if(r.handle&&!r.retired){if constexpr(requires{release(r.kind,r.handle,r.model,r.expected,r.expected_known);})release(r.kind,r.handle,r.model,r.expected,r.expected_known);else release(r.kind,r.handle,r.model);}
     if(r.pending)release_model(r.model);r={};
+   };
+   auto retire_unproven=[&](Replica& r){
+    if constexpr(continuity){if(r.pending)release_model(r.model);r.pending=false;r.retired=true;r.baseline=0;}
+    else{discard(r);r.retired=true;}
+   };
+   auto proven=[&](Replica& r){
+    if constexpr(continuity){
+     auto observed=usable(r.kind,r.handle,r.model,r.expected,r.expected_known);
+     if constexpr(std::is_same_v<decltype(observed),MissionActorContinuity>){
+      // A known allocation blocked by occupancy can use the existing
+      // proof-aware relinquish path. Unproved identity must never do so.
+      if(observed==MissionActorContinuity::Blocked){discard(r);r.retired=true;return false;}
+      return observed==MissionActorContinuity::Ready;
+     }else return bool(observed);
+    }else return usable(r.kind,r.handle,r.model);
    };
    allowed=allowed&&snapshot.id&&snapshot.epoch&&snapshot.seen!=Clock::time_point{}&&now>=snapshot.seen&&now-snapshot.seen<std::chrono::seconds(2);
    if(!allowed||authority_!=snapshot.id||epoch_!=snapshot.epoch||candidate_revision_!=snapshot.candidate_revision){
@@ -1698,16 +1718,23 @@ struct ACLWrite {
    for(const auto& a:snapshot.actors)if(visible(a)){
     if(!replicas_.contains(a.serial)&&replicas_.size()>=mission_actor_cap)continue;
     auto& r=replicas_[a.serial];const bool combat=(a.flags&ActorCombat)!=0;
+    if constexpr(continuity){if(r.retired)continue;}
     if(r.model&&(r.model!=a.model||r.kind!=a.kind||r.combat!=combat))discard(r);
     r.model=a.model;r.kind=a.kind;r.combat=combat;
     if(r.retired)continue;
-    if(r.handle&&!usable(r.kind,r.handle,r.model)){discard(r);r.retired=true;continue;}
+    if(r.handle&&!proven(r)){if(!r.retired)retire_unproven(r);continue;}
     if(!r.handle&&(attempt_==Clock::time_point{}||now-attempt_>=std::chrono::milliseconds(250))){
-     attempt_=now;r.handle=create(a,r.pending);
+     attempt_=now;bool invalid=false;
+     if constexpr(requires{create(a,r.pending,invalid);})r.handle=create(a,r.pending,invalid);
+     else r.handle=create(a,r.pending);
      if(r.handle){r.expected=a.pose;r.expected_known=true;release_model(a.model);r.pending=false;}
-     if(r.handle&&!usable(r.kind,r.handle,r.model)){discard(r);r.retired=true;continue;}
+     if(invalid){retire_unproven(r);continue;}
+     if(r.handle&&!proven(r)){if(!r.retired)retire_unproven(r);continue;}
     }
-    if(r.handle&&(r.moved==Clock::time_point{}||now-r.moved>=std::chrono::milliseconds(100))){move(r.handle,a);r.expected=a.pose;r.expected_known=true;r.moved=now;}
+    if(r.handle&&(r.moved==Clock::time_point{}||now-r.moved>=std::chrono::milliseconds(100))){
+     if constexpr(continuity){if(!proven(r)){if(!r.retired)retire_unproven(r);continue;}}
+     move(r.handle,a);r.expected=a.pose;r.expected_known=true;r.moved=now;
+    }
    }
   }
   template<class Inspect>
@@ -1716,7 +1743,13 @@ struct ACLWrite {
       snapshot.revision!=snapshot_revision_||snapshot.seen!=snapshot_seen_)return;
    for(const auto& a:snapshot.actors)if(a.flags&ActorCombat){
     auto it=replicas_.find(a.serial);if(it==replicas_.end())continue;auto& r=it->second;
-    if(r.handle&&r.combat&&!r.retired&&r.kind==ActorPed&&r.model==a.model)inspect(r.handle,a,r.baseline);
+    if(r.handle&&r.combat&&!r.retired&&r.kind==ActorPed&&r.model==a.model){
+     if constexpr(requires{inspect(r.handle,a,r.baseline,r.expected,r.expected_known);}){
+      // A late local native witness failure retires this exact allocation;
+      // never resume its combat effects when the numeric handle returns.
+      if(!inspect(r.handle,a,r.baseline,r.expected,r.expected_known)){r.retired=true;r.baseline=0;}
+     }else inspect(r.handle,a,r.baseline);
+    }
    }
   }
  };

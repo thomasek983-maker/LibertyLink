@@ -108,3 +108,12 @@ assert fixture.index("try verifyMainContent(image,name:name)") < fixture.index("
 assert "populatedBands >= 3" in fixture and "variance >= 0.0008" in fixture
 assert "placeholderYellow < 100 || longestPlaceholderRun < 16" in fixture
 print("Mac server-first dashboard source contract passed (not SwiftUI build or live gameplay).")
+
+# Source gate: all normal launches exclude Community-only env; a LAN guest
+# must pass prepared profile validation immediately before process spawn.
+play = installer.split("    func play(offline:",1)[1].split("    func cancelPlay()",1)[0]
+assert "try MacSaveProtection.ordinaryGameEnvironment(ProcessInfo.processInfo.environment)" in play
+assert "let intendedHostRelay" in play and "let preparedRole: MacSaveProtection.Role = intendedHostRelay == nil ? .guest : .host" in play
+assert play.count("self.server === relay, relay.isRunning, self.hostPhase == .verified") == 2
+assert play.index("guard let preparedSave, let processEnvironment = p.environment") < play.index("MacSaveProtection.validateLaunch(preparedSave") < play.rindex("self.server === relay, relay.isRunning, self.hostPhase == .verified") < play.index("try p.run()")
+assert "Community play is not yet available" in browser

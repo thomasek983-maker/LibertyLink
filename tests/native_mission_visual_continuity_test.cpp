@@ -75,5 +75,82 @@ int main(){
  replicas.inspect_combat(actors,ai);assert(inspect==1);replicas.inspect_combat(newer,ai);assert(inspect==2);
  replicas.tick(true,newer,a.pose,t+seconds(3),ac,au,am,ar,ml);assert(actor_release==2&&actor_create==2);
  replicas.inspect_combat(newer,ai);assert(inspect==2);
+ // Position-aware Mac replicas must prove the last local pose before
+ // movement, cleanup or combat. A same-model recycled handle far away is
+ // not our allocation; a later valid readback cannot resurrect that record.
+ MissionActorReplicas guarded;Pose observed=a.pose;unsigned creates=0,moves=0,releases=0,probes=0,combat_reads=0,models=0;
+ bool readable=true,collision=false,invalid_create=false,lose_on_second_check=false;
+ auto gc=[&](const MissionActor& v,bool& pending,bool& invalid){++creates;pending=true;invalid=invalid_create;observed=v.pose;return uint32_t(77);};
+ auto gu=[&](uint8_t kind,uint32_t h,uint32_t model,Pose expected,bool expected_known){
+  ++probes;return kind==ActorPed&&h==77&&model==42&&expected_known&&readable&&!collision&&
+    !(lose_on_second_check&&probes%2==0)&&mission_replica_position_matches(expected,observed);
+ };
+ auto gm=[&](uint32_t h,const MissionActor& v){assert(h==77);++moves;observed=v.pose;};
+ auto gr=[&](uint8_t,uint32_t,uint32_t,Pose,bool){++releases;};
+ auto gl=[&](uint32_t){++models;};
+ auto gi=[&](uint32_t h,const MissionActor& v,uint16_t&,Pose expected,bool known){
+  if(!gu(v.kind,h,v.model,expected,known))return false;++combat_reads;return true;
+ };
+ auto g=actors;g.seen=t+milliseconds(1000);
+ guarded.tick(true,g,a.pose,g.seen,gc,gu,gm,gr,gl);
+ assert(creates==1&&moves==1&&models==1&&releases==0&&guarded.uses_ped(77));
+ guarded.inspect_combat(g,gi);assert(combat_reads==1);
+ // The foreign host goal moved far; continuity checks against our last
+ // locally applied pose, not the new wire target, then updates normally.
+ g.actors[0].pose.x+=10;g.seen+=milliseconds(200);++g.revision;
+ guarded.tick(true,g,a.pose,g.seen,gc,gu,gm,gr,gl);
+ assert(moves==2&&observed.x==g.actors[0].pose.x);
+ observed.x+=50;g.seen+=milliseconds(200);++g.revision;
+ guarded.tick(true,g,a.pose,g.seen,gc,gu,gm,gr,gl);guarded.inspect_combat(g,gi);
+ assert(moves==2&&creates==1&&releases==0&&combat_reads==1&&guarded.uses_ped(77));
+ observed=g.actors[0].pose;g.seen+=milliseconds(300);++g.revision;
+ guarded.tick(true,g,a.pose,g.seen,gc,gu,gm,gr,gl);guarded.inspect_combat(g,gi);
+ assert(moves==2&&creates==1&&releases==0&&combat_reads==1);
+ // Changing combat permission is not a new identity for a retired serial.
+ g.actors[0].flags&=uint8_t(~ActorCombat);g.seen+=milliseconds(300);++g.revision;
+ guarded.tick(true,g,a.pose,g.seen,gc,gu,gm,gr,gl);assert(creates==1&&moves==2&&releases==0);
+ // A different verified candidate can allocate anew, never release the old
+ // unproved handle. Failed creation proof must not retry even if it recovers.
+ ++g.candidate_revision;g.seen+=milliseconds(300);++g.revision;invalid_create=true;
+ guarded.tick(true,g,a.pose,g.seen,gc,gu,gm,gr,gl);
+ assert(creates==2&&moves==2&&models==2&&releases==0&&guarded.uses_ped(77));
+ invalid_create=false;g.seen+=milliseconds(300);++g.revision;
+ guarded.tick(true,g,a.pose,g.seen,gc,gu,gm,gr,gl);assert(creates==2&&moves==2);
+ // A late combat proof failure after the ordinary tick retires the actor
+ // whether it arose from unreadable position or another local replica.
+ ++g.candidate_revision;g.actors[0].flags|=ActorCombat;g.seen+=milliseconds(300);++g.revision;
+ guarded.tick(true,g,a.pose,g.seen,gc,gu,gm,gr,gl);assert(creates==3&&moves==3);
+ readable=false;guarded.inspect_combat(g,gi);readable=true;
+ guarded.inspect_combat(g,gi);assert(combat_reads==1&&releases==0);
+ g.seen+=milliseconds(300);++g.revision;guarded.tick(true,g,a.pose,g.seen,gc,gu,gm,gr,gl);assert(creates==3&&moves==3);
+ // Ordinary verified removal still uses one proof-aware cleanup for a
+ // currently proven new actor. Retired old records never reach release.
+ ++g.candidate_revision;g.seen+=milliseconds(300);++g.revision;
+ guarded.tick(true,g,a.pose,g.seen,gc,gu,gm,gr,gl);assert(creates==4&&moves==4);
+ g.actors.clear();g.seen+=milliseconds(300);++g.revision;
+ guarded.tick(true,g,a.pose,g.seen,gc,gu,gm,gr,gl);assert(releases==1&&!guarded.uses_ped(77));
+ // Last check immediately before a move prevents a mid-frame identity loss.
+ g.actors={a};++g.candidate_revision;g.seen+=milliseconds(300);++g.revision;
+ probes=0;lose_on_second_check=true;
+ guarded.tick(true,g,a.pose,g.seen,gc,gu,gm,gr,gl);assert(creates==5&&moves==4&&releases==1);
+ lose_on_second_check=false;guarded.tick(false,g,a.pose,g.seen+milliseconds(300),gc,gu,gm,gr,gl);
+ assert(releases==1&&!guarded.uses_ped(77));
+ MissionActorReplicas occupied;MissionActorContinuity status=MissionActorContinuity::Ready;
+ auto use_state=[&](uint8_t,uint32_t,uint32_t,Pose,bool){return status;};
+ auto current=g;current.seen+=milliseconds(500);
+ occupied.tick(true,current,a.pose,current.seen,gc,use_state,gm,gr,gl);
+ const auto before=moves, released_before=releases;
+ status=MissionActorContinuity::Blocked;current.seen+=milliseconds(200);++current.revision;
+ occupied.tick(true,current,a.pose,current.seen,gc,use_state,gm,gr,gl);
+ assert(moves==before&&releases==released_before+1&&!occupied.uses_ped(77));
+ status=MissionActorContinuity::Ready;current.seen+=milliseconds(300);++current.revision;
+ occupied.tick(true,current,a.pose,current.seen,gc,use_state,gm,gr,gl);assert(moves==before);
+ ++current.candidate_revision;current.seen+=milliseconds(300);++current.revision;
+ occupied.tick(true,current,a.pose,current.seen,gc,use_state,gm,gr,gl);assert(moves==before+1);
+ status=MissionActorContinuity::Unproven;current.seen+=milliseconds(200);++current.revision;
+ occupied.tick(true,current,a.pose,current.seen,gc,use_state,gm,gr,gl);
+ assert(releases==released_before+1&&occupied.uses_ped(77));
+ occupied.tick(false,current,a.pose,current.seen+milliseconds(300),gc,use_state,gm,gr,gl);
+ assert(releases==released_before+1&&!occupied.uses_ped(77));
  std::cout<<"GUEST VISUAL scene/interior/gap, verified route replay/wrap, typed marker reuse and candidate-bound actor retirement PASS\n";
 }

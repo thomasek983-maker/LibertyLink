@@ -77,7 +77,7 @@ private func mock(_ account:UInt8)->LCT1EntryCallback {
         do{
             for fd in fds{guard fcntl(fd,F_SETFD,FD_CLOEXEC)==0 else{throw Failure.io}}
             guard fcntl(local,F_SETFL,fcntl(local,F_GETFL)|O_NONBLOCK)==0 else{throw Failure.io};var yes:Int32=1;guard setsockopt(local,SOL_SOCKET,SO_NOSIGPIPE,&yes,socklen_t(MemoryLayout<Int32>.size))==0 else{throw Failure.io}
-            pid=try spawnChild(exe,profile.environment,local,child);Darwin.close(child);child = -1
+            pid=try spawnChild(exe,try profile.validatedProbeEnvironment(currentAccountID:String(repeating:"a",count:32)),local,child);Darwin.close(child);child = -1
             var greeting=Array("CIP2".utf8);appendKey(own,&greeting);try exact(local,&greeting,true,until(2))
             var p=[UInt8](repeating:0,count:13);try exact(local,&p,false,until(10));check(p[0]==80)
             let x=Float(bitPattern:word(p,1)),y=Float(bitPattern:word(p,5)),z=Float(bitPattern:word(p,9));check(x==1&&y==2&&z==3)
