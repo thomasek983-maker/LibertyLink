@@ -43,6 +43,33 @@ static LLMPReplicaMode llmp_replica_mode(){
 }
 // Set once by the activation worker before any hooks are enabled.
 static int llmp_activation=0;
+// Trainer hotkeys belong only to a continuous foreground process window.
+// Seed every edge from the physical key state on first acquisition, re-entry,
+// window change or a noncontinuous game tick; never replay a held quick cheat.
+struct WindowsTrainerInput {
+ using Clock=llmp_native::Clock;
+ llmp_native::TrainerKeyFrame frame;
+ llmp_native::MenuKeyEdges edges;
+ uintptr_t window=0;
+ Clock::time_point previous{};
+ bool reset=true;
+ template<class Physical> void sample(Clock::time_point now,uintptr_t focused,Physical physical){
+  const bool continuous=focused&&window==focused&&previous!=Clock::time_point{}&&now>=previous&&now-previous<=std::chrono::milliseconds(500);
+  reset=!continuous;
+  window=focused;previous=now;
+  frame.sample([&](int vk){const bool hit=edges.pressed(vk,physical(vk));return continuous&&hit;});
+ }
+ void invalidate(){window=0;previous={};reset=true;frame.hit.fill(false);}
+};
+// A Win32 cursor is not proof of a native GTA HUD pointer. The pinned engine
+// only exposes relative mouse inputs and unscoped SET_PLAYER_CONTROL shared
+// with story/minigames; no exclusive input owner or absolute HUD transform.
+// No mouse events are sampled, captured, injected, or dispatched here.
+static uintptr_t LLMPTrainerFocusedWindow(){
+ HWND foreground=GetForegroundWindow();DWORD pid=0;
+ if(!foreground||!GetWindowThreadProcessId(foreground,&pid)||pid!=GetCurrentProcessId())return 0;
+ return reinterpret_cast<uintptr_t>(foreground);
+}
 // Windows trainer. It deliberately uses GTA IV's script HUD natives on the
 // existing WAIT/game thread; no second D3D9 hook is installed.
 struct WindowsTrainer {
@@ -61,11 +88,13 @@ struct WindowsTrainer {
  int weather=-1;
  Page page=Home;
  size_t cursor=0;
+ std::array<size_t,Avatars+1> first_rows{};
  std::vector<Page> stack{Home};
  float animation=0.f;
  Clock::time_point last_frame{};
  std::string loading,notice;
  uint32_t loading_model=0,loading_frames=0;
+ void suspend_ui(){shown=false;animation=0;page=Home;cursor=0;first_rows.fill(0);stack={Home};last_frame={};}
 
  static uint32_t model_hash(std::string_view value){
   uint32_t h=0;for(char ch:value){h+=uint8_t(ch>='A'&&ch<='Z'?ch+32:ch);h+=h<<10;h^=h>>6;}
@@ -362,8 +391,8 @@ struct WindowsTrainer {
  void frame(llmp_native::Client& client,llmp_native::Menu& multiplayer,n::Ped ped,uint32_t player,
             Clock::time_point now,Key key,Rect rect,Text text){
   const bool f4=key(0x73);
-  if(f4){if(multiplayer.open())multiplayer.toggle();shown=!shown;page=Home;stack={Home};cursor=0;}
-  if(multiplayer.open()&&shown)shown=false;
+  if(f4){if(multiplayer.open())multiplayer.toggle();shown=!shown;page=Home;stack={Home};cursor=0;first_rows.fill(0);}
+  if(multiplayer.open()&&shown)suspend_ui();
   const bool connected=client.connected(now)||multiplayer.active();
   if(!shown&&!multiplayer.open()&&!f4){
    if(!connected){
@@ -394,27 +423,19 @@ struct WindowsTrainer {
    if(back){if(stack.size()>1){stack.pop_back();page=stack.back();cursor=0;}else shown=false;}
    else if(enter||left||right){const Row selected=items[cursor];const int dir=left?-1:right?1:0;act(selected,dir,ped,player,connected);}
    items=rows(ped,player);if(!items.empty())cursor=std::min(cursor,items.size()-1);
-   const float e=std::clamp(animation,0.f,1.f),slide=(1.f-e)*.06f;
-   const float x=.625f+slide,y=.12f+(1.f-e)*.018f,w=.335f,h=.72f;
-   llmp_native::HudTheme::panel_frame(rect,x,y,w,h,e);
-   text(x+.020f,y+.018f,"LIBERTYLINK",.42f,245,245,241);
-   text(x+.020f,y+.064f,connected?(llmp_native::trainer_session_rights?(llmp_native::czech_ui()?"POVOLENO HOSTITELEM / F4":"HOST PERMITTED / F4"):"Avatar only / F4"):"LOCAL CHEATS / F4",.22f,connected?244u:104u,connected?174u:216u,connected?103u:162u);
-   const char* page_name=page==Home?"TRAINER HOME":page==Player?"PLAYER":page==Wanted?"WANTED LEVEL":page==Vehicles?"SPAWN VEHICLE":page==VehicleOptions?"MY VEHICLE":page==Weapons?"WEAPONS":page==World?"WORLD":page==Avatars?"Avatar":"CHAOS";
-   text(x+.020f,y+.128f,page_name,.28f,250,189,64);
-   const size_t visible=9,first=cursor>=visible?cursor-visible+1:0;
-   for(size_t i=first;i<items.size()&&i<first+visible;++i){
-    const float ry=y+.174f+float(i-first)*.050f;
-    if(i==cursor)llmp_native::HudTheme::selection(rect,x+.012f,ry-.002f,w-.024f,.046f,e,.5f+.5f*std::sin(std::chrono::duration<float>(now.time_since_epoch()).count()*3.8f));
-    const bool locked=connected&&!allowed(items[i].action,true,ped);
-    text(x+.026f,ry+.002f,items[i].title,.275f,locked?142u:246u,locked?143u:249u,locked?143u:253u);
-    text(x+.026f,ry+.024f,locked?permission_notice():items[i].detail,.205f,i==cursor?244u:189u,i==cursor?225u:186u,i==cursor?182u:177u);
+   using namespace llmp_native;
+   const auto layout=TrainerUiLayout::make(items.size(),cursor,first_rows[size_t(page)],animation);
+   first_rows[size_t(page)]=layout.first;
+   std::vector<TrainerUiRow> presentation;presentation.reserve(items.size());
+   for(const auto& item:items){
+    const bool locked=connected&&!allowed(item.action,true,ped);
+    presentation.push_back({item.title,locked?permission_notice():item.detail,locked});
    }
-   text(x+.020f,y+.648f,connected?(llmp_native::czech_ui()?"ENTER: POVOLENA AKCE":"ENTER: APPLY ALLOWED ACTION"):"UP/DOWN SELECT  LEFT/RIGHT ADJUST  ENTER APPLY",.19f,connected?244u:170u,connected?174u:191u,connected?103u:207u);
-   text(x+.020f,y+.682f,"F4 CLOSE    BACKSPACE BACK",.19f,250,189,64);
-   if(!notice.empty())text(x+.020f,y+.615f,notice,.20f,244,190,106);
+   const char* page_name=page==Home?"TRAINER HOME":page==Player?"PLAYER":page==Wanted?"WANTED LEVEL":page==Vehicles?"SPAWN VEHICLE":page==VehicleOptions?"MY VEHICLE":page==Weapons?"WEAPONS":page==World?"WORLD":page==Avatars?"AVATAR":"CHAOS";
+   std::string mode=connected?(trainer_session_rights?(czech_ui()?"PRAVA HOSTITELE":"HOST PERMISSIONS"):(czech_ui()?"POUZE AVATAR":"AVATAR ONLY")):(czech_ui()?"LOKALNI CHEATY":"LOCAL CHEATS");
+   TrainerUi::draw(rect,text,layout,page_name,mode,notice,presentation,cursor,shown,false);
   }else if(animation>0.f){
-   const float e=std::clamp(animation,0.f,1.f),x=.625f+(1.f-e)*.06f,y=.12f+(1.f-e)*.018f,w=.335f,h=.72f;
-   llmp_native::HudTheme::panel_frame(rect,x,y,w,h,e);
+   llmp_native::TrainerUi::draw(rect,text,llmp_native::TrainerUiLayout::make(0,0,0,animation),"","","",{},0,false,false);
   }
  }
 };
@@ -537,11 +558,13 @@ void llmp_native_tick() {
   static const bool nickname_initialized=client.set_nickname(llmp_native_config().nickname);
   (void)nickname_initialized;
   static WindowsTrainer trainer;
+  static WindowsTrainerInput trainer_edges;
+  auto suspend_trainer=[&](){trainer.suspend_ui();trainer_edges.invalidate();};
   menu.init(llmp_native_host(),llmp_native_config().port,llmp_native_config().cars);
   const auto& config=llmp_native_config();menu.controls(config.bind,menu.target().port,config.request,config.token);
   static bool told=false;
   if(!told){told=true;log::info("LLMP: automatic join armed; waiting for the playable story world");}
-  if(!n::available()){if(environment_sync_enabled())client.withdraw_environment(Clock::now());suspend_minigames();return;}
+  if(!n::available()){suspend_trainer();if(environment_sync_enabled())client.withdraw_environment(Clock::now());suspend_minigames();return;}
   if(!armed){
     const auto player=n::GetPlayerId();
     if(!n::IsPlayerPlaying(player)){playable_frames=0;return;}
@@ -556,16 +579,18 @@ void llmp_native_tick() {
   // Stable text buffers: native draw commands may consume text later in the frame.
   static std::array<std::array<std::array<char,128>,40>,2> lines{};
   static size_t bank=0,line=0;bank^=1;line=0;
-  static bool keys[256]{},trainer_keys[256]{},mini_keys[256]{};
-  static bool first_menu_frame=true;if(first_menu_frame){first_menu_frame=false;keys[VK_F10]=true;trainer_keys[VK_F4]=true;mini_keys[VK_F3]=true;direct_key=true;}
-  TrainerKeyFrame trainer_input;
-  trainer_input.sample([&](int vk){return input::pressed(vk,trainer_keys[vk]);});
+  static bool keys[256]{},mini_keys[256]{};
+  static bool first_menu_frame=true;if(first_menu_frame){first_menu_frame=false;keys[VK_F10]=true;mini_keys[VK_F3]=true;direct_key=true;}
+  trainer_edges.sample(Clock::now(),LLMPTrainerFocusedWindow(),[](int vk){return (GetAsyncKeyState(vk)&0x8000)!=0;});
+  if(trainer_edges.reset)trainer.suspend_ui();
+  const auto& trainer_input=trainer_edges.frame;
   MiniGameKeyFrame mini_input;
   mini_input.sample([&](int vk){return input::pressed(vk,mini_keys[vk]);});
   auto& mini=minigames_menu();
   const bool f10=input::pressed(VK_F10,keys[VK_F10]);
   const bool f4=trainer_input.pressed(VK_F4),f3=mini_input.pressed(VK_F3)&&!f4&&!f10;
   if(f4||f10)mini.close_immediate();
+  if(f10&&!f4)trainer.suspend_ui();
   if(input::pressed(VK_F11,direct_key)&&!menu.active()){mini.close_immediate();menu.join_configured(client);log::info("LLMP: F11 direct join requested");}
   auto key=[&](int vk){const bool hit=vk==VK_F10?f10:input::pressed(vk,keys[vk]);return !mini.open()&&!f3&&!(vk==VK_F10&&f4)&&hit;};
   auto draw_rect=[](float x,float y,float w,float h,unsigned r,unsigned g,unsigned b,unsigned a){
@@ -596,7 +621,13 @@ void llmp_native_tick() {
     for(uint32_t hash:{0x3B2526E3u,0x75363BB5u,0x15585A65u,0x02C069E5u,0x19C967B5u,0x58F5023Fu,0x661B239Au,0x768F5140u,0x52CE650Bu,0x204A6AA4u,0x049D23F9u,0x748B78B6u,0x2D7A725Du})
       if(!n::handler(hash)){draw_ready=false;log::warn("LLMP: missing menu text/draw native {}",hash);break;}
   }
-  if(draw_ready){if(f3){if(menu.open())menu.toggle();trainer.shown=false;trainer.animation=0;mini.toggle();}reset_text_state();menu.frame(client,frame_now,key,draw_rect,draw_text);}
+  if(draw_ready){
+   // F4 owns the next presentation. Do not overflow the shared 40-string
+   // draw bank by painting both panels. Require the same foreground window.
+   if(f4&&trainer_edges.window==LLMPTrainerFocusedWindow()&&menu.open())menu.toggle();
+   if(f3){if(menu.open())menu.toggle();trainer.suspend_ui();mini.toggle();}
+   reset_text_state();menu.frame(client,frame_now,key,draw_rect,draw_text);
+  }
   else {static bool logged=false;if(!logged){logged=true;log::warn("LLMP: menu draw natives not ready yet; retrying");}}
   guest_mission_gate().frame(host_story_guard_enabled(),menu.active(),client.connected(frame_now),client.identity(),client.story(frame_now));
   trainer_session_rights=0; // discard cached menu display state until a playable frame is validated
@@ -619,17 +650,17 @@ void llmp_native_tick() {
   static std::array<uint32_t,3> pending_ped_models{};
   static bool ready=false;
   static Clock::time_point last_probe{};
-  if(!ready){const auto probe_now=Clock::now();if(last_probe!=Clock::time_point{}&&probe_now-last_probe<std::chrono::seconds(2))return;last_probe=probe_now;}
+  if(!ready){const auto probe_now=Clock::now();if(last_probe!=Clock::time_point{}&&probe_now-last_probe<std::chrono::seconds(2)){suspend_trainer();return;}last_probe=probe_now;}
   if(!ready)ready=[] {for(uint32_t h:{0x62E319C6u,0x08274BA4u,0x511454A9u,0x46531797u,0x2B5C06E6u,0x057A3AC7u,0x68FF7165u,0x0A3D60CEu,0x0E2438E5u,0x771C2838u,0x502B5185u,0x4E61480Au,0x00FA0E33u,0x4A673763u,0x0E3B49BFu,0x76247429u,0x20266A86u,0x2A7413EBu,0x2A58578Bu,0x57C758F0u,0x46B5523Bu,0x0F4B0239u,0x71184DA3u})if(!n::handler(h)){log::warn("LLMP: missing player native {} (retrying)",h);return false;}return true;}();
-  if(!ready)return;
+  if(!ready){suspend_trainer();return;}
   static const bool car_natives=[] {for(uint32_t h:{0x71184DA3u,0x21CC647Fu,0x67A42263u,0x22457083u,0x5FF84497u,0x2D432EABu,0x46803CFAu,0x295C4C52u,0x6A9033B3u,0x394E733Eu,0x7F71342Du,0x2F1D6843u,0x73D3504Au,0x12D64378u,0x75E40528u,0x172376FEu,0x6A77506Au,0x1BDA0DA5u,0x554014F1u,0x5E756B51u})if(!n::handler(h)){log::error("LLMP: missing vehicle native {}",h);return false;}return true;}();
   const bool cars_ready=full_replica&&car_natives&&menu.vehicles();
   const auto player=n::GetPlayerId();
-  if(!n::IsPlayerPlaying(player)){if(environment_sync_enabled())client.withdraw_environment(Clock::now());suspend_minigames();return;}
+  if(!n::IsPlayerPlaying(player)){suspend_trainer();if(environment_sync_enabled())client.withdraw_environment(Clock::now());suspend_minigames();return;}
   const n::Ped me=n::GetPlayerChar(player);
-  if(!me||!n::DoesCharExist(me)){if(environment_sync_enabled())client.withdraw_environment(Clock::now());suspend_minigames();return;}
+  if(!me||!n::DoesCharExist(me)){suspend_trainer();if(environment_sync_enabled())client.withdraw_environment(Clock::now());suspend_minigames();return;}
   auto p=n::GetCharCoordinates(me);Pose own{p.x,p.y,p.z,n::GetCharHeading(me)};
-  if(!valid(own)){if(environment_sync_enabled())client.withdraw_environment(Clock::now());suspend_minigames();LLMPRaceMarkerFrame({},false,Clock::now());return;}
+  if(!valid(own)){suspend_trainer();if(environment_sync_enabled())client.withdraw_environment(Clock::now());suspend_minigames();LLMPRaceMarkerFrame({},false,Clock::now());return;}
   // Keep the existing full-replica gate for passenger/remote-car operations.
   // Read-only local driver reporting may use safe mode without allowing any
   // extra remote ped/vehicle creation, movement, collision or seat warping.
@@ -657,14 +688,15 @@ void llmp_native_tick() {
   const bool local_driver_wire_capable=local_driver_natives&&menu.vehicles();
   if(local_driver_wire_capable&&driver_capture.reportable)own=driver_capture.pose;
   auto now=Clock::now();
-  auto trainer_key=[&](int vk){return !mini.open()&&!f3&&trainer_input.pressed(vk);};
-  auto trainer_text=[&](float x,float y,const std::string& value,float scale,unsigned r,unsigned g,unsigned b){draw_text(x,y,ui_text(value),scale,r,g,b);};
+  auto trainer_key=[&](int vk){return !mini.open()&&!f3&&(!f10||f4)&&trainer_edges.window&&trainer_edges.window==LLMPTrainerFocusedWindow()&&trainer_input.pressed(vk);};
   // On LAN, process queued relay permissions before executing the F4 action.
   // Offline frame remains independent; never process a menu action twice.
   const bool network_trainer=menu.active()||client.connected(now);
   auto trainer_frame=[&](){
    trainer.update_session(client,menu,me,player,now);
-   if(draw_ready){reset_text_state();trainer.frame(client,menu,me,player,now,trainer_key,draw_rect,trainer_text);}
+   if(!draw_ready){suspend_trainer();return;}
+   if(!trainer_edges.window||trainer_edges.window!=LLMPTrainerFocusedWindow())suspend_trainer();
+   reset_text_state();trainer.frame(client,menu,me,player,now,trainer_key,draw_rect,draw_text);
   };
   if(!network_trainer)trainer_frame();
   if(draw_ready&&!network_trainer){
