@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import { AlertTriangle, BriefcaseBusiness, Car, Check, ChevronRight, Flag, Gamepad2, Globe2, House, LockKeyhole, RefreshCw, ShieldCheck, Users, Wifi } from "lucide-react";
+import { CommunityAccountPanel } from "./CommunityAccountPanel";
 import { communityLaunchAvailable, fetchCommunityDirectory, plannedActivities, type ActivityName, type DirectoryState } from "./community";
 
 const icons = { Jobs: BriefcaseBusiness, Apartments: House, Garages: Car, Racing: Flag, Minigames: Gamepad2 };
@@ -12,12 +13,12 @@ const strings = {
     refresh: "Obnovit stav", checking: "Kontroluji zabezpečený adresář…",
     unavailable: "Adresář není dostupný", unavailableDetail: "Bez aktuální odpovědi nezobrazujeme žádný počet hráčů ani stav hry.",
     verified: "HTTPS adresář odpověděl", status: "Stav hry dle adresáře", online: "Online", offline: "Offline",
-    unknown: "Neznámý", players: "Hráči", capacity: "Kapacita", registration: "Registrace", open: "Otevřená", closed: "Uzavřená",
+    unknown: "Neznámý", players: "Hráči", capacity: "Kapacita", registration: "Registrace", open: "Otevřená", closed: "Uzavřená", joinable: "Připojení dle adresáře", yes: "Ano", no: "Ne",
     choose: "Vybrat server", selected: "Vybraný server", selectedDetail: "Výběr je pouze v tomto okně; nemění LAN nastavení.",
     policy: "Pravidla světa", equal: "Rovný přístup", noTrainer: "Bez privilegovaného traineru", noStory: "Odděleno od příběhu", noPlayerOperators: "Bez hráčských operátorů",
     activities: "Plánované aktivity", planned: "PLÁNOVÁNO", plannedDetail: "Adresář potvrzuje plán aktivit, nikoliv jejich funkčnost ve hře.",
     play: "Hraní zatím nedostupné", blocked: "Nativní Community připojení a oddělený herní profil ještě nejsou ověřeny pro tento launcher. Žádné automatické přepnutí do LAN.",
-    noCredentials: "Tento přehled nepožaduje ani neukládá hesla nebo přihlašovací tokeny.", lastChecked: "Poslední kontrola",
+    noCredentials: "Komunitní účet a herní připojení jsou oddělené. Heslo se neukládá do nastavení.", lastChecked: "Poslední kontrola",
     reportedJoinable: "Adresář hlásí dostupné připojení; tento klient jej ještě neumí bezpečně zahájit.",
     fallback: "Důvod nebyl uveden.", activityNames: { Jobs: "Práce", Apartments: "Apartmány", Garages: "Garáže", Racing: "Závody", Minigames: "Minihry" },
   },
@@ -27,12 +28,12 @@ const strings = {
     refresh: "Refresh status", checking: "Checking secure directory…",
     unavailable: "Directory unavailable", unavailableDetail: "No current response means no player count or gameplay status is shown.",
     verified: "HTTPS directory responded", status: "Gameplay status reported by directory", online: "Online", offline: "Offline",
-    unknown: "Unknown", players: "Players", capacity: "Capacity", registration: "Registration", open: "Open", closed: "Closed",
+    unknown: "Unknown", players: "Players", capacity: "Capacity", registration: "Registration", open: "Open", closed: "Closed", joinable: "Joinable per directory", yes: "Yes", no: "No",
     choose: "Select server", selected: "Selected server", selectedDetail: "This selection is local to this screen; LAN settings are unchanged.",
     policy: "World rules", equal: "Equal access", noTrainer: "No privileged trainer", noStory: "Separate from story", noPlayerOperators: "No player operators",
     activities: "Planned activities", planned: "PLANNED", plannedDetail: "The directory confirms planned activities, not working gameplay.",
     play: "Gameplay not available yet", blocked: "Native Community entry and an isolated game profile are not verified for this launcher. No automatic LAN fallback.",
-    noCredentials: "This directory does not request or store passwords or session tokens.", lastChecked: "Last checked",
+    noCredentials: "Community account access and gameplay are separate. Passwords are not saved in settings.", lastChecked: "Last checked",
     reportedJoinable: "The directory reports a joinable server; safe entry is not implemented in this client.",
     fallback: "No reason provided.", activityNames: { Jobs: "Jobs", Apartments: "Apartments", Garages: "Garages", Racing: "Racing", Minigames: "Minigames" },
   },
@@ -79,6 +80,7 @@ export function CommunityPage({ language }: { language: string }) {
       {state.kind === "ready" && <><Wifi size={18} className="good-text" /><div><strong>{t.verified}</strong><small>{t.lastChecked}: {new Date(state.checkedAt).toLocaleTimeString(language === "cs" ? "cs-CZ" : "en-US")}</small></div></>}
     </div>
 
+    <CommunityAccountPanel language={language} directory={state} />
     {server && state.kind === "ready" && <>
       <div className="community-layout">
         <div className="panel community-world">
@@ -96,6 +98,7 @@ export function CommunityPage({ language }: { language: string }) {
             <div><Users size={17} /><span>{t.players}</span><strong>{server.players === null ? t.unknown : server.players}</strong></div>
             <div><Gamepad2 size={17} /><span>{t.capacity}</span><strong>{server.maxPlayers}</strong></div>
             <div><LockKeyhole size={17} /><span>{t.registration}</span><strong>{state.directory.registrationOpen ? t.open : t.closed}</strong></div>
+            <div><Wifi size={17} /><span>{t.joinable}</span><strong>{server.joinable ? t.yes : t.no}</strong></div>
           </div>
           {selected && <p className="community-selection" role="status">{t.selectedDetail}</p>}
           <div className="community-transport-note"><AlertTriangle size={17} /><span>{server.joinable ? t.reportedJoinable : server.reason || t.fallback}</span></div>

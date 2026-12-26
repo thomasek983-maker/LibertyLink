@@ -168,11 +168,11 @@ test('restart preserves receipts and account profile but never resumes prior act
   const directory=mkdtempSync(join(tmpdir(),'ll-activity-'));const database=join(directory,'db.sqlite');
   const hooks=[];const t={after:fn=>hooks.push(fn)};
   try{
-    const a=fixture(t,{database});const g=a.join(1);a.finishTaxi(g);a.advance(6000);a.observe(g,5,0);a.engine.start(g,'taxi-v1');
+    const a=fixture(t,{database});const g=a.join(1);const completed=a.finishTaxi(g).lastResult;a.advance(6000);a.observe(g,5,0);a.engine.start(g,'taxi-v1');
     hooks.pop()();
     const b=fixture(t,{database,existing:true,clockState:{...a.clockState}}),next=b.join(1);
     assert.equal(next.profile,g.profile);assert.notEqual(next.binding,g.binding);
-    assert.equal(b.engine.status(next).active,null);assert.equal(b.engine.profile(next).points,125);
+    assert.deepEqual(b.engine.status(next),{active:null,lastResult:completed});assert.equal(b.engine.profile(next).points,125);
     rejects(()=>b.engine.start(next,'taxi-v1'),'fresh-native-evidence-required');
     b.db.prepare('DELETE FROM accounts WHERE id=?').run(next.accountId);
     assert.equal(b.db.prepare('SELECT COUNT(*) AS n FROM community_activity_receipts').get().n,0);
@@ -197,4 +197,57 @@ test('sparse coordinates cannot poison movement slack; trusted disconnect discar
   const next=f.join(1,g.binding);
   assert.equal(engine.status(next).active,null);
   rejects(()=>engine.start(next,'taxi-v1'),'fresh-native-evidence-required');
+});
+
+test('failure to acquire reward transaction terminates completed attempt without rolling back caller transaction',t=>{
+  const f=fixture(t),g=f.join(1),{engine,db}=f;
+  f.observe(g,1,0);engine.start(g,'taxi-v1');f.observe(g,2,50);f.observe(g,3,100);
+  db.exec('BEGIN');
+  assert.throws(()=>f.observe(g,4,150),/transaction/i);
+  assert.equal(db.isTransaction,true); // not our transaction: never roll it back
+  rejects(()=>engine.status(g),'receipt-unavailable');
+  rejects(()=>engine.profile(g),'receipt-unavailable');
+  db.exec('ROLLBACK');
+  assert.deepEqual(engine.status(g),{active:null,lastResult:{status:'not-credited'}});
+  assert.equal(f.observe(g,5,150).active,null); // never index a nonexistent next checkpoint
+  assert.equal(engine.profile(g).points,0);
+  f.finishTaxi(g,6);assert.equal(engine.profile(g).completions,1);
+});
+
+test('invalid reward clock on final checkpoint leaves a terminal failure, not a wedged attempt',t=>{
+  const f=fixture(t),g=f.join(1);let badWall=false;
+  const engine=createActivities(f.db,{enabled:true,routes,verifyCurrent:b=>f.entry.verify(b,false),
+    clock:()=>f.clockState.t,wallClock:()=>badWall?NaN:f.clockState.wall});
+  function observe(seq,x){f.advance(1000);return engine.observe(g,f.sample(seq,x));}
+  observe(1,0);engine.start(g,'taxi-v1');observe(2,50);observe(3,100);badWall=true;
+  rejects(()=>observe(4,150),'clock-invalid');badWall=false;
+  assert.deepEqual(engine.status(g),{active:null,lastResult:{status:'not-credited'}});
+  assert.equal(observe(5,150).active,null);assert.equal(engine.profile(g).points,0);
+});
+
+test('committed last result is recoverable after binding replacement, isolated to its account',t=>{
+  const f=fixture(t),g=f.join(1),other=f.join(2);const {engine}=f;
+  const done=f.finishTaxi(g).lastResult;const next=f.join(1,g.binding);
+  assert.deepEqual(engine.status(next),{active:null,lastResult:done});
+  assert.deepEqual(engine.status(other),{active:null,lastResult:null});
+  assert.equal(JSON.stringify(engine.status(next)).includes(next.binding),false);
+  f.advance(6000);f.observe(next,1,0);engine.start(next,'taxi-v1');engine.abort(next);
+  assert.deepEqual(engine.status(next),{active:null,lastResult:{status:'aborted'}});
+  assert.equal(engine.profile(next).completions,1);
+});
+
+test('uncertain acknowledgement after commit recovers exact durable receipt without additional credit',t=>{
+  const f=fixture(t),g=f.join(1);let failAfterCommit=false;
+  const wrapper={prepare:sql=>f.db.prepare(sql),get isTransaction(){return f.db.isTransaction;},exec(sql){
+    f.db.exec(sql);if(failAfterCommit&&sql==='COMMIT'){failAfterCommit=false;throw Error('fixture lost commit acknowledgement');}
+  }};
+  const engine=createActivities(wrapper,{enabled:true,routes,verifyCurrent:b=>f.entry.verify(b,false),
+    clock:()=>f.clockState.t,wallClock:()=>f.clockState.wall});
+  function observe(seq,x){f.advance(1000);return engine.observe(g,f.sample(seq,x));}
+  observe(1,0);const runId=engine.start(g,'taxi-v1').active.runId;observe(2,50);observe(3,100);failAfterCommit=true;
+  assert.throws(()=>observe(4,150),/fixture lost commit acknowledgement/);
+  assert.equal(f.db.isTransaction,false);
+  assert.deepEqual(engine.status(g),{active:null,lastResult:{status:'completed',runId,routeId:'taxi-v1',kind:'Taxi',elapsedMs:3000,points:125}});
+  rejects(()=>engine.observe(g,f.sample(4,150)),'stale-sequence');
+  assert.equal(observe(5,150).active,null);assert.equal(engine.profile(g).points,125);assert.equal(engine.profile(g).completions,1);
 });

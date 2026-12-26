@@ -41,12 +41,19 @@ account = ui.split("// BEGIN CommunityEntryV1", 1)[1]
 assert "model.play(" not in account and "model.choose(" not in account
 # An anonymous directory failure must not invalidate an authenticated account or
 # overwrite the account feedback. Online status is independent of admission.
-assert 'let authenticatedRoute = route == "me" || route == "logout"' in account
+assert 'let authenticatedRoute = ["me","logout","logout-all","password"].contains(route)' in account
 assert 'if authenticatedRoute, let token' in account
-assert 'if status == 401, request.value(forHTTPHeaderField: "Authorization") != nil { token = nil }' in account
+assert 'if http.statusCode == 401, request.value(forHTTPHeaderField: "Authorization") != nil { token = nil }' in account
 assert 'if status == 401 { token = nil }' not in account
 assert 'else if row.online {' in account and 'ONLINE · Entry closed' in account
-assert 'Directory unavailable"\n                return' in account
+assert 'if route == "servers" {\n            try? await verifyDirectory(origin: origin, cz: cz)\n            return' in account
+assert 'health.service == "libertylink-community"' in account and 'directoryVerified = true' in account
+assert 'guard route != "accounts" || registrationOpen' in account
+assert 'let reply = try await checkedJSON(Revoked.self, request: request)' in account and 'guard reply.signedOut' in account
+assert 'case "password":' in account and '"currentPassword":password,"newPassword":newPassword' in account
+assert 'profile.id == login.account.id' in account and 'token = login.token' in account
+assert 'Password change unconfirmed. Sign in again.' in account
+assert 'Button(cz ? "Odhlásit všechna zařízení"' in account
 
 discover = installer.split("    func discover() {", 1)[1].split("    func choose(", 1)[0]
 assert "servers = []; selectedServer = nil" in discover

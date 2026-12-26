@@ -667,13 +667,15 @@ private final class NoCommunityRedirect: NSObject, URLSessionTaskDelegate {
     @Published var directory = ""
     @Published var message = ""
     @Published var busy = false
+    @Published private(set) var registrationOpen = false
+    @Published private(set) var directoryVerified = false
     @Published private var token: String?
     var signedIn: Bool { token != nil }
     let origin: URL? = {
         guard let raw = ProcessInfo.processInfo.environment["LL_COMMUNITY_ORIGIN"],
               let url = URL(string: raw), url.scheme == "https", url.host?.isEmpty == false,
               url.user == nil, url.password == nil, url.path.isEmpty, url.query == nil,
-              url.fragment == nil else { return nil }
+              url.fragment == nil, url.absoluteString == raw else { return nil }
         return url
     }()
     private static let client: URLSession = {
@@ -683,87 +685,185 @@ private final class NoCommunityRedirect: NSObject, URLSessionTaskDelegate {
         config.timeoutIntervalForResource = 8
         return URLSession(configuration: config, delegate: NoCommunityRedirect(), delegateQueue: nil)
     }()
+    private let accountClient: URLSession
+    init() { accountClient = Self.client }
+    #if LL_COMMUNITY_ACCOUNT_TEST
+    // Compile-only fixture injection; not present in the shipped application.
+    init(testClient: URLSession) { accountClient = testClient }
+    #endif
     func requestCommunityEntry(challenge: String, previous: String?) async throws -> String {
         guard !busy, let origin, let session = token else { throw URLError(.userAuthenticationRequired) }
-        let ticket = try await CommunityEntryV1.issue(client: Self.client, origin: origin, session: session,
+        let ticket = try await CommunityEntryV1.issue(client: accountClient, origin: origin, session: session,
                                                      challenge: challenge, previous: previous)
         guard token == session, !busy else { throw URLError(.cancelled) }
         return ticket
     }
     private struct Login: Decodable {
-        struct Identity: Decodable { let username: String }
+        struct Identity: Decodable { let id: String; let username: String }
         let account: Identity
         let token: String
         let preferredMode: String
+        let expiresIn: Int
     }
+    private struct Health: Decodable { let status, service: String; let version: Int; let registrationOpen: Bool }
     private struct Directory: Decodable {
-        struct Entry: Decodable { let id, name, mode: String; let online, joinable: Bool }
+        struct Entry: Decodable {
+            let id, name, mode, description, reason: String
+            let online, joinable, persistent, campaign, equalPlayerAccess, playerOperators, privilegedTrainer: Bool
+            let maxPlayers: Int
+            let players: Int?
+            let plannedActivities: [String]
+        }
         let servers: [Entry]
     }
-    func send(_ route: String, password: String = "", cz: Bool) async {
+    private struct Preferred: Decodable { let preferredMode: String }
+    private struct Profile: Decodable { let id, username, preferredMode: String }
+    private struct Logout: Decodable { let ok: Bool }
+    private struct Revoked: Decodable { let signedOut: Bool }
+    private struct RequestFailure: Error { let status: Int }
+    private static let modes = ["Freeroam","Jobs","Racing","Minigames"]
+    private func checkedJSON<T: Decodable>(_ type: T.Type, request: URLRequest, expected: Int = 200) async throws -> T {
+        let (bytes, response) = try await accountClient.bytes(for: request)
+        guard let http = response as? HTTPURLResponse else { throw URLError(.badServerResponse) }
+        if http.statusCode == 401, request.value(forHTTPHeaderField: "Authorization") != nil { token = nil }
+        guard http.statusCode == expected else { throw RequestFailure(status: http.statusCode) }
+        guard http.mimeType?.lowercased() == "application/json", http.expectedContentLength <= 65536 else {
+            throw URLError(.badServerResponse)
+        }
+        var data = Data()
+        for try await byte in bytes {
+            guard data.count < 65536 else { throw URLError(.dataLengthExceedsMaximum) }
+            data.append(byte)
+        }
+        return try JSONDecoder().decode(type, from: data)
+    }
+    private func verifyDirectory(origin: URL, cz: Bool) async throws {
+        directoryVerified = false; registrationOpen = false
+        do {
+            let health = try await checkedJSON(Health.self, request: URLRequest(url: origin.appendingPathComponent("health")))
+            guard health.status == "ok", health.service == "libertylink-community", health.version == 1 else {
+                throw URLError(.badServerResponse)
+            }
+            let listing = try await checkedJSON(Directory.self, request: URLRequest(url: origin.appendingPathComponent("v1").appendingPathComponent("servers")))
+            guard listing.servers.count == 1, let row = listing.servers.first,
+                  row.id == "official-community", row.mode == "Freeroam", row.persistent, !row.campaign,
+                  row.equalPlayerAccess, !row.playerOperators, !row.privilegedTrainer,
+                  (1...4).contains(row.maxPlayers),
+                  row.players.map({ (0...row.maxPlayers).contains($0) }) ?? true,
+                  row.online || (row.players == nil && !row.joinable), !row.joinable || row.players != nil,
+                  !row.name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
+                  row.name.count <= 64, row.description.count <= 280, row.reason.count <= 280,
+                  row.plannedActivities.count == 5,
+                  Set(row.plannedActivities) == Set(["Jobs","Apartments","Garages","Racing","Minigames"]) else {
+                throw URLError(.badServerResponse)
+            }
+            let state: String
+            if row.joinable {
+                state = cz ? "ONLINE · Klient nepodporován" : "ONLINE · Client unsupported"
+            } else if row.online {
+                state = cz ? "ONLINE · Vstup uzavřen" : "ONLINE · Entry closed"
+            } else { state = "OFFLINE" }
+            directory = [row.name, row.mode, state].joined(separator: " · ")
+            registrationOpen = health.registrationOpen
+            directoryVerified = true
+        } catch {
+            directory = cz ? "Seznam nedostupný" : "Directory unavailable"
+            throw error
+        }
+    }
+    func send(_ route: String, password: String = "", newPassword: String = "", cz: Bool) async {
         guard !busy, let origin else { return }
+        let authenticatedRoute = ["me","logout","logout-all","password"].contains(route)
+        guard authenticatedRoute || ["servers","login","accounts"].contains(route),
+              !authenticatedRoute || token != nil,
+              !["login","accounts"].contains(route) || token == nil else { return }
         busy = true
         defer {
             busy = false
             if route == "logout" { token = nil }
         }
-        var request = URLRequest(url: origin.appendingPathComponent("v1").appendingPathComponent(route))
-        request.httpMethod = route == "servers" ? "GET" : route == "me" ? "PATCH" : "POST"
-        let authenticatedRoute = route == "me" || route == "logout"
-        if authenticatedRoute, let token {
-            request.setValue("Bearer " + token, forHTTPHeaderField: "Authorization")
+        // Directory traffic is anonymous. Its failure only changes directory state.
+        if route == "servers" {
+            try? await verifyDirectory(origin: origin, cz: cz)
+            return
         }
+        let submittedUsername = username
+        let selectedMode = mode
         do {
-            if ["login","accounts","me"].contains(route) {
-                let payload = route == "me" ? ["preferredMode":mode] : ["username":username,"password":password]
+            if ["login","accounts"].contains(route) {
+                try await verifyDirectory(origin: origin, cz: cz)
+                guard route != "accounts" || registrationOpen else { throw RequestFailure(status: 403) }
+                guard submittedUsername.range(of: "^[A-Za-z0-9_-]{3,24}$", options: .regularExpression) != nil,
+                      password.count >= 12, password.utf8.count <= 128 else { throw URLError(.badURL) }
+            }
+            var request = URLRequest(url: origin.appendingPathComponent("v1").appendingPathComponent(route))
+            request.httpMethod = route == "me" ? "PATCH" : "POST"
+            if authenticatedRoute, let token {
+                request.setValue("Bearer " + token, forHTTPHeaderField: "Authorization")
+            }
+            var payload: [String:String]?
+            switch route {
+            case "login", "accounts": payload = ["username":submittedUsername,"password":password]
+            case "me":
+                guard Self.modes.contains(selectedMode) else { throw URLError(.badURL) }
+                payload = ["preferredMode":selectedMode]
+            case "password":
+                guard !password.isEmpty, password.utf8.count <= 128, newPassword.count >= 12,
+                      newPassword.utf8.count <= 128, password != newPassword else { throw URLError(.badURL) }
+                payload = ["currentPassword":password,"newPassword":newPassword]
+            default: break
+            }
+            if let payload {
                 request.httpBody = try JSONEncoder().encode(payload)
                 request.setValue("application/json", forHTTPHeaderField: "Content-Type")
             }
-            let (bytes, response) = try await Self.client.bytes(for: request)
-            let status = (response as? HTTPURLResponse)?.statusCode
-            // The public directory (and public login/register) cannot revoke a session.
-            if status == 401, request.value(forHTTPHeaderField: "Authorization") != nil { token = nil }
-            guard status == 200 || status == 201 else { throw URLError(.badServerResponse) }
-            var data = Data()
-            for try await byte in bytes {
-                guard data.count < 65536 else { throw URLError(.dataLengthExceedsMaximum) }
-                data.append(byte)
-            }
             switch route {
-            case "servers":
-                guard let row = try JSONDecoder().decode(Directory.self, from: data).servers.first,
-                      row.id == "official-community", row.mode == "Freeroam", !row.joinable || row.online
-                    else { throw URLError(.badServerResponse) }
-                let state: String
-                if row.joinable {
-                    state = cz ? "ONLINE · Klient nepodporován" : "ONLINE · Client unsupported"
-                } else if row.online {
-                    state = cz ? "ONLINE · Vstup uzavřen" : "ONLINE · Entry closed"
-                } else {
-                    state = "OFFLINE"
-                }
-                directory = [row.name, row.mode, state].joined(separator: " · ")
-            case "logout": message = cz ? "Odhlášeno" : "Signed out"
-            case "me": message = cz ? "Aktivita uložena" : "Activity saved"
-            default:
-                let login = try JSONDecoder().decode(Login.self, from: data)
-                guard login.account.username.lowercased() == username.lowercased(),
+            case "logout":
+                let reply = try await checkedJSON(Logout.self, request: request)
+                guard reply.ok else { throw URLError(.badServerResponse) }
+                message = cz ? "Odhlášeno" : "Signed out"
+            case "logout-all", "password":
+                let reply = try await checkedJSON(Revoked.self, request: request)
+                guard reply.signedOut else { throw URLError(.badServerResponse) }
+                token = nil
+                message = route == "password" ? (cz ? "Heslo změněno. Přihlas se znovu." : "Password changed. Sign in again.")
+                    : (cz ? "Odhlášeno na všech zařízeních" : "Signed out on all devices")
+            case "me":
+                let result = try await checkedJSON(Preferred.self, request: request)
+                guard result.preferredMode == selectedMode else { throw URLError(.badServerResponse) }
+                message = cz ? "Aktivita uložena" : "Activity saved"
+            case "login", "accounts":
+                let login = try await checkedJSON(Login.self, request: request, expected: route == "accounts" ? 201 : 200)
+                guard login.account.username.lowercased() == submittedUsername.lowercased(),
+                      login.account.id.range(of: "^[a-f0-9]{32}$", options: .regularExpression) != nil,
                       login.token.utf8.count == 43,
                       login.token.range(of: "^[A-Za-z0-9_-]{43}$", options: .regularExpression) != nil,
-                      ["Freeroam","Jobs","Racing","Minigames"].contains(login.preferredMode)
-                    else { throw URLError(.badServerResponse) }
-                username = login.account.username
-                mode = login.preferredMode
-                token = login.token
+                      login.expiresIn == 604800, Self.modes.contains(login.preferredMode) else {
+                    throw URLError(.badServerResponse)
+                }
+                // Confirm the same immutable identity through the new bearer before storing it.
+                var profileRequest = URLRequest(url: origin.appendingPathComponent("v1").appendingPathComponent("me"))
+                profileRequest.setValue("Bearer " + login.token, forHTTPHeaderField: "Authorization")
+                let profile = try await checkedJSON(Profile.self, request: profileRequest)
+                guard profile.id == login.account.id, profile.username == login.account.username,
+                      Self.modes.contains(profile.preferredMode) else { throw URLError(.badServerResponse) }
+                username = profile.username; mode = profile.preferredMode; token = login.token
                 message = cz ? "Přihlášeno" : "Signed in"
+            default: throw URLError(.badURL)
             }
         } catch {
-            if route == "servers" {
-                directory = cz ? "Seznam nedostupný" : "Directory unavailable"
-                return // Do not change the independent sign-in status or message.
+            let status = (error as? RequestFailure)?.status
+            if route == "logout" { message = cz ? "Odhlášeno pouze lokálně" : "Signed out locally only" }
+            else if route == "logout-all" {
+                token = nil
+                message = cz ? "Místní odhlášení. Ostatní zařízení nepotvrzena." : "Signed out locally. All-device revocation unconfirmed."
+            } else if route == "password" && (status == nil || (status ?? 0) >= 500) {
+                token = nil
+                message = cz ? "Změna hesla nepotvrzena. Přihlas se znovu." : "Password change unconfirmed. Sign in again."
             }
-            message = route == "logout" ? (cz ? "Odhlášeno pouze lokálně" : "Signed out locally only")
-                : (cz ? "Zkontroluj údaje a připojení." : "Check credentials and connection.")
+            else if route == "accounts" && status == 403 { message = cz ? "Registrace je uzavřená." : "Registration is closed." }
+            else if authenticatedRoute && status == 401 { message = cz ? "Relace vypršela. Přihlas se znovu." : "Session expired. Sign in again." }
+            else { message = cz ? "Požadavek selhal. Zkontroluj údaje a připojení." : "Request failed. Check credentials and connection." }
         }
     }
 }
@@ -772,11 +872,16 @@ private struct CommunityCard: View {
     @ObservedObject var account: CommunityAccount
     let cz: Bool
     @State private var password = ""
+    @State private var currentPassword = ""
+    @State private var newPassword = ""
     private func submit(_ route: String) {
-        let secret = password
-        password = ""
-        Task { await account.send(route, password: secret, cz: cz) }
+        let secret = route == "password" ? currentPassword : ["login","accounts"].contains(route) ? password : ""
+        let replacement = route == "password" ? newPassword : ""
+        if ["login","accounts"].contains(route) { password = "" }
+        if ["password","logout","logout-all"].contains(route) { currentPassword = ""; newPassword = "" }
+        Task { await account.send(route, password: secret, newPassword: replacement, cz: cz) }
     }
+    private var usernameInvalid: Bool { account.username.range(of: "^[A-Za-z0-9_-]{3,24}$", options: .regularExpression) == nil }
     var body: some View {
         LibertyCard(title: cz ? "ÚČET LIBERTYLINK" : "LIBERTYLINK ACCOUNT",
                     detail: account.origin?.host ?? (cz ? "Komunitní služba není nastavena." : "Community service is not configured.")) {
@@ -798,12 +903,21 @@ private struct CommunityCard: View {
                     Button(cz ? "Uložit aktivitu" : "Save activity") { submit("me") }
                     Button(cz ? "Odhlásit" : "Sign out") { submit("logout") }
                 }
+                DisclosureGroup(cz ? "Zabezpečení účtu" : "Account security") {
+                    SecureField(cz ? "Současné heslo" : "Current password", text: $currentPassword)
+                    SecureField(cz ? "Nové heslo · min. 12 znaků" : "New password · 12+ characters", text: $newPassword)
+                    Button(cz ? "Změnit heslo" : "Change password") { submit("password") }
+                        .disabled(currentPassword.isEmpty || newPassword.count < 12 || newPassword == currentPassword)
+                    Button(cz ? "Odhlásit všechna zařízení" : "Sign out all devices") { submit("logout-all") }
+                }
             } else {
                 TextField(cz ? "Uživatel" : "Username", text: $account.username)
                 SecureField(cz ? "Vlastní heslo · min. 12 znaků" : "Unique password · 12+ characters", text: $password)
                 HStack {
                     Button(cz ? "Přihlásit" : "Sign in") { submit("login") }
+                        .disabled(!account.directoryVerified || usernameInvalid || password.count < 12)
                     Button(cz ? "Vytvořit účet" : "Register") { submit("accounts") }
+                        .disabled(!account.directoryVerified || !account.registrationOpen || usernameInvalid || password.count < 12)
                 }
             }
             Text(account.message.isEmpty ? (cz ? "Nikdy nepoužívej heslo Rockstar." : "Never use your Rockstar password.") : account.message)

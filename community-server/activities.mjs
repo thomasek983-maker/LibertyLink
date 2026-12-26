@@ -111,7 +111,7 @@ export function createActivities(db,{enabled=false,routes=[],verifyCurrent,clock
       for(const owned of states.values())if(owned.closedAt===null)try{authorize(owned.grant);}catch(error){if(!(error instanceof ActivityError))throw error;}
       prune(time);
       if(states.size>=maxTracked)fail('capacity');
-      state={grant,latest:null,lastSequence:0,lastObservedAtMs:-1,run:null,lastResult:null,closedAt:null};states.set(grant.accountId,state);
+      state={grant,latest:null,lastSequence:0,lastObservedAtMs:-1,run:null,lastResult:null,pendingReceipt:null,closedAt:null};states.set(grant.accountId,state);
     }
     return state;
   }
@@ -121,21 +121,51 @@ export function createActivities(db,{enabled=false,routes=[],verifyCurrent,clock
     else if(state.run&&t-state.run.started>=state.run.route.timeLimitMs){state.run=null;state.lastResult={status:'expired'};}
   }}
   function resultView(state,t){
-    if(!state?.run)return {active:null,lastResult:state?.lastResult?{...state.lastResult}:null};
+    if(!state?.run){recoverPendingReceipt(state);return {active:null,lastResult:state?.lastResult?{...state.lastResult}:null};}
     const run=state.run;
     return {active:{runId:run.id,routeId:run.route.id,kind:run.route.kind,nextCheckpoint:run.next,
       checkpoints:run.route.checkpoints.length,remainingMs:Math.max(0,Math.floor(run.route.timeLimitMs-t+run.started))},lastResult:null};
   }
   function receiptTotals(grant){return db.prepare(`SELECT COUNT(*) AS completions, COALESCE(SUM(points),0) AS points,
     MAX(completed) AS latest FROM community_activity_receipts WHERE account_id=? AND profile=?`).get(grant.accountId,grant.profile);}
-  function terminate(state,status){state.run=null;state.lastResult={status};}
+  // Never present an uncommitted value as a durable receipt, including when
+  // BEGIN failed because the caller already owns a SQLite transaction.
+  function requireCommittedReceipts(){if(db.isTransaction===true)fail('receipt-unavailable');}
+  function receiptView(row){
+    if(!row)return null;
+    if(!hex(row.run_id)||!id(row.route_id)||!Object.hasOwn(kinds,row.kind)||
+      !bounded(row.elapsed_ms,0,1800000)||!bounded(row.points,1,100000))fail('receipt-invalid');
+    return {status:'completed',runId:row.run_id,routeId:row.route_id,kind:row.kind,elapsedMs:row.elapsed_ms,points:row.points};
+  }
+  function lastCommittedReceipt(grant,runId=null){
+    requireCommittedReceipts();
+    const sql=`SELECT run_id,route_id,kind,elapsed_ms,points FROM community_activity_receipts WHERE account_id=? AND profile=?`;
+    const row=runId===null?db.prepare(sql+' ORDER BY completed DESC,run_id DESC LIMIT 1').get(grant.accountId,grant.profile):
+      db.prepare(sql+' AND run_id=?').get(grant.accountId,grant.profile,runId);
+    return receiptView(row);
+  }
+  function recoverPendingReceipt(state){
+    if(!state?.pendingReceipt)return;
+    // An exception can happen after the durable COMMIT but before a response.
+    // Look up only this exact server-generated run ID for this account/profile;
+    // never retry an INSERT or mistake an older award for this attempt.
+    const receipt=lastCommittedReceipt(state.grant,state.pendingReceipt);
+    state.pendingReceipt=null;
+    if(receipt)state.lastResult=receipt;
+  }
+  function terminate(state,status){state.run=null;state.lastResult={status};state.pendingReceipt=null;}
   function complete(state,time){
-    // Reverify immediately before the single atomic reward insert. No client
-    // packet can name a reward, completion amount, owner, or terminal state.
-    const g=authorize(state.grant);const run=state.run;const completed=wallNow();
-    const elapsed=Math.floor(time-run.started);const points=run.route.points;
-    db.exec('BEGIN IMMEDIATE');
+    // Advancing the final checkpoint consumed the attempt, even if auth,
+    // the wall clock or BEGIN fails. Never leave an active cursor pointing
+    // past the route. Only an exact durable receipt may change this outcome.
+    const run=state.run;
+    terminate(state,'not-credited');state.pendingReceipt=run.id;
+    let ownsTransaction=false;
     try{
+      // Reverify immediately before the single atomic reward insert.
+      const g=authorize(state.grant),completed=wallNow();
+      const elapsed=Math.floor(time-run.started),points=run.route.points;
+      db.exec('BEGIN IMMEDIATE');ownsTransaction=true;
       const totals=receiptTotals(g);
       if(totals.completions>=MAX_HISTORY)fail('history-full');
       if(totals.latest!==null&&completed-totals.latest<COOLDOWN_MS)fail('cooldown');
@@ -143,14 +173,21 @@ export function createActivities(db,{enabled=false,routes=[],verifyCurrent,clock
          (run_id,account_id,profile,route_id,kind,elapsed_ms,points,completed) VALUES (?,?,?,?,?,?,?,?)`)
         .run(run.id,g.accountId,g.profile,run.route.id,run.route.kind,elapsed,points,completed);
       if(r.changes!==1)fail('receipt-failed');
-      db.exec('COMMIT');
-    }catch(error){terminate(state,'not-credited');try{db.exec('ROLLBACK');}catch{}throw error;}
-    state.run=null;
-    state.lastResult={status:'completed',runId:run.id,routeId:run.route.id,kind:run.route.kind,elapsedMs:elapsed,points};
+      db.exec('COMMIT');ownsTransaction=false;
+      state.lastResult={status:'completed',runId:run.id,routeId:run.route.id,kind:run.route.kind,elapsedMs:elapsed,points};
+      state.pendingReceipt=null;
+    }catch(error){
+      // If BEGIN failed we do not own the caller's transaction. If COMMIT
+      // succeeded but its acknowledgement was lost, there is no transaction
+      // to roll back. Keep the exact receipt ID for committed-state recovery.
+      if(ownsTransaction&&db.isTransaction!==false)try{db.exec('ROLLBACK');}catch{}
+      throw error;
+    }
     return resultView(state,time);
   }
   function observe(grant,e){
     const t=timeNow();const current=authorize(grant);const state=ensureState(current,t,true);
+    recoverPendingReceipt(state);
     if(!evidenceValid(e,t)){
       state.latest=null;terminate(state,'unsafe-or-stale');fail('unsafe-evidence');
     }
@@ -188,12 +225,13 @@ export function createActivities(db,{enabled=false,routes=[],verifyCurrent,clock
     if(!state?.latest||!evidenceValid(state.latest,t))fail('fresh-native-evidence-required');
     const route=catalog.get(routeId);
     if(!suitable(state.latest,route))fail('wrong-role-or-vehicle');
+    recoverPendingReceipt(state);requireCommittedReceipts();
     const totals=receiptTotals(current);
     if(totals.completions>=MAX_HISTORY)fail('history-full');
     if(totals.latest!==null&&wallNow()-totals.latest<COOLDOWN_MS)fail('cooldown');
     state.run={id:randomBytes(16).toString('hex'),route,started:t,next:0,slack:15,
       vehicleId:state.latest.vehicleId,vehicleKind:state.latest.vehicleKind};
-    state.lastResult=null;
+    state.lastResult=null;state.pendingReceipt=null;
     return resultView(state,t);
   }
   function abort(grant){const t=timeNow();const current=authorize(grant);const state=ensureState(current,t);if(state?.run)terminate(state,'aborted');return resultView(state,t);}
@@ -215,10 +253,16 @@ export function createActivities(db,{enabled=false,routes=[],verifyCurrent,clock
     // cursor remains. The transport must close or rotate that binding itself.
     for(const state of states.values())if(state.latest)try{authorize(state.grant);}catch(error){if(!(error instanceof ActivityError))throw error;}
   }
-  function status(grant){const t=timeNow();const current=authorize(grant);prune(t);return resultView(ensureState(current,t),t);}
+  function status(grant){
+    const t=timeNow(),current=authorize(grant);prune(t);
+    const view=resultView(ensureState(current,t),t);
+    // A lost response, disconnect or process restart cannot hide a committed
+    // award. Preserve explicit in-memory active/terminal state when available.
+    return view.active||view.lastResult?view:{active:null,lastResult:lastCommittedReceipt(current)};
+  }
   function list(grant){authorize(grant);return [...catalog.values()].map(routeView);}
   function profile(grant){
-    const current=authorize(grant),totals=receiptTotals(current);
+    const current=authorize(grant);requireCommittedReceipts();const totals=receiptTotals(current);
     const best=db.prepare(`SELECT route_id AS routeId, MIN(elapsed_ms) AS bestMs, COUNT(*) AS completions
       FROM community_activity_receipts WHERE account_id=? AND profile=? GROUP BY route_id ORDER BY route_id`).all(current.accountId,current.profile);
     return {points:totals.points,completions:totals.completions,best:best.map(row=>({...row}))};

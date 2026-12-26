@@ -1,9 +1,11 @@
 // SPDX-License-Identifier: GPL-3.0-only
-//! Read-only Community directory. This is intentionally separate from LAN and
-//! gameplay transport. No credentials, account changes, or game launch.
+//! Fixed-origin Community directory and native account client, intentionally
+//! separate from LAN, game launch, and gameplay transport.
 use reqwest::{blocking::Client, redirect::Policy, Url};
 use serde::{Deserialize, Serialize};
 use std::{io::Read, time::Duration};
+mod account;
+pub use account::{AccountClient, AccountError, AccountView, Identity, PreferredMode};
 
 const MAX_JSON: usize = 65_536;
 const ACTIVITIES: &[&str] = &["Jobs", "Apartments", "Garages", "Racing", "Minigames"];
@@ -135,24 +137,43 @@ fn read_json<T: serde::de::DeserializeOwned>(client: &Client, url: Url) -> Resul
     serde_json::from_slice(&body).map_err(|_| "Community endpoint did not return a compatible directory.")
 }
 
-/// Only call this through a no-argument native command. The source is set by
-/// the launcher operator, not by an untrusted webview or remote response.
+// Initialized by the operator-configured native application. Neither the
+// directory nor the webview supplies a URL, route, credentials or transport.
+struct Endpoint {
+    origin: Url,
+    client: Client,
+}
+
+impl Endpoint {
+    fn configured() -> Result<Self, &'static str> {
+        let raw = std::env::var("LL_COMMUNITY_ORIGIN")
+            .map_err(|_| "Community HTTPS endpoint is not configured.")?;
+        let origin = validated_origin(&raw)?;
+        let client = Client::builder()
+            .redirect(Policy::none())
+            .no_proxy()
+            .referer(false)
+            .connect_timeout(Duration::from_secs(3))
+            .timeout(Duration::from_secs(8))
+            .https_only(true)
+            .min_tls_version(reqwest::tls::Version::TLS_1_2)
+            .build().map_err(|_| "Could not initialize the secure Community client.")?;
+        Ok(Self { origin, client })
+    }
+
+    fn directory(&self) -> Result<Directory, &'static str> {
+        // Always public GET requests; never forward credentials or links
+        // from a remote payload.
+        let health = read_json(&self.client, self.origin.join("/health").map_err(|_| "Invalid Community URL.")?)?;
+        let directory = read_json(&self.client, self.origin.join("/v1/servers").map_err(|_| "Invalid Community URL.")?)?;
+        validate(health, directory)
+    }
+}
+
+/// Standalone no-argument directory probe. The actual launcher uses the
+/// account client's immutable, operator-configured Endpoint for both paths.
 pub fn read_configured_directory() -> Result<Directory, &'static str> {
-    let origin = std::env::var("LL_COMMUNITY_ORIGIN")
-        .map_err(|_| "Community HTTPS endpoint is not configured.")?;
-    let origin = validated_origin(&origin)?;
-    let client = Client::builder()
-        .redirect(Policy::none())
-        .no_proxy()
-        .connect_timeout(Duration::from_secs(3))
-        .timeout(Duration::from_secs(8))
-        .https_only(true)
-        .build().map_err(|_| "Could not initialize the secure Community client.")?;
-    // Only the two public, GET-only endpoints. Never forward a bearer, password,
-    // cookie or response-provided link; never advertise this as game readiness.
-    let health = read_json(&client, origin.join("/health").map_err(|_| "Invalid Community URL.")?)?;
-    let directory = read_json(&client, origin.join("/v1/servers").map_err(|_| "Invalid Community URL.")?)?;
-    validate(health, directory)
+    Endpoint::configured()?.directory()
 }
 
 #[cfg(test)]
