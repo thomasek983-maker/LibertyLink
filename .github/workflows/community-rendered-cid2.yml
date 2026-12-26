@@ -1,0 +1,159 @@
+name: LibertyLink rendered Community menu real disposable IPC and TLS checks
+on:
+  push:
+    branches:
+      - validation/community-rendered-cid2-20261226
+permissions:
+  contents: read
+env:
+  SOURCE_SHA: f2b93f7920d91eacf246bd45226262d26ecc8ac0
+jobs:
+  mac-swift-cid2:
+    if: github.repository == 'thomasek983-maker/LibertyLink' && github.event_name == 'push' && github.ref == 'refs/heads/validation/community-rendered-cid2-20261226' && github.actor == 'thomasek983-maker'
+    runs-on: [self-hosted, macOS, ARM64, libertylink-mac-build]
+    timeout-minutes: 18
+    steps:
+      - name: Require authorized isolated nonpersonal Mac account
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$RUNNER_ENVIRONMENT" = self-hosted
+          test "$RUNNER_NAME" = LibertyBuild-Mac-persistent
+          test "$(uname -m)" = arm64
+          test "$(id -un)" = libertybuild
+          test "$(id -u)" -ne 0
+          test "$HOME" = /Users/libertybuild
+          if id -Gn | tr ' ' '\n' | grep -qx admin; then exit 1; fi
+          for home in /Users/*; do
+            case "$home" in /Users/libertybuild|/Users/Shared) continue ;; esac
+            test ! -d "$home" || test ! -x "$home" || exit 1
+          done
+          for path in "$RUNNER_TEMP" "$GITHUB_WORKSPACE"; do
+            canonical="$(cd -P -- "$path" && pwd -P)"
+            case "$canonical" in /Users/libertybuild/*) ;; *) exit 1 ;; esac
+          done
+          test "$(uname -s)" = Darwin
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
+          ref: ${{ env.SOURCE_SHA }}
+      - name: Prepare isolated tool cache
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$SOURCE_SHA"
+          mkdir -p "$RUNNER_TEMP/ll-swift-cid2-toolcache"
+          echo "RUNNER_TOOL_CACHE=$RUNNER_TEMP/ll-swift-cid2-toolcache" >> "$GITHUB_ENV"
+      - uses: actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16
+        with:
+          go-version: '1.26.12'
+          cache: false
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
+        with:
+          node-version: '24.24.0'
+      - name: Build and exercise actual Apple TLS and anonymous CID2 socketpair
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$(uname -m)" = arm64
+          test "$(git rev-parse HEAD)" = "$SOURCE_SHA"
+          if test -x /opt/homebrew/opt/openssl@3/bin/openssl; then
+            export PATH="/opt/homebrew/opt/openssl@3/bin:$PATH"
+          fi
+          node --version
+          openssl version
+          xcrun swiftc --version
+          tmp="$(mktemp -d "$RUNNER_TEMP/ll-swift-cid2.XXXXXX")"
+          trap 'rm -rf "$tmp"' EXIT
+          export HOME="$tmp"
+          export GOCACHE="$tmp/go-cache" GOPATH="$tmp/go-path" GOTOOLCHAIN=local
+          export SWIFT_MODULECACHE_PATH="$tmp/swift-cache" CLANG_MODULE_CACHE_PATH="$tmp/clang-cache"
+          sources=(desktop/macos/CommunityFixtureWire.swift desktop/macos/CommunityFixtureTransport.swift desktop/macos/CommunityFixtureTLS.swift)
+          xcrun swiftc -swift-version 5 -parse-as-library "${sources[@]}" tests/macos_community_transport_test.swift -o "$tmp/wire-test"
+          "$tmp/wire-test"
+          xcrun clang++ -std=c++20 -Wall -Wextra -Werror tests/mac_community_domain_ipc_fixture.cpp -o "$tmp/native-child"
+          xcrun swiftc -swift-version 5 -parse-as-library "${sources[@]}" tests/macos_community_transport_fixture.swift -o "$tmp/swift-fixture"
+          (cd community-server/transport && go build -trimpath -o "$tmp/lct1" .)
+          python3 community-server/transport/verify-macos-swift-domain.py "$tmp/lct1" "$tmp/swift-fixture" "$tmp/native-child"
+  linux-pid-cid2:
+    if: github.repository == 'thomasek983-maker/LibertyLink' && github.event_name == 'push' && github.ref == 'refs/heads/validation/community-rendered-cid2-20261226' && github.actor == 'thomasek983-maker'
+    runs-on: ubuntu-latest
+    timeout-minutes: 12
+    env:
+      GOTOOLCHAIN: local
+      DOTNET_CLI_TELEMETRY_OPTOUT: '1'
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
+          ref: ${{ env.SOURCE_SHA }}
+      - uses: actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16
+        with:
+          go-version: '1.26.12'
+          cache: false
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
+        with:
+          node-version: '24.24.0'
+      - uses: actions/setup-dotnet@26b0ec14cb23fa6904739307f278c14f94c95bf1
+        with:
+          dotnet-version: '8.0.416'
+      - name: Actual Linux verified PID/UID, rendered C++ menu and typed TLS round trip
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$RUNNER_ENVIRONMENT" = github-hosted
+          test "$(git rev-parse HEAD)" = "$SOURCE_SHA"
+          tmp="$(mktemp -d "$RUNNER_TEMP/ll-rendered.XXXXXX")"
+          trap 'rm -rf "$tmp"' EXIT
+          c++ -std=c++20 -Wall -Wextra -Werror tests/community_native_domain_fixture/native.cpp -o "$tmp/native-child"
+          dotnet build tests/community_native_domain_fixture/Fixture.csproj -c Release -o "$tmp/managed"
+          (cd community-server/transport && go build -trimpath -o "$tmp/lct1" .)
+          python3 community-server/transport/verify-native-domain-ipc.py "$tmp/lct1" "$tmp/managed/Fixture.dll" "$tmp/native-child"
+  windows-pid-cid2:
+    if: github.repository == 'thomasek983-maker/LibertyLink' && github.event_name == 'push' && github.ref == 'refs/heads/validation/community-rendered-cid2-20261226' && github.actor == 'thomasek983-maker'
+    runs-on: windows-2025
+    timeout-minutes: 15
+    env:
+      GOTOOLCHAIN: local
+      DOTNET_CLI_TELEMETRY_OPTOUT: '1'
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
+          ref: ${{ env.SOURCE_SHA }}
+      - uses: actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16
+        with:
+          go-version: '1.26.12'
+          cache: false
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
+        with:
+          node-version: '24.24.0'
+      - uses: actions/setup-dotnet@26b0ec14cb23fa6904739307f278c14f94c95bf1
+        with:
+          dotnet-version: '8.0.416'
+      - name: Require actual ephemeral Windows and exact source
+        shell: pwsh
+        run: |
+          if ($env:RUNNER_ENVIRONMENT -ne 'github-hosted' -or (git rev-parse HEAD) -ne $env:SOURCE_SHA) { throw 'Unexpected runner or source' }
+      - name: Build actual native x86 named-pipe test child, no game
+        shell: cmd
+        run: |
+          for /f "usebackq tokens=*" %%I in (`"%ProgramFiles(x86)%\Microsoft Visual Studio\Installer\vswhere.exe" -latest -products * -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath`) do set "VSROOT=%%I"
+          if not defined VSROOT exit /b 1
+          call "%VSROOT%\Common7\Tools\VsDevCmd.bat" -arch=x86 -host_arch=x64 || exit /b 1
+          mkdir "%RUNNER_TEMP%\ll-rendered" || exit /b 1
+          set "SRC=%CD%\tests\community_native_domain_fixture\windows-native.cpp"
+          cd /d "%RUNNER_TEMP%\ll-rendered" || exit /b 1
+          cl /nologo /std:c++20 /EHsc /utf-8 /DNOMINMAX /DWIN32_LEAN_AND_ME /D_WIN32_WINNT=0x0A00 "%SRC%" /Fe:native-child.exe || exit /b 1
+      - name: Actual Windows PID-bound pipe, UI confirmation and disposable TLS
+        shell: pwsh
+        run: |
+          $tmp=Join-Path $env:RUNNER_TEMP 'll-rendered'
+          dotnet build tests/community_native_domain_fixture/Fixture.csproj -c Release -o "$tmp/managed"
+          if ($LASTEXITCODE) { throw 'Managed fixture build failed' }
+          Push-Location community-server/transport
+          go build -trimpath -o "$tmp/lct1.exe" .
+          if ($LASTEXITCODE) { throw 'Go fixture build failed' }
+          Pop-Location
+          python -X utf8 community-server/transport/verify-native-domain-ipc.py "$tmp/lct1.exe" "$tmp/managed/Fixture.dll" "$tmp/native-child.exe" --windows-pipe
+          if ($LASTEXITCODE) { throw 'Actual Windows rendered test failed' }
