@@ -6,7 +6,7 @@ No game files, personal paths, timestamps, Git metadata or credentials in output
 from pathlib import Path
 import hashlib, re, stat, sys
 
-TOOLS=("tools/macos-native-manifest.py","tools/build-native-mac.sh","tools/install-native-mac.sh",
+TOOLS=("tools/macos-native-manifest.py","tools/build-native-mac.sh","tools/install-native-mac.sh","tools/fetch-mac-runtime.sh",
        "tools/patch_liberty_pro_max.py","tools/patch_trainer_permissions.py","tools/patch_mac_draw_guard.py",
        "tools/verify_upstream.py","tools/upstream-lock.json","VERSION")
 

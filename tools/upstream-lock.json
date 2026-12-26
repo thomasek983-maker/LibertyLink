@@ -19,6 +19,7 @@
     "repository": "https://github.com/Awis13/liberty-pro-max.git",
     "commit": "9bc800e54577fe1d6b11d122e1e016a362473b6e",
     "files": {
+      "X86RECOMP": "b4761e6b0e31a5e942c838e501bae7dab7b7c6e6",
       "src/trainer.cpp": "20e7a66c27950484a5f501330f3a125041c13df7",
       "src/main.cpp": "d591bf41ad137160a188b0c236f69ab576404d22",
       "CMakeLists.txt": "93fcec11a636dd3613df75639c96141831dcc1b1",

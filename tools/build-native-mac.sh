@@ -12,8 +12,7 @@ python3 "$ROOT/tools/verify_upstream.py" macos "$repo"
 cd "$repo"
 [[ ! -e vendor/x86recomp ]] || { echo 'Existing x86recomp checkout: inspect before continuing manually'; exit 1; }
 python3 "$ROOT/tools/patch_liberty_pro_max.py" "$repo" "$2"
-git clone --branch liberty https://github.com/Awis13/x86recomp vendor/x86recomp
-git -C vendor/x86recomp checkout "$(cut -d' ' -f2 X86RECOMP)"
+bash "$ROOT/tools/fetch-mac-runtime.sh" "$repo"
 cmake --preset release
 cmake --build --preset release
 tools/lift.sh

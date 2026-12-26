@@ -24,7 +24,25 @@ with tempfile.TemporaryDirectory() as work:
     # Missing an expected source must change the fingerprint or reject, never match.
     p=subprocess.run([sys.executable,str(script),str(project)],capture_output=True)
     assert p.returncode!=0 or p.stdout.decode('ascii')!=first
-    print('Mac manifest deterministic, source change, missing file and symlink tests passed.')
+    # The runtime downloader must reject altered manifests and preexisting or
+    # symlinked destinations before fetching (no network in this regression).
+    runtime=work/'runtime-checkout';runtime.mkdir()
+    fetch=root/'tools/fetch-mac-runtime.sh'
+    expected='liberty 81f4bd71c2bf61ebb39fc3ec361c2be406ad91e3\n'
+    (runtime/'X86RECOMP').write_text('liberty invalid\n')
+    assert subprocess.run(['bash',str(fetch),str(runtime)],capture_output=True,timeout=5).returncode != 0
+    assert not (runtime/'vendor').exists()
+    (runtime/'X86RECOMP').write_text(expected)
+    (runtime/'vendor').mkdir()
+    preserved=runtime/'vendor/x86recomp';preserved.mkdir()
+    marker_path=preserved/'keep';marker_path.write_text('existing')
+    assert subprocess.run(['bash',str(fetch),str(runtime)],capture_output=True,timeout=5).returncode != 0
+    assert marker_path.read_text()=='existing'
+    shutil.rmtree(runtime/'vendor')
+    (runtime/'vendor').symlink_to(work/'not-there',target_is_directory=True)
+    assert subprocess.run(['bash',str(fetch),str(runtime)],capture_output=True,timeout=5).returncode != 0
+    assert not (work/'not-there').exists()
+    print('Mac manifest deterministic, source change, missing file, symlink and runtime pin rejection tests passed.')
     if platform.system()=='Darwin':
         source=(root/'desktop/macos/LibertyLink.swift').read_text(encoding='utf-8')
         core=work/'NativeManifest.swift'
