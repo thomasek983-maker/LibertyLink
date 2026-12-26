@@ -19,11 +19,18 @@ internal sealed class CommunityTransport : IAsyncDisposable
         internal bool Valid => float.IsFinite(X) && float.IsFinite(Y) && float.IsFinite(Z)
             && Math.Abs(X) <= 100000 && Math.Abs(Y) <= 100000 && Math.Abs(Z) <= 100000;
     }
-    internal readonly record struct PeerSample(byte Slot, uint Sequence, Pose Position);
+    internal readonly record struct PeerKey(Guid Epoch, ulong Generation)
+    {
+        internal bool Valid => Epoch != Guid.Empty && Generation != 0;
+    }
+    internal readonly record struct PeerSample(byte Slot, uint Sequence, Pose Position, PeerKey Key = default);
     internal enum ConnectionState { New, Connected, Interrupted, Closed }
 
     private readonly Func<string, string?, CancellationToken, Task<string>> issueTicket;
     private readonly Func<bool> identityCurrent;
+    private readonly bool generationWire;
+    private PeerKey selfKey;
+    private bool pipeClaimed;
     private readonly SemaphoreSlim gate = new(1, 1);
     private TcpClient? tcp;
     private SslStream? tls;
@@ -36,10 +43,11 @@ internal sealed class CommunityTransport : IAsyncDisposable
     internal ConnectionState State => state;
 
     internal CommunityTransport(Func<string, string?, CancellationToken, Task<string>> issueTicket,
-        Func<bool>? identityCurrent = null)
+        Func<bool>? identityCurrent = null, bool generationWire = false)
     {
         this.issueTicket = issueTicket ?? throw new ArgumentNullException(nameof(issueTicket));
         this.identityCurrent = identityCurrent ?? (() => true); // synthetic fixtures only
+        this.generationWire = generationWire;
     }
 
     // Called with gate ownership. Identity changes are terminal, not reconnectable.
@@ -52,7 +60,7 @@ internal sealed class CommunityTransport : IAsyncDisposable
         throw new InvalidOperationException("Community account or origin changed; fresh session required");
     }
 
-    internal async Task EnsureActiveFixtureAsync(CancellationToken cancellationToken = default)
+    internal async Task EnsureActiveFixtureAsync(CancellationToken cancellationToken = default, PeerKey? expected = null)
     {
         await gate.WaitAsync(cancellationToken).ConfigureAwait(false);
         try
@@ -60,6 +68,24 @@ internal sealed class CommunityTransport : IAsyncDisposable
             RequireIdentity();
             if (state != ConnectionState.Connected || tls == null)
                 throw new InvalidOperationException("Community connection unavailable");
+            if (expected is { } key && selfKey != key) throw new InvalidOperationException("Community admission changed");
+        }
+        finally { gate.Release(); }
+    }
+
+    // A native child owns this exact admission until it leaves. Reconnect is
+    // forbidden while that pipe exists, preventing a generation handoff in place.
+    internal async Task<PeerKey> ClaimPipeFixtureAsync(CancellationToken ct)
+    {
+        await gate.WaitAsync(ct).ConfigureAwait(false);
+        try
+        {
+            RequireIdentity();
+            if (pipeClaimed || state != ConnectionState.Connected || tls == null ||
+                (generationWire && !selfKey.Valid))
+                throw new InvalidOperationException("Community native pipe admission unavailable");
+            pipeClaimed = true;
+            return selfKey;
         }
         finally { gate.Release(); }
     }
@@ -122,7 +148,7 @@ internal sealed class CommunityTransport : IAsyncDisposable
         try
         {
             RequireIdentity();
-            if (state is not (ConnectionState.Connected or ConnectionState.Interrupted) || binding is null)
+            if (pipeClaimed || state is not (ConnectionState.Connected or ConnectionState.Interrupted) || binding is null)
                 throw new InvalidOperationException("No prior Community binding");
             var previous = binding;
             DropSocket();
@@ -133,7 +159,7 @@ internal sealed class CommunityTransport : IAsyncDisposable
 
     private async Task OpenAsync(string? previous, CancellationToken cancellationToken)
     {
-        byte[] response = new byte[45];
+        byte[] response = new byte[generationWire ? 68 : 45];
         byte[] greeting = new byte[47];
         byte[]? frame = null;
         bool admissionAttempted = false;
@@ -165,16 +191,27 @@ internal sealed class CommunityTransport : IAsyncDisposable
             var ticket = await issueTicket(challenge, previous, admission.Token).WaitAsync(admission.Token).ConfigureAwait(false);
             RequireIdentity();
             if (!ValidOpaque(ticket)) throw new InvalidDataException("Invalid Community entry");
-            frame = Encoding.ASCII.GetBytes(previous is null ? "J" + ticket : "R" + previous + ticket);
+            frame = Encoding.ASCII.GetBytes(previous is null ? (generationWire ? "j" : "J") + ticket : (generationWire ? "r" : "R") + previous + ticket);
             admissionAttempted = true; // even a partial write might have been consumed
             await tls.WriteAsync(frame.AsMemory(), admission.Token).ConfigureAwait(false);
             await ReadFull(tls, response, admission.Token).ConfigureAwait(false);
             RequireIdentity();
-            var next = Encoding.ASCII.GetString(response, 2, 43);
-            if (response[0] != (byte)'A' || response[1] > 3 || !ValidOpaque(next) ||
-                (previous != null && (response[1] != slot || next == previous)))
-                throw new InvalidDataException("Invalid Community admission");
-            slot = response[1];
+            var next = Encoding.ASCII.GetString(response, generationWire ? 25 : 2, 43);
+            if (generationWire)
+            {
+                var key = new PeerKey(new Guid(response.AsSpan(1,16)), BinaryPrimitives.ReadUInt64BigEndian(response.AsSpan(17,8)));
+                if (response[0] != (byte)'B' || !key.Valid || !ValidOpaque(next) ||
+                    (previous != null && (key.Epoch != selfKey.Epoch || key.Generation <= selfKey.Generation || next == previous)))
+                    throw new InvalidDataException("Invalid generation admission");
+                selfKey = key;
+            }
+            else
+            {
+                if (response[0] != (byte)'A' || response[1] > 3 || !ValidOpaque(next) ||
+                    (previous != null && (response[1] != slot || next == previous)))
+                    throw new InvalidDataException("Invalid Community admission");
+                slot = response[1];
+            }
             binding = next;
             sequence = 0;
             lastResponse = 0;
@@ -199,7 +236,7 @@ internal sealed class CommunityTransport : IAsyncDisposable
     }
 
     internal async Task<IReadOnlyList<PeerSample>> ExchangeFixturePoseAsync(Pose pose,
-        CancellationToken cancellationToken = default)
+        CancellationToken cancellationToken = default, PeerKey? expected = null)
     {
         if (!pose.Valid) throw new ArgumentException("Invalid synthetic position", nameof(pose));
         await gate.WaitAsync(cancellationToken).ConfigureAwait(false);
@@ -207,6 +244,7 @@ internal sealed class CommunityTransport : IAsyncDisposable
         {
             RequireIdentity();
             if (state != ConnectionState.Connected || tls == null) throw new InvalidOperationException("Community connection unavailable");
+            if (expected is { } key && selfKey != key) throw new InvalidOperationException("Community admission changed");
             if (sequence == uint.MaxValue) throw new InvalidOperationException("Community sequence exhausted");
             using var timeout = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
             timeout.CancelAfter(TimeSpan.FromSeconds(8));
@@ -228,21 +266,29 @@ internal sealed class CommunityTransport : IAsyncDisposable
 
                 var hdr = new byte[2];
                 await ReadFull(tls, hdr, timeout.Token).ConfigureAwait(false);
-                if (hdr[0] != (byte)'S' || hdr[1] > 3) throw new InvalidDataException("Invalid Community snapshot");
+                if (hdr[0] != (byte)(generationWire ? 'T' : 'S') || hdr[1] > 3)
+                    throw new InvalidDataException("Invalid Community snapshot");
                 var samples = new PeerSample[hdr[1]];
-                var row = new byte[17];
+                var row = new byte[generationWire ? 40 : 17];
                 var seen = 1 << slot;
+                var generations = new HashSet<ulong>();
                 for (int i = 0; i < samples.Length; i++)
                 {
                     await ReadFull(tls, row, timeout.Token).ConfigureAwait(false);
-                    var peer = row[0];
-                    uint n = BinaryPrimitives.ReadUInt32BigEndian(row.AsSpan(1));
-                    var p = new Pose(BinaryPrimitives.ReadSingleBigEndian(row.AsSpan(5)),
-                        BinaryPrimitives.ReadSingleBigEndian(row.AsSpan(9)), BinaryPrimitives.ReadSingleBigEndian(row.AsSpan(13)));
-                    if (peer > 3 || (seen & (1 << peer)) != 0 || n == 0 || !p.Valid)
+                    var peer = generationWire ? (byte)0 : row[0];
+                    var peerKey = generationWire
+                        ? new PeerKey(new Guid(row.AsSpan(0,16)), BinaryPrimitives.ReadUInt64BigEndian(row.AsSpan(16,8)))
+                        : default;
+                    int offset = generationWire ? 24 : 1;
+                    uint n = BinaryPrimitives.ReadUInt32BigEndian(row.AsSpan(offset));
+                    var p = new Pose(BinaryPrimitives.ReadSingleBigEndian(row.AsSpan(offset+4)),
+                        BinaryPrimitives.ReadSingleBigEndian(row.AsSpan(offset+8)), BinaryPrimitives.ReadSingleBigEndian(row.AsSpan(offset+12)));
+                    if (n == 0 || !p.Valid ||
+                        (generationWire ? (!peerKey.Valid || peerKey.Epoch != selfKey.Epoch || peerKey == selfKey ||
+                            !generations.Add(peerKey.Generation)) : (peer > 3 || (seen & (1 << peer)) != 0)))
                         throw new InvalidDataException("Invalid Community peer");
-                    seen |= 1 << peer;
-                    samples[i] = new PeerSample(peer, n, p);
+                    if (!generationWire) seen |= 1 << peer;
+                    samples[i] = new PeerSample(peer, n, p, peerKey);
                 }
                 RequireIdentity();
                 lastResponse = Stopwatch.GetTimestamp();
@@ -285,7 +331,7 @@ internal sealed partial class Launcher
 {
     // This factory captures the current signed-in identity. Changing user or origin
     // invalidates all later admissions, including reconnect. No UI/Play() fallback.
-    internal CommunityTransport CreateCommunityTransportFixture()
+    internal CommunityTransport CreateCommunityTransportFixture(bool generationWire = false)
     {
         var captured = CaptureCommunityIdentity();
         if (captured.Session == null || captured.Endpoint == null || !IsCommunityIdentityCurrent(captured))
@@ -299,6 +345,6 @@ internal sealed partial class Launcher
             if (!IsCommunityIdentityCurrent(captured))
                 throw new InvalidOperationException("Community account changed");
             return ticket;
-        }, () => IsCommunityIdentityCurrent(captured));
+        }, () => IsCommunityIdentityCurrent(captured), generationWire);
     }
 }

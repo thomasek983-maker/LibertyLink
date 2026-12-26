@@ -15,14 +15,36 @@ struct Pose {
             && std::abs(x) <= 100000.f && std::abs(y) <= 100000.f && std::abs(z) <= 100000.f;
     }
 };
-struct Sample { std::uint8_t slot{}; std::uint32_t sequence{}; Pose pose{}; };
-struct Snapshot { std::array<Sample,3> samples{}; std::uint8_t count{}; };
+using ServerEpoch=std::array<std::uint8_t,16>;
+struct PeerKey {
+    ServerEpoch epoch{}; std::uint64_t generation{};
+    bool valid() const noexcept {
+        if(!generation)return false;
+        for(auto byte:epoch)if(byte)return true;
+        return false;
+    }
+    bool operator==(const PeerKey&)const=default;
+};
+struct Sample { std::uint8_t slot{}; std::uint32_t sequence{}; Pose pose{}; PeerKey key{}; };
+struct Snapshot {
+    std::array<Sample,3> samples{}; std::uint8_t count{};
+    PeerKey self{}; // Valid only for explicitly negotiated CIP2/T.
+};
 
 inline void put_u32(std::uint8_t* d, std::uint32_t n) noexcept {
     for (unsigned i=0; i<4; ++i) d[i]=static_cast<std::uint8_t>(n>>(24-8*i));
 }
 inline std::uint32_t get_u32(const std::uint8_t* d) noexcept {
     return (std::uint32_t(d[0])<<24)|(std::uint32_t(d[1])<<16)|(std::uint32_t(d[2])<<8)|std::uint32_t(d[3]);
+}
+inline std::uint64_t get_u64(const std::uint8_t* d) noexcept {
+    return (std::uint64_t(get_u32(d))<<32)|get_u32(d+4);
+}
+inline PeerKey decode_key(const std::uint8_t* ptr) noexcept {
+    PeerKey result{};
+    for(std::size_t i=0;i<16;++i)result.epoch[i]=ptr[i];
+    result.generation=get_u64(ptr+16);
+    return result;
 }
 inline bool encode_pose(Pose pose, std::array<std::uint8_t,13>& out) noexcept {
     if (!pose.valid()) return false;
@@ -46,6 +68,23 @@ inline bool decode_snapshot(std::span<const std::uint8_t> frame, Snapshot& outpu
             std::bit_cast<float>(get_u32(row+13))};
         if (!seq || !pose.valid()) return false;
         result.samples[i]={peer,seq,pose};
+    }
+    output=result;
+    return true;
+}
+// Generation wire is never implicitly accepted on a CIP1 connection.
+inline bool decode_generation_snapshot(std::span<const std::uint8_t> frame,const PeerKey& self,Snapshot& output) noexcept {
+    if(!self.valid()||frame.size()<2||frame[0]!='T'||frame[1]>3||frame.size()!=2+40*std::size_t(frame[1]))
+        return false;
+    Snapshot result{};result.self=self;result.count=frame[1];
+    for(unsigned i=0;i<result.count;++i){
+        const auto* row=frame.data()+2+40*i;
+        const auto key=decode_key(row);
+        const auto seq=get_u32(row+24);
+        Pose pose{std::bit_cast<float>(get_u32(row+28)),std::bit_cast<float>(get_u32(row+32)),std::bit_cast<float>(get_u32(row+36))};
+        if(!key.valid()||key.epoch!=self.epoch||key==self||!seq||!pose.valid())return false;
+        for(unsigned j=0;j<i;++j)if(result.samples[j].key==key)return false;
+        result.samples[i]={0,seq,pose,key};
     }
     output=result;
     return true;
@@ -78,9 +117,11 @@ class PipeClient {
     HANDLE pipe_=INVALID_HANDLE_VALUE;
     HANDLE stop_=nullptr; // borrowed, must outlive the dedicated worker
     inline static std::atomic_bool io_quarantined_{false};
+    PeerKey self_{};
+    bool generation_wire_=false;
     struct PendingIo {
         OVERLAPPED ov{};
-        std::array<std::uint8_t,53> bytes{};
+        std::array<std::uint8_t,122> bytes{};
         DWORD moved=0;
         ~PendingIo(){if(ov.hEvent) CloseHandle(ov.hEvent);}
     };
@@ -90,7 +131,7 @@ class PipeClient {
     bool exact(void* data, DWORD size, bool write, ULONGLONG deadline) noexcept {
         auto* p=static_cast<std::uint8_t*>(data);
         while(size) {
-            if(stopping()||GetTickCount64()>=deadline||size>53||io_quarantined_.load()) return false;
+            if(stopping()||GetTickCount64()>=deadline||size>122||io_quarantined_.load()) return false;
             auto pending=std::unique_ptr<PendingIo>(new(std::nothrow) PendingIo{});
             if(!pending) return false;
             pending->ov.hEvent=CreateEventW(nullptr,TRUE,FALSE,nullptr);
@@ -137,8 +178,8 @@ public:
     void close() noexcept {
         if(pipe_!=INVALID_HANDLE_VALUE) {CloseHandle(pipe_);pipe_=INVALID_HANDLE_VALUE;}
     }
-    bool connect(std::wstring_view name,DWORD launcherPid) {
-        close();
+    bool connect(std::wstring_view name,DWORD launcherPid,bool generation_wire=false) {
+        close();self_={};generation_wire_=generation_wire;
         if(stopping()||io_quarantined_.load()||!valid_pipe_name(name)||!launcherPid) return false;
         const std::wstring full=L"\\\\.\\pipe\\"+std::wstring(name);
         if(!WaitNamedPipeW(full.c_str(),2000)||stopping()) return false;
@@ -149,18 +190,28 @@ public:
         std::array<std::uint8_t,4> tag{};
         if(!GetNamedPipeServerProcessId(pipe_,&pid)||pid!=launcherPid||
             !exact(tag.data(),DWORD(tag.size()),false,GetTickCount64()+3000)||
-            tag!=std::array<std::uint8_t,4>{'C','I','P','1'}) {close();return false;}
+            tag!=std::array<std::uint8_t,4>{'C','I','P',static_cast<std::uint8_t>(generation_wire?'2':'1')}) {close();return false;}
+        if(generation_wire_){
+            std::array<std::uint8_t,24> key{};
+            if(!exact(key.data(),DWORD(key.size()),false,GetTickCount64()+3000)){close();return false;}
+            self_=decode_key(key.data());
+            if(!self_.valid()){close();return false;}
+        }
         return true;
     }
     bool exchange(Pose pose,Snapshot& output) noexcept {
         std::array<std::uint8_t,13> message{};
         if(pipe_==INVALID_HANDLE_VALUE||!encode_pose(pose,message)) return false;
         const auto deadline=GetTickCount64()+10000;
-        std::array<std::uint8_t,53> reply{};
+        std::array<std::uint8_t,122> reply{};
+        const DWORD row_size=generation_wire_?40u:17u;
         if(!exact(message.data(),DWORD(message.size()),true,deadline)||
-           !exact(reply.data(),2,false,deadline)||reply[0]!='S'||reply[1]>3||
-           (reply[1]&&!exact(reply.data()+2,17u*reply[1],false,deadline))||
-           !decode_snapshot(std::span<const std::uint8_t>(reply.data(),2+17u*reply[1]),output)) {
+           !exact(reply.data(),2,false,deadline)||reply[0]!=(generation_wire_?'T':'S')||reply[1]>3||
+           (reply[1]&&!exact(reply.data()+2,row_size*reply[1],false,deadline))) {
+            close();return false;
+        }
+        const auto bytes=std::span<const std::uint8_t>(reply.data(),2+row_size*reply[1]);
+        if(!(generation_wire_?decode_generation_snapshot(bytes,self_,output):decode_snapshot(bytes,output))) {
             close();return false;
         }
         return true;

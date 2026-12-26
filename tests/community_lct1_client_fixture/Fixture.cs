@@ -34,17 +34,17 @@ internal sealed partial class Launcher
     static string Opaque() => Convert.ToBase64String(RandomNumberGenerator.GetBytes(32)).TrimEnd('=')
         .Replace('+', '-').Replace('/', '_');
 
-    static async Task ExerciseNativePipe(Uri origin, int port, string executable, bool wrongPid, bool frameWorker = false)
+    static async Task ExerciseNativePipe(Uri origin, int port, string executable, bool wrongPid, bool frameWorker = false, bool generationWire = false)
     {
         if (!OperatingSystem.IsWindows()) throw new PlatformNotSupportedException("Actual Windows pipe test required");
-        var launcher = await Register(origin, wrongPid ? "PipeWrong" : frameWorker ? "PipeFrame" : "PipeGood");
-        await using var connection = launcher.CreateCommunityTransportFixture();
+        var launcher = await Register(origin, wrongPid ? "PipeWrong" : generationWire ? "PipeGen" : frameWorker ? "PipeFrame" : "PipeGood");
+        await using var connection = launcher.CreateCommunityTransportFixture(generationWire);
         await connection.JoinFixtureAsync(port);
         await using var bridge = new CommunityNativePipe(connection);
         var start = new ProcessStartInfo(Path.GetFullPath(executable)) { UseShellExecute = false };
         start.ArgumentList.Add(bridge.Name);
         start.ArgumentList.Add(Environment.ProcessId.ToString());
-        if (frameWorker) start.ArgumentList.Add("frame");
+        if (frameWorker) start.ArgumentList.Add(generationWire ? "frame-generation" : "frame");
         using var child = Process.Start(start) ?? throw new Exception("Native fixture did not start");
         using var current = Process.GetCurrentProcess();
         using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(30));
@@ -105,8 +105,46 @@ internal sealed partial class Launcher
         Console.WriteLine("WINDOWS NATIVE CANCELLATION PASSED: withheld snapshot, bounded worker exit");
     }
 
+    // Real TLS/socket test with a purpose-built generation protocol fixture.
+    // No OS trust changes or game/save access. The ordinary legacy test remains unchanged.
+    static async Task ExerciseGenerationAsync(string[] args)
+    {
+        Check(args.Length == 7, "Expected six generation test ports");
+        int[] ports = args.Skip(1).Select(int.Parse).ToArray();
+        int tickets = 0;
+        await using (var transport = new CommunityTransport((_, prior, _) =>
+        {
+            Check((tickets == 0) == (prior == null), "Explicit generation join/reconnect");
+            tickets++;
+            return Task.FromResult(Opaque());
+        }, generationWire: true))
+        {
+            await transport.JoinFixtureAsync(ports[0]);
+            var samples = await transport.ExchangeFixturePoseAsync(new(1,2,3));
+            Check(samples.Count == 1 && samples[0].Key.Valid &&
+                samples[0].Key.Generation == (1ul<<40)+100 && samples[0].Sequence == 5 &&
+                samples[0].Position == new CommunityTransport.Pose(4,5,6), "Exact generation row");
+            await transport.ReconnectFixtureAsync();
+            var own = await transport.ClaimPipeFixtureAsync(default);
+            Check(own.Valid && own.Generation == 11 && own.Epoch == samples[0].Key.Epoch, "Fresh generation on reconnect");
+            await ExpectFailure(() => transport.ReconnectFixtureAsync(), "Native pipe pins this generation");
+            await ExpectFailure(() => transport.ExchangeFixturePoseAsync(new(1,2,3), expected: own with { Generation = 10 }), "Wrong admission key");
+            Check((await transport.ExchangeFixturePoseAsync(new(1,2,3), expected: own)).Count == 0, "Empty T accepted");
+            Check(tickets == 2, "No hidden admission/fallback");
+        }
+        foreach (var target in ports.Skip(1))
+        {
+            await using var malformed = new CommunityTransport((_,_,_) => Task.FromResult(Opaque()), generationWire:true);
+            await malformed.JoinFixtureAsync(target);
+            await ExpectFailure(() => malformed.ExchangeFixturePoseAsync(new(1,2,3)), "Reject malformed generation snapshot");
+            Check(malformed.State == CommunityTransport.ConnectionState.Interrupted, "Malformed T closes stream");
+        }
+        Console.WriteLine("GENERATION CLIENT TLS PASSED: B/T, exact 64-bit generation, reconnect and pinning, malformed/legacy rejection");
+    }
+
     static async Task Main(string[] args)
     {
+        if (args.Length != 0 && args[0] == "--generation") { await ExerciseGenerationAsync(args); return; }
         Check(args.Length is 8 or 9 && args.Take(7).All(s => int.TryParse(s, out _)), "Expected loopback fixture ports");
         int port = int.Parse(args[0]), untrustedPort = int.Parse(args[1]), wrongEndpointPort = int.Parse(args[2]), tls12Port = int.Parse(args[3]), malformedPort = int.Parse(args[4]);
         int identityPort = int.Parse(args[5]), lostAckPort = int.Parse(args[6]);
@@ -237,6 +275,8 @@ internal sealed partial class Launcher
         {
             await ExerciseNativePipe(origin!, port, args[8], false);
             await ExerciseNativePipe(origin!, port, args[8], true);
+            if (Environment.GetEnvironmentVariable("LLCT1_TEST_GENERATION") == "1")
+                await ExerciseNativePipe(origin!, port, args[8], false, true, true);
             await ExerciseNativeCancellation(args[8]);
             await ExerciseNativePipe(origin!, port, args[8], false, true);
             Console.WriteLine("WINDOWS FRAME WORKER PASSED: nonblocking frame capture and invalidation");

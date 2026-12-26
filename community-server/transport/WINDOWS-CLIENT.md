@@ -90,10 +90,52 @@ state invalidates snapshots. Captures expire after 250 ms, snapshots after
 epoch. The Windows fixture verifies a withheld reply is cancelled by an actual
 native child and that a frame stream stops when the game context becomes unsafe.
 
-The patched Win32 native main-script frame has a separate Community selector
-and read-only coordinate capture path. The default Community startup worker
-is intentionally null: no real account-bound save/profile proof exists yet.
-The selector will reject activation rather than reach LAN/story/trainer.
-Do not pass it to the ordinary launcher Play flow. The actual GTA frame,
-profile isolation, remote entities and activities still need acceptance on
-the legally installed game, with no user story data at risk.
+The patched Win32 native main-script frame has a separate Community selector.
+The default Community startup worker remains intentionally null: no real
+account-bound save/profile proof exists yet. The selector rejects activation
+rather than reach LAN/story/trainer. Do not pass it to ordinary Play.
+
+## Opt-in generation wire and guarded native presentation
+
+The legacy fixture remains CIP1/S and can never render a remote entity.
+Only the explicitly selected generation fixture sends j/r and accepts
+B (epoch[16], generation:uint64 BE, rotated binding[43]) and T (count:uint8,
+at most 3 rows of epoch[16], generation:uint64 BE, sequence:uint32 BE, xyz
+floats BE). All peer keys must be distinct, nonzero, match the admitted
+server epoch and exclude self; reconnect requires a newer self generation.
+Generation and epoch are connection-scoped, not account identifiers.
+
+The exact launcher admission is pinned for the child pipe; reconnect cannot
+replace it in place. CIP2 sends only the admitted epoch/generation in its
+greeting and then generation snapshots T; neither a ticket nor binding
+crosses IPC. The native worker must explicitly select generation_wire=true;
+there is no wire downgrade. The new main-script presentation uses local-only
+frozen, invincible, non-colliding pedestrian placeholders with the local
+player model (not a remote model or weapon choice). It validates the full
+snapshot before mutation, preserves generation ownership on reordered rows,
+rejects lower sequence or conflicting equal-sequence coordinates, removes
+missing/out-of-range peers, limits distance to 120 m and creation/update
+cadence to 100 ms. Stale or unsafe snapshots are invalidated; cleanup is
+deferred until the next verified free-roam frame when natives are safe.
+Native handles are never accepted from the wire. Vehicle, animation,
+world/missions, job effects and custom avatars are not implemented here.
+
+Portable tests:
+
+```sh
+c++ -std=c++20 -Wall -Wextra -Werror tests/community_generation_replicas_test.cpp -o /tmp/llct1-gen
+/tmp/llct1-gen
+python3 community-server/transport/verify-generation-windows-client.py
+```
+
+The latter runs the actual managed transport against a disposable POSIX
+TLS test server, not actual Windows named pipes. For the existing ephemeral
+Windows CI fixture, setting LLCT1_TEST_GENERATION=1 with the generation-aware
+Go server adds an actual CIP2 child handshake and frame worker check.
+That new Windows-only test is required before claiming Windows IPC verified.
+
+The production launcher/game startup remains unconnected. The fixture pipe
+uses CurrentUserOnly; an independently isolated Windows account requires a
+reviewed account-local launcher or exact child-SID IPC design, not dropping
+that restriction. Legally installed GTA and its isolated-profile proof are
+still required for real rendering, save acceptance and playability.

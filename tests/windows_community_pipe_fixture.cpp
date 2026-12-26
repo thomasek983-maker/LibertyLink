@@ -9,10 +9,11 @@ int wmain(int argc,wchar_t**argv) {
     wchar_t*end=nullptr;
     unsigned long pid=wcstoul(argv[2],&end,10);
     if(!pid||!end||*end)return 2;
-    if(argc==4&&std::wstring_view(argv[3])==L"frame"){
+    if(argc==4&&(std::wstring_view(argv[3])==L"frame"||std::wstring_view(argv[3])==L"frame-generation")){
+        const bool generation=std::wstring_view(argv[3])==L"frame-generation";
         llct1::FrameBridge bridge;
-        if(bridge.start(argv[1],pid,false))return 10;
-        if(!bridge.start(argv[1],pid,true))return 11;
+        if(bridge.start(argv[1],pid,false,generation))return 10;
+        if(!bridge.start(argv[1],pid,true,generation))return 11;
         auto limit=GetTickCount64()+6000;
         llct1::FrameInput frame{true,true,true,true,{9,10,11}};
         llct1::Snapshot data{};
@@ -23,7 +24,7 @@ int wmain(int argc,wchar_t**argv) {
             if(bridge.try_snapshot(data)){got=true;break;}
             std::this_thread::sleep_for(std::chrono::milliseconds(8));
         }
-        if(!got)return 13;
+        if(!got||data.self.valid()!=generation)return 13;
         // Entering an unsafe world must invalidate all snapshots immediately,
         // without blocking the simulated main frame callback.
         frame.free_roam=false;

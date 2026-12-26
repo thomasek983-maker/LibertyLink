@@ -49,12 +49,13 @@ public:
         safe_.store(true,std::memory_order_release);
         return true;
     }
-    bool try_snapshot(Snapshot& output,Moment now=Clock::now()) noexcept {
+    bool try_snapshot(Snapshot& output,Moment now=Clock::now(),Moment* observed=nullptr) noexcept {
         std::unique_lock lock(mutex_,std::try_to_lock);
         if(!lock||!safe_.load(std::memory_order_acquire)||!snapshot_||
            snapshot_->epoch!=epoch_.load(std::memory_order_acquire)||
            now<snapshot_->time||now-snapshot_->time>std::chrono::milliseconds(750))return false;
         output=snapshot_->data;
+        if(observed)*observed=snapshot_->time;
         return true;
     }
     // Called exclusively by the dedicated worker, never the game frame.
@@ -93,15 +94,15 @@ public:
     ~FrameBridge(){request_stop();if(worker_.joinable())worker_.join();if(stop_)CloseHandle(stop_);}
     State state()const noexcept{return state_.load(std::memory_order_acquire);}
     // No implicit fallback, auto-reconnect or second start.
-    bool start(std::wstring name,DWORD launcher_pid,bool verified_profile) {
+    bool start(std::wstring name,DWORD launcher_pid,bool verified_profile,bool generation_wire=false) {
         if(!verified_profile||!stop_||WaitForSingleObject(stop_,0)!=WAIT_TIMEOUT||!valid_pipe_name(name)||!launcher_pid)return false;
         State expected=State::New;
         if(!state_.compare_exchange_strong(expected,State::Starting))return false;
         try {
-            worker_=std::thread([this,name=std::move(name),launcher_pid]{
+            worker_=std::thread([this,name=std::move(name),launcher_pid,generation_wire]{
                 PipeClient pipe(stop_);
                 State starting=State::Starting;
-                if(pipe.connect(name,launcher_pid)&&state_.compare_exchange_strong(starting,State::Live)){
+                if(pipe.connect(name,launcher_pid,generation_wire)&&state_.compare_exchange_strong(starting,State::Live)){
                     auto last=FrameMailbox::Clock::now();
                     while(WaitForSingleObject(stop_,25)==WAIT_TIMEOUT){
                         auto capture=mailbox_.take();
@@ -130,8 +131,8 @@ public:
         if(!frame.safe()){request_stop();return false;}
         return mailbox_.offer(frame);
     }
-    bool try_snapshot(Snapshot& output) noexcept {
-        return state()==State::Live&&mailbox_.try_snapshot(output);
+    bool try_snapshot(Snapshot& output,FrameMailbox::Moment* observed=nullptr) noexcept {
+        return state()==State::Live&&mailbox_.try_snapshot(output,FrameMailbox::Clock::now(),observed);
     }
     // Safe for a frame callback. The owner joins later, off the game thread.
     void request_stop() noexcept {
