@@ -53,8 +53,27 @@ function validateSettings(input, existing) {
 }
 const assets = new Map([['index.html','text/html'],['community.html','text/html'],['getting-started.html','text/html'],['server-guide.html','text/html'],['styles.css','text/css'],['experience.css','text/css'],['app.js','text/javascript'],['experience.js','text/javascript'],['community.js','text/javascript'],['community-config.js','text/javascript'],['assets/liberty-city.svg','image/svg+xml'],['libertylink-identity.css','text/css'],['libertylink-redesign.css','text/css'],['fonts/Barlow-Regular.ttf','font/ttf'],['fonts/BarlowCondensed-Black.ttf','font/ttf'],['fonts/OFL.txt','text/plain']]);
 const webRoot=fileURLToPath(new URL('../website/',import.meta.url));
-export function createCommunity({database=':memory:', adminKey, now=Date.now, publicOrigin='', experimentalRoom=false, proxy=false, registrationLocked=false, entryKey, elapsed=()=>performance.now(), domainConfig, recoveryEnabled=false}={}) {
+export function createCommunity({database=':memory:', adminKey, now=Date.now, publicOrigin='', experimentalRoom=false, proxy=false, registrationLocked=false, entryKey, elapsed=()=>performance.now(), domainConfig, recoveryEnabled=false, pilotRegistration}={}) {
   if(typeof recoveryEnabled!=='boolean') throw new Error('Recovery requires explicit boolean opt-in');
+  // Optional restricted signup rehearsal. Exact external IPv4 addresses are
+  // accepted only through the already trusted local proxy; the absolute and
+  // monotonic deadlines cannot extend signup on clock rollback or restart.
+  let pilot=null, pilotApproved=false;
+  if(pilotRegistration!==undefined){
+    const {addresses,until}=pilotRegistration??{};
+    if(!proxy||!Array.isArray(addresses)||addresses.length<1||addresses.length>4||new Set(addresses).size!==addresses.length||
+       addresses.some(ip=>typeof ip!=='string'||isIP(ip)!==4||ip.startsWith('127.')||ip.startsWith('0.'))||
+       !Number.isSafeInteger(until)||until<0||until>now()+15*60000)throw new Error('Invalid restricted registration rehearsal');
+    pilot={addresses:new Set(addresses),until,elapsedDeadline:elapsed()+Math.max(0,until-now()),lastWall:now(),lastElapsed:elapsed(),retired:false};
+  }
+  function pilotActive(){
+    if(!pilot)return true;
+    const wall=now(),monotonic=elapsed();
+    if(!Number.isFinite(wall)||!Number.isFinite(monotonic)||wall<pilot.lastWall||monotonic<pilot.lastElapsed||wall>=pilot.until||monotonic>=pilot.elapsedDeadline)pilot.retired=true;
+    pilot.lastWall=wall;pilot.lastElapsed=monotonic;
+    return !pilot.retired;
+  }
+
   if(publicOrigin && (new URL(publicOrigin).protocol!=='https:' || new URL(publicOrigin).origin!==publicOrigin)) throw new Error('Public Origin must be an HTTPS origin');
   if(typeof adminKey!=='string'||adminKey.length<32) throw new Error('Provide a randomly generated admin key of at least 32 characters');
   if(entryKey!==undefined && (typeof entryKey!=='string' || !/^[A-Za-z0-9_-]{43}$/.test(entryKey) || sameToken(entryKey,adminKey)))
@@ -83,11 +102,12 @@ export function createCommunity({database=':memory:', adminKey, now=Date.now, pu
   const settings=()=>JSON.parse(db.prepare('SELECT data FROM settings WHERE id=1').get().data);
   // This database stores only the official community listing and its account preferences.
   const previous=settings();
-  if(previous.mode !== 'Freeroam'){
-    db.prepare('UPDATE settings SET data=? WHERE id=1').run(JSON.stringify({...previous,mode:'Freeroam'}));
+  if(previous.mode !== 'Freeroam'||(pilot&&previous.allowRegistration!==false)){
+    db.prepare('UPDATE settings SET data=? WHERE id=1').run(JSON.stringify({...previous,mode:'Freeroam',...(pilot?{allowRegistration:false}:{})}));
   }
   db.prepare("UPDATE preferences SET mode='Freeroam' WHERE mode='Story'").run();
-  const registrationOpen=()=>!registrationLocked && settings().allowRegistration===true;
+  const registrationOpen=ip=>!registrationLocked && (pilot?pilotApproved:settings().allowRegistration===true) && pilotActive() &&
+    (!pilot||ip==='127.0.0.1'||pilot.addresses.has(ip));
   const revokeSessions=hashes=>{
     for(const {hash} of hashes){room.revoke(hash);entry?.revoke(hash);}
   };
@@ -282,7 +302,7 @@ export function createCommunity({database=':memory:', adminKey, now=Date.now, pu
         if(verb==='POST'&&path==='/v1/recovery/revoke') return await manageRecovery(req,res,ip,false);
         if(verb==='POST'&&path==='/v1/recovery/reset') return await resetRecovery(req,res,ip);
       }
-      if(verb==='GET'&&path==='/health') return json(res,200,{status:'ok',service:'libertylink-community',version:1,registrationOpen:registrationOpen()});
+      if(verb==='GET'&&path==='/health') return json(res,200,{status:'ok',service:'libertylink-community',version:1,registrationOpen:registrationOpen(ip)});
       if(verb==='GET'&&path==='/v1/servers') {
         const s=settings(); return json(res,200,{servers:[{id:'official-community',name:s.name,description:s.description,...officialWorld,maxPlayers:s.maxPlayers,online:false,players:null,joinable:false,reason:'Public gameplay transport is not yet verified'}]});
       }
@@ -294,9 +314,9 @@ export function createCommunity({database=':memory:', adminKey, now=Date.now, pu
         if(!validName(username)||(path==='/v1/accounts'?!validPassword(password):typeof password!=='string'||!password.isWellFormed()||password.length<12||Buffer.byteLength(password)>128)) reject(400,'Username 3–24 letters, numbers, _ or -; password at least 12 characters');
         limit('identity:'+digest(username.toLowerCase()),20,60000);
         if(path==='/v1/accounts') {
-          if(!registrationOpen()) reject(403,'Registration closed');
+          if(!registrationOpen(ip)) reject(403,'Registration closed');
           const salt=randomBytes(16).toString('hex'); const hash=await passwordHash(password,salt);
-          if(!registrationOpen()) reject(403,'Registration closed');
+          if(!registrationOpen(ip)) reject(403,'Registration closed');
           const account={id:randomBytes(16).toString('hex'),username};
           try {db.prepare('INSERT INTO accounts VALUES (?,?,?,?,?)').run(account.id,username,salt,hash,now());} catch(e) {if(String(e.message).includes('UNIQUE constraint')) reject(409,'Username unavailable');throw e;}
           return json(res,201,issueSession(account));
@@ -343,15 +363,19 @@ export function createCommunity({database=':memory:', adminKey, now=Date.now, pu
       if(verb==='POST'&&path==='/v1/logout') {const {hashed}=getAccount(req);db.prepare('DELETE FROM sessions WHERE hash=?').run(hashed);room.revoke(hashed);entry?.revoke(hashed);return json(res,200,{ok:true});}
       if(path==='/v1/admin/settings') {
         requireAdmin(req,ip);
-        if(verb==='GET') return json(res,200,{...settings(),allowRegistration:registrationOpen()});
+        if(verb==='GET') return json(res,200,{...settings(),allowRegistration:registrationOpen(ip)});
         if(verb==='PATCH'){
           const input=await body(req),next=validateSettings(input,settings());
           // A stored open flag can predate today's environment lock. Unrelated
           // maintenance must work, but only an explicit operator approval can
           // reopen registration; the response always reflects the effective gate.
-          if(registrationLocked&&input.allowRegistration===true) reject(403,'Registration locked by operator');
-          db.prepare('UPDATE settings SET data=? WHERE id=1').run(JSON.stringify(next));
-          room.reset();return json(res,200,{...next,allowRegistration:registrationOpen()});
+          if((registrationLocked||!pilotActive())&&input.allowRegistration===true) reject(403,'Registration locked by operator');
+          // The restricted trial authorization is process-local only. A
+          // restart or removal of the temporary env cannot carry a previous
+          // trial's approval into unrestricted public registration.
+          if(pilot&&Object.hasOwn(input,'allowRegistration'))pilotApproved=input.allowRegistration;
+          db.prepare('UPDATE settings SET data=? WHERE id=1').run(JSON.stringify(pilot?{...next,allowRegistration:false}:next));
+          room.reset();return json(res,200,{...next,allowRegistration:registrationOpen(ip)});
         }
       }
       return json(res,404,{error:'Not found'});
@@ -367,6 +391,10 @@ if(process.argv[1]&&pathToFileURL(resolve(process.argv[1])).href===import.meta.u
   if(!Number.isInteger(port)||port<1024||port>65535) throw new Error('Invalid port');
   if(process.env.LL_TRUST_LOCAL_PROXY==='1' && (!process.env.LL_COMMUNITY_DATABASE ||
       !process.env.LL_COMMUNITY_DATABASE.startsWith('/'))) throw new Error('Absolute persistent SQLite path required in proxy mode');
-  const server=createCommunity({database:process.env.LL_COMMUNITY_DATABASE??'./data/community.sqlite',adminKey:process.env.LL_COMMUNITY_ADMIN_KEY,entryKey:process.env.LL_COMMUNITY_ENTRY_KEY,proxy:process.env.LL_TRUST_LOCAL_PROXY==='1',registrationLocked:process.env.LL_TRUST_LOCAL_PROXY==='1'&&process.env.LL_ENABLE_REGISTRATION!=='1',publicOrigin:process.env.LL_COMMUNITY_PUBLIC_ORIGIN??''});
+  const pilotAddresses=process.env.LL_COMMUNITY_REGISTRATION_TEST_IPV4;
+  const pilotUntil=process.env.LL_COMMUNITY_REGISTRATION_TEST_UNTIL;
+  const pilotRegistration=pilotAddresses!==undefined||pilotUntil!==undefined
+    ? {addresses:pilotAddresses?.split(','),until:pilotUntil!==undefined&&/^\d+$/.test(pilotUntil)?Number(pilotUntil):NaN}:undefined;
+  const server=createCommunity({pilotRegistration,database:process.env.LL_COMMUNITY_DATABASE??'./data/community.sqlite',adminKey:process.env.LL_COMMUNITY_ADMIN_KEY,entryKey:process.env.LL_COMMUNITY_ENTRY_KEY,proxy:process.env.LL_TRUST_LOCAL_PROXY==='1',registrationLocked:process.env.LL_TRUST_LOCAL_PROXY==='1'&&process.env.LL_ENABLE_REGISTRATION!=='1',publicOrigin:process.env.LL_COMMUNITY_PUBLIC_ORIGIN??''});
   server.listen(port,'127.0.0.1',()=>console.log(`LibertyLink community control plane on 127.0.0.1:${port}`));
 }

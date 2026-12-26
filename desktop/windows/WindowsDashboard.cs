@@ -695,6 +695,7 @@ internal sealed partial class Launcher
         var message = SectionLabel(cz ? "Nikdy nepoužívej heslo Rockstar." : "Never use your Rockstar password.");
         var directory = SectionLabel(cz ? "Veřejná hra nedostupná" : "Public play unavailable");
         Action<string>? submit = null;
+        bool directoryVerified = false, registrationOpen = false;
         var login = MakeButton(cz ? "Přihlásit" : "Sign in", () => submit?.Invoke("login"), width: 110);
         var register = MakeButton(cz ? "Vytvořit účet" : "Register", () => submit?.Invoke("accounts"), width: 130);
         var logout = MakeButton(cz ? "Odhlásit" : "Sign out", () => submit?.Invoke("logout"), width: 110);
@@ -718,15 +719,46 @@ internal sealed partial class Launcher
             authControls.Visible = password.Visible = communitySession == null;
             profileControls.Visible = communitySession != null;
             user.ReadOnly = communitySession != null;
+            login.Enabled = directoryVerified;
+            register.Enabled = directoryVerified && registrationOpen;
+        }
+        async Task VerifyDirectory()
+        {
+            directoryVerified = false; registrationOpen = false;
+            if (origin == null) return;
+            directory.Text = cz ? "Ověřuji HTTPS…" : "Checking HTTPS…";
+            var verified = await ReadCommunityDirectory(origin);
+            if (community.IsDisposed || origin != communityEndpoint) throw new InvalidOperationException("Community selection changed");
+            var item = verified.Row;
+            var stateLabel = item.GetProperty("joinable").GetBoolean()
+                ? (cz ? "ONLINE · Klient nepodporován" : "ONLINE · Client unsupported")
+                : item.GetProperty("online").GetBoolean()
+                    ? (cz ? "ONLINE · Vstup uzavřen" : "ONLINE · Entry closed") : "OFFLINE";
+            registrationOpen = verified.RegistrationOpen;
+            directoryVerified = true;
+            directory.Text = $"{item.GetProperty("name").GetString()} · {stateLabel} · " + (registrationOpen ? (cz ? "Registrace otevřená" : "Registration open") : (cz ? "Registrace uzavřená" : "Registration closed"));
         }
         submit = route => _ = Send(route);
         SyncCommunity();
         async Task Send(string route)
         {
             if (origin == null || !community.Enabled) return;
+            if ((route is "login" or "accounts") && (!directoryVerified || (route == "accounts" && !registrationOpen))) return;
             community.Enabled = false;
             try
             {
+                if (route == "servers") { await VerifyDirectory(); return; }
+                if (route is "login" or "accounts")
+                {
+                    await VerifyDirectory();
+                    if (community.IsDisposed || origin != communityEndpoint) return;
+                    if (route == "accounts" && !registrationOpen)
+                    {
+                        password.Clear();
+                        message.Text = cz ? "Registrace je uzavřená." : "Registration is closed.";
+                        return;
+                    }
+                }
                 object? payload = route switch {
                     "login" or "accounts" => new { username = user.Text, password = password.Text },
                     "me" => new { preferredMode = mode.Text },
@@ -735,20 +767,6 @@ internal sealed partial class Launcher
                 password.Clear();
                 var result = await CommunityRequest(origin, route, communitySession, payload);
                 if (community.IsDisposed) return;
-                if (route == "servers")
-                {
-                    var item = result.GetProperty("servers")[0];
-                    if (item.GetProperty("id").GetString() != "official-community" ||
-                        item.GetProperty("mode").GetString() != "Freeroam" ||
-                        item.GetProperty("joinable").GetBoolean() && !item.GetProperty("online").GetBoolean())
-                        throw new InvalidDataException("Invalid server directory");
-                    var stateLabel = item.GetProperty("joinable").GetBoolean()
-                        ? (cz ? "ONLINE · Klient nepodporován" : "ONLINE · Client unsupported")
-                        : item.GetProperty("online").GetBoolean()
-                            ? (cz ? "ONLINE · Vstup uzavřen" : "ONLINE · Entry closed") : "OFFLINE";
-                    directory.Text = $"{item.GetProperty("name").GetString()} · {item.GetProperty("mode").GetString()} · {stateLabel}";
-                    return;
-                }
                 if (route is "login" or "accounts")
                 {
                     var validated = CheckedSession(result, user.Text);
@@ -765,8 +783,9 @@ internal sealed partial class Launcher
             catch (Exception error)
             {
                 if (community.IsDisposed) return;
-                if (route == "servers")
+                if (route == "servers" || !directoryVerified)
                 {
+                    directoryVerified = false; registrationOpen = false; password.Clear();
                     directory.Text = cz ? "Seznam nedostupný" : "Directory unavailable";
                     return; // Directory refresh must not revoke the independent account session.
                 }
@@ -780,6 +799,10 @@ internal sealed partial class Launcher
                 if (!community.IsDisposed) SyncCommunity();
             }
         }
+
+        multiplayer.VisibleChanged += (_, _) => {
+            if (multiplayer.Visible && origin != null && !directoryVerified && community.Enabled) submit?.Invoke("servers");
+        };
 
         var hostCard = Card(multiplayer, cz ? "HOSTOVAT LAN" : "HOST A LAN SESSION",
             cz ? "Vyber síťové rozhraní a bezpečný název pro místní LAN." : "Choose the interface and a display name for the private relay.", 206);
