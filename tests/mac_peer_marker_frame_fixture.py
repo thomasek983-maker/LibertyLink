@@ -49,7 +49,7 @@ def build(rev):
 #include <vector>
 using namespace llmp_native;
 struct Blip{float x,y,z;int colour=0,sprite=0;uint32_t display=0,type=4;};
-static std::map<uint32_t,Blip> blips;static uint32_t next=40;
+static std::map<uint32_t,Blip> blips;static uint32_t next=40;static bool colour_broken=false;
 struct Ctx{};Ctx ctx;Ctx* g_c=&ctx;namespace natives{bool Find(Ctx&,uint32_t){return true;}}
 static uint32_t outs[8]{};uint32_t Out(int i){return unsigned(i);}uint32_t OutVal(int i){return outs[i];}void Wr32(uint32_t i,uint32_t v){outs[i]=v;}
 uint32_t Bits(float f){return fbits(f);}float Float(uint32_t f){return unbits(f);}
@@ -60,7 +60,7 @@ uint32_t N(uint32_t h,std::initializer_list<uint32_t> v){std::vector<uint32_t> a
  switch(h){
  case 0x3ACC1794u:b.display=a[1];return 0;                       // CHANGE_BLIP_DISPLAY
  case 0x6A90123Du:b.sprite=int(a[1]);return 0;                   // CHANGE_BLIP_SPRITE
- case 0x1D8800E3u:b.colour=int(a[1]);return 0;                   // CHANGE_BLIP_COLOUR
+ case 0x1D8800E3u:if(!colour_broken)b.colour=int(a[1]);return 0; // CHANGE_BLIP_COLOUR
  case 0x2ED90276u:return 0;                                      // CHANGE_BLIP_SCALE / flag
  case 0x59B425DAu:Wr32(a[1],uint32_t(b.colour));return 0;        // GET_BLIP_COLOUR
  case 0x4C1E75DBu:Wr32(a[1],Bits(b.x));Wr32(a[1]+1,Bits(b.y));Wr32(a[1]+2,Bits(b.z));return 0; // GET_BLIP_COORDS
@@ -94,6 +94,14 @@ int main(){
  blips.clear();now+=std::chrono::milliseconds(300);peers[0].seen=peers[1].seen=now;tick();
  const auto foreign=blips.size();radar.clear([](uint32_t h){N(0x7BBF3625u,{h});},LLMPPeerRadarMatches);
  if(blips.size()!=foreign)++bugs;
+ // Contract: a marker that cannot be proven right after creation is removed
+ // by the shared layer at once, across repeated reconnects: never an orphan.
+ {blips.clear();PeerPlayerMarkers r2;std::array<Remote,2> ps{};colour_broken=true;
+  for(int round=0;round<5;++round){ps[0]={};ps[0].id=uint64_t(100+round);ps[0].goal={10,0,5,0};ps[0].seen=now;
+   r2.tick(ps,true,now,''' + radar_lambdas + r''',LLMPPeerRadarMatches);
+   if(!blips.empty()){std::printf("orphan arrow after unproven create, round %d\n",round);++bugs;break;}
+   now+=std::chrono::seconds(4);r2.tick(ps,true,now,''' + radar_lambdas + r''',LLMPPeerRadarMatches);}
+  colour_broken=false;}
  // Story marker: created, styled, proven, else removed.
  const bool coordinate_read_natives=true;(void)coordinate_read_natives;
  ''' + read_coordinate + r'''
