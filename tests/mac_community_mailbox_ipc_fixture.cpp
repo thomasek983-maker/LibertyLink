@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-only
 // NO GAME. A child process uses an inherited one-use socketpair end owned by
-// the disposable launcher harness. Reuse the repository's existing CIP1
+// the disposable launcher harness. Reuse the repository's existing CIP1/CIP2
 // codec, not a second production Mac/launcher protocol.
 #include "../game-adapters/liberty-pro-max/llmp_community_mailbox_pump.h"
 #include "../game-client/community_pipe_client.h"
@@ -19,7 +19,9 @@ using namespace std::chrono_literals;
 
 class TestChannel {
     int fd_=-1;
-    bool admitted_=false;
+    bool admitted_=false,generation_=false;
+    llct1::PeerKey self_{};
+    static PeerKey translate(const llct1::PeerKey& key){return {key.epoch,key.generation};}
     bool bad_event(short event)const noexcept {return (event&(POLLHUP|POLLERR|POLLNVAL))!=0;}
     template<class Allowed> bool exact(uint8_t* bytes,size_t length,bool writing,
                                        Clock::time_point deadline,const Allowed& allowed) {
@@ -46,9 +48,9 @@ class TestChannel {
 public:
     std::atomic<unsigned> sent{0};
     ~TestChannel(){close();}
-    bool adopt(int inherited,pid_t expected_launcher){
+    bool adopt(int inherited,pid_t expected_launcher,bool generation){
         if(fd_!=-1||inherited<3||expected_launcher<=1||expected_launcher!=getppid())return false;
-        fd_=inherited;
+        fd_=inherited;generation_=generation;
         int type=0;socklen_t type_size=sizeof(type);
         sockaddr_storage peer{};socklen_t peer_size=sizeof(peer);
         if(getsockopt(fd_,SOL_SOCKET,SO_TYPE,&type,&type_size)!=0||type!=SOCK_STREAM||
@@ -70,9 +72,16 @@ public:
         if(flags<0||fcntl(fd_,F_SETFL,flags|O_NONBLOCK)<0||fcntl(fd_,F_SETFD,FD_CLOEXEC)<0)return false;
         std::array<uint8_t,4> tag{};
         if(!exact(tag.data(),tag.size(),false,Clock::now()+2s,[]{return true;})||
-           tag!=std::array<uint8_t,4>{'C','I','P','1'})return false;
+           tag!=std::array<uint8_t,4>{'C','I','P',static_cast<uint8_t>(generation_?'2':'1')})return false;
+        if(generation_){
+            std::array<uint8_t,24> key{};
+            if(!exact(key.data(),key.size(),false,Clock::now()+2s,[]{return true;}))return false;
+            self_=llct1::decode_key(key.data());
+            if(!self_.valid())return false;
+        }
         admitted_=true;return true;
     }
+    PeerKey self()const noexcept{return translate(self_);}
     bool authorized()const noexcept {
         if(!admitted_||fd_<0)return false;
         pollfd p{fd_,0,0};
@@ -94,20 +103,21 @@ public:
     std::optional<Snapshot> exchange(Position p,Clock::time_point deadline,
                                       const MaySend& maySend,const MayReceive& mayReceive) {
         std::array<uint8_t,13> message{};
-        std::array<uint8_t,53> response{};
+        std::array<uint8_t,122> response{};
         if(!llct1::encode_pose({p.x,p.y,p.z},message)||
            !exact(message.data(),message.size(),true,deadline,maySend))return {};
         sent.fetch_add(1);
         if(!exact(response.data(),2,false,deadline,mayReceive)||
-           response[0]!='S'||response[1]>3)return {};
-        const auto size=17u*response[1];
+           response[0]!=(generation_?'T':'S')||response[1]>3)return {};
+        const auto size=(generation_?40u:17u)*response[1];
         if(size&&!exact(response.data()+2,size,false,deadline,mayReceive))return {};
         llct1::Snapshot decoded{};
-        if(!llct1::decode_snapshot(std::span<const uint8_t>(response.data(),2+size),decoded))return {};
-        Snapshot out{};out.count=decoded.count;
+        auto bytes=std::span<const uint8_t>(response.data(),2+size);
+        if(generation_?!llct1::decode_generation_snapshot(bytes,self_,decoded):!llct1::decode_snapshot(bytes,decoded))return {};
+        Snapshot out{};out.count=decoded.count;out.self=translate(decoded.self);
         for(size_t i=0;i<out.count;++i){
             const auto& s=decoded.samples[i];
-            out.rows[i]={s.slot,s.sequence,{s.pose.x,s.pose.y,s.pose.z}};
+            out.rows[i]={s.slot,s.sequence,{s.pose.x,s.pose.y,s.pose.z},translate(s.key)};
         }
         return out;
     }
@@ -125,16 +135,18 @@ static std::optional<long> number(const char* text) {
 int main(int argc,char** argv){
     if(argc!=4)return 10;
     auto fd=number(argv[1]),parent=number(argv[2]);
-    const std::string_view mode=argv[3];
+    std::string_view mode=argv[3];
+    const bool generation=mode.starts_with("gen-");
+    if(generation)mode.remove_prefix(4);
     if(!fd||!parent)return 11;
     if(!valid_probe_environment())return mode=="bad-profile"?0:12;
     TestChannel channel;
-    if(!channel.adopt(int(*fd),pid_t(*parent)))return mode=="wrong-parent"?0:13;
-    if(mode=="bad-profile"||mode=="wrong-parent")return 14;
+    if(!channel.adopt(int(*fd),pid_t(*parent),generation))return (mode=="wrong-parent"||mode=="bad-greeting")?0:13;
+    if(mode=="bad-profile"||mode=="wrong-parent"||mode=="bad-greeting")return 14;
     if(mode!="normal"&&mode!="cancel"&&mode!="suspend"&&mode!="revoked"&&mode!="malformed")return 15;
     FrameMailbox mailbox;
     MailboxPump pump(mailbox);
-    std::thread worker([&]{(void)pump.run_fixture(channel,1);});
+    std::thread worker([&]{(void)pump.run_fixture(channel,1,channel.self());});
     const auto until=Clock::now()+4s;
     while(pump.state()!=MailboxPump::State::Live&&pump.state()!=MailboxPump::State::Closed&&Clock::now()<until)
         std::this_thread::sleep_for(2ms);
@@ -151,7 +163,8 @@ int main(int argc,char** argv){
     while(pump.state()!=MailboxPump::State::Closed&&Clock::now()<until){
         if(mode=="normal"){
             auto s=mailbox.peers(Clock::now());
-            if(s&&s->count==1&&s->rows[0].position.x==7.f&&s->rows[0].position.y==2.f&&s->rows[0].position.z==3.f){
+            if(s&&s->count==1&&s->rows[0].position.x==7.f&&s->rows[0].position.y==2.f&&s->rows[0].position.z==3.f&&
+               (generation?(s->self==channel.self()&&s->rows[0].key.valid()&&s->rows[0].key.epoch==s->self.epoch&&s->rows[0].key!=s->self):s->self.empty())){
                 observed=true;pump.request_stop();
             }
         }
