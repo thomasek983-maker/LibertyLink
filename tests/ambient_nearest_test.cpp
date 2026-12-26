@@ -13,9 +13,9 @@ int main(){
  auto tick=[&](){peds.tick(true,7,world,now,[&](const WorldEntity& e){handles[++next]=e.id;return next;},[&](uint32_t h,uint32_t){return handles.count(h)!=0;},
   [&](uint32_t,const WorldEntity&,AmbientFootMotion&){return true;},[&](uint32_t h,uint32_t){handles.erase(h);++released;});};
  // Slots change hands one per tick and only beyond the 20 m hysteresis.
- auto settled=[&](float at){float far=0,near_out=1e9f;for(const auto& e:world){if(e.op==WorldDespawn)continue;const float d=std::abs(e.x-at);
-   if(std::any_of(handles.begin(),handles.end(),[&](const auto& h){return h.second==e.id;}))far=std::max(far,d);else near_out=std::min(near_out,d);}
-  return handles.size()==9&&far<=near_out+20.f;};
+ auto settled=[&](float at){float farthest=0,near_out=1e9f;for(const auto& e:world){if(e.op==WorldDespawn)continue;const float d=std::abs(e.x-at);
+   if(std::any_of(handles.begin(),handles.end(),[&](const auto& h){return h.second==e.id;}))farthest=std::max(farthest,d);else near_out=std::min(near_out,d);}
+  return handles.size()==9&&farthest<=near_out+20.f;};
  auto ids=[&](){std::vector<uint64_t> v;for(auto& [h,id]:handles)v.push_back(id);std::sort(v.begin(),v.end());return v;};
  // Without a focus: legacy map order, nine replicas.
  tick();assert(handles.size()==9);assert(peds.stats().candidates==20&&peds.stats().live==9);
