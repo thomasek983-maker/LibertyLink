@@ -1,0 +1,92 @@
+name: Publish verified 0.5.0 community preview 2
+on:
+  push:
+    branches:
+      - release/0.5.0-community-preview.2-20261226
+permissions:
+  actions: read
+  contents: write
+jobs:
+  publish-exact:
+    if: github.repository == 'thomasek983-maker/LibertyLink' && github.actor == 'thomasek983-maker' && github.event_name == 'push' && github.ref == 'refs/heads/release/0.5.0-community-preview.2-20261226'
+    runs-on: [self-hosted, Windows, X64]
+    timeout-minutes: 12
+    steps:
+      - name: Verify frozen QA artifacts and publish experimental prerelease
+        shell: powershell
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $ProgressPreference = 'SilentlyContinue'
+          $repo = 'thomasek983-maker/LibertyLink'
+          $api = "https://api.github.com/repos/$repo"
+          $tag = 'v0.5.0-community-preview.2'
+          $source = '8499b0eef88d5af10357ab93a83e19d5589a0f0b'
+          $headers = @{ Authorization = "Bearer $env:GH_TOKEN"; Accept = 'application/vnd.github+json'; 'X-GitHub-Api-Version' = '2022-11-28' }
+          $dir = Join-Path $env:RUNNER_TEMP ("ll-preview2-" + [Guid]::NewGuid().ToString('N'))
+          New-Item -ItemType Directory -Path $dir | Out-Null
+          try {
+            $outer = @(
+              @{ Id = '17921451368'; Name = 'windows'; Hash = 'e0e90dfa313531e0a5d018ba6a458f3a0b690d5e49ae32e6c52fe1f07841ed4c' },
+              @{ Id = '17921840078'; Name = 'mac'; Hash = '00b514234dfd12e8f632d9122e1a5dc56528788c4402957b9f3a5ddeac0398b1' }
+            )
+            foreach ($item in $outer) {
+              $z = Join-Path $dir ($item.Name + '.zip')
+              & curl.exe --fail --location --silent --show-error --max-time 240 --header "Authorization: Bearer $env:GH_TOKEN" --output $z "$api/actions/artifacts/$($item.Id)/zip"
+              if ($LASTEXITCODE -ne 0) { throw 'Artifact download failed.' }
+              if ((Get-FileHash $z -Algorithm SHA256).Hash.ToLowerInvariant() -ne $item.Hash) { throw 'Outer QA artifact SHA256 mismatch.' }
+              Expand-Archive -LiteralPath $z -DestinationPath (Join-Path $dir $item.Name)
+            }
+            $assets = @(
+              @{ Relative = 'windows/LibertyLink-Setup.exe'; Name = 'LibertyLink-Setup.exe'; Hash = '3d517132e51ef9e23b53234c565f193aebc6d1860fc80fd1da872e38f1cd8ede' },
+              @{ Relative = 'windows/LibertyLink-Windows-LAN-QA.zip'; Name = 'LibertyLink-Windows-LAN-QA.zip'; Hash = 'bd1cbc30a296f50786770e04e5d4896e0bfd804a6b6ba4f7a682953b1e381dd1' },
+              @{ Relative = 'mac/LibertyLink-macOS-LAN-QA.zip'; Name = 'LibertyLink-macOS-LAN-QA.zip'; Hash = 'd85fc974093dc570d8591ab47c978e31eb76860a80bca9bbc2bd6726cc76017c' }
+            )
+            foreach ($a in $assets) {
+              if ((Get-FileHash (Join-Path $dir $a.Relative) -Algorithm SHA256).Hash.ToLowerInvariant() -ne $a.Hash) { throw "Exact verified package mismatch: $($a.Name)" }
+            }
+            $sumPath = Join-Path $dir 'SHA256SUMS.txt'
+            $assets | ForEach-Object { "$($_.Hash)  $($_.Name)" } | Set-Content -Encoding ascii $sumPath
+            $assets += @{ Relative = 'SHA256SUMS.txt'; Name = 'SHA256SUMS.txt'; Hash = (Get-FileHash $sumPath -Algorithm SHA256).Hash.ToLowerInvariant() }
+            $body = @'
+          Experimental pre-release for controlled testing, not version 1.0.
+          
+          This is the exact previously tested Windows/macOS QA pair from source commit 8499b0eef88d5af10357ab93a83e19d5589a0f0b. Packaging verification: https://github.com/thomasek983-maker/LibertyLink/actions/runs/51972349582.
+          
+          Included:
+          - Updated Windows launcher and native bridge, Apple Silicon SwiftUI launcher and private LAN relay.
+          - Named LAN discovery and revised in-game F4 trainer/F10 menu, keyboard controls, revised LAN permissions handling.
+          - Community directory and account/transport development foundations with automated fixture coverage.
+          
+          IMPORTANT: official Community registration and gameplay joining are disabled. The in-game Events phone redesign and newer fixes are not in this package. Native GTA gameplay, save isolation, story co-op, all physical Community jobs/properties, mouse ownership and live crossplay are not verified. LAN must remain private; do not expose the relay to the Internet. Use a disposable separate OS/game save profile, and your own legally installed GTA IV. No game files or player saves are included. Windows QA executable is a development build; macOS package is ad-hoc signed, not notarized. The Mac native adapter requires local build against the supported game/runtime.
+          
+          Windows: download LibertyLink-Setup.exe or the portable QA ZIP. Apple Silicon: download the macOS QA ZIP. Verify SHA256SUMS.txt.
+          '@
+            # A pre-existing tag must not be silently repointed.
+            $tagCheck = & curl.exe --silent --show-error --output NUL --write-out '%{http_code}' --header "Authorization: Bearer $env:GH_TOKEN" "$api/git/ref/tags/$tag"
+            if ($LASTEXITCODE -ne 0 -or $tagCheck -ne '404') { throw 'Tag already exists or could not be checked; refusing to overwrite.' }
+            $release = Invoke-RestMethod -Method Post -Uri "$api/releases" -Headers $headers -ContentType 'application/json' -Body (@{ tag_name=$tag; target_commitish=$source; name='LibertyLink 0.5.0 Community Preview 2 (Experimental)'; body=$body; draft=$true; prerelease=$true; make_latest='false' } | ConvertTo-Json -Compress)
+            if (!$release.draft -or !$release.prerelease -or $release.tag_name -ne $tag) { throw 'Draft pre-release not confirmed.' }
+            $upload = $release.upload_url.Split('{')[0]
+            foreach ($a in $assets) {
+              $path = Join-Path $dir $a.Relative
+              $response = & curl.exe --fail --silent --show-error --max-time 300 --request POST --header "Authorization: Bearer $env:GH_TOKEN" --header 'Content-Type: application/octet-stream' --data-binary "@$path" "${upload}?name=$($a.Name)"
+              if ($LASTEXITCODE -ne 0) { throw "Upload failed for $($a.Name)." }
+              $uploaded = $response | ConvertFrom-Json
+              if ($uploaded.name -ne $a.Name -or $uploaded.state -ne 'uploaded' -or $uploaded.size -ne (Get-Item $path).Length -or $uploaded.digest -ne "sha256:$($a.Hash)") { throw "Uploaded asset verification failed: $($a.Name)." }
+            }
+            $listed = @((Invoke-RestMethod -Method Get -Uri "$api/releases/$($release.id)/assets" -Headers $headers) | ForEach-Object { $_ })
+            if ($listed.Count -ne $assets.Count) { throw 'Unexpected draft asset inventory.' }
+            foreach ($a in $assets) {
+              $match = @($listed | Where-Object { $_.name -eq $a.Name -and $_.digest -eq "sha256:$($a.Hash)" -and $_.state -eq 'uploaded' })
+              if ($match.Count -ne 1) { throw 'Draft asset digest mismatch.' }
+            }
+            $published = Invoke-RestMethod -Method Patch -Uri "$api/releases/$($release.id)" -Headers $headers -ContentType 'application/json' -Body '{"draft":false,"prerelease":true,"make_latest":"false"}'
+            if ($published.draft -or !$published.prerelease -or $published.tag_name -ne $tag) { throw 'Publication did not confirm pre-release.' }
+            $ref = Invoke-RestMethod -Method Get -Uri "$api/git/ref/tags/$tag" -Headers $headers
+            if ($ref.object.type -ne 'commit' -or $ref.object.sha -ne $source) { throw 'Published tag target mismatch.' }
+            Write-Host "Verified prerelease: $($published.html_url)"
+          } finally {
+            Remove-Item -LiteralPath $dir -Recurse -Force
+          }
