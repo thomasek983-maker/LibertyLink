@@ -9,7 +9,7 @@ use std::{
     net::Ipv4Addr,
     path::{Path, PathBuf},
     process::{Child, Command, Stdio},
-    sync::{mpsc, Mutex},
+    sync::{mpsc, Arc, Mutex},
 };
 use tauri::{AppHandle, Manager, State};
 use tempfile::NamedTempFile;
@@ -636,22 +636,69 @@ async fn poll_lan_bridge(app:AppHandle) -> Result<NativeLanStatus,String> {
     }).await.map_err(|_|"Native LAN status task failed.".to_string())?
 }
 
-// Read-only directory, configured by the operator. No URL/credentials
-// come from the webview and no game launch or relay action is called here.
+// One fixed operator-configured Community endpoint and a memory-only session
+// for this application lifetime. This state is independent of LAN/Game state.
+use libertylink_community_directory::{AccountClient, AccountView, PreferredMode};
+struct CommunityState(Arc<Mutex<AccountClient>>);
+
 #[tauri::command]
-async fn community_directory() -> Result<libertylink_community_directory::Directory, String> {
-    tauri::async_runtime::spawn_blocking(libertylink_community_directory::read_configured_directory)
-        .await.map_err(|_| "Community directory task failed.".to_string())?
-        .map_err(str::to_string)
+async fn community_directory(state: State<'_, CommunityState>) -> Result<libertylink_community_directory::Directory, String> {
+    let account = Arc::clone(&state.inner().0);
+    tauri::async_runtime::spawn_blocking(move || {
+        account.lock().map_err(|_| "Community directory task failed.".to_string())?
+            .directory().map_err(str::to_string)
+    }).await.map_err(|_| "Community directory task failed.".to_string())?
+}
+
+async fn account_task<F>(state: State<'_, CommunityState>, operation: F) -> Result<AccountView, String>
+where F: FnOnce(&mut AccountClient) -> Result<AccountView, libertylink_community_directory::AccountError> + Send + 'static {
+    let account = Arc::clone(&state.inner().0);
+    tauri::async_runtime::spawn_blocking(move || {
+        let mut account = account.lock().map_err(|_| "account_task_failed".to_string())?;
+        operation(&mut account).map_err(|e| e.code().to_string())
+    }).await.map_err(|_| "account_task_failed".to_string())?
+}
+
+#[tauri::command]
+async fn community_account_me(state: State<'_, CommunityState>) -> Result<AccountView, String> {
+    account_task(state, AccountClient::me).await
+}
+#[tauri::command]
+async fn community_account_login(state: State<'_, CommunityState>, username: String, password: String) -> Result<AccountView, String> {
+    account_task(state, move |client| client.login(username, password)).await
+}
+#[tauri::command]
+async fn community_account_register(state: State<'_, CommunityState>, username: String, password: String) -> Result<AccountView, String> {
+    account_task(state, move |client| client.register(username, password)).await
+}
+#[tauri::command]
+async fn community_account_preference(state: State<'_, CommunityState>, preferred_mode: PreferredMode) -> Result<AccountView, String> {
+    account_task(state, move |client| client.set_preference(preferred_mode)).await
+}
+#[tauri::command]
+async fn community_account_logout(state: State<'_, CommunityState>) -> Result<AccountView, String> {
+    account_task(state, AccountClient::logout).await
+}
+#[tauri::command]
+async fn community_account_logout_all(state: State<'_, CommunityState>) -> Result<AccountView, String> {
+    account_task(state, AccountClient::logout_all).await
+}
+#[tauri::command]
+async fn community_account_password(state: State<'_, CommunityState>, current_password: String, new_password: String) -> Result<AccountView, String> {
+    account_task(state, move |client| client.change_password(current_password, new_password)).await
 }
 
 fn main() {
     tauri::Builder::default()
         .manage(AppState::default())
+        .manage(CommunityState(Arc::new(Mutex::new(AccountClient::configured()))))
         .invoke_handler(tauri::generate_handler![
             runtime_info, load_settings, save_settings, choose_game_folder,
             list_interfaces, discover_servers, diagnose_server, host_server,
             stop_server, server_status, game_status, community_directory,
+            community_account_me, community_account_login, community_account_register,
+            community_account_preference, community_account_logout, community_account_logout_all,
+            community_account_password,
             lan_bridge_available, lan_install, lan_play, poll_lan_bridge
         ])
         .run(tauri::generate_context!())

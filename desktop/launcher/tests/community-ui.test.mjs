@@ -38,6 +38,7 @@ test("actual React Community page selects, refreshes and fails closed; LAN does 
     if (name === "server_status") return {running:false,pid:null};
     if (name === "discover_servers") { if (lanMode === "error") throw Error("fixture-discovery-failed"); return [{ip:"192.168.10.3",port:27890,players:1,cap:4,pingMs:5}]; }
     if (name === "save_settings") return null;
+    if (name === "community_account_me") return {kind:"signedOut"};
     if (name === "community_directory") {
       if (mode === "error") throw Error("secret-token-rejected");
       const online = mode === "online";
@@ -51,7 +52,7 @@ test("actual React Community page selects, refreshes and fails closed; LAN does 
     const script = w.document.querySelector('script[type="module"]').getAttribute("src");
     await import(new URL(script.replace(/^\//, ""), dist));
     await waitFor(() => w.document.querySelector(".server-browser-layout .server-row"));
-    assert.ok(body().includes("LibertyLink Community") && body().includes("OFFLINE"));
+    assert.ok(body().includes("LibertyLink Community") && body().includes("OFFLINE") && body().includes("NEPŘIPOJITELNÝ"));
     assert.ok(body().includes("192.168.10.3:27890"));
     assert.equal(w.document.querySelector(".official-server-status .server-metric").textContent.trim(),"—");
     assert.equal(button("KOMUNITA UZAMČENA").disabled,true);
@@ -60,6 +61,7 @@ test("actual React Community page selects, refreshes and fails closed; LAN does 
     await waitFor(()=>!button("OBNOVIT").disabled);
     mode="online";button("OBNOVIT").click();
     await waitFor(()=>w.document.querySelector(".official-server-status .server-metric").textContent.trim()==="2/4");
+    assert.ok(body().includes("PŘIPOJITELNÝ"));
     assert.equal(button("KOMUNITA UZAMČENA").disabled,true);
     await waitFor(()=>!button("OBNOVIT").disabled);
     mode="error";lanMode="error";button("OBNOVIT").click();
@@ -70,7 +72,7 @@ test("actual React Community page selects, refreshes and fails closed; LAN does 
     await waitFor(()=>!button("OBNOVIT").disabled);
     mode="offline";lanMode="ready";button("OBNOVIT").click();
     await waitFor(()=>w.document.querySelector(".server-row") && body().includes("LibertyLink Community"));
-    button("Detail komunity").click();
+    button("Účet a detaily").click();
     await waitFor(() => body().includes("HTTPS adresář odpověděl"));
     assert.ok(body().includes("Neznámý") && body().includes("Offline"));
     assert.equal(button("Hraní zatím nedostupné").disabled, true);
@@ -127,6 +129,7 @@ test("integrated dashboard uses only explicit native LAN Play/Install and never 
       case "game_status": return {gameDetected:true,executableExists:true,multiplayerInstalled:installComplete,details:"Test fixture"};
       case "lan_install": installComplete=true;return "Current module verified.";
       case "lan_play": active=true;return "GTA IV launch requested after verified module, network and local story-save snapshot.";
+      case "community_account_me": return {kind:"signedOut"};
       case "community_directory": return {registrationOpen:false,servers:[{id:"official-community",name:"LibertyLink Community",description:"Fixture data",mode:"Freeroam",persistent:true,campaign:false,equalPlayerAccess:true,playerOperators:false,privilegedTrainer:false,plannedActivities:["Jobs","Apartments","Garages","Racing","Minigames"],maxPlayers:4,online:true,players:1,joinable:true,reason:"Fixture"}]};
       default: throw Error("Unexpected native command "+name);
     }
@@ -156,9 +159,11 @@ test("integrated dashboard uses only explicit native LAN Play/Install and never 
     assert.equal(hostCall.args.bindIp,"192.168.10.2");
     (await waitFor(()=>button("STOP LAN SERVER"))).click();
     await waitFor(()=>calls.some(x=>x.name==="stop_server"));
-    button("Community details").click();
+    button("Account & details").click();
     await waitFor(()=>button("Gameplay not available yet"));
     assert.equal(button("Gameplay not available yet").disabled,true);
+    await waitFor(()=>button("Sign in")&&!button("Sign in").disabled);
+    assert.equal(button("Create account").disabled,true);
     assert.ok(!calls.some(x=>x.name==="lan_play"));
     button("Back to servers").click();
     (await waitFor(()=>button("Game Setup"))).click();
@@ -179,6 +184,108 @@ test("integrated dashboard uses only explicit native LAN Play/Install and never 
     await waitFor(()=>button("GAME STARTING / ACTIVE"));
     assert.equal(button("GAME STARTING / ACTIVE").disabled,true);
     assert.ok(!calls.some(x=>x.name==="connect_server"));
+  } finally {
+    w.close();
+    for(const [name,descriptor] of previous){if(descriptor)Object.defineProperty(globalThis,name,descriptor);else delete globalThis[name];}
+  }
+});
+
+test("actual Community account screen handles bilingual native account operations without storing tokens or launching gameplay", async () => {
+  const dist = new URL("../dist/index.html", import.meta.url);
+  const dom = new JSDOM(readFileSync(dist,"utf8"),{url:"http://127.0.0.1:1420",pretendToBeVisual:true});
+  const w=dom.window,calls=[];
+  const globals=["window","document","navigator","HTMLElement","Element","SVGElement","MutationObserver","getComputedStyle","requestAnimationFrame","cancelAnimationFrame","Event"];
+  const previous=new Map(globals.map(name=>[name,Object.getOwnPropertyDescriptor(globalThis,name)]));
+  for (const name of globals) {
+    const value=name==="window"?w:["getComputedStyle","requestAnimationFrame","cancelAnimationFrame"].includes(name)?w[name].bind(w):w[name];
+    Object.defineProperty(globalThis,name,{value,configurable:true,writable:true});
+  }
+  w.matchMedia=()=>({matches:true,addListener(){},removeListener(){},addEventListener(){},removeEventListener(){}});
+  const canonical={id:"a".repeat(32),username:"FixturePlayer"};
+  let registrationOpen=false, view={kind:"signedOut"}, rejected=true, revoked=false;
+  const publicView=()=>structuredClone(view);
+  w.__TAURI_INTERNALS__={invoke:async(name,args)=>{
+    calls.push({name,args});
+    switch(name){
+      case "load_settings": return {language:"cs",reducedMotion:true};
+      case "runtime_info": return {os:"windows",arch:"x64"};
+      case "list_interfaces": return [];
+      case "server_status": return {running:false,pid:null};
+      case "discover_servers": return [];
+      case "community_directory": return {registrationOpen,servers:[{id:"official-community",name:"LibertyLink Community",description:"Fixture",mode:"Freeroam",persistent:true,campaign:false,equalPlayerAccess:true,playerOperators:false,privilegedTrainer:false,plannedActivities:["Jobs","Apartments","Garages","Racing","Minigames"],maxPlayers:4,online:false,players:null,joinable:false,reason:"not verified"}]};
+      case "community_account_me": if(revoked){view={kind:"signedOut"};revoked=false;throw "session_expired";}return publicView();
+      case "community_account_login":
+        assert.deepEqual(Object.keys(args).sort(),["password","username"]);
+        if(rejected){rejected=false;throw Error("secret-token-must-not-display");}
+        view={kind:"signedIn",account:canonical,preferredMode:"Freeroam"};return publicView();
+      case "community_account_register":
+        assert.equal(registrationOpen,true);assert.deepEqual(Object.keys(args).sort(),["password","username"]);
+        view={kind:"signedIn",account:canonical,preferredMode:"Freeroam"};return publicView();
+      case "community_account_preference":
+        assert.deepEqual(args,{preferredMode:"Jobs"});view={...view,preferredMode:args.preferredMode};return publicView();
+      case "community_account_logout": case "community_account_logout_all":
+        view={kind:"signedOut"};return publicView();
+      case "community_account_password":
+        assert.deepEqual(args,{currentPassword:"fixture old password",newPassword:"fixture new password"});
+        view={kind:"signedOut"};return publicView();
+      default: throw Error("Unexpected native command "+name);
+    }
+  }};
+  const button=name=>[...w.document.querySelectorAll("button")].find(b=>b.textContent.trim()===name);
+  const text=()=>w.document.body.textContent;
+  const labelControl=name=>[...w.document.querySelectorAll(".community-account label")].find(l=>l.textContent.trim()===name)?.querySelector("input,select");
+  const authFields=()=>{labelControl("Uživatelské jméno").value="FixturePlayer";labelControl("Heslo").value="fixture old password";};
+  try {
+    const script=w.document.querySelector('script[type="module"]').getAttribute("src");
+    const url=new URL(script.replace(/^\//,""),dist);url.searchParams.set("fixture","community-account");
+    await import(url);
+    (await waitFor(()=>button("Účet a detaily"))).click();
+    await waitFor(()=>button("Přihlásit se")&&!button("Přihlásit se").disabled);
+    assert.equal(button("Vytvořit účet").disabled,true);
+    assert.equal(button("Hraní zatím nedostupné").disabled,true);
+    assert.ok(text().includes("Připojení dle adresáře")&&text().includes("Registrace je uzavřená"));
+    assert.ok(!calls.some(x=>x.name==="community_account_register"));
+    authFields();button("Přihlásit se").click();
+    await waitFor(()=>text().includes("Nativní přístup k účtu nedokončil požadavek."));
+    assert.ok(!text().includes("secret-token-must-not-display"));
+    assert.equal(labelControl("Heslo").value,"","password field cleared on attempted authentication");
+    authFields();button("Přihlásit se").click();
+    await waitFor(()=>text().includes("FixturePlayer")&&button("Odhlásit se"));
+    assert.equal(button("Hraní zatím nedostupné").disabled,true);
+    const preference=w.document.querySelector(".community-account select");
+    preference.value="Jobs";preference.dispatchEvent(new w.Event("change",{bubbles:true}));
+    await waitFor(()=>!button("Uložit preferenci").disabled);
+    button("Uložit preferenci").click();
+    await waitFor(()=>text().includes("Preference uložena do komunitního účtu."));
+    assert.equal(button("Uložit preferenci").disabled,true);
+    button("Odhlásit všechna zařízení").click();
+    await waitFor(()=>button("Potvrdit odhlášení všech zařízení"));
+    assert.ok(!calls.some(x=>x.name==="community_account_logout_all"),"explicit confirmation required");
+    button("Potvrdit odhlášení všech zařízení").click();
+    await waitFor(()=>text().includes("Všechny relace účtu byly odvolány."));
+    registrationOpen=true;button("Obnovit stav").click();
+    await waitFor(()=>button("Vytvořit účet")&&!button("Vytvořit účet").disabled);
+    authFields();button("Vytvořit účet").click();
+    await waitFor(()=>button("Změnit heslo")&&!button("Změnit heslo").disabled);
+    button("Změnit heslo").click();
+    await waitFor(()=>button("Uložit nové heslo"));
+    labelControl("Aktuální heslo").value="fixture old password";
+    labelControl("Nové heslo").value="fixture new password";
+    labelControl("Potvrdit nové heslo").value="fixture typo password";
+    button("Uložit nové heslo").click();
+    await waitFor(()=>text().includes("Nová hesla se neshodují."));
+    assert.ok(!calls.some(x=>x.name==="community_account_password"));
+    labelControl("Potvrdit nové heslo").value="fixture new password";
+    button("Uložit nové heslo").click();
+    await waitFor(()=>text().includes("Heslo změněno. Všechny relace byly odhlášeny."));
+    authFields();button("Přihlásit se").click();
+    await waitFor(()=>button("Odhlásit se")&&!button("Odhlásit se").disabled);
+    revoked=true;button("Obnovit účet").click();
+    await waitFor(()=>text().includes("Relace vypršela nebo byla odvolána."));
+    assert.equal(button("Hraní zatím nedostupné").disabled,true);
+    assert.equal(w.localStorage.length,0);assert.equal(w.sessionStorage.length,0);
+    assert.ok(!calls.some(x=>["lan_play","connect_server","host_server","save_settings"].includes(x.name)));
+    assert.ok(calls.filter(x=>x.name.startsWith("community_account")).every(x=>!Object.hasOwn(x.args??{},"token")&&!Object.hasOwn(x.args??{},"origin")));
   } finally {
     w.close();
     for(const [name,descriptor] of previous){if(descriptor)Object.defineProperty(globalThis,name,descriptor);else delete globalThis[name];}

@@ -50,3 +50,26 @@
 @media(max-width:1100px){.server-browser-layout{grid-template-columns:1fr}.server-browser-side{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));align-items:start}}
 .official-server-info .last-scan{font:9px var(--mono);color:var(--muted)}
 .server-row.server-row-selected{box-shadow:inset 2px 0 var(--gold);padding-left:8px}
+
+/* Native Community identity, not a second launcher or a game launch form. */
+.community-account{display:flex;flex-direction:column;gap:12px}
+.community-account .panel-title h3{display:flex;align-items:center;gap:8px}
+.community-account .panel-title{margin-bottom:0}
+.community-account-form{display:flex;flex-direction:column;gap:12px}
+.community-account-fields{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:12px}
+.community-account-fields.password-fields{grid-template-columns:repeat(3,minmax(0,1fr))}
+.community-account label{display:flex;min-width:0;flex-direction:column;gap:7px;color:#c0c3c6;font-size:11px;font-weight:650}
+.community-account input,.community-account select{width:100%;min-height:38px;padding:8px 11px;background:#17191c;color:#f2f1ec;border:1px solid rgba(255,255,255,.14);border-radius:8px;font-family:inherit;font-size:13px}
+.community-account input:focus,.community-account select:focus{outline:2px solid var(--gold);outline-offset:1px}
+.community-account-actions{display:flex;flex-wrap:wrap;align-items:center;gap:8px}
+.community-account-note{margin:0;color:#acb1b5;font-size:11px;line-height:1.6}
+.community-account-note p{margin:0 0 8px}
+.community-account-notice{margin:0;padding:10px 12px;border-radius:8px;border:1px solid rgba(234,182,76,.22);background:rgba(234,182,76,.055);color:#e5c581;font-size:12px;line-height:1.5}
+.community-account-identity{display:flex;align-items:center;gap:11px;padding:12px;border:1px solid var(--line);background:rgba(255,255,255,.03);border-radius:9px}
+.community-account-identity div{flex:1;display:flex;flex-direction:column;gap:4px;min-width:0}
+.community-account-identity strong{font-size:14px;overflow-wrap:anywhere}
+.community-account-identity div span{font-size:11px;color:#a3a6a9}
+.community-account-preference{display:flex;align-items:flex-end;gap:12px}
+.community-account-preference label{flex:1}
+.community-stats{grid-template-columns:repeat(2,minmax(0,1fr))}
+@media(max-width:1180px){.community-account-fields.password-fields{grid-template-columns:1fr}}

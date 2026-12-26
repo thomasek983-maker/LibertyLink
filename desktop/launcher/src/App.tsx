@@ -390,10 +390,11 @@ function App() {
                   </div>
                   <div className="official-server-status">
                     <span className={"status-tag " + (official?.online ? "tag-good" : "tag-neutral")}>{official ? official.online ? tr("ONLINE","ONLINE") : tr("OFFLINE","OFFLINE") : tr("UNKNOWN","NEZNÁMÝ")}</span>
+                    <span className={"status-tag " + (official?.joinable ? "tag-good" : "tag-neutral")}>{official ? official.joinable ? tr("JOINABLE","PŘIPOJITELNÝ") : tr("NOT JOINABLE","NEPŘIPOJITELNÝ") : tr("JOIN UNKNOWN","PŘIPOJENÍ NEZNÁMÉ")}</span>
                     <span className="server-metric"><Users size={14}/>{official?.players !== null && official?.players !== undefined ? official.players + "/" + official.maxPlayers : "—"}</span>
                   </div>
                   <div className="official-server-actions">
-                    <button className="button button-secondary" onClick={() => setPage("community")}>{tr("Community details","Detail komunity")}</button>
+                    <button className="button button-secondary" onClick={() => setPage("community")}>{tr("Account & details","Účet a detaily")}</button>
                     <button className="button button-primary" disabled title={tr("Verified isolated Community gameplay is required.","Je nutné ověřit oddělené komunitní hraní.")}><LockKeyhole size={15}/>{tr("COMMUNITY LOCKED","KOMUNITA UZAMČENA")}</button>
                   </div>
                 </div>
