@@ -5,6 +5,7 @@ Run on Linux with isolated SSL_CERT_FILE; no real user certificate changes.
 """
 import contextlib
 import http.client
+import json
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import os
 from pathlib import Path
@@ -84,9 +85,25 @@ def malformed_fixture(stack, ctx, data, failures, threads):
     t=threading.Thread(target=worker,daemon=True); t.start(); threads.append(t)
     return listener.getsockname()[1]
 
+def transfer_command(revision,ownership,target):
+    body=bytes([12])+struct.pack('!Q',revision)+ownership.encode()+target.encode()
+    return b'D'+struct.pack('!H',len(body))+body
+
+def garage_state(revision,garage,owner,vehicle='c'*32):
+    return json.dumps(dict(revision=revision,apartment=None,
+        garage=dict(id=garage,label='Fixture',ownershipId=owner,capacity=2),
+        vehicles=[dict(vehicleId=vehicle,model=dict(id='model-a',label='Model'),status='virtual-entitlement')],
+        nativeEffects=False)).encode()
+
+def garage_catalog(owned):
+    return json.dumps(dict(apartments=[],garages=[
+        dict(id='garage-a',label='A',capacity=2,available=owned!='garage-a'),
+        dict(id='garage-b',label='B',capacity=2,available=owned!='garage-b')],
+        vehicleModels=[dict(id='model-a',label='Model')])).encode()
+
 def uncertain_fixture(stack, ctx, failures, threads):
-    # A mutation can commit, then the response be lost. Explicit R rotates
-    # the binding; no D may be retried before a new durable read.
+    # A transfer can commit then the response be lost. Explicit R rotates
+    # the binding; no old ownership token may be retried before fresh reads.
     listener=stack.enter_context(socket.socket())
     listener.bind((HOST,0)); listener.listen(2); listener.settimeout(120)
     def exchange(conn, request, response):
@@ -94,9 +111,7 @@ def uncertain_fixture(stack, ctx, failures, threads):
         conn.sendall(response)
     def worker():
         try:
-            own=b'a'*32
-            empty=b'{"revision":0,"apartment":null,"garage":null,"vehicles":[],"nativeEffects":false}'
-            claimed=b'{"revision":1,"apartment":{"id":"unit-a","label":"A","ownershipId":"'+own+b'"},"garage":null,"vehicles":[],"nativeEffects":false}'
+            own,next_own='a'*32,'b'*32
             prior=secrets.token_urlsafe(32).encode()
             epoch=bytes(range(16))
             raw,_=listener.accept()
@@ -105,8 +120,10 @@ def uncertain_fixture(stack, ctx, failures, threads):
                 conn.sendall(b'LCT1'+secrets.token_urlsafe(32).encode())
                 assert exact(conn,44)[:1]==b'j'
                 conn.sendall(b'B'+epoch+struct.pack('!Q',1)+prior)
-                exchange(conn,b'D\x00\x01\x01',reply(200,empty))
-                assert exact(conn,18)==b'D\x00\x0f\x03'+struct.pack('!Q',0)+b'unit-a'
+                exchange(conn,b'D\x00\x01\x01',reply(200,garage_state(1,'garage-a',own)))
+                exchange(conn,b'D\x00\x01\x02',reply(200,garage_catalog('garage-a')))
+                request=transfer_command(1,own,'garage-b')
+                assert exact(conn,len(request))==request
                 # Commit happened but no response.
             raw,_=listener.accept()
             with raw,ctx.wrap_socket(raw,server_side=True) as conn:
@@ -114,9 +131,32 @@ def uncertain_fixture(stack, ctx, failures, threads):
                 conn.sendall(b'LCT1'+secrets.token_urlsafe(32).encode())
                 assert exact(conn,87)[:44]==b'r'+prior
                 conn.sendall(b'B'+epoch+struct.pack('!Q',2)+secrets.token_urlsafe(32).encode())
-                exchange(conn,b'D\x00\x01\x01',reply(200,claimed))
-                exchange(conn,b'D\x00\x29\x05'+struct.pack('!Q',1)+own,reply(200,empty.replace(b'revision":0',b'revision":2')))
+                exchange(conn,b'D\x00\x01\x01',reply(200,garage_state(2,'garage-b',next_own)))
+                exchange(conn,b'D\x00\x01\x02',reply(200,garage_catalog('garage-b')))
+                exchange(conn,transfer_command(2,next_own,'garage-a'),reply(200,garage_state(3,'garage-a','d'*32)))
                 assert exact(conn,1)==b'Q'
+        except Exception as e: failures.append(e)
+    t=threading.Thread(target=worker,daemon=True);t.start();threads.append(t)
+    return listener.getsockname()[1]
+
+def malformed_transfer_fixture(stack, ctx, data, failures, threads):
+    listener=stack.enter_context(socket.socket())
+    listener.bind((HOST,0)); listener.listen(1); listener.settimeout(120)
+    def worker():
+        try:
+            raw,_=listener.accept()
+            with raw,ctx.wrap_socket(raw,server_side=True) as conn:
+                conn.settimeout(10)
+                conn.sendall(b'LCT1'+secrets.token_urlsafe(32).encode())
+                assert exact(conn,44)[:1]==b'j'
+                conn.sendall(b'B'+bytes(range(16))+struct.pack('!Q',1)+secrets.token_urlsafe(32).encode())
+                assert exact(conn,4)==b'D\x00\x01\x01'
+                conn.sendall(reply(200,garage_state(1,'garage-a','a'*32)))
+                assert exact(conn,4)==b'D\x00\x01\x02'
+                conn.sendall(reply(200,garage_catalog('garage-a')))
+                request=transfer_command(1,'a'*32,'garage-b')
+                assert exact(conn,len(request))==request
+                conn.sendall(data)
         except Exception as e: failures.append(e)
     t=threading.Thread(target=worker,daemon=True);t.start();threads.append(t)
     return listener.getsockname()[1]
@@ -160,7 +200,10 @@ def main():
             reply(200,empty,length=len(empty)+1), # truncated body
         ]
         failures=[];threads=[]
-        ports=[uncertain_fixture(stack,ctx,failures,threads)] + [malformed_fixture(stack,ctx,data,failures,threads) for data in malformed]
+        ports=[uncertain_fixture(stack,ctx,failures,threads)]
+        ports += [malformed_transfer_fixture(stack,ctx,data,failures,threads) for data in
+                  [reply(200,garage_state(2,'garage-b','b'*32,vehicle='e'*32)),reply(503)]]
+        ports += [malformed_fixture(stack,ctx,data,failures,threads) for data in malformed]
         subprocess.run(['dotnet',str(dll),'--domain',str(enabled),str(disabled),*map(str,ports)],check=True,timeout=180,
                        env=dict(os.environ,SSL_CERT_FILE=str(cert),NO_PROXY=HOST,no_proxy=HOST,
                                 LL_COMMUNITY_ORIGIN=f'https://{HOST}:{e}'))

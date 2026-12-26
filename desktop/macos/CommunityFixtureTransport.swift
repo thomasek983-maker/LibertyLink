@@ -176,7 +176,11 @@ final class LLFixtureTransport {
             case .claimApartment: return p.value.apartment == nil && catalog?.fresh(now) == true && catalog?.value.apartments.contains(where:{$0.id == id && $0.available}) == true
             case .claimGarage: return p.value.garage == nil && catalog?.fresh(now) == true && catalog?.value.garages.contains(where:{$0.id == id && $0.available}) == true
             case .releaseApartment: return p.value.apartment?.ownership == id
-            case .releaseGarage: return p.value.garage?.ownership == id
+            case .releaseGarage: return p.value.garage?.ownership == id && p.value.vehicleCount == 0
+            case .transferGarage:
+                guard let garage = p.value.garage, garage.ownership == c.ownershipID, garage.id != id,
+                      let catalog = catalog, catalog.fresh(now) else { return false }
+                return catalog.value.garages.contains(where:{$0.id == id && $0.available && $0.capacity >= p.value.vehicleCount})
             default: return false
             }
         }
@@ -191,12 +195,18 @@ final class LLFixtureTransport {
         return true
     }
     private func mutationMatches(_ c: LLFixtureCommand, _ old: LLFixtureProperties?, _ new: LLFixtureProperties) -> Bool {
-        guard let p = old, let revision = c.revision, revision < llFixtureMaxRevision, new.revision == revision+1, p.vehicleCount == new.vehicleCount else { return false }
+        guard let p = old, let revision = c.revision, revision < llFixtureMaxRevision, new.revision == revision+1, p.vehicles == new.vehicles else { return false }
         switch c.op {
         case .claimApartment: return p.apartment == nil && new.apartment?.id == c.id && p.garage == new.garage
         case .claimGarage: return p.garage == nil && new.garage?.id == c.id && (new.garage?.capacity ?? 0) > 0 && p.apartment == new.apartment
         case .releaseApartment: return p.apartment?.ownership == c.id && new.apartment == nil && p.garage == new.garage
         case .releaseGarage: return p.garage?.ownership == c.id && new.garage == nil && p.apartment == new.apartment
+        case .transferGarage:
+            guard let prior = p.garage, let replacement = new.garage,
+                  prior.ownership == c.ownershipID, prior.id != c.id,
+                  replacement.id == c.id, replacement.ownership != prior.ownership,
+                  replacement.available != false, replacement.capacity > 0, replacement.capacity >= p.vehicleCount else { return false }
+            return p.apartment == new.apartment
         default: return false
         }
     }
@@ -226,6 +236,9 @@ final class LLFixtureTransport {
                 guard r.done, length <= 262_144, (status == .ok) == (length > 0) else { throw LLFixtureFailure.invalid }
                 let response = try LLFixtureDomainReply.parse(c.op,header:header,body:s.readExactly(length,until:until))
                 _ = try requireConnected(a.peer)
+                // A 503 can be an invalid/lost receipt after a committed move.
+                // Do not treat it as permission to retry the old ownership.
+                if c.op == .transferGarage && response.status == .disabled { throw LLFixtureFailure.uncertain }
                 lastDomain = clock()
                 if let v = response.value {
                     switch v {
@@ -285,7 +298,7 @@ func llFixtureServeNative(transport: LLFixtureTransport, child: LLFixtureChannel
             reply = try transport.nativePose(pose,key:key)
         } else if op == 68 {
             var r = LLFixtureReader(try child.readExactly(2,until:until))
-            let size = try Int(r.u16()); guard (1...57).contains(size) else { throw LLFixtureFailure.invalid }
+            let size = try Int(r.u16()); guard (1...89).contains(size) else { throw LLFixtureFailure.invalid }
             let command = try LLFixtureCommand.parse(child.readExactly(size,until:until))
             reply = try transport.nativeReply(command,key:key)
         } else { throw LLFixtureFailure.invalid }

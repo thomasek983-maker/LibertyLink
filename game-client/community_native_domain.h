@@ -6,10 +6,10 @@
 #include <string_view>
 
 namespace llct1::domain {
-constexpr std::size_t MaxCommand=57, MaxBody=24*1024, HeaderSize=30;
+constexpr std::size_t MaxCommand=89, MaxBody=24*1024, HeaderSize=30;
 constexpr std::uint64_t MaxRevision=9007199254740990ULL;
 enum class Op : std::uint8_t {Properties=1,Catalog,ClaimApartment,ClaimGarage,ReleaseApartment,ReleaseGarage,
-    Activities,Status,Profile,Start,Abort};
+    Activities,Status,Profile,Start,Abort,TransferGarage};
 enum class Status : std::uint16_t {Ok=200,Invalid=400,Denied=403,Missing=404,Conflict=409,RateLimited=429,Unavailable=503};
 enum class Kind : std::uint8_t {Taxi=1,Cargo,Race,CheckpointSprint};
 struct Key {
@@ -52,22 +52,26 @@ inline std::uint16_t be16(const std::uint8_t* p) noexcept{return std::uint16_t((
 inline Key decode_key(const std::uint8_t* p) noexcept {
     Key k{};for(unsigned i=0;i<16;++i)k.epoch[i]=p[i];k.generation=be64(p+16);return k;
 }
-inline bool property_mutation(Op op) noexcept{return op>=Op::ClaimApartment&&op<=Op::ReleaseGarage;}
+inline bool property_mutation(Op op) noexcept{return (op>=Op::ClaimApartment&&op<=Op::ReleaseGarage)||op==Op::TransferGarage;}
 inline bool activity_mutation(Op op) noexcept{return op==Op::Start||op==Op::Abort;}
-struct Command {Op op=Op::Properties;std::uint64_t revision{};Id id{};};
+// Transfer uses id=target catalog ID and ownership=exact old garage token.
+struct Command {Op op=Op::Properties;std::uint64_t revision{};Id id{},ownership{};};
 struct WireCommand {std::array<std::uint8_t,MaxCommand+3> bytes{};std::size_t size{};};
 inline bool encode(const Command& c,WireCommand& out) noexcept {
     WireCommand w{};w.bytes[0]='D';w.bytes[3]=static_cast<std::uint8_t>(c.op);std::size_t n=1;
     if(property_mutation(c.op)){
-        if(c.revision>MaxRevision||!valid_id(c.id.text(),c.op<=Op::ClaimGarage,c.op>=Op::ReleaseApartment))return false;
+        const bool transfer=c.op==Op::TransferGarage;
+        if(c.revision>MaxRevision||!valid_id(c.id.text(),transfer||c.op<=Op::ClaimGarage,!transfer&&c.op>=Op::ReleaseApartment)||
+            (transfer?!valid_id(c.ownership.text(),false,true):c.ownership.count!=0))return false;
         for(unsigned i=0;i<8;++i)w.bytes[4+i]=static_cast<std::uint8_t>(c.revision>>(56-8*i));
         n+=8;
+        if(transfer)for(char ch:c.ownership.text())w.bytes[3+n++]=static_cast<std::uint8_t>(ch);
         for(char ch:c.id.text())w.bytes[3+n++]=static_cast<std::uint8_t>(ch);
     }else if(c.op==Op::Start){
-        if(c.revision||!valid_id(c.id.text()))return false;
+        if(c.revision||c.ownership.count||!valid_id(c.id.text()))return false;
         for(char ch:c.id.text())w.bytes[3+n++]=static_cast<std::uint8_t>(ch);
     }else{
-        if(c.revision||c.id.count)return false;
+        if(c.revision||c.id.count||c.ownership.count)return false;
         switch(c.op){
             case Op::Properties:case Op::Catalog:case Op::Activities:case Op::Status:case Op::Profile:case Op::Abort:break;
             default:return false;
@@ -77,7 +81,8 @@ inline bool encode(const Command& c,WireCommand& out) noexcept {
     w.bytes[1]=static_cast<std::uint8_t>(n>>8);w.bytes[2]=static_cast<std::uint8_t>(n);w.size=3+n;out=w;return true;
 }
 
-struct Owned {bool present{};Id catalog{},ownership{};std::uint8_t capacity{};};
+struct Owned {bool present{};Id catalog{},ownership{};std::uint8_t capacity{};
+    bool operator==(const Owned&)const=default;};
 struct Properties {std::uint64_t revision{};Owned apartment{},garage{};std::uint8_t virtual_vehicle_count{};};
 struct CatalogItem {Id id{};bool available{};std::uint8_t capacity{};};
 struct CatalogGroup {std::array<CatalogItem,128> items{};std::uint16_t count{};};
@@ -161,13 +166,13 @@ inline bool read_activity(Reader& r,Activity& a) noexcept{
     return a.display_points>0&&a.display_points<=100000&&a.time_ms<=1800000;
 }
 inline bool decode(std::span<const std::uint8_t> frame,Key expected,const Command& command,Reply& output) noexcept {
-    if(frame.size()<HeaderSize)return false;
+    WireCommand request{};if(frame.size()<HeaderSize||!encode(command,request))return false;
     Reply x{};x.op=command.op;x.key=expected;std::size_t n=0;
     if(!header(frame.first(HeaderSize),expected,command.op,n,x.status)||frame.size()!=HeaderSize+n)return false;
     if(x.status!=Status::Ok){output=x;return true;}
     Reader r(frame.subspan(HeaderSize));bool ok=false;
     switch(command.op){
-    case Op::Properties:case Op::ClaimApartment:case Op::ClaimGarage:case Op::ReleaseApartment:case Op::ReleaseGarage:
+    case Op::Properties:case Op::ClaimApartment:case Op::ClaimGarage:case Op::ReleaseApartment:case Op::ReleaseGarage:case Op::TransferGarage:
         ok=read_properties(r,x.properties);
         if(ok&&property_mutation(command.op)){
             ok=command.revision<MaxRevision&&x.properties.revision==command.revision+1;
@@ -175,6 +180,9 @@ inline bool decode(std::span<const std::uint8_t> frame,Key expected,const Comman
             if(command.op==Op::ClaimGarage)ok=ok&&x.properties.garage.present&&x.properties.garage.catalog==command.id;
             if(command.op==Op::ReleaseApartment)ok=ok&&!x.properties.apartment.present;
             if(command.op==Op::ReleaseGarage)ok=ok&&!x.properties.garage.present;
+            if(command.op==Op::TransferGarage)ok=ok&&x.properties.garage.present&&x.properties.garage.catalog==command.id&&
+                x.properties.garage.ownership!=command.ownership&&x.properties.garage.capacity>0&&
+                x.properties.garage.capacity>=x.properties.virtual_vehicle_count;
         }
         break;
     case Op::Catalog:ok=read_catalog(r,x.catalog);break;
@@ -206,6 +214,13 @@ class MenuState {
         for(unsigned i=0;i<g.count;++i)if(g.items[i].id==id&&g.items[i].available)return true;
         return false;
     }
+    bool transfer_target(const Id& id)const noexcept{
+        for(unsigned i=0;i<catalog_.garages.count;++i){
+            const auto& item=catalog_.garages.items[i];
+            if(item.id==id&&item.available&&item.capacity>=properties_.virtual_vehicle_count)return true;
+        }
+        return false;
+    }
 public:
     explicit MenuState(Key key) noexcept:key_(key),closed_(!key.valid()){}
     void close() noexcept {
@@ -227,7 +242,11 @@ public:
             case Op::ClaimApartment:if(properties_.apartment.present||!catalog_valid_||!available(catalog_.apartments,c.id))return false;break;
             case Op::ClaimGarage:if(properties_.garage.present||!catalog_valid_||!available(catalog_.garages,c.id))return false;break;
             case Op::ReleaseApartment:if(!properties_.apartment.present||properties_.apartment.ownership!=c.id)return false;break;
-            case Op::ReleaseGarage:if(!properties_.garage.present||properties_.garage.ownership!=c.id)return false;break;
+            case Op::ReleaseGarage:if(!properties_.garage.present||properties_.garage.ownership!=c.id||properties_.virtual_vehicle_count!=0)return false;break;
+            case Op::TransferGarage:
+                if(!properties_.garage.present||properties_.garage.ownership!=c.ownership||
+                    properties_.garage.catalog==c.id||!catalog_valid_||!transfer_target(c.id))return false;
+                break;
             default:return false;
             }
             properties_valid_=false;catalog_valid_=false;
@@ -252,8 +271,10 @@ public:
         Reply r{};if(!pending_||!can_use()||!decode(frame,key_,command_,r)){close();return false;}
         pending_=false;status=r.status;
         if(status!=Status::Ok)return true;
+        if(r.op==Op::TransferGarage && (properties_.virtual_vehicle_count!=r.properties.virtual_vehicle_count||
+            properties_.apartment!=r.properties.apartment)){close();return false;}
         switch(r.op){
-        case Op::Properties:case Op::ClaimApartment:case Op::ClaimGarage:case Op::ReleaseApartment:case Op::ReleaseGarage:
+        case Op::Properties:case Op::ClaimApartment:case Op::ClaimGarage:case Op::ReleaseApartment:case Op::ReleaseGarage:case Op::TransferGarage:
             properties_=r.properties;properties_valid_=true;break;
         case Op::Catalog:catalog_=r.catalog;catalog_valid_=true;break;
         case Op::Activities:routes_=r.routes;routes_valid_=true;break;

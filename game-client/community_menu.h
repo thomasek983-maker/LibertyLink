@@ -30,7 +30,7 @@ class Menu {
         Command command{};
         bool same(const Row& r) const {
             return action==r.action&&destination==r.destination&&command.op==r.command.op&&
-                command.revision==r.command.revision&&command.id==r.command.id&&title==r.title&&detail==r.detail;
+                command.revision==r.command.revision&&command.id==r.command.id&&command.ownership==r.command.ownership&&title==r.title&&detail==r.detail;
         }
     };
     static constexpr std::uint64_t FreshMs=15000;
@@ -143,6 +143,7 @@ class Menu {
         case Op::ClaimGarage:return tr("Claim virtual garage","Ziskat virtualni garaz");
         case Op::ReleaseApartment:return tr("Release virtual apartment","Vzdat se virtualniho apartmanu");
         case Op::ReleaseGarage:return tr("Release virtual garage","Vzdat se virtualni garaze");
+        case Op::TransferGarage:return tr("Transfer virtual garage","Presun virtualni garaze");
         case Op::Start:return tr("Request activity start","Pozadat o start aktivity");
         case Op::Abort:return tr("Request activity abort","Pozadat o ukonceni aktivity");
         default:return {};
@@ -153,6 +154,7 @@ class Menu {
         const auto* p=core_->properties();
         if(c.op==Op::ReleaseApartment&&p)return id_name(p->apartment.catalog);
         if(c.op==Op::ReleaseGarage&&p)return id_name(p->garage.catalog);
+        if(c.op==Op::TransferGarage&&p)return id_name(p->garage.catalog)+" -> "+id_name(c.id);
         if(c.op==Op::Abort&&core_->activity())return id_name(core_->activity()->route);
         return id_name(c.id);
     }
@@ -222,20 +224,29 @@ class Menu {
             if(owned.present){
                 info(tr("Your virtual property","Tvuj virtualni majetek"),id_name(owned.catalog));
                 if(!home)info(tr("Virtual vehicle ledger","Evidence virtualnich vozidel"),
-                    std::to_string(p->virtual_vehicle_count)+"/"+std::to_string(owned.capacity)+tr(" slots"," mist"));
+                    owned.capacity?std::to_string(p->virtual_vehicle_count)+"/"+std::to_string(owned.capacity)+tr(" slots"," mist"):
+                    std::to_string(p->virtual_vehicle_count)+tr(" / retired catalog garage"," / vyrazena garaz"));
+                const bool can_release=home||p->virtual_vehicle_count==0;
                 mutate(home?tr("Release apartment","Vzdat se apartmanu"):tr("Release garage","Vzdat se garaze"),
-                    tr("Requires confirmation. Ledger only.","Vyzaduje potvrzeni. Jen evidence."),
-                    p->revision<MaxRevision,{home?Op::ReleaseApartment:Op::ReleaseGarage,p->revision,owned.ownership});
+                    can_release?tr("Requires confirmation. Ledger only.","Vyzaduje potvrzeni. Jen evidence."):
+                    tr("Retains vehicles; choose suitable transfer below.","Zachovej vozidla; vyber vhodny presun nize."),
+                    can_release&&p->revision<MaxRevision,{home?Op::ReleaseApartment:Op::ReleaseGarage,p->revision,owned.ownership});
             }else info(tr("No virtual property","Zadny virtualni majetek"),tr("Choose one available entry","Vyber dostupnou polozku"));
             if(!group.count)info(tr("No catalog entries","Zadne polozky katalogu"),tr("Ask the server operator","Obrat se na provozovatele serveru"));
             for(unsigned i=0;i<group.count;++i){
                 const auto& item=group.items[i];
+                const bool transfer=!home&&owned.present&&owned.catalog!=item.id&&item.available;
+                const bool capacity_ok=item.capacity>=p->virtual_vehicle_count;
                 std::string detail=owned.present&&owned.catalog==item.id?tr("Owned by you","Tvoje vlastnictvi"):
-                    !item.available?tr("Unavailable","Nedostupne"):owned.present?tr("Release current property first","Nejprve se vzdej stavajiciho majetku"):
+                    !item.available?tr("Unavailable","Nedostupne"):transfer?
+                    (capacity_ok?tr("Transfer / keep virtual vehicles","Presun / zachovej virtualni vozidla"):
+                    tr("Insufficient capacity","Nedostatecna kapacita")):
+                    owned.present?tr("Release current property first","Nejprve se vzdej stavajiciho majetku"):
                     tr("Available / virtual claim","Dostupne / virtualni narok");
                 if(!home)detail+=" / "+std::to_string(item.capacity)+tr(" slots"," mist");
-                mutate(id_name(item.id),std::move(detail),item.available&&!owned.present&&p->revision<MaxRevision,
-                    {home?Op::ClaimApartment:Op::ClaimGarage,p->revision,item.id});
+                Command c{transfer?Op::TransferGarage:home?Op::ClaimApartment:Op::ClaimGarage,p->revision,item.id};
+                if(transfer)c.ownership=owned.ownership;
+                mutate(id_name(item.id),std::move(detail),item.available&&(!owned.present||(transfer&&capacity_ok))&&p->revision<MaxRevision,c);
             }
         }
         return r;

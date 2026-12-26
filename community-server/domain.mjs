@@ -24,7 +24,7 @@ export function createDomain(db,entry,config,{now,elapsed,reject}){
     try {
       if(action==='properties.view'&&empty(payload))return props.view(actor);
       if(action==='properties.catalog'&&empty(payload))return props.catalog(actor);
-      if(['properties.claimApartment','properties.claimGarage','properties.releaseApartment','properties.releaseGarage'].includes(action))
+      if(['properties.claimApartment','properties.claimGarage','properties.releaseApartment','properties.releaseGarage','properties.transferGarage'].includes(action))
         return props.command(actor,action.split('.')[1],payload);
       if(action==='activities.list'&&empty(payload))return activities.list(grant);
       if(action==='activities.status'&&empty(payload))return activities.status(grant);

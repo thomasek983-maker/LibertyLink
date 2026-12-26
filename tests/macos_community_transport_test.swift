@@ -62,6 +62,16 @@ private final class Channel: LLFixtureChannel {
         fails { _ = try LLFixtureCommand.parse([1,0]) }
         fails { _ = try LLFixtureCommand(.claimApartment,revision:0,id:"../unit") }
         fails { _ = try LLFixtureCommand(.releaseApartment,revision:llFixtureMaxRevision+1,id:owner) }
+        let transfer = try LLFixtureCommand(.transferGarage,revision:1,id:"garage-b",ownershipID:owner)
+        require(try LLFixtureCommand.parse(Array(transfer.frame.dropFirst(3))) == transfer)
+        let maxTarget=String(repeating:"g",count:48)
+        let maximum=try LLFixtureCommand(.transferGarage,revision:llFixtureMaxRevision,id:maxTarget,ownershipID:owner)
+        require(maximum.frame.count==92 && maximum.frame[2]==89 && maximum.frame[3]==12)
+        require(try LLFixtureCommand.parse(Array(maximum.frame.dropFirst(3)))==maximum)
+        fails{_ = try LLFixtureCommand(.transferGarage,revision:1,id:"garage-b")}
+        fails{_ = try LLFixtureCommand(.transferGarage,revision:1,id:"../garage",ownershipID:owner)}
+        fails{_ = try LLFixtureCommand(.claimGarage,revision:1,id:"garage-b",ownershipID:owner)}
+        fails{_ = try LLFixtureCommand.parse([13])}
         let result = try llFixtureDomainValue(.properties,json(owned))
         let cid = try LLFixtureDomainReply(status:.ok,value:result).cid2(.properties,peer:b)
         require(cid.prefix(6).elementsEqual([100,1,0,200,0,51]))
@@ -131,6 +141,53 @@ private final class Channel: LLFixtureChannel {
         replayClock.tick(); replay.read += [84,1]+row2
         fails{_ = try replayTransport.pose(p)}; require(replay.closed)
         fails{_ = try LLFixtureDomainReply(status:.ok,value:result).cid2(.profile,peer:a)}
-        print("PASS Swift strict B/T, CID2 schema/projection, mutation uncertainty, reconnect refresh, stale generation, replay, concurrency and logout")
+        // Exact garage relocation: old ownership and fresh suitable catalog,
+        // lost receipt -> interrupted session, explicit R and refreshed ledger.
+        let newOwner=String(repeating:"b",count:32), finalOwner=String(repeating:"d",count:32)
+        let vehicleA=String(repeating:"c",count:32), vehicleB=String(repeating:"e",count:32)
+        func garage(_ revision:UInt64,_ id:String,_ owner:String,_ vehicle:String=vehicleA)->String{
+            #"{"revision":\#(revision),"apartment":null,"garage":{"id":"\#(id)","label":"G","ownershipId":"\#(owner)","capacity":2},"vehicles":[{"vehicleId":"\#(vehicle)","model":{"id":"m","label":"M"},"status":"virtual-entitlement"},{"vehicleId":"\#(vehicleB)","model":{"id":"m","label":"M"},"status":"virtual-entitlement"}],"nativeEffects":false}"#
+        }
+        func garages(_ current:String)->String{
+            #"{"apartments":[],"garages":[{"id":"garage-a","label":"A","capacity":2,"available":\#(current != "garage-a")},{"id":"garage-b","label":"B","capacity":2,"available":\#(current != "garage-b")},{"id":"tiny","label":"T","capacity":1,"available":true}],"vehicleModels":[]}"#
+        }
+        let moveClock=Clock(), moveOld=Channel(generation:1,binding:opaque(5)), moveNew=Channel(generation:2,binding:opaque(6))
+        var moveQueue=[moveOld,moveNew]
+        let moving=LLFixtureTransport(session:Session(),connect:{_ in moveQueue.removeFirst()},clock:{moveClock.now})
+        _ = try moving.join();moveOld.read += [84,0];_ = try moving.pose(p)
+        moveOld.read += reply(garage(1,"garage-a",owner));require(try moving.domain(view).status == .ok)
+        moveClock.tick();moveOld.read += [84,0];_ = try moving.pose(p)
+        require(try moving.domain(transfer).status == .conflict)
+        moveOld.read += reply(garages("garage-a"));require(try moving.domain(cat).status == .ok)
+        moveClock.tick();moveOld.read += [84,0];_ = try moving.pose(p)
+        let tiny=try LLFixtureCommand(.transferGarage,revision:1,id:"tiny",ownershipID:owner)
+        require(try moving.domain(tiny).status == .conflict)
+        let wrong=try LLFixtureCommand(.transferGarage,revision:1,id:"garage-b",ownershipID:newOwner)
+        require(try moving.domain(wrong).status == .conflict)
+        fails{_ = try moving.domain(transfer)};require(moveOld.closed)
+        _ = try moving.reconnect();moveClock.tick();moveNew.read += [84,0];_ = try moving.pose(p)
+        require(try moving.domain(transfer).status == .conflict)
+        moveNew.read += reply(garage(2,"garage-b",newOwner))
+        let resolved=try moving.domain(view);require(resolved.status == .ok)
+        moveClock.tick();moveNew.read += [84,0];_ = try moving.pose(p)
+        moveNew.read += reply(garages("garage-b"));require(try moving.domain(cat).status == .ok)
+        moveClock.tick();moveNew.read += [84,0];_ = try moving.pose(p)
+        let secondMove=try LLFixtureCommand(.transferGarage,revision:2,id:"garage-a",ownershipID:newOwner)
+        moveNew.read += reply(garage(3,"garage-a",finalOwner))
+        let secondReply=try moving.domain(secondMove);require(secondReply.status == .ok)
+        let transferFrame=try secondReply.cid2(.transferGarage,peer:b)
+        require(transferFrame[1]==12 && !String(decoding:transferFrame,as:UTF8.self).contains(vehicleA))
+
+        // Same count with a different virtual vehicle ID is not a valid receipt.
+        let receiptClock=Clock(),receiptChannel=Channel(generation:1,binding:opaque(7))
+        let receiptTransport=LLFixtureTransport(session:Session(),connect:{_ in receiptChannel},clock:{receiptClock.now})
+        _ = try receiptTransport.join();receiptChannel.read += [84,0];_ = try receiptTransport.pose(p)
+        receiptChannel.read += reply(garage(1,"garage-a",owner));_ = try receiptTransport.domain(view)
+        receiptClock.tick();receiptChannel.read += [84,0];_ = try receiptTransport.pose(p)
+        receiptChannel.read += reply(garages("garage-a"));_ = try receiptTransport.domain(cat)
+        receiptClock.tick();receiptChannel.read += [84,0];_ = try receiptTransport.pose(p)
+        receiptChannel.read += reply(garage(2,"garage-b",newOwner,String(repeating:"f",count:32)))
+        fails{_ = try receiptTransport.domain(transfer)};require(receiptChannel.closed)
+        print("PASS Swift strict B/T, CID2 schema/projection, garage transfer, mutation uncertainty, reconnect refresh, stale generation, replay, concurrency and logout")
     }
 }

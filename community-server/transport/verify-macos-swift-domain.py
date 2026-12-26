@@ -115,14 +115,14 @@ def main():
         run(account,wrong_der,wrong,False)
         run('f'*32 if account!='f'*32 else 'e'*32,der,cert,False)
         run(account,der,cert,True)
-        # A separate real TLS peer independently confirms exactly one durable
-        # virtual mutation and that no raw position became reward evidence.
+        # A separate real TLS peer independently confirms exactly three durable
+        # virtual mutations (claim apartment, claim and transfer garage) and that no raw position became reward evidence.
         time.sleep(.25) # server closes the socket before its best-effort issuer close call
         ctx=ssl.create_default_context(cafile=str(cert))
         s,_,_=join(stack,ctx,api,relay,token)
         stored=command(s,1)
-        assert stored['revision']==1 and stored['apartment']['id']=='unit-a' and stored['nativeEffects'] is False
+        assert stored['revision']==3 and stored['apartment']['id']=='unit-a' and stored['garage']['id']=='garage-b' and stored['nativeEffects'] is False
         assert command(s,9)=={'points':0,'completions':0,'best':[]}
         closed(s,b'Q')
-        print('PASS wrong cert/account refusal, exact virtual mutation persistence, unchanged zero reward ledger')
+        print('PASS wrong cert/account refusal, exact virtual mutation and garage transfer persistence, unchanged zero reward ledger')
 if __name__=='__main__':main()

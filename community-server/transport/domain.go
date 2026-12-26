@@ -11,7 +11,7 @@ import (
 )
 
 const (
-	domainMaxRequest  = 57 // opcode + revision (8) + maximum 48-byte ID
+	domainMaxRequest  = 89 // transfer opcode + revision (8) + exact ownership (32) + maximum catalog ID (48)
 	domainMaxResponse = 256 * 1024
 	domainInterval    = 250 * time.Millisecond
 )
@@ -68,6 +68,19 @@ func domainCommand(b []byte) (string, object, bool) {
 		return "activities.start", p, true
 	case 11:
 		a = "activities.abort"
+	case 12:
+		// Ownership ID has a fixed width. Catalog ID occupies the bounded
+		// remainder; there is no caller-provided account or arbitrary verb.
+		if len(b) < 42 {
+			return "", nil, false
+		}
+		revision := be.Uint64(b[1:9])
+		ownership, target := string(b[9:41]), string(b[41:])
+		if revision > 9007199254740990 || !identity.MatchString(ownership) || !propertyID.MatchString(target) {
+			return "", nil, false
+		}
+		p["revision"], p["ownershipId"], p["catalogId"] = revision, ownership, target
+		return "properties.transferGarage", p, true
 	default:
 		return "", nil, false
 	}
@@ -122,7 +135,7 @@ func (d *domainAdapter) call(g grant, action string, payload object) (int, []byt
 	if err != nil || len(buf) > domainMaxResponse {
 		return 503, nil
 	}
-	out, ok := domainResult(action, buf)
+	out, ok := domainResult(action, buf, payload)
 	if !ok {
 		return 503, nil
 	}
@@ -332,7 +345,31 @@ func activityProfile(v any) bool {
 		return ok && match(a["routeId"], routeID) && number(a["bestMs"], 0, 1800000) && number(a["completions"], 1, 2048)
 	})
 }
-func domainResult(action string, b []byte) ([]byte, bool) {
+
+// The SQLite service preserves every vehicle row. The transport independently
+// checks the response's requested garage, new token, revision and capacity;
+// launchers also compare their previously read virtual inventory.
+func transferGarageResult(v any, request object) bool {
+	if !propertyState(v) {
+		return false
+	}
+	prior, ok := request["revision"].(uint64)
+	if !ok || prior >= 9007199254740990 {
+		return false
+	}
+	m := v.(object)
+	garage, ok := m["garage"].(object)
+	if !ok || !number(m["revision"], int64(prior+1), int64(prior+1)) ||
+		!match(request["ownershipId"], identity) || !match(request["catalogId"], propertyID) ||
+		garage["id"] != request["catalogId"] || garage["ownershipId"] == request["ownershipId"] ||
+		garage["available"] == false || !number(garage["capacity"], 1, 16) {
+		return false
+	}
+	capacity, err := garage["capacity"].(json.Number).Int64()
+	return err == nil && int64(len(m["vehicles"].([]any))) <= capacity
+}
+
+func domainResult(action string, b []byte, payload ...object) ([]byte, bool) {
 	d := json.NewDecoder(bytes.NewReader(b))
 	d.UseNumber()
 	budget := 50000
@@ -346,6 +383,10 @@ func domainResult(action string, b []byte) ([]byte, bool) {
 	switch action {
 	case "properties.view", "properties.claimApartment", "properties.claimGarage", "properties.releaseApartment", "properties.releaseGarage":
 		ok = propertyState(v)
+	case "properties.transferGarage":
+		// Even a success-shaped response must match the committing target
+		// and advance the exact request revision, or the receipt is uncertain.
+		ok = len(payload) == 1 && transferGarageResult(v, payload[0])
 	case "properties.catalog":
 		ok = propertyCatalog(v)
 	case "activities.list":

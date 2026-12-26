@@ -20,8 +20,17 @@ int wmain(int argc,wchar_t** argv){
     if(!exchange({Op::Catalog})||!menu.catalog()||menu.catalog()->apartments.count!=2)return 6;
     Command claim{Op::ClaimApartment};if(!set_id("unit-a",claim.id)||!exchange(claim))return 7;
     if(!menu.properties()||menu.properties()->revision!=1||!menu.properties()->apartment.present)return 8;
-    Command release{Op::ReleaseApartment,1,menu.properties()->apartment.ownership};
-    if(!exchange(release)||!menu.properties()||menu.properties()->revision!=2||menu.properties()->apartment.present)return 9;
+    if(!exchange({Op::Catalog}))return 10;
+    Command garage{Op::ClaimGarage,1};if(!set_id("garage-a",garage.id)||!exchange(garage))return 11;
+    if(!menu.properties()||menu.properties()->revision!=2||!menu.properties()->garage.present)return 12;
+    if(!exchange({Op::Catalog}))return 13;
+    Command move{Op::TransferGarage,2};move.ownership=menu.properties()->garage.ownership;
+    if(!set_id("garage-b",move.id)||!exchange(move)||!menu.properties()||menu.properties()->revision!=3||
+        menu.properties()->garage.catalog!=move.id||menu.properties()->garage.ownership==move.ownership)return 14;
+    Command releaseGarage{Op::ReleaseGarage,3,menu.properties()->garage.ownership};
+    if(!exchange(releaseGarage)||!menu.properties()||menu.properties()->revision!=4||menu.properties()->garage.present)return 15;
+    Command release{Op::ReleaseApartment,4,menu.properties()->apartment.ownership};
+    if(!exchange(release)||!menu.properties()||menu.properties()->revision!=5||menu.properties()->apartment.present)return 9;
     pipe.leave();menu.close();return 0;
 }
 #else

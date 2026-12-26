@@ -24,7 +24,7 @@ workflow, directory, public registration or release was changed.
   binding after a lost B. Every raw P is visual only; T must be complete,
   generation-bound, same epoch, unique, finite and omit the local peer.
   Old/changed replay and disappeared peer replay fail closed.
-- Domain D uses only the 11 typed allowlisted operations. D/d response lengths
+- Domain D uses only the 12 typed allowlisted operations. D/d response lengths
   are bounded, statuses enumerated and success JSON is strict (duplicate,
   escaped-duplicate, unknown fields, malformed types and number bounds
   rejected). Property effects must be virtual. The typed CID2 native channel
@@ -34,8 +34,9 @@ workflow, directory, public registration or release was changed.
   property/catalog/activity prerequisites; revisions and expected mutations
   must match. Mutation prerequisites are invalidated **before** sending;
   missing/malformed responses interrupt the channel, explicit R rotates the
-  generation, then fresh reads are mandatory before further mutation. No
-  automatic mutation retry. Native ownership is pinned for that admission;
+  generation, then fresh reads are mandatory before further mutation. Transfer checks the old and rotated ownership tokens and retains
+  exact virtual vehicle identities internally, projecting only their count
+  to native. No automatic mutation retry. Native ownership is pinned for that admission;
   explicit R is refused while a native child is attached. Account invalidation
   and transport cancellation fail closed.
 - The disposable C++ fixture is a known child of the Swift parent, using only
@@ -44,7 +45,7 @@ workflow, directory, public registration or release was changed.
   PID, Apple getpeereid verifies UID only. No listening path or port is created
   for native IPC. This is not hostile-same-user process isolation or a real GTA
   child. Only the launcher owns TLS and the bearer. The child uses the existing
-  CID2 codec and tests virtual catalog/claim, stale revision refusal, activity
+  CID2 codec and tests virtual catalog/claim/garage transfer, stale revision refusal, activity
   start refused without native evidence, and a zero points ledger.
 
 ## Portable and Apple tests
@@ -77,7 +78,8 @@ The Python harness creates two temporary self-signed leaf certificates, a
 fixed-loopback TLS 1.3 HTTPS proxy limited to me/entry, real Node Entry/domain
 with throwaway SQLite, and real Go TLS. It attempts wrong-certificate and
 wrong-account admission (both refused), normal authentication, exact R,
-inherited native CID2, one persistent virtual apartment mutation and
+inherited native CID2, three persistent virtual property mutations (apartment
+claim, garage claim and garage transfer), exact rotated ownership and
 independent verification of zero rewards. Credentials are passed to the Swift
 executable only by stdin; none reach the C++ child environment or arguments.
 TLS/HTTPS on Linux use a fixture-only OpenSSL s_client subprocess with

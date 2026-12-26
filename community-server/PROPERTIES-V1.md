@@ -70,7 +70,11 @@ award ledger/unique award/capacity, removed catalog handling and input validatio
 
 ## Not yet integrated / safe native acceptance
 
-No routes, public listener, launcher controls, native GUI, GTA save, physical
+The opt-in D/d and CID2 fixtures expose typed virtual garage transfer (opcode
+12), requiring the exact old garage ownership ID, revision and target catalog
+ID. See [DOMAIN-WIRE.md](transport/DOMAIN-WIRE.md).
+
+No public listener, production launcher controls, native GUI, GTA save, physical
 entry/exit, vehicle spawn/store, vehicle sharing, money deduction, or game-world
 effects are implemented by this module. The snapshots explicitly return
 `nativeEffects:false` and vehicle records `status:"virtual-entitlement"`.
