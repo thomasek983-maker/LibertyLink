@@ -37,23 +37,28 @@ jobs:
             if (!(Test-Path (Join-Path $gitOpenSsl 'openssl.exe'))) { throw 'OpenSSL unavailable' }
             $gitOpenSsl | Out-File -Append -Encoding utf8 $env:GITHUB_PATH
           }
-      - name: Go transport and Node entry tests
+      - name: Node entry and account lifecycle tests
+        timeout-minutes: 3
         shell: pwsh
+        working-directory: community-server
+        run: |
+          node --test --test-timeout=60000 entry.test.mjs server.test.mjs
+          if ($LASTEXITCODE) { throw 'Node tests failed' }
+      - name: Go transport tests
+        timeout-minutes: 4
+        shell: pwsh
+        working-directory: community-server/transport
         run: |
           if ((go env GOOS) -ne 'windows' -or (go env GOARCH) -ne 'amd64') { throw 'Unexpected target' }
-          node --version
-          python --version
-          openssl version
-          Push-Location community-server
-          node --test
-          if ($LASTEXITCODE) { throw 'Node tests failed' }
-          Pop-Location
-          Push-Location community-server/transport
-          go test -count=1 ./...
+          go test -v -count=1 -timeout=90s ./...
           if ($LASTEXITCODE) { throw 'Go tests failed' }
+      - name: Build Windows transport
+        timeout-minutes: 4
+        shell: pwsh
+        working-directory: community-server/transport
+        run: |
           go build -trimpath -o "$env:RUNNER_TEMP/lct1.exe" .
           if ($LASTEXITCODE) { throw 'Go build failed' }
-          Pop-Location
       - name: Compile real Windows native pipe test
         shell: cmd
         run: |

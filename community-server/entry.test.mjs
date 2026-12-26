@@ -6,6 +6,7 @@ import { createCommunity } from './server.mjs';
 import { mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { cleanup, trackServer } from './fixture-cleanup.mjs';
 
 const adminKey='A'.repeat(43), entryKey='B'.repeat(43);
 const scope={version:1,server:'official-community',context:'Community',mode:'Freeroam'};
@@ -14,9 +15,9 @@ const next=Buffer.alloc(32,2).toString('base64url');
 const initial={...scope,challenge,previous:null};
 async function fixture(t,options={}) {
   const s=createCommunity({adminKey,entryKey,...options});
+  const close=trackServer(t,s);
   s.listen(0,'127.0.0.1');
   await once(s,'listening');
-  t.after(()=>new Promise(resolve=>s.close(resolve)));
   const post=async(path,body,key,expected=200,headers={})=>{
     const r=await fetch('http://127.0.0.1:'+s.address().port+path,{
       method:'POST',headers:{'content-type':'application/json',authorization:'Bearer '+key,...headers},
@@ -33,7 +34,7 @@ async function fixture(t,options={}) {
     {ticket:reply.ticket,challenge:reply.challenge,previous:reply.previous,...scope},key,status);
   const check=(g,status=200,op='check')=>post('/internal/v1/'+op,
     {...scope,accountId:g.accountId,binding:g.binding},entryKey,status);
-  return {post,user,issue,redeem,check};
+  return {post,user,issue,redeem,check,close};
 }
 test('entry disabled by default and service key distinct from admin',async t=>{
   assert.throws(()=>createCommunity({adminKey,entryKey:adminKey}));
@@ -103,12 +104,13 @@ test('expiry, logout and idle lease deny entry without fallback',async t=>{
 });
 test('restart retains profile only, drops tickets and leases',async t=>{
   const dir=await mkdtemp(join(tmpdir(),'entry-'));
-  t.after(()=>rm(dir,{recursive:true,force:true}));
+  cleanup(t,()=>rm(dir,{recursive:true,force:true}));
   const database=join(dir,'community.sqlite');
   const before=await fixture(t,{database});
   const a=await before.user('Alpha');
   const g=await before.redeem(await before.issue(a));
   const ticket=await before.issue(a,{...initial,challenge:next,previous:g.binding});
+  await before.close();
   const after=await fixture(t,{database});
   await after.redeem(ticket,403);
   await after.check(g,403);
