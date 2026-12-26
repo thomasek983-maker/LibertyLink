@@ -23,24 +23,55 @@ int main(int argc,char** argv){
  contradictory.revision++;
  assert(accept_acl_state(accepted,contradictory,authority,42,t+std::chrono::milliseconds(3)));
  assert(!accept_acl_state(accepted,first,authority,42,t+std::chrono::milliseconds(4)));
- ACLWrite write;write.begin(authority,ACLCommand::SetPlayer,aclVehicle,55,t);
+ ACLWrite write;write.begin(authority,roster.revision,ACLCommand::SetPlayer,aclVehicle,55,t);
  assert(write.status(authority,42,t)==ACLWriteStatus::Pending);
  write.observe(roster,authority,42,t+std::chrono::milliseconds(1));
  assert(write.status(authority,42,t)==ACLWriteStatus::Pending);
  auto expected=roster;expected.revision++;expected.rows[1]={55,aclVehicle,aclVehicle,true};
  write.observe(expected,authority,42,t+std::chrono::milliseconds(2));
  assert(write.status(authority,42,t+std::chrono::milliseconds(2))==ACLWriteStatus::Confirmed);
- write.begin(authority,ACLCommand::ClearPlayer,0,55,t);
+ write.begin(authority,expected.revision,ACLCommand::ClearPlayer,0,55,t);
  assert(write.status(authority,42,t+std::chrono::seconds(2))==ACLWriteStatus::Unconfirmed);
  write.observe(roster,authority,42,t+std::chrono::seconds(3));
  assert(write.status(authority,42,t+std::chrono::seconds(3))==ACLWriteStatus::Unconfirmed);
- write.begin(authority,ACLCommand::SetDefault,aclVehicle,0,t);
+ write.begin(authority,roster.revision,ACLCommand::SetDefault,aclVehicle,0,t);
  auto migrated=authority;migrated.epoch++;migrated.id=55;
  assert(write.status(migrated,42,t)==ACLWriteStatus::Unconfirmed);
- if(argc!=2)return 0;
+ // Delayed heartbeat at 1.8 s keeps the old confirmed policy fresh even
+ // after the 2 s lost-write timeout. The old client permits a second toggle.
+ ACLWrite delayed;delayed.begin(authority,first.revision,ACLCommand::SetDefault,aclVehicle,0,t);
+ ACLState old=first;
+ assert(accept_acl_state(old,first,authority,42,t+std::chrono::milliseconds(1800)));
+ delayed.observe(old,authority,42,t+std::chrono::milliseconds(1800));
+ const auto after=t+std::chrono::milliseconds(2100);
+ assert(after-old.seen<std::chrono::seconds(2));
+ assert(delayed.status(authority,42,after)==ACLWriteStatus::Unconfirmed);
+ assert(!delayed.allows_edits(authority,42,after));
+ // Even a newer unrelated revision is not confirmation (e.g. race lock).
+ auto unrelated=first;unrelated.revision++;
+ delayed.observe(unrelated,authority,42,after);
+ assert(!delayed.allows_edits(authority,42,after));
+ // A matching old/reordered revision is also insufficient.
+ auto matching=first;matching.default_rights=matching.rights=aclVehicle;
+ matching.rows[0]={42,aclVehicle,aclVehicle,false};
+ delayed.observe(matching,authority,42,after);
+ assert(!delayed.allows_edits(authority,42,after));
+ // An actual matching later revision can resolve even after the timeout.
+ matching.revision=unrelated.revision+1;
+ delayed.observe(matching,authority,42,after);
+ assert(delayed.status(authority,42,after)==ACLWriteStatus::Confirmed);
+ assert(delayed.allows_edits(authority,42,after));
+ // Rejected or lost requests remain locked until a verified reconnect;
+ // a new Client starts with an empty ACLWrite and needs a fresh snapshot.
+ delayed.begin(authority,matching.revision,ACLCommand::SetDefault,aclHeal,0,after);
+ delayed.observe(matching,authority,42,after+std::chrono::seconds(3));
+ assert(!delayed.allows_edits(authority,42,after+std::chrono::seconds(3)));
+ delayed={};assert(delayed.allows_edits(authority,42,after));
+ if(argc!=2&&argc!=3)return 0;
+ const bool delayed_proxy=argc==3;
  Client host,guest;Menu menu;menu.init("127.0.0.1",27890,true,DiscoveryScope::LoopbackOnly);menu.join_configured(host);Pose h{},g{};
- const unsigned port=std::strtoul(argv[1],nullptr,10);bool mission=false;
- auto pump=[&](){auto now=Clock::now();host.tick(h,now,"127.0.0.1",port);guest.tick(g,now,"127.0.0.1",port);host.send_story_sample(mission,now);if(host.story(now).id==host.identity())guest.send_story_sample(false,now);std::this_thread::sleep_for(std::chrono::milliseconds(25));};
+ const unsigned port=std::strtoul(argv[1],nullptr,10);const unsigned host_port=delayed_proxy?std::strtoul(argv[2],nullptr,10):port;bool mission=false;
+ auto pump=[&](){auto now=Clock::now();host.tick(h,now,"127.0.0.1",host_port);guest.tick(g,now,"127.0.0.1",port);host.send_story_sample(mission,now);if(host.story(now).id==host.identity())guest.send_story_sample(false,now);std::this_thread::sleep_for(std::chrono::milliseconds(25));};
  auto until=[&](auto condition){auto end=Clock::now()+std::chrono::seconds(4);while(Clock::now()<end){pump();if(condition())return;}assert(false&&"timed out");};
  until([&](){return host.host_permissions(Clock::now()).supported==aclAll&&guest.host_permissions(Clock::now()).supported==aclAll;});
  assert(host.story(Clock::now()).id==host.identity());
@@ -52,6 +83,19 @@ int main(int argc,char** argv){
  assert(std::find(labels.begin(),labels.end(),"Default: heal + armour")!=labels.end());
  until([&](){step(0x0d);return std::find(labels.begin(),labels.end(),"Permission request sent")!=labels.end();});
  until([&](){return guest.trainer_rights(Clock::now())==aclHeal;});
+ if(delayed_proxy){
+  // The actual relay accepted Heal, but a proxy withholds every newer ACL
+  // response and replays the old heartbeat at 1.8 seconds. Its mask remains
+  // fresh past timeout; neither the actual client API nor F10 may overwrite.
+  until([&](){auto now=Clock::now();auto a=host.host_permissions(now);
+   return host.acl_write_status(now)==ACLWriteStatus::Unconfirmed&&a.supported==aclAll&&a.default_rights==0;});
+  assert(!host.send_acl(ACLCommand::SetDefault,Clock::now(),aclVehicle));
+  step(0);assert(std::find(labels.begin(),labels.end(),"Permission unconfirmed; reconnect to edit")!=labels.end());
+  step(0x0d);step(0);
+  assert(guest.trainer_rights(Clock::now())==aclHeal);
+  until([&](){auto now=Clock::now();return host.acl_write_status(now)==ACLWriteStatus::Confirmed&&host.host_permissions(now).default_rights==aclHeal;});
+  std::puts("actual relay delayed old ACL heartbeat rejected; late matching revision confirmed");
+ }
  // Verify direct grant/revocation after restoring default.
  until([&](){return host.send_acl(ACLCommand::SetDefault,Clock::now(),0);});
  until([&](){return guest.trainer_rights(Clock::now())==0;});
