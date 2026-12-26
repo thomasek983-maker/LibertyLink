@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: GPL-3.0-only
 // Local OS boundary probe only. No game, account login, cloud, broker or transport.
 using System.ComponentModel;
+using System.IO.Pipes;
+using System.Buffers.Binary;
 using System.Runtime.InteropServices;
 using System.Runtime.Versioning;
 using System.Security.AccessControl;
@@ -36,15 +38,17 @@ internal static class Program
     private enum Stage { Preflight, CreateProfile, CreateScratch, FixtureAcl, IntegrityLabel,
         TokenEnvironment, AttributeSize, AttributeList, SecurityCapabilities, CreateChild, OpenChildToken,
         ChildIdentity, TokenIsContainer, TokenContainerSid, ResumeChild, WaitChild, ChildExit,
-        VerifyCanary, RemoveProfile }
+        VerifyCanary, RemoveProfile, IpcSetup, IpcHandles, IpcImage, IpcExchange, IpcStop }
     private static Stage stage=Stage.Preflight;
+    private static string ipcPidKind="unknown";
+    private static string childExit="NA";
     public static int Main(string[] args)
     {
         if(args.Length!=0){Console.WriteLine("Usage: Probe (no arguments)");return 2;}
         if(!OperatingSystem.IsWindows()){Console.WriteLine("NOT RUN: Windows kernel required. No gameplay authorization.");return 3;}
-        try { Run(); Console.WriteLine("PASS: synthetic same-login AppContainer file boundary only; real GTA/cloud/IPC not verified; gameplay closed.");return 0; }
+        try { Run(); Console.WriteLine($"PASS: same-login file boundary and inherited x86 CIP2 capability only; pipePid={ipcPidKind}; real GTA/cloud not verified; gameplay closed.");return 0; }
         catch(Exception e) { string native=e is Win32Exception w ? w.NativeErrorCode.ToString(System.Globalization.CultureInfo.InvariantCulture) : "NA";
-            Console.WriteLine($"INCONCLUSIVE: stage={stage}; hresult={e.HResult:X8}; win32={native}. No gameplay authorization.");return 2; }
+            Console.WriteLine($"INCONCLUSIVE: stage={stage}; hresult={e.HResult:X8}; win32={native}; childExit={childExit}. No gameplay authorization.");return 2; }
     }
 
     [SupportedOSPlatform("windows")]
@@ -96,6 +100,9 @@ internal static class Program
             })??throw new IOException();
             using(il){if(!il.WaitForExit(5000)||il.ExitCode!=0)throw new IOException();}
             LaunchCheck(ps,root,ptr,sid);
+            string native=Path.Combine(root,"IpcChild.exe");
+            File.Copy(Path.Combine(AppContext.BaseDirectory,"IpcChild.exe"),native);
+            LaunchCheck(native,root,ptr,sid, true);
             stage=Stage.VerifyCanary;
             if(File.ReadAllText(deny)!=marker||File.ReadAllText(Path.Combine(own.FullName,"save.canary"))!="own-write")throw new IOException();
         } finally {
@@ -108,7 +115,7 @@ internal static class Program
                     if((File.GetAttributes(own)&FileAttributes.ReparsePoint)!=0)throw new IOException();
                     File.Delete(Path.Combine(own,"save.canary"));Directory.Delete(own);
                 }
-                foreach(string s in new[]{"read.canary","protected.canary"})File.Delete(Path.Combine(root,s));
+                foreach(string s in new[]{"IpcChild.exe","read.canary","protected.canary"})File.Delete(Path.Combine(root,s));
                 Directory.Delete(root);
                 }
             } finally { FreeSid(ptr); int cleanup=DeleteAppContainerProfile(n); if(cleanup<0){stage=Stage.RemoveProfile;Marshal.ThrowExceptionForHR(cleanup);} }
@@ -173,16 +180,19 @@ internal static class Program
         "LOCALAPPDATA="+local+'\0'+"SystemRoot="+win+'\0'+"TEMP="+scratch+'\0'+"TMP="+scratch+'\0'+"windir="+win+'\0'+'\0';
 
     [SupportedOSPlatform("windows")]
-    static void LaunchCheck(string exe,string cwd,IntPtr sid,SecurityIdentifier expected)
+    static void LaunchCheck(string exe,string cwd,IntPtr sid,SecurityIdentifier expected,bool ipc=false)
     {
         stage=Stage.TokenEnvironment;
         string local=TokenLocalAppData();
         string? previous=Environment.GetEnvironmentVariable("LOCALAPPDATA",EnvironmentVariableTarget.Process);
         stage=Stage.AttributeSize;
-        nuint bytes=0;InitializeProcThreadAttributeList(IntPtr.Zero,1,0,ref bytes);
+        int attributes=ipc?2:1;
+        nuint bytes=0;InitializeProcThreadAttributeList(IntPtr.Zero,attributes,0,ref bytes);
         if(bytes==0)throw Err();
         IntPtr list=Marshal.AllocHGlobal(checked((int)bytes)),cap=Marshal.AllocHGlobal(Marshal.SizeOf<Caps>());
         bool initialized=false;
+        using var channel=ipc?new IpcProbe():null;
+        IntPtr handleList=IntPtr.Zero;
         string win=Path.GetDirectoryName(Environment.SystemDirectory)!;
         IntPtr envBlock=Marshal.StringToHGlobalUni(ChildEnvironment(local,win,Path.Combine(cwd,"own")));
         try {
@@ -191,16 +201,34 @@ internal static class Program
             // it after the fixed helper exits; never machine/user settings.
             Environment.SetEnvironmentVariable("LOCALAPPDATA",local,EnvironmentVariableTarget.Process);
             stage=Stage.AttributeList;
-            if(!InitializeProcThreadAttributeList(list,1,0,ref bytes))throw Err();initialized=true;
+            if(!InitializeProcThreadAttributeList(list,attributes,0,ref bytes))throw Err();initialized=true;
             Marshal.StructureToPtr(new Caps{sid=sid},cap,false);
             stage=Stage.SecurityCapabilities;
             if(!UpdateProcThreadAttribute(list,0,(IntPtr)0x20009,cap,(nuint)Marshal.SizeOf<Caps>(),IntPtr.Zero,IntPtr.Zero))throw Err();
+            if(channel!=null){
+                stage=Stage.IpcHandles;
+                handleList=Marshal.AllocHGlobal(2*IntPtr.Size);
+                Marshal.WriteIntPtr(handleList,channel.Endpoint);
+                Marshal.WriteIntPtr(handleList,IntPtr.Size,channel.ChildStop);
+                if(!UpdateProcThreadAttribute(list,0,(IntPtr)0x20002,handleList,(nuint)(2*IntPtr.Size),IntPtr.Zero,IntPtr.Zero))throw Err();
+            }
             var si=new Startup{size=Marshal.SizeOf<Startup>(),attributes=list};
             var cmd=new StringBuilder("\""+exe+"\" -NoLogo -NoProfile -NonInteractive -EncodedCommand "+Convert.ToBase64String(Encoding.Unicode.GetBytes(Script)));
+            if(channel!=null)cmd=new StringBuilder("\""+exe+"\" "+channel.ChildArguments);
             stage=Stage.CreateChild;
-            if(!CreateProcessW(exe,cmd,IntPtr.Zero,IntPtr.Zero,false,0x00080000|0x08000000|0x4|0x400,envBlock,cwd,ref si,out var pi))throw Err();
+            if(!CreateProcessW(exe,cmd,IntPtr.Zero,IntPtr.Zero,ipc,0x00080000|0x08000000|0x4|0x400,envBlock,cwd,ref si,out var pi))throw Err();
             bool done=false;
             try {
+                if(channel!=null){
+                    stage=Stage.IpcImage;
+                    channel.CloseParentDuplicates();
+                    uint capacity=32768;var image=new StringBuilder((int)capacity);
+                    if(!QueryFullProcessImageNameW(pi.process,0,image,ref capacity)||
+                       !string.Equals(image.ToString(),exe,StringComparison.OrdinalIgnoreCase)||
+                       !ProcessIdToSessionId(pi.pid,out uint session)||
+                       !ProcessIdToSessionId((uint)Environment.ProcessId,out uint ownSession)||session!=ownSession)
+                        throw new IOException();
+                }
                 stage=Stage.OpenChildToken;
                 if(!OpenProcessToken(pi.process,8,out var tok))throw Err();
                 using(tok) {
@@ -219,17 +247,105 @@ internal static class Program
                 }
                 stage=Stage.ResumeChild;
                 if(ResumeThread(pi.thread)!=1)throw new IOException();
+                if(channel!=null)channel.Exchange(pi.process,pi.pid);
                 stage=Stage.WaitChild;
                 if(WaitForSingleObject(pi.process,15000)!=0)throw new IOException();
                 done=true;
                 stage=Stage.ChildExit;
-                if(!GetExitCodeProcess(pi.process,out uint code)||code!=0)throw new IOException();
+                if(!GetExitCodeProcess(pi.process,out uint code))throw Err();
+                if(code!=0)throw new IOException();
+                if(channel!=null)channel.VerifyClosed();
             } finally {
+                if(GetExitCodeProcess(pi.process,out uint observed)&&observed!=259)
+                    childExit=observed<=255?observed.ToString(System.Globalization.CultureInfo.InvariantCulture):"other";
                 if(!done){TerminateProcess(pi.process,2);WaitForSingleObject(pi.process,5000);}
                 CloseHandle(pi.thread);CloseHandle(pi.process);
             }
-        }finally{Environment.SetEnvironmentVariable("LOCALAPPDATA",previous,EnvironmentVariableTarget.Process);Marshal.FreeHGlobal(envBlock);if(initialized)DeleteProcThreadAttributeList(list);Marshal.FreeHGlobal(cap);Marshal.FreeHGlobal(list);}
+        }finally{Environment.SetEnvironmentVariable("LOCALAPPDATA",previous,EnvironmentVariableTarget.Process);Marshal.FreeHGlobal(envBlock);if(initialized)DeleteProcThreadAttributeList(list);if(handleList!=IntPtr.Zero)Marshal.FreeHGlobal(handleList);Marshal.FreeHGlobal(cap);Marshal.FreeHGlobal(list);}
     }
+    // Test-only: preconnect two ordinary desktop endpoints, then pass exactly
+    // one overlapped endpoint and one SYNCHRONIZE-only stop handle to the
+    // suspended confined native x86 child. No named pipe lookup inside child,
+    // broad ACL, credential, actual game, or network. The pipe PID may identify
+    // the original opener; this is strictly an OS capability experiment.
+    [SupportedOSPlatform("windows")]
+    sealed class IpcProbe : IDisposable
+    {
+        readonly NamedPipeServerStream server;
+        readonly NamedPipeClientStream client;
+        readonly EventWaitHandle stop=new(false,EventResetMode.ManualReset);
+        readonly EventWaitHandle omitted=new(false,EventResetMode.ManualReset);
+        IntPtr childStop;
+        bool closed;
+        public IntPtr Endpoint=>client.SafePipeHandle.DangerousGetHandle();
+        public IntPtr ChildStop=>childStop;
+        public string ChildArguments=>$"{Endpoint.ToInt64()} {childStop.ToInt64()} {omitted.SafeWaitHandle.DangerousGetHandle().ToInt64()} {Environment.ProcessId}";
+        public IpcProbe(){
+            stage=Stage.IpcSetup;
+            string name="llct1-"+Guid.NewGuid().ToString("N");
+            server=new(name,PipeDirection.InOut,1,PipeTransmissionMode.Byte,PipeOptions.Asynchronous|PipeOptions.CurrentUserOnly);
+            client=new(".",name,PipeDirection.InOut,PipeOptions.Asynchronous|PipeOptions.CurrentUserOnly);
+            try{
+                var connected=server.WaitForConnectionAsync();
+                client.Connect(2000);
+                connected.WaitAsync(TimeSpan.FromSeconds(3)).GetAwaiter().GetResult();
+                if(!SetHandleInformation(Endpoint,1,1)||
+                   !SetHandleInformation(omitted.SafeWaitHandle.DangerousGetHandle(),1,1)||
+                   !DuplicateHandle(GetCurrentProcess(),stop.SafeWaitHandle.DangerousGetHandle(),GetCurrentProcess(),out childStop,0x00100000,true,0))throw Err();
+                if(!GetNamedPipeClientProcessId(server.SafePipeHandle,out uint opener)||opener!=(uint)Environment.ProcessId)throw new IOException();
+            }catch{Dispose();throw;}
+        }
+        public void CloseParentDuplicates(){
+            if(closed)throw new InvalidOperationException();
+            client.Dispose();
+            if(childStop==IntPtr.Zero||!CloseHandle(childStop))throw Err();
+            childStop=IntPtr.Zero;closed=true;
+        }
+        public void Exchange(IntPtr exactProcess,uint exactPid){
+            stage=Stage.IpcExchange;
+            if(!closed||WaitForSingleObject(exactProcess,0)!=0x102||
+               !GetNamedPipeClientProcessId(server.SafePipeHandle,out uint reported)||
+               (reported!=(uint)Environment.ProcessId&&reported!=exactPid))throw new IOException();
+            ipcPidKind=reported==exactPid?"child":"opener";
+            // CIP2 self key epoch[0]=1, generation=1. No credentials or
+            // real positions; fixture uses exact codec with constants.
+            var greeting=new byte[28];greeting[0]=(byte)'C';greeting[1]=(byte)'I';greeting[2]=(byte)'P';greeting[3]=(byte)'2';greeting[4]=1;greeting[27]=1;
+            using var limit=new CancellationTokenSource(TimeSpan.FromSeconds(5));
+            server.WriteAsync(greeting,limit.Token).AsTask().WaitAsync(limit.Token).GetAwaiter().GetResult();
+            var p=new byte[13];server.ReadExactlyAsync(p,limit.Token).AsTask().WaitAsync(limit.Token).GetAwaiter().GetResult();
+            if(p[0]!=(byte)'P'||BinaryPrimitives.ReadUInt32BigEndian(p.AsSpan(1))!=0x3f800000u||
+               BinaryPrimitives.ReadUInt32BigEndian(p.AsSpan(5))!=0x40000000u||BinaryPrimitives.ReadUInt32BigEndian(p.AsSpan(9))!=0x40400000u)throw new IOException();
+            var t=new byte[42];t[0]=(byte)'T';t[1]=1;t[2]=1;t[25]=2;t[29]=1;
+            BinaryPrimitives.WriteUInt32BigEndian(t.AsSpan(30),0x40800000u);
+            BinaryPrimitives.WriteUInt32BigEndian(t.AsSpan(34),0x40a00000u);
+            BinaryPrimitives.WriteUInt32BigEndian(t.AsSpan(38),0x40c00000u);
+            server.WriteAsync(t,limit.Token).AsTask().WaitAsync(limit.Token).GetAwaiter().GetResult();
+            // Child validates the exact decoded snapshot before ACK. Then it
+            // waits only on the inherited stop capability, not an open pipe.
+            var ack=new byte[1];server.ReadExactlyAsync(ack,limit.Token).AsTask().WaitAsync(limit.Token).GetAwaiter().GetResult();
+            if(ack[0]!=0x7e||WaitForSingleObject(exactProcess,0)!=0x102||omitted.WaitOne(0)||stop.WaitOne(0))throw new IOException();
+            stage=Stage.IpcStop;
+            if(!stop.Set())throw new IOException();
+        }
+        public void VerifyClosed(){
+            stage=Stage.IpcStop;
+            if(!stop.WaitOne(0)||omitted.WaitOne(0))throw new IOException();
+            using var limit=new CancellationTokenSource(TimeSpan.FromSeconds(3));
+            var extra=new byte[1];
+            try{
+                if(server.ReadAsync(extra,limit.Token).AsTask().WaitAsync(limit.Token).GetAwaiter().GetResult()!=0)throw new InvalidDataException();
+            }catch(IOException e) when ((e.HResult&0xffff)==109){} // broken pipe = all client ends closed
+        }
+        public void Dispose(){
+            if(childStop!=IntPtr.Zero){CloseHandle(childStop);childStop=IntPtr.Zero;}
+            client.Dispose();server.Dispose();stop.Dispose();omitted.Dispose();
+        }
+    }
+    [DllImport("kernel32",SetLastError=true)]static extern bool SetHandleInformation(IntPtr handle,uint mask,uint flags);
+    [DllImport("kernel32",SetLastError=true)]static extern bool DuplicateHandle(IntPtr srcProcess,IntPtr src,IntPtr targetProcess,out IntPtr target,uint access,bool inherit,uint options);
+    [DllImport("kernel32",SetLastError=true)]static extern bool GetNamedPipeClientProcessId(SafePipeHandle pipe,out uint pid);
+    [DllImport("kernel32",SetLastError=true)]static extern bool ProcessIdToSessionId(uint pid,out uint session);
+    [DllImport("kernel32",SetLastError=true,CharSet=CharSet.Unicode,ExactSpelling=true)]static extern bool QueryFullProcessImageNameW(IntPtr process,uint flags,StringBuilder name,ref uint size);
     static Win32Exception Err()=>new(Marshal.GetLastWin32Error());
     [StructLayout(LayoutKind.Sequential)] struct Caps{public IntPtr sid,capabilities;public int count,reserved;}
     [StructLayout(LayoutKind.Sequential)] struct Startup {
