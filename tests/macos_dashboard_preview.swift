@@ -13,9 +13,11 @@ import CoreGraphics
 private struct PreviewContentMetrics {
     let samples: Int, bright: Int, detailColors: Int, populatedBands: Int
     let variance: Double
+    let placeholderYellow: Int, longestPlaceholderRun: Int
     var passed: Bool {
         samples > 0 && bright >= max(60, samples * 15 / 10_000) &&
-            detailColors >= 12 && populatedBands >= 3 && variance >= 0.0008
+            detailColors >= 12 && populatedBands >= 3 && variance >= 0.0008 &&
+            (placeholderYellow < 100 || longestPlaceholderRun < 16)
     }
 }
 private func contentMetrics(_ image: CGImage) throws -> PreviewContentMetrics {
@@ -32,10 +34,18 @@ private func contentMetrics(_ image: CGImage) throws -> PreviewContentMetrics {
     let y0 = 100, y1 = h-90
     var n=0, bright=0, sum=0.0, squared=0.0, colors=Set<Int>()
     var rows = [Int](repeating:0,count:5)
+    var placeholderYellow=0, longestPlaceholderRun=0
     for y in stride(from:y0,to:y1,by:2) {
+        var yellowRun=0
         for x in stride(from:236,to:w-20,by:2) {
             let i = (y*w+x)*4
             let r=Int(pixels[i]), g=Int(pixels[i+1]), b=Int(pixels[i+2])
+            // AppKit's forbidden-view marker is a broad saturated #FFCC00
+            // rectangle, unlike the launcher's muted gold brand #F4BD4E.
+            if r >= 253 && (202...206).contains(g) && b <= 3 {
+                placeholderYellow += 1; yellowRun += 1
+                longestPlaceholderRun = max(longestPlaceholderRun,yellowRun)
+            } else { yellowRun = 0 }
             let light = Double(r+g+b)/765.0
             n += 1; sum += light; squared += light*light
             colors.insert((r/8)*1024+(g/8)*32+b/8)
@@ -47,13 +57,14 @@ private func contentMetrics(_ image: CGImage) throws -> PreviewContentMetrics {
     guard n>0 else { throw CocoaError(.fileReadCorruptFile) }
     let mean=sum/Double(n)
     return PreviewContentMetrics(samples:n,bright:bright,detailColors:colors.count,
-        populatedBands:rows.filter{$0>=12}.count,variance:max(0,squared/Double(n)-mean*mean))
+        populatedBands:rows.filter{$0>=12}.count,variance:max(0,squared/Double(n)-mean*mean),
+        placeholderYellow:placeholderYellow,longestPlaceholderRun:longestPlaceholderRun)
 }
 private func verifyMainContent(_ image: CGImage, name: String) throws {
     let m=try contentMetrics(image)
-    print("Main content \(name): \(m.bright)/\(m.samples) bright, \(m.detailColors) color bins, \(m.populatedBands)/5 bands, variance \(m.variance)")
+    print("Main content \(name): \(m.bright)/\(m.samples) bright, \(m.detailColors) color bins, \(m.populatedBands)/5 bands, variance \(m.variance), placeholder yellow \(m.placeholderYellow), run \(m.longestPlaceholderRun)")
     guard m.passed else { throw NSError(domain:"LibertyLink.DashboardPreview",code:1,
-        userInfo:[NSLocalizedDescriptionKey:"Blank or incomplete main content: "+name]) }
+        userInfo:[NSLocalizedDescriptionKey:"Blank, incomplete or unsupported field rendering: "+name]) }
 }
 
 @main struct MacDashboardPreview {

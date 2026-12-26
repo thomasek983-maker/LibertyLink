@@ -109,6 +109,31 @@ private struct StatusChip: View {
     }
 }
 
+#if LL_DASHBOARD_PREVIEW
+// ImageRenderer cannot rasterize native AppKit TextField editing surfaces.
+// Only the synthetic, noninteractive preview shows this read-only value.
+// The real launcher continues to create the native TextField and binding.
+private struct DashboardStaticFieldReadout: View {
+    let placeholder: String
+    let value: String
+    @Environment(\.isEnabled) private var enabled
+    var body: some View {
+        Text(value.isEmpty ? placeholder : value)
+            .font(.system(size: 12))
+            .foregroundStyle(value.isEmpty || !enabled ? Color.llMuted : Color.llText)
+            .lineLimit(1).truncationMode(.middle)
+            .padding(.horizontal, 8)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .frame(height: 24)
+            .background(Color.llSidebar, in: RoundedRectangle(cornerRadius: 5))
+            .overlay(RoundedRectangle(cornerRadius: 5).stroke(Color.llLine, lineWidth: 1))
+            .opacity(enabled ? 1 : 0.7)
+            .accessibilityLabel(placeholder)
+            .accessibilityValue(value)
+    }
+}
+#endif
+
 @MainActor struct LibertyLinkDashboard: View {
     @StateObject private var model: Installer
     @AppStorage("LLMP_UI_LANGUAGE") private var language = Locale.current.language.languageCode?.identifier == "cs" ? "cs" : "en"
@@ -170,9 +195,9 @@ private struct StatusChip: View {
         }
         .overlay(alignment: .topTrailing) {
             if isPreview {
-                Text("SYNTHETIC PREVIEW").font(.system(size: 9, weight: .bold, design: .monospaced))
+                Text("SYNTHETIC PREVIEW · STATIC FIELDS").font(.system(size: 9, weight: .bold, design: .monospaced))
                     .padding(5).background(Color.llGold).foregroundStyle(Color.llBackground)
-                    .accessibilityLabel("Synthetic preview; no live server data")
+                    .accessibilityLabel("Synthetic preview; read-only field representations, no live server data")
             }
         }
         .alert(cz ? "Sestavit nativní hru?" : "Build native game?", isPresented: $installConfirm) {
@@ -533,11 +558,24 @@ private struct StatusChip: View {
         case .hostNotReady: return cz ? "Vlastní LAN zatím neprošla kontrolou." : "Your local LAN relay has not passed verification."
         }
     }
+    // Keep the same bindings, placeholders and native field style in the shipped UI.
+    // Preview-only readouts share the actual model values and parent field labels.
+    @ViewBuilder private func dashboardTextField(_ placeholder: String, text: Binding<String>) -> some View {
+        #if LL_DASHBOARD_PREVIEW
+        if isPreview {
+            DashboardStaticFieldReadout(placeholder: placeholder, value: text.wrappedValue)
+        } else {
+            TextField(placeholder, text: text)
+        }
+        #else
+        TextField(placeholder, text: text)
+        #endif
+    }
     private var directFields: some View {
         VStack(alignment: .leading, spacing: 12) {
             VStack(alignment: .leading, spacing: 5) {
                 Text(cz ? "Přezdívka (volitelná)" : "Nickname (optional)").font(.system(size: 11, weight: .semibold)).foregroundStyle(Color.llMuted)
-                TextField(cz ? "Přezdívka" : "Nickname", text: $model.nickname)
+                dashboardTextField(cz ? "Přezdívka" : "Nickname", text: $model.nickname)
                     .textFieldStyle(.roundedBorder)
                     .onChange(of: model.nickname) { if model.nicknameValid { model.save() } }
             }.disabled(model.busy || model.gameRunning)
@@ -547,13 +585,13 @@ private struct StatusChip: View {
             }
             VStack(alignment: .leading, spacing: 5) {
                 Text(cz ? "IP adresa serveru" : "Server IP address").font(.system(size: 11, weight: .semibold)).foregroundStyle(Color.llMuted)
-                TextField("192.168.1.10", text: $model.host).textFieldStyle(.roundedBorder)
+                dashboardTextField("192.168.1.10", text: $model.host).textFieldStyle(.roundedBorder)
                     .accessibilityLabel(cz ? "Privátní IPv4 adresa serveru" : "Private IPv4 server address")
             }.disabled(model.busy || model.gameRunning)
             HStack(alignment: .center, spacing: 10) {
                 VStack(alignment: .leading, spacing: 5) {
                     Text("Port").font(.system(size: 11, weight: .semibold)).foregroundStyle(Color.llMuted)
-                    TextField("27890", text: $model.port).textFieldStyle(.roundedBorder).frame(width: 92).accessibilityLabel("Port")
+                    dashboardTextField("27890", text: $model.port).textFieldStyle(.roundedBorder).frame(width: 92).accessibilityLabel("Port")
                 }.disabled(model.busy || model.gameRunning)
                 Spacer(minLength: 0)
                 if model.selectedServer != nil {
@@ -623,7 +661,7 @@ private struct StatusChip: View {
                         .font(.system(size: 11)).foregroundStyle(.orange)
                 }
                 Text(cz ? "Port hostovaného serveru" : "Hosting port").font(.system(size: 11, weight: .semibold)).foregroundStyle(Color.llMuted)
-                TextField("27890", text: $model.hostPort).frame(width: 112).textFieldStyle(.roundedBorder)
+                dashboardTextField("27890", text: $model.hostPort).frame(width: 112).textFieldStyle(.roundedBorder)
                     .accessibilityLabel(cz ? "Port hostovaného serveru" : "Hosting port")
                     .disabled(model.serverRunning || model.busy || model.gameRunning)
                 if !MacDashboardPolicy.hostingPort(model.hostPort) {
@@ -665,7 +703,7 @@ private struct StatusChip: View {
                         Circle().fill(model.installed ? Color.green : Color.orange).frame(width: 9, height: 9)
                     }
                     Divider().overlay(Color.white.opacity(0.06))
-                    TextField(cz ? "Složka obsahující GTAIV.exe" : "Folder containing GTAIV.exe", text: $model.game)
+                    dashboardTextField(cz ? "Složka obsahující GTAIV.exe" : "Folder containing GTAIV.exe", text: $model.game)
                         .textFieldStyle(.roundedBorder).disabled(model.busy || model.gameRunning)
                     HStack {
                         Button { model.select() } label: { Label(cz ? "VYBRAT SLOŽKU" : "BROWSE", systemImage: "folder") }.buttonStyle(ActionButtonStyle()).disabled(model.busy || model.gameRunning)

@@ -87,10 +87,20 @@ assert "#else\n        ScrollView { content() }" in wrapper
 assert "dashboardScroll {" in browser
 pages = section("private var pageContent:", "private var sessionBrowserPage:")
 assert "case .host:\n            dashboardScroll {" in pages and "hostCard" in pages
+field_wrapper = section("private func dashboardTextField", "private var directFields:")
+assert "#if LL_DASHBOARD_PREVIEW" in field_wrapper and "if isPreview" in field_wrapper
+assert "DashboardStaticFieldReadout(placeholder: placeholder, value: text.wrappedValue)" in field_wrapper
+assert field_wrapper.count("TextField(placeholder, text: text)") == 2
+assert "#else\n        TextField(placeholder, text: text)" in field_wrapper
+for value in ("$model.nickname", "$model.host", "$model.port", "$model.hostPort", "$model.game"):
+    assert any("dashboardTextField(" in line and value in line for line in ui.splitlines())
+assert 'Picker(cz ? "Síťové rozhraní" : "Network interface", selection: $model.bind)' in ui
+assert "SYNTHETIC PREVIEW · STATIC FIELDS" in ui
 fixture = (root / "tests/macos_dashboard_preview.swift").read_text(encoding="utf-8")
 assert "LibertyLinkDashboard(preview:state" in fixture and "ImageRenderer(content:view)" in fixture
 for state in (".ready", ".setup", ".empty", ".host"): assert "(" + state in fixture
 assert "try verifyMainContent(image,name:name)" in fixture
 assert fixture.index("try verifyMainContent(image,name:name)") < fixture.index("try data.write(to:output")
 assert "populatedBands >= 3" in fixture and "variance >= 0.0008" in fixture
+assert "placeholderYellow < 100 || longestPlaceholderRun < 16" in fixture
 print("Mac server-first dashboard source contract passed (not SwiftUI build or live gameplay).")
