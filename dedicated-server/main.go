@@ -618,13 +618,18 @@ func nativeDiscoveryReply(q []byte,host net.IP,port,count int)[]byte{
  return b
 }
 func nativeDiscoveryServe(c *net.UDPConn,host net.IP,port int,count *atomic.Int32){
+ nativeDiscoveryServeNamed(c,host,port,count,defaultLANName)
+}
+func nativeDiscoveryServeNamed(c *net.UDPConn,host net.IP,port int,count *atomic.Int32,name string){
  var buf [128]byte
  var last time.Time
  for{
   n,a,e:=c.ReadFromUDP(buf[:]);if e!=nil{return}
   now:=time.Now()
   if !localIP(a.IP.String())||now.Sub(last)<20*time.Millisecond{continue}
-  b:=nativeDiscoveryReply(buf[:n],host,port,int(count.Load()));if b==nil{continue}
+  b:=nativeDiscoveryReply(buf[:n],host,port,int(count.Load()))
+  if b==nil{b=namedDiscoveryReply(buf[:n],host,port,int(count.Load()),name)}
+  if b==nil{continue}
   last=now;_,_=c.WriteToUDP(b,a)
  }
 }
@@ -636,8 +641,10 @@ func run(args []string)error{
  bind:=fs.String("bind","127.0.0.1","explicit private IPv4 address")
  port:=fs.Int("port",nativePort,"native position UDP port")
  dp:=fs.Int("discovery-port",nativeDiscoveryPort,"LAN discovery port; 0 disables discovery")
+ name:=fs.String("name",defaultLANName,"LAN display title (1–32 ASCII letters/digits, spaces, - or _; no personal info)")
  parentPipe:=fs.Bool("parent-pipe",false,"exit when the owning launcher closes its stdin pipe")
  if e:=fs.Parse(args);e!=nil{return e}
+ if !validLANName(*name){return errors.New("invalid LAN display title: use 1–32 ASCII letters/digits, spaces, - or _; start and end with a letter or digit")}
  if !localIP(*bind)||*port<1024||*port>65535{return errors.New("use explicit local IPv4 and port 1024-65535")}
  if *dp!=0&&(*dp<1024||*dp>65535||*dp==*port){return errors.New("invalid discovery port")}
  if *parentPipe{info,e:=os.Stdin.Stat();if e!=nil||info.Mode()&os.ModeNamedPipe==0{return errors.New("--parent-pipe requires a launcher-owned stdin pipe")}}
@@ -647,7 +654,7 @@ func run(args []string)error{
  var count atomic.Int32
  if *dp!=0{
   d,e:=listenRelayUDP(&net.UDPAddr{IP:net.IPv4zero,Port:*dp});if e!=nil{return fmt.Errorf("discovery port: %w (use --discovery-port 0 to disable)",e)}
-  defer d.Close();go nativeDiscoveryServe(d,a.IP,*port,&count)
+  defer d.Close();go nativeDiscoveryServeNamed(d,a.IP,*port,&count,*name)
   fmt.Printf("Discovery UDP %d\n",*dp)
  }
  // A launcher-owned relay must not outlive the launcher. Ordinary manual
