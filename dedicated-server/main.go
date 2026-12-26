@@ -617,9 +617,9 @@ func nativeServeCount(c *net.UDPConn,count *atomic.Int32)error{
    if r:=hostWorld.receiptPacket(p.id,incarnation,hostStory,peers,now);r!=nil{_,_=c.WriteToUDP(r,a)}
    continue
   }
-  if n==hostWorldAckSize&&string(buf[:8])==hostWorldAck{
-   p,ok:=peers[a.String()];guest,inc,host,epoch,applied,received,valid:=parseHostWorldAck(buf[:n]);if !ok||!valid{continue}
-   _=hostWorld.acknowledge(p,hostStory,guest,inc,host,epoch,applied,received,incarnation,now);continue
+  if n>=hostWorldAckSize&&string(buf[:8])==hostWorldAck{
+   p,ok:=peers[a.String()];guest,inc,host,epoch,ids,received,valid:=parseHostWorldAck(buf[:n]);if !ok||!valid{continue}
+   _=hostWorld.acknowledge(p,hostStory,guest,inc,host,epoch,ids,received,incarnation,now);continue
   }
   // LLW1 carries bounded, owner-authenticated snapshots of original-world entities.
   if n>=worldHeaderSize&&string(buf[:8])==worldMagic{

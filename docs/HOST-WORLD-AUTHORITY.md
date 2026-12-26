@@ -140,17 +140,19 @@ No GTA runtime was available.
 
 Guest replicas are chosen nearest-first (20 m hysteresis) when the host sends
 more records than the guest replica cap (still 9 per kind, a crash guard).
-Each guest reports, at most twice a second, how many replicas it actually
-holds and how many records it received for the host's current epoch:
+Each guest reports, at most twice a second, the IDs of the replicas it
+actually holds and how many records it received for the host's current epoch:
 
 | Message | Fields after magic |
 |---|---|
-| `LLW2AK00` (40 B, guest to relay) | guest u64, relay incarnation u64, host u64, epoch u32, applied u16, received u16 |
+| `LLW2AK00` (40 + 8n B, guest to relay, n <= 112) | guest u64, relay incarnation u64, host u64, epoch u32, n u16, received u16, then the n network IDs of replicas the guest actually holds |
 | `LLW2RC00` (28 + 18n B, relay to host only, n <= 8) | recipient u64, incarnation u64, epoch u32; per guest: guest u64, relay committed sequence u32, applied u16, received u16, age ms u16 |
 
 The relay accepts a receipt only from a fresh registered non-host peer for the
 current host, epoch and incarnation while a committed cut exists, stamps it
 with its own committed sequence, sends receipts only to the host (after the
 host's LLW2 poll), expires them after 1.5 s and drops them on any epoch change.
-Old relays ignore `LLW2AK00`; old clients ignore `LLW2RC00`. A receipt is a
-count, not per-entity proof and never permission to suppress anything.
+Old relays ignore `LLW2AK00`; old clients ignore `LLW2RC00`. The relay
+counts only listed IDs that are in its current committed cut (an ID names one
+entity generation of one epoch), so stale or invented IDs never count. A
+receipt is never permission to suppress anything.

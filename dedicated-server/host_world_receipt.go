@@ -7,9 +7,10 @@ import (
 	"time"
 )
 
-// LLW2 guest receipts: what each guest actually holds of the host's current
-// committed cut (local replicas it created, records it received). Reported
-// to the host only. A receipt is an observation, never permission to
+// LLW2 guest receipts: the network IDs of the replicas a guest actually holds
+// and how many records it received. Only IDs in the relay's current committed
+// cut count (an ID names one entity generation of one epoch). Reported to the
+// host only. A receipt is an observation, never permission to
 // suppress or delete anything.
 const (
 	hostWorldAck           = "LLW2AK00"
@@ -28,23 +29,26 @@ type hostWorldReceipt struct {
 	seen              time.Time
 }
 
-func parseHostWorldAck(b []byte) (guest, inc, host uint64, epoch uint32, applied, received uint16, ok bool) {
-	if len(b) != hostWorldAckSize || string(b[:8]) != hostWorldAck {
+func parseHostWorldAck(b []byte) (guest, inc, host uint64, epoch uint32, ids []uint64, received uint16, ok bool) {
+	if len(b) < hostWorldAckSize || (len(b)-hostWorldAckSize)%8 != 0 || (len(b)-hostWorldAckSize)/8 > hostWorldMax || string(b[:8]) != hostWorldAck {
 		return
 	}
 	guest = binary.BigEndian.Uint64(b[8:16])
 	inc = binary.BigEndian.Uint64(b[16:24])
 	host = binary.BigEndian.Uint64(b[24:32])
 	epoch = binary.BigEndian.Uint32(b[32:36])
-	applied = binary.BigEndian.Uint16(b[36:38])
+	applied := binary.BigEndian.Uint16(b[36:38])
 	received = binary.BigEndian.Uint16(b[38:40])
-	ok = guest != 0 && inc != 0 && host != 0 && epoch != 0 && guest != host && applied <= received && received <= hostWorldMax
+	for o := hostWorldAckSize; o < len(b); o += 8 {
+		ids = append(ids, binary.BigEndian.Uint64(b[o:o+8]))
+	}
+	ok = guest != 0 && inc != 0 && host != 0 && epoch != 0 && guest != host && int(applied) == len(ids) && applied <= received && received <= hostWorldMax
 	return
 }
 
 // Accept only for the current host epoch, from a registered fresh guest, while
 // a committed observation exists. The committed sequence is the relay's own.
-func (s *hostWorldAuthority) acknowledge(p nativePeer, h storyHost, guest, inc, host uint64, epoch uint32, applied, received uint16, relayInc uint64, now time.Time) bool {
+func (s *hostWorldAuthority) acknowledge(p nativePeer, h storyHost, guest, inc, host uint64, epoch uint32, ids []uint64, received uint16, relayInc uint64, now time.Time) bool {
 	if p.id != guest || p.id == h.id || inc != relayInc || host != h.id || epoch != h.epoch || h.active || s.owner != h.id || s.epoch != h.epoch ||
 		s.seen.IsZero() || now.Before(s.seen) || now.Sub(s.seen) > hostWorldLease || now.Before(p.seen) || now.Sub(p.seen) > nativeTTL {
 		return false
@@ -54,6 +58,14 @@ func (s *hostWorldAuthority) acknowledge(p nativePeer, h storyHost, guest, inc, 
 	}
 	if _, known := s.receipts[guest]; !known && len(s.receipts) >= hostWorldReceiptMax {
 		return false
+	}
+	applied := uint16(0)
+	seen := map[uint64]bool{}
+	for _, id := range ids {
+		if _, live := s.active[id]; live && !seen[id] {
+			seen[id] = true
+			applied++
+		}
 	}
 	s.receipts[guest] = hostWorldReceipt{guest, s.committed, applied, received, now}
 	return true

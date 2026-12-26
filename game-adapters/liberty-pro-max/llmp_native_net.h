@@ -663,8 +663,12 @@ inline std::vector<std::vector<uint8_t>> host_world_upload(uint64_t host,uint64_
 inline constexpr size_t host_world_ack_size=40,host_world_receipt_header=28,host_world_receipt_record=18,host_world_receipt_max=8;
 struct HostWorldReceipt{uint64_t guest=0;uint32_t committed=0;uint16_t applied=0,received=0,age_ms=0;};
 struct HostWorldReceipts{uint64_t incarnation=0;uint32_t epoch=0;std::vector<HostWorldReceipt> guests;Clock::time_point seen{};};
-inline std::array<uint8_t,host_world_ack_size> host_world_ack(uint64_t guest,uint64_t inc,uint64_t host,uint32_t epoch,uint16_t applied,uint16_t received){
- std::array<uint8_t,host_world_ack_size> b{};std::memcpy(b.data(),"LLW2AK00",8);put64(b.data()+8,guest);put64(b.data()+16,inc);put64(b.data()+24,host);host_world_put32(b.data()+32,epoch);put16(b.data()+36,applied);put16(b.data()+38,received);return b;
+// The listed IDs are the replicas this guest actually holds; the relay counts
+// only those in its current committed cut.
+inline std::vector<uint8_t> host_world_ack(uint64_t guest,uint64_t inc,uint64_t host,uint32_t epoch,const std::vector<uint64_t>& applied,uint16_t received){
+ if(applied.size()>host_world_max||applied.size()>received)return {};
+ std::vector<uint8_t> b(host_world_ack_size+8*applied.size());std::memcpy(b.data(),"LLW2AK00",8);put64(b.data()+8,guest);put64(b.data()+16,inc);put64(b.data()+24,host);host_world_put32(b.data()+32,epoch);put16(b.data()+36,uint16_t(applied.size()));put16(b.data()+38,received);
+ for(size_t i=0;i<applied.size();++i)put64(b.data()+host_world_ack_size+8*i,applied[i]);return b;
 }
 inline bool parse_host_world_receipts(const uint8_t* b,size_t n,uint64_t own,HostWorldReceipts& out){
  if(n<host_world_receipt_header||std::memcmp(b,"LLW2RC00",8)||(n-host_world_receipt_header)%host_world_receipt_record||(n-host_world_receipt_header)/host_world_receipt_record>host_world_receipt_max||get64(b+8)!=own||!own)return false;
@@ -1048,6 +1052,8 @@ public:
  // Call once per frame before tick(); an invalid pose keeps legacy order.
  void focus(Pose p){focus_=p;focus_known_=valid(p);}
  const Stats& stats()const{return stats_;}
+ // Network IDs of replicas that currently exist locally.
+ std::vector<uint64_t> live_ids()const{std::vector<uint64_t> v;for(const auto& r:replicas)if(r.second.handle)v.push_back(r.first);std::sort(v.begin(),v.end());return v;}
  template<class Create,class Usable,class Move,class Release>
  void tick(bool allowed,uint64_t host,const std::vector<WorldEntity>& world,Clock::time_point now,Create create,Usable usable,Move move,Release release){
   const auto discard=[&](Replica& r){if(r.handle){
@@ -2699,11 +2705,11 @@ class Client {
   auto batch=host_world_upload(own,inc,h.epoch,host_world_upload_seq_+1,flags,records);if(batch.empty())return false;++host_world_upload_seq_;host_world_uploaded_=now;bool ok=true;for(const auto& b:batch)if(send(fd,reinterpret_cast<const char*>(b.data()),static_cast<int>(b.size()),0)!=static_cast<int>(b.size()))ok=false;return ok;
  }
  // Guest: report what this machine holds of the current host cut (<=2 Hz).
- bool send_host_world_receipt(uint16_t applied,uint16_t received,Clock::time_point now=Clock::now()){
+ bool send_host_world_receipt(const std::vector<uint64_t>& applied,uint16_t received,Clock::time_point now=Clock::now()){
   const auto o=host_world_status(now);const auto h=story(now);
-  if(fd==invalid||!own||!o.observation||!o.host||o.host==own||h.id!=o.host||h.active||applied>received||received>host_world_max||
+  if(fd==invalid||!own||!o.observation||!o.host||o.host==own||h.id!=o.host||h.active||applied.size()>received||received>host_world_max||
      (host_world_acked_!=Clock::time_point{}&&now>=host_world_acked_&&now-host_world_acked_<std::chrono::milliseconds(500)))return false;
-  const auto b=host_world_ack(own,o.incarnation,o.host,o.epoch,applied,received);
+  const auto b=host_world_ack(own,o.incarnation,o.host,o.epoch,applied,received);if(b.empty())return false;
   if(send(fd,reinterpret_cast<const char*>(b.data()),static_cast<int>(b.size()),0)!=static_cast<int>(b.size()))return false;
   host_world_acked_=now;return true;
  }
