@@ -598,6 +598,17 @@ inline bool parse_host_waypoint(const uint8_t* b,size_t n,HostWaypoint& w){
  float coords[3];for(int i=0;i<3;++i){uint32_t x=0;for(int j=0;j<4;++j)x=(x<<8)|b[24+i*4+j];coords[i]=unbits(x);if(!std::isfinite(coords[i])||std::abs(coords[i])>10000||(!w.present&&coords[i]!=0))return false;}
  w.pose={coords[0],coords[1],coords[2],0};return true;
 }
+// LLS2 has no separate epoch/revision field. Require current host identity
+// and keep the sample sequence after expiry; a same-sequence withdrawal
+// is valid but cannot be undone by the delayed original present packet.
+inline bool accept_host_waypoint(HostWaypoint& old,HostWaypoint next,const HostStoryState& host,Clock::time_point now){
+ if(!host.id||next.id!=host.id)return false;
+ if(old.seen!=Clock::time_point{}&&old.id==next.id){
+  const int32_t delta=int32_t(next.seq-old.seq);
+  if(delta<0||(delta==0&&(next.present||!old.present)))return false;
+ }
+ next.seen=now;old=next;return true;
+}
 // LLS6: a script-authored GPS route hint, not mission execution/progress.
 inline bool route_hints_enabled(){const char* v=std::getenv("LLMP_SYNC_MISSION_ROUTE");return v&&std::string_view(v)=="1";}
 class MissionRouteObservation {
@@ -1484,8 +1495,7 @@ class Client {
    }
    if(n==static_cast<decltype(n)>(waypoint_size)&&std::memcmp(data.data(),"LLS2DN00",8)==0){
     HostWaypoint w{};if(!parse_host_waypoint(data.data(),size_t(n),w))continue;
-    if(host_waypoint.id==w.id&&host_waypoint.seen!=Clock::time_point{}&&int32_t(w.seq-host_waypoint.seq)<0&&now-host_waypoint.seen<std::chrono::seconds(3))continue;
-    w.seen=now;host_waypoint=w;continue;
+    accept_host_waypoint(host_waypoint,w,story(now),now);continue;
    }
    if(n==static_cast<decltype(n)>(relay_incarnation_size)&&!std::memcmp(data.data(),"LLR1DN00",8)){
     RelayIncarnationReceipt receipt{};
@@ -1495,7 +1505,7 @@ class Client {
    if(n==static_cast<decltype(n)>(story_packet_size)&&std::memcmp(data.data(),"LLS1DN00",8)==0){
     HostStoryState state{};if(!parse_host_story(data.data(),size_t(n),state))continue;
     const auto previous_host = host_story.id;const auto previous_epoch=host_story.epoch;
-    if (accept_host_story(host_story,state,now)){if(previous_host!=host_story.id){host_waypoint={};host_result={};}else if(!result_epoch_matches(host_story,host_result.epoch))host_result={};if(previous_host!=host_story.id||previous_epoch!=host_story.epoch){host_mission_candidate={};host_mission_cue={};host_environment={};host_route={};host_actors={};host_scene_camera={};}}
+    if (accept_host_story(host_story,state,now)){if(previous_host!=host_story.id){if(host_story.id&&host_waypoint.id!=host_story.id)host_waypoint={};else if(!host_story.id){host_waypoint.present=false;host_waypoint.pose={};}host_result={};}else if(!result_epoch_matches(host_story,host_result.epoch))host_result={};if(previous_host!=host_story.id||previous_epoch!=host_story.epoch){host_mission_candidate={};host_mission_cue={};host_environment={};host_route={};host_actors={};host_scene_camera={};}}
     continue;
    }
    if(n==static_cast<decltype(n)>(nickname_packet_size)&&std::memcmp(data.data(),"LLP1NAMD",8)==0){

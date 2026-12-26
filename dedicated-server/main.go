@@ -333,6 +333,13 @@ func waypointPacket(w hostWaypoint,magic string)[]byte{
  for i,v:=range []float32{w.x,w.y,w.z}{binary.BigEndian.PutUint32(b[24+4*i:28+4*i],math.Float32bits(v))}
  return b
 }
+// Expiring the marker does not expire the last accepted host sequence.
+// Keep the cleared marker as a watermark while this same identity holds
+// authority (including a temporary absence). A new host gets a fresh state.
+func syncHostWaypoint(w *hostWaypoint,host storyHost,now time.Time){
+ if host.id!=0&&w.id!=host.id{*w=hostWaypoint{};return}
+ if host.id==0||(!w.seen.IsZero()&&now.Sub(w.seen)>nativeTTL){w.present=false;w.x,w.y,w.z=0,0,0}
+}
 func applyHostWaypoint(w *hostWaypoint,in hostWaypoint,host storyHost,p nativePeer,now time.Time)bool{
  if host.id==0||host.id!=p.id||in.id!=p.id||now.Sub(host.seen)>nativeTTL||now.Sub(p.seen)>nativeTTL{return false}
  if w.id==in.id&&!w.seen.IsZero()&&(!nativeNewer(in.seq,w.seq)||now.Sub(w.seen)<250*time.Millisecond){return false}
@@ -399,7 +406,7 @@ func nativeServeCount(c *net.UDPConn,count *atomic.Int32)error{
    actors=hostMissionActors{};hits=missionHitState{};route=hostMissionRoute{};camera=sceneCamera{}
   }
   syncEnvironment(&environment,hostStory,now)
-  if waypoint.id!=hostStory.id||!waypoint.seen.IsZero()&&now.Sub(waypoint.seen)>nativeTTL{waypoint=hostWaypoint{}}
+  syncHostWaypoint(&waypoint,hostStory,now)
   if count!=nil{count.Store(int32(len(peers)))}
   if e!=nil{if ne,ok:=e.(net.Error);ok&&ne.Timeout(){flushWorld(now);continue};return e}
   // Flush any pending generation before another datagram is processed
