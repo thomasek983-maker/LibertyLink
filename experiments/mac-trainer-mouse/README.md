@@ -92,3 +92,106 @@ pointer/retina/fullscreen behavior, and prove with a real game that
 captured clicks do not fire/aim/drive or leak on close/focus loss. Test
 pre-existing game state and all guest input paths. If any condition cannot
 be proven, retain the existing honest keyboard-only mode.
+
+## Apple ARM64 actual source compile/link gate (separate experiment)
+
+The pinned LPM `CMakeLists.txt` only creates `gtaiv` when
+`recomp_add_lifted(gtaiv_lifted, generated)` finds lifted proprietary game
+code. **Neither LPM nor GTA IV is required for this gate.** Standalone
+x86recomp's own `CMakeLists.txt` defines:
+
+- `recomp_runtime` SHARED, containing the actual changed
+  `user32_window.cpp` and `user32_input.cpp`, and linking
+  `recomp_image`, `recomp_x87`, SDL3, Threads and private `recomp_gfx`;
+- `recomp_dinput8` SHARED, containing the actual changed `dinput8.cpp`
+  and linking `recomp_runtime` and `recomp_xinput` (which also links runtime).
+
+Only those two build targets are requested. No EXE, generated source, game
+assets, Steam login, user account, save data, application launch, library
+load, installation, or runtime provider caller is involved. Keep the output
+on an isolated Apple ARM64 runner, outside a real game or original checkout.
+
+### Fast checkpoint: compile the three genuine translation units
+
+On an **approved isolated native ARM64 Mac** with Xcode/CLT, macOS SDK
+15+, Python 3, Git and an installed approved SDL3 development prefix:
+
+```sh
+# Obtain clean public runtime source separately only if not already supplied.
+# git init /tmp/x86recomp-public && git -C /tmp/x86recomp-public fetch --depth=1 \
+#   https://github.com/Awis13/x86recomp.git 81f4bd71c2bf61ebb39fc3ec361c2be406ad91e3
+# git -C /tmp/x86recomp-public checkout --detach FETCH_HEAD
+SDL3_PREFIX="$(brew --prefix sdl3)" bash experiments/mac-trainer-mouse/validate_apple.sh \
+  objects /tmp/x86recomp-public /tmp/ll-mouse-apple-objects
+```
+
+Set `SDL3_PREFIX` explicitly if SDL3 is provisioned outside Homebrew.
+The script does not install or fetch packages. It rejects non-native ARM64
+hosts, wrong source pin, dirty source or existing output. It clones the clean
+public pinned source locally, runs the exact-source facade tests, applies
+the independent source patch in the new directory, and compiles **all three
+actual upstream TUs** against real SDL3 and Apple SDK headers with Apple's
+Clang C++20, arm64-macos15 target, shared-library/export definitions and the
+upstream `RelWithDebInfo` / `-ftls-model=initial-exec` flags. It checks
+Mach-O arm64 architecture and experimental symbol presence/import in each
+object. This checkpoint does not prove dylib link or behavior. Success is
+explicitly labeled `PASS APPLE_ARM64_ACTUAL_OBJECTS (not linked...)`.
+
+### Full source link checkpoint
+
+The pinned upstream CMake requires version ≥3.25, Ninja, pkg-config, SDL3
+CMake config, glslang and SPIRV-Cross CMake configs + their CLI shader tools,
+an LLVM 22 root with `lib/libLLVMDemangle.a`, and the pinned public source
+dependencies below. A full link also builds `recomp_gfx` with genuine
+Metal/MetalFX and Apple frameworks; **macOS SDK 26+** is required because
+`rt_denoise.mm` uses SDK-declared MTLFX temporal denoiser types (an
+`@available` runtime guard is insufficient on an older SDK). The
+deployment target can still be 15.0. ffmpeg is discovered optionally at
+configure but video and audio targets are not needed by these two targets.
+The lifter and x64 CRT dependencies are configured even when not built.
+
+Review/provision these public dependencies at exact upstream-pinned commits
+before invoking the link mode; no dependency fetch is performed by the
+validation script. If not already present, a separately approved provisioning
+step can clone/fetch and detach these public commits (as for x86recomp above):
+
+| Local source directory | Public upstream | Exact commit |
+|---|---|---|
+| `SOFTFLOAT_SRC` | github.com/ucb-bar/berkeley-softfloat-3 | `5c06db33fc1e2130f67c045327b0ec949032df1d` |
+| `COREMATH_SRC` | gitlab.inria.fr/core-math/core-math.git | `74fcd1094a316164c94481f40f5c9658439bee63` |
+| `ZYDIS_SRC` | github.com/zyantific/zydis | `a2278f1d254e492f6a6b39f6cb5d1f5d515659dc` |
+
+Initialize the Zydis `dependencies/zycore` submodule at its exact gitlink
+(`git -C "$ZYDIS_SRC" submodule update --init --recursive dependencies/zycore`);
+the script checks that SHA and cleanliness. If the public CORE-MATH server
+or any package/pin is unavailable, the link gate is blocked: do not substitute
+another source, stub the API, or claim a successful dylib link.
+
+```sh
+export SOFTFLOAT_SRC=/tmp/softfloat-public
+export COREMATH_SRC=/tmp/coremath-public
+export ZYDIS_SRC=/tmp/zydis-public
+export SDL3_PREFIX="$(brew --prefix sdl3)"
+export GLSLANG_PREFIX="$(brew --prefix glslang)"
+export SPIRV_CROSS_PREFIX="$(brew --prefix spirv-cross)"
+export LLVM_PREFIX="$(brew --prefix llvm@22)"
+bash experiments/mac-trainer-mouse/validate_apple.sh link \
+  /tmp/x86recomp-public /tmp/ll-mouse-apple-link
+```
+
+This first performs the genuine object checkpoint, then runs standalone
+upstream CMake with explicit Apple compilers, SDK, arm64 architecture,
+15.0 deployment, C++20, pinned `FETCHCONTENT_SOURCE_DIR_*` overrides and
+`FETCHCONTENT_FULLY_DISCONNECTED=ON`. It builds only `recomp_runtime
+recomp_dinput8` using their original target definitions. The gate checks
+both produced dylibs with `lipo`, `nm` and `otool -L` (ARM64, runtime
+exported capture API, DI quiesce registration import and linkage against
+the actual runtime). No dylib is loaded. Link success is explicitly
+labeled `PASS APPLE_ARM64_RUNTIME_DYLIB_LINK (not loaded...)`.
+
+**Evidence boundary:** the source and shell script were prepared/audited in a
+Linux workspace; Bash syntax and rejection of Linux were checked there,
+but the actual Apple compilation and dylib link require the approved native
+runner to execute the above script. Both checkpoints are independent of
+real mouse/game testing. Production keyboard-only mode and the opt-in
+experiment's no-caller/default-off boundary remain unchanged.
