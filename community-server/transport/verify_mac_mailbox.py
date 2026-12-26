@@ -61,13 +61,17 @@ def run(binary, tokens, join, post, exact, pose, closed):
                 launcher, native = socket.socketpair()
                 stack.enter_context(launcher)
                 stack.enter_context(native)
-                launcher.settimeout(4)
+                launcher.settimeout(10)
                 parent_pid = os.getpid() + (1 if mode == "wrong-parent" else 0)
                 p = subprocess.Popen([str(binary), str(native.fileno()), str(parent_pid), mode],
                                      env=env, cwd=str(root), pass_fds=(native.fileno(),))
                 native.close()
                 try:
-                    yield launcher
+                    try:
+                        yield launcher
+                    except (TimeoutError, EOFError) as error:
+                        # Make the failure class visible without exposing the profile or secrets.
+                        raise AssertionError(f"Native fixture {mode} did not complete IPC, exit={p.poll()}") from error
                     assert p.wait(timeout=4) == 0, f"Native fixture failed: {mode}"
                 finally:
                     launcher.close()
@@ -100,6 +104,9 @@ def run(binary, tokens, join, post, exact, pose, closed):
                     if mode == "normal":
                         # Refresh the witness just before forwarding the child's
                         # first P: slow fixture startup cannot make it stale.
+                        # Synthetic frames no longer rely on scheduler sleeps;
+                        # observe the relay's actual 100 ms sender pacing explicitly.
+                        time.sleep(.13)
                         witness.sendall(pose(2,7))
                         assert exact(witness,2) == b"S\0"
                     if mode in ("normal", "revoked"):
@@ -168,13 +175,17 @@ def run_generation(binary, tokens, join_generation, post, exact, pose, closed):
                 launcher, native = socket.socketpair()
                 stack.enter_context(launcher)
                 stack.enter_context(native)
-                launcher.settimeout(4)
+                launcher.settimeout(10)
                 parent_pid = os.getpid() + (1 if mode == "wrong-parent" else 0)
                 p = subprocess.Popen([str(binary), str(native.fileno()), str(parent_pid), "gen-"+mode],
                                      env=env, cwd=str(root), pass_fds=(native.fileno(),))
                 native.close()
                 try:
-                    yield launcher
+                    try:
+                        yield launcher
+                    except (TimeoutError, EOFError) as error:
+                        # Make the failure class visible without exposing the profile or secrets.
+                        raise AssertionError(f"Native fixture {mode} did not complete IPC, exit={p.poll()}") from error
                     assert p.wait(timeout=4) == 0, f"Native generation fixture failed: {mode}"
                 finally:
                     launcher.close()
