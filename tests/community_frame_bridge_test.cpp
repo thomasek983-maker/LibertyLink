@@ -33,4 +33,21 @@ int main(){
     unsafe=safe;unsafe.free_roam=false;
     assert(!mb.offer(unsafe,t+1701ms));
     assert(!mb.try_snapshot(out,t+1702ms));
+    FrameMailbox stalled;
+    safe.position={1,2,3};
+    assert(stalled.offer(safe,t));auto stale=stalled.take(t);assert(stale);
+    assert(!stalled.can_send(*stale,t+251ms));
+    assert(!stalled.publish(*stale,data,t+500ms)); // no new native frames
+    assert(!stalled.try_snapshot(out,t+501ms));
+    FrameMailbox fresh;
+    assert(fresh.offer(safe,t));auto request=fresh.take(t);assert(request);
+    assert(fresh.offer(safe,t+200ms));
+    assert(fresh.publish(*request,data,t+220ms));
+    FrameMailbox::Moment captured{};
+    assert(fresh.try_snapshot(out,t+221ms,&captured)&&captured==t);
+    assert(!fresh.publish(*request,data,t+222ms)); // one response per capture
+    // A recent response cannot extend the age of the original request.
+    assert(fresh.offer(safe,t+740ms));
+    assert(!fresh.try_snapshot(out,t+751ms));
+    fresh.suspend();assert(!fresh.can_send(*request,t+752ms));
 }
