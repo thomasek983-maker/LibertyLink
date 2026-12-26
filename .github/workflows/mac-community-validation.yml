@@ -1,0 +1,53 @@
+name: Isolated Mac Community profile and frame validation
+on:
+  push:
+    branches:
+      - validation/mac-hosted-community-profile-frame-20261226
+permissions:
+  contents: read
+jobs:
+  mac-profile-frame:
+    if: github.repository == 'thomasek983-maker/LibertyLink' && github.ref == 'refs/heads/validation/mac-hosted-community-profile-frame-20261226'
+    runs-on: macos-15
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
+      - name: Require ephemeral GitHub-hosted Mac
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$RUNNER_ENVIRONMENT" = github-hosted
+          test "$(uname -s)" = Darwin
+          uname -m
+          xcrun swiftc --version
+      - name: Run real native profile and frame fixtures
+        shell: bash
+        run: |
+          set -euo pipefail
+          tmp="$RUNNER_TEMP/ll-community"
+          mkdir "$tmp"
+          xcrun clang++ -std=c++20 -Wall -Wextra -Werror tests/mac_community_profile_probe.cpp -o "$tmp/probe"
+          xcrun clang++ -std=c++20 -Wall -Wextra -Werror -pthread tests/mac_community_frame_test.cpp -o "$tmp/frame"
+          python3 tests/mac_community_profile_probe.py "$tmp/probe"
+          "$tmp/frame"
+          xcrun swiftc -disable-sandbox -swift-version 5 -parse-as-library desktop/macos/MacCommunityProfile.swift tests/macos_community_profile_test.swift -o "$tmp/launcher"
+          "$tmp/launcher" "$tmp/probe"
+      - name: Verify pinned native source transform and trainer regression
+        shell: bash
+        run: |
+          set -euo pipefail
+          upstream="$RUNNER_TEMP/lpm"
+          git init "$upstream"
+          git -C "$upstream" fetch --no-tags --depth 1 https://github.com/Awis13/liberty-pro-max.git 9bc800e54577fe1d6b11d122e1e016a362473b6e
+          git -C "$upstream" checkout --detach FETCH_HEAD
+          python3 tools/verify_upstream.py macos "$upstream"
+          python3 tests/trainer_permission_fixture.py "$upstream"
+          python3 tools/patch_liberty_pro_max.py "$upstream" 9bc800e54577fe1d6b11d122e1e016a362473b6e
+      - name: Compile real launcher source (no game or artifacts)
+        shell: bash
+        run: |
+          set -euo pipefail
+          xcrun swiftc -disable-sandbox -swift-version 5 -parse-as-library -O -target arm64-apple-macos15.0 desktop/macos/LibertyLink.swift desktop/macos/MacSaveProtection.swift desktop/macos/LauncherDashboard.swift desktop/macos/StructuredDiagnostics.swift desktop/macos/MacCommunityProfile.swift -o "$RUNNER_TEMP/LibertyLink"
+          test -x "$RUNNER_TEMP/LibertyLink"
