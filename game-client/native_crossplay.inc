@@ -594,6 +594,35 @@ static void LLMPZombieFrame(bool network_active,n::Ped me,llmp_native::Clock::ti
  wave.tick(state,self,LLMPMiniAccess(false,me)==MiniAccess::Ready&&playable&&!n::IsCharInAnyCar(me),me,pose,now,ops,send);
 }
 
+// Windows LAN host ambient observations belong to one positively known
+// authority epoch. The relay tombstones retired IDs even when a host loses
+// and regains authority between our frames. Never recycle the old metadata
+// track on a new epoch; normal local game entities themselves are untouched.
+struct WindowsAmbientHostScope {
+  uint64_t owner=0;
+  uint32_t epoch=0;
+  bool invalidated=true;
+  template<class Reset>
+  bool observe(bool ready,uint64_t self,const llmp_native::HostStoryState& host,
+               llmp_native::Clock::time_point now,Reset reset){
+    const bool known=ready&&self&&host.id==self&&host.epoch&&!host.active&&
+      host.seen!=llmp_native::Clock::time_point{}&&now>=host.seen&&now-host.seen<std::chrono::seconds(3);
+    const uint64_t next_owner=known?self:0;
+    const uint32_t next_epoch=known?host.epoch:0;
+    if(invalidated||owner!=next_owner||epoch!=next_epoch)reset();
+    owner=next_owner;epoch=next_epoch;invalidated=false;
+    return known;
+  }
+  void invalidate(){invalidated=true;}
+};
+struct WindowsAmbientHostScopeFrame {
+  WindowsAmbientHostScope& scope;
+  bool refreshed=false;
+  // Early native/game phase return means there was no authority observation
+  // this frame. Reacquire next time before sending any cached ambient record.
+  ~WindowsAmbientHostScopeFrame(){if(!refreshed)scope.invalidate();}
+};
+
 // Generation-keyed Community remote presentation. This is separate from all
 // LAN/trainer/story state; the trusted profile coordinator still controls worker
 // creation and no legacy (CIP1) snapshot can create an entity.
@@ -633,6 +662,8 @@ void llmp_native_tick() {
   trainer_session_rights=0;
   AvatarFrameGuard avatar_guard;
   GuestMissionVisualFrameGuard story_visual_frame;
+  static WindowsAmbientHostScope ambient_host_scope;
+  WindowsAmbientHostScopeFrame ambient_host_frame{ambient_host_scope};
   if(llmp_native_host().empty()){static bool logged=false;if(!logged){logged=true;log::error("LLMP: native mode selected but configuration is invalid");}return;}
   static bool entered=false;if(!entered){entered=true;log::info("LLMP: native crossplay frame active (LLN3), server {}",llmp_native_host());}
   const auto replica_mode=llmp_replica_mode();
@@ -1077,10 +1108,20 @@ void llmp_native_tick() {
   const bool moving_traffic=moving_traffic_sync_enabled()&&n::handler(0x05801768u)&&n::handler(0x37C85316u);
   const bool parked_natives=(ambient_vehicle_sync_enabled()||moving_traffic)&&cars_ready&&n::handler(0x0A7E36E5u)&&n::handler(0x7A422E14u)&&n::handler(0x2AAB340Au)&&n::handler(0x2BC64736u);
   const auto parked_story=client.story(now);
+  const bool ambient_host_known=ambient_host_scope.observe(menu.active()&&client.connected(now)&&!client.story_transition_pending(),
+    client.identity(),parked_story,now,[&](){
+      // No game native writes or destroys: only retire local network
+      // metadata. forget_local_entities preserves the monotonic serial.
+      // The relay may already tombstone these old IDs; no old-scope
+      // tombstone or stale cached spawn is sent into the new authority.
+      client.forget_local_entities(WorldPed);client.forget_local_entities(WorldVehicle);
+      ambient_out.clear();traffic_observations.clear();last_ambient_scan={};
+    });
+  ambient_host_frame.refreshed=true;
   const bool parked_allowed=parked_natives&&menu.active()&&!n::invoke<bool>(0x2BC64736u);
-  const bool scan_parked=ambient_vehicle_host_allowed(parked_allowed,client.identity(),parked_story);
+  const bool scan_parked=ambient_host_known&&ambient_vehicle_host_allowed(parked_allowed,client.identity(),parked_story);
   const bool peds_allowed=full_replica&&ambient_ped_sync_enabled()&&n::handler(0x0F4B0239u)&&n::handler(0x6A6B4F18u)&&n::handler(0x71184DA3u)&&n::handler(0x2BC64736u)&&menu.active()&&!n::invoke<bool>(0x2BC64736u);
-  const bool scan_peds=ambient_vehicle_host_allowed(peds_allowed,client.identity(),parked_story);
+  const bool scan_peds=ambient_host_known&&ambient_vehicle_host_allowed(peds_allowed,client.identity(),parked_story);
   if(!scan_peds){client.forget_local_entities(WorldPed);ambient_out.erase(std::remove_if(ambient_out.begin(),ambient_out.end(),[](const WorldEntity& e){return e.kind==WorldPed;}),ambient_out.end());}
   auto occupied_car=[&](uint32_t car){
     if(!n::DoesVehicleExist(car))return true;
