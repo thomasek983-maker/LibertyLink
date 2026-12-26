@@ -1,0 +1,47 @@
+name: LibertyLink Mac account parity native validation
+on:
+  push:
+    branches:
+      - validation/mac-account-parity-20261226
+permissions:
+  contents: read
+jobs:
+  mac-account:
+    if: github.repository == 'thomasek983-maker/LibertyLink' && github.event_name == 'push' && github.ref == 'refs/heads/validation/mac-account-parity-20261226' && github.actor == 'thomasek983-maker'
+    runs-on: [self-hosted, macOS, ARM64, libertylink-mac-build]
+    timeout-minutes: 12
+    steps:
+      - name: Require authorized isolated nonpersonal Mac account
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$RUNNER_ENVIRONMENT" = self-hosted
+          test "$RUNNER_NAME" = LibertyBuild-Mac-persistent
+          test "$(uname -s)" = Darwin
+          test "$(uname -m)" = arm64
+          test "$(id -un)" = libertybuild
+          test "$(id -u)" -ne 0
+          test "$HOME" = /Users/libertybuild
+          if id -Gn | tr ' ' '\n' | grep -qx admin; then
+            echo "Runner must not use an administrative account"; exit 1
+          fi
+          for home in /Users/*; do
+            case "$home" in /Users/libertybuild|/Users/Shared) continue ;; esac
+            test ! -d "$home" || test ! -x "$home" || { echo "Another home is traversable; aborting."; exit 1; }
+          done
+          for path in "$RUNNER_TEMP" "$GITHUB_WORKSPACE"; do
+            canonical="$(cd -P -- "$path" && pwd -P)"
+            case "$canonical" in /Users/libertybuild/*) ;; *) exit 1 ;; esac
+          done
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
+          ref: defbe72459827b975c4a98d7cc32a5a0da56051a
+      - name: Typecheck exact ARM64 SwiftUI launcher and exercise isolated account fixture
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "defbe72459827b975c4a98d7cc32a5a0da56051a"
+          python3 tests/macos_dashboard_contract.py
+          xcrun swiftc -disable-sandbox -swift-version 5 -parse-as-library -target arm64-apple-macos15.0 -typecheck desktop/macos/LibertyLink.swift desktop/macos/MacSaveProtection.swift desktop/macos/LauncherDashboard.swift desktop/macos/StructuredDiagnostics.swift desktop/macos/MacCommunityProfile.swift
+          python3 tests/macos_community_account_test.py
