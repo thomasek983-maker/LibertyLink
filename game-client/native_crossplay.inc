@@ -594,16 +594,66 @@ static void LLMPZombieFrame(bool network_active,n::Ped me,llmp_native::Clock::ti
  wave.tick(state,self,LLMPMiniAccess(false,me)==MiniAccess::Ready&&playable&&!n::IsCharInAnyCar(me),me,pose,now,ops,send);
 }
 
+// Exact pinned ordinary NPC model; no player-slot or protagonist allocation.
+[[maybe_unused]] static bool LLMPCommunityStockModelAvailable(){
+  return n::available()&&n::handler(0x771C2838u)&&n::handler(0x0E2438E5u)&&n::handler(0x4FB30DB6u)&&
+    llmp_native::ordinary_ped_model_allowed(llct1::NativeFrameDriver::stockProxyModel)&&
+    n::IsModelInCdimage(llct1::NativeFrameDriver::stockProxyModel)&&n::IsThisModelAPed(llct1::NativeFrameDriver::stockProxyModel);
+}
+
+// Coherent read-only local Community observation. The pinned ordinary
+// native wrappers and existing audited story/free-roam checks supply the
+// call shapes. No local entity writes, no remote renderer, no network
+// admission or reward evidence. Exact local ownership/profile approval is
+// a separate trusted coordinator prerequisite.
+static std::optional<llct1::LocalFrame> LLMPCommunityReadOnFoot(){
+  if(!n::available())return {};
+  for(uint32_t h:{0x62E319C6u,0x08274BA4u,0x30CD2F1Fu,0x12AE0E27u,0x511454A9u,0x46531797u,
+    0x6A6B4F18u,0x3E251ADEu,0x4A906237u,0x2BC64736u,0x028227F7u,0x59EE3A11u,0x5DE43980u,0x4ECE1AD2u,
+    0x71184DA3u,0x1B067237u,0x0A3D60CEu,0x2B5C06E6u})if(!n::handler(h))return {};
+  auto scene=[]()->std::optional<llct1::LocalScene>{
+    const auto player=n::GetPlayerId();
+    if(!n::IsPlayerPlaying(player)||!n::invoke<bool>(0x30CD2F1Fu,player)||n::IsPlayerDead(player)||
+      n::invoke<bool>(0x2BC64736u)||n::invoke<bool>(0x59EE3A11u)||(n::invoke<bool>(0x5DE43980u)&&!n::invoke<bool>(0x4ECE1AD2u))||
+      llmp_native::scene_camera_observation().local_scene())return {};
+    const auto ped=n::GetPlayerChar(player);
+    if(ped<=0||!n::DoesCharExist(ped)||n::IsCharDead(ped)||n::IsPedRagdoll(ped)||
+      n::IsCharGettingUp(ped)||n::IsCharInAnyCar(ped))return {};
+    uint32_t interior=0xffffffffu;n::invoke(0x028227F7u,ped,&interior);if(interior!=0)return {};
+    // GET_CAR_CHAR_IS_USING is pinned in vehicle_sync.cpp. An outside-car
+    // predicate alone misses a player starting to enter or leaving a car.
+    n::Vehicle current=-1;n::invoke(0x1B067237u,ped,&current);if(current!=0)return {};
+    const auto model=n::GetCharModel(ped);if(!model)return {};
+    return llct1::LocalScene{uint32_t(player),uint32_t(ped),model};
+  };
+  const auto before=scene();if(!before)return {};
+  const float nan=std::nanf("");llct1::Pose position{nan,nan,nan};
+  n::invoke(0x2B5C06E6u,n::Ped(before->ped),&position.x,&position.y,&position.z);
+  const auto after=scene();if(!after||*before!=*after||!position.valid())return {};
+  return llct1::LocalFrame{*before,position};
+}
+
+// Future private-stage read-only coordinator entry, intentionally unbound.
+// A reviewed process-lifetime coordinator must establish the actual same
+// process/profile confinement and immutable closed pose-only staging endpoint.
+// Neither environment flags nor this observational status authorize launch.
+template<class StageBridge>
+[[maybe_unused]] static auto LLMPCommunityPrivatePoseFrame(
+  llct1::PrivatePoseObserver& observer,StageBridge* bridge,bool verified_profile,
+  bool verified_private_stage,bool main_script,llct1::FrameMailbox::Moment now){
+  return observer.frame(bridge,verified_profile,verified_private_stage,main_script,now,
+    [](){return LLMPCommunityReadOnFoot();});
+}
+
 // Generation-keyed Community remote presentation. This is separate from all
 // LAN/trainer/story state; the trusted profile coordinator still controls worker
 // creation and no legacy (CIP1) snapshot can create an entity.
 static void llmp_community_tick(){
-  static llct1::ReplicaSet replicas;
+  static llct1::NativeFrameDriver driver;
   auto* worker=llmp_community_worker.load(std::memory_order_acquire);
   if(!worker){
     static bool logged=false;
     if(!logged){logged=true;log::warn("LibertyLink Community: native profile isolation not verified; connection disabled");}
-    replicas.suspend();
     return;
   }
   // No exact allocation-lifetime provider has been established for the
@@ -612,9 +662,12 @@ static void llmp_community_tick(){
   // game native call. Do not leave latent heuristic mutation callbacks.
   struct NoVerifiedAllocationProvider {} ops;
   static_assert(!llct1::ReplicaSet::exact_backend<NoVerifiedAllocationProvider>);
-  (void)ops;
-  replicas.suspend();
-  worker->request_stop();
+  // There is no verified production profile coordinator or renderer
+  // backend. This instantiation refuses before invoking any native sampler,
+  // offering P or applying snapshots. The read-only private pose observer
+  // similarly has no activation or coordinator proof in this build.
+  (void)driver.frame(worker,false,true,llct1::NativeFrameDriver::Clock::now(),
+    [](){return LLMPCommunityReadOnFoot();},ops);
   static bool noAllocationLogged=false;
   if(!noAllocationLogged){
     noAllocationLogged=true;

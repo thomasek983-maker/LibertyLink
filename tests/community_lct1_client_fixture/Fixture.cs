@@ -109,7 +109,7 @@ internal sealed partial class Launcher
     // No OS trust changes or game/save access. The ordinary legacy test remains unchanged.
     static async Task ExerciseGenerationAsync(string[] args)
     {
-        Check(args.Length == 7, "Expected six generation test ports");
+        Check(args.Length == 10, "Expected nine generation test ports");
         int[] ports = args.Skip(1).Select(int.Parse).ToArray();
         int tickets = 0;
         await using (var transport = new CommunityTransport((_, prior, _) =>
@@ -132,12 +132,23 @@ internal sealed partial class Launcher
             Check((await transport.ExchangeFixturePoseAsync(new(1,2,3), expected: own)).Count == 0, "Empty T accepted");
             Check(tickets == 2, "No hidden admission/fallback");
         }
-        foreach (var target in ports.Skip(1))
+        foreach (var target in ports.Skip(1).Take(5))
         {
             await using var malformed = new CommunityTransport((_,_,_) => Task.FromResult(Opaque()), generationWire:true);
             await malformed.JoinFixtureAsync(target);
             await ExpectFailure(() => malformed.ExchangeFixturePoseAsync(new(1,2,3)), "Reject malformed generation snapshot");
             Check(malformed.State == CommunityTransport.ConnectionState.Interrupted, "Malformed T closes stream");
+        }
+        for (int n=6; n<9; n++)
+        {
+            await using var timeline = new CommunityTransport((_,_,_) => Task.FromResult(Opaque()), generationWire:true);
+            await timeline.JoinFixtureAsync(ports[n]);
+            var first=(await timeline.ExchangeFixturePoseAsync(new(1,2,3))).Single();
+            Check((await timeline.ExchangeFixturePoseAsync(new(1,2,3))).Single()==first,"Stationary peer is still visible");
+            Check((await timeline.ExchangeFixturePoseAsync(new(1,2,3))).Single().Sequence==6,"Newer peer motion advances");
+            if(n==8) Check((await timeline.ExchangeFixturePoseAsync(new(1,2,3))).Count==0,"Omission removes visibility");
+            await ExpectFailure(() => timeline.ExchangeFixturePoseAsync(new(1,2,3)), "Stale peer timeline cannot reach native");
+            Check(timeline.State==CommunityTransport.ConnectionState.Interrupted,"Stale timeline interrupts stream");
         }
         Console.WriteLine("GENERATION CLIENT TLS PASSED: B/T, exact 64-bit generation, reconnect and pinning, malformed/legacy rejection");
     }

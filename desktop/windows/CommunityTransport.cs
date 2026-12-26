@@ -40,6 +40,12 @@ internal sealed partial class CommunityTransport : IAsyncDisposable
     private string? binding; // Memory only. Never return it to game IPC, logs, or callers.
     private byte slot;
     private uint sequence;
+    // The full T frame is authoritative for visibility, but a peer may not
+    // have submitted a new position since the previous frame. Keep history
+    // for this admission only; never republish an omitted old sample.
+    private readonly Dictionary<PeerKey,PeerSample> peerHistory = new();
+    private readonly HashSet<PeerKey> lastVisible = new();
+    private const int MaxRememberedPeers = 4096;
     private long lastResponse;
     private int? port;
     private volatile ConnectionState state;
@@ -240,6 +246,8 @@ internal sealed partial class CommunityTransport : IAsyncDisposable
             }
             binding = next;
             ResetDomainViews(); // a new admission must read durable state before mutation
+            peerHistory.Clear();
+            lastVisible.Clear();
             sequence = 0;
             lastResponse = 0;
             state = ConnectionState.Connected;
@@ -321,6 +329,29 @@ internal sealed partial class CommunityTransport : IAsyncDisposable
                     samples[i] = new PeerSample(peer, n, p, peerKey);
                 }
                 RequireIdentity();
+                if (generationWire)
+                {
+                    int newPeers = 0;
+                    foreach (var sample in samples)
+                    {
+                        if (peerHistory.TryGetValue(sample.Key, out var preceding))
+                        {
+                            if (sample.Sequence < preceding.Sequence ||
+                                (sample.Sequence == preceding.Sequence &&
+                                (sample != preceding || !lastVisible.Contains(sample.Key))))
+                                throw new InvalidDataException("Stale Community peer sample");
+                        }
+                        else if (++newPeers > MaxRememberedPeers - peerHistory.Count)
+                            throw new InvalidDataException("Community peer history exhausted");
+                    }
+                    // Commit history only after the entire frame was validated.
+                    lastVisible.Clear();
+                    foreach (var sample in samples)
+                    {
+                        peerHistory[sample.Key] = sample;
+                        lastVisible.Add(sample.Key);
+                    }
+                }
                 lastResponse = Stopwatch.GetTimestamp();
                 return samples;
             }
