@@ -2859,7 +2859,11 @@ class PeerPlayerMarkers {
   for(const auto& p:peers)if(fresh(p)){
    auto it=entries.find(p.id);
    if(it==entries.end()){
-    const uint32_t handle=create(p.goal);
+    // A marker this call just created is ours; prove it (colour + position)
+    // before keeping it. An unproven one is removed at once and the peer
+    // stays suppressed until its observation ends: never a second arrow.
+    uint32_t handle=create(p.goal);
+    if(handle&&!matches(handle,p.goal)){remove(handle);handle=0;}
     entries.emplace(p.id,Entry{handle,p.goal,now});
    }else if(it->second.handle){
     auto& e=it->second;

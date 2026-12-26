@@ -281,7 +281,7 @@ void LLMPNativeFrame(bool trainer_toggle) {
     if((!radar_native||!blip_natives||!tag_native)&&(last_hud_probe==Clock::time_point{}||now-last_hud_probe>=std::chrono::seconds(2))){
       last_hud_probe=now;
       radar_native=bool(natives::Find(*g_c,0x17920FA7u));
-      blip_natives=bool(natives::Find(*g_c,0x3E7D3074u))&&bool(natives::Find(*g_c,0x3D91564Eu))&&bool(natives::Find(*g_c,0x590A6FF4u))&&bool(natives::Find(*g_c,0x7BBF3625u))&&bool(natives::Find(*g_c,0x3ACC1794u))&&bool(natives::Find(*g_c,0x6A90123Du))&&bool(natives::Find(*g_c,0x2ED90276u));
+      blip_natives=bool(natives::Find(*g_c,0x3E7D3074u))&&bool(natives::Find(*g_c,0x3D91564Eu))&&bool(natives::Find(*g_c,0x590A6FF4u))&&bool(natives::Find(*g_c,0x7BBF3625u))&&bool(natives::Find(*g_c,0x3ACC1794u))&&bool(natives::Find(*g_c,0x6A90123Du))&&bool(natives::Find(*g_c,0x2ED90276u))&&bool(natives::Find(*g_c,0x1D8800E3u));
       tag_native=bool(natives::Find(*g_c,0x287A49A5u))&&bool(natives::Find(*g_c,0x25271044u));
       if(!radar_native||!blip_natives||!tag_native)WarnF("LLMP: some player HUD natives are unavailable; retrying\n");
     }
@@ -736,7 +736,7 @@ void LLMPNativeFrame(bool trainer_toggle) {
     const bool peer_hud=connected&&menu.active()&&peer_outdoors;
     if(blip_natives&&LLMPPeerRadarProofReady())LLMPPeerRadar().tick(client.peers,peer_hud,now,
       [&](const Pose& p)->uint32_t{Wr32(Out(0),0);N(0x3E7D3074,{Bits(p.x),Bits(p.y),Bits(p.z),Out(0)});const uint32_t h=OutVal(0);
-        if(h){N(0x3ACC1794,{h,2});N(0x6A90123D,{h,6});N(0x2ED90276,{h,0});}return h;},
+        if(h){N(0x3ACC1794,{h,2});N(0x1D8800E3,{h,6});N(0x2ED90276,{h,0});}return h;}, // colour 6 = peer proof (GET_BLIP_COLOUR)
       [&](uint32_t h,const Pose& p){N(0x3D91564E,{h,Bits(p.x),Bits(p.y),Bits(p.z)});},
       [&](uint32_t h){N(0x7BBF3625,{h});},LLMPPeerRadarMatches);
     else LLMPPeerRadarClear();
@@ -755,7 +755,11 @@ void LLMPNativeFrame(bool trainer_toggle) {
       Wr32(Out(0),0);N(0x3E7D3074,{Bits(p.x),Bits(p.y),Bits(p.z),Out(0)});const uint32_t h=OutVal(0);
       if(!h||!B(0x590A6FF4u,{h}))return {};
       const uint32_t type=N(0x6A9E5CE5u,{h});if(!type||type==0xffffffffu)return {};
-      N(0x3ACC1794,{h,2});N(0x6A90123D,{h,4});N(0x2ED90276,{h,0});return {h,type};
+      N(0x3ACC1794,{h,2});N(0x1D8800E3,{h,4});N(0x2ED90276,{h,0}); // colour 4 = story marker proof
+      // Ours since this call: prove it before keeping it, else remove it now.
+      Pose at{};uint32_t display=0;Wr32(Out(5),0xffffffffu);N(0x59B425DAu,{h,Out(5)});
+      if(N(0x6A9E5CE5u,{h})!=type||OutVal(5)!=4||read_coordinate(h,at,display)!=CoordinateVisibility::Visible||display!=2||!near_coordinate(at,p)){N(0x7BBF3625,{h});return {};}
+      return {h,type};
     };
     auto owns_story_marker=[&](uint32_t h,const Pose& expected,uint32_t type){
       if(!h||!type||!B(0x590A6FF4u,{h})||N(0x6A9E5CE5u,{h})!=type)return false;
