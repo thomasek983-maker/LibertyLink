@@ -495,7 +495,7 @@ function App() {
                   <PanelTitle title={tr("YOUR LAN SERVER","TVŮJ LAN SERVER")} detail={tr("LOCAL RELAY · NO PUBLIC GAMEPLAY","LOKÁLNÍ LAN · BEZ VEŘEJNÉ HRY")} />
                   {localRelay ? <><Field label={tr("PRIVATE INVITE ADDRESS","PRIVÁTNÍ POZVÁNKA")}><input value={localRelay.endpoint} readOnly onFocus={event=>event.target.select()}/></Field>
                     <div className="local-relay-actions"><button className="button button-secondary" onClick={()=>void copyLocalInvite()}><Clipboard size={15}/>{tr("Copy address","Kopírovat adresu")}</button><button className="button button-secondary" onClick={useLocalRelay}><ArrowRight size={15}/>{tr("Use address","Použít adresu")}</button></div>
-                    <p className="server-browser-note">{tr("Share with trusted LAN/VPN friends only. Set host permissions in F10 after joining.","Sdílej jen s přáteli v důvěryhodné LAN/VPN. Oprávnění nastav po připojení v F10.")}</p></>
+                    <p className="server-browser-note">{tr("Share with trusted LAN/VPN friends only. Closing the launcher stops this relay. Set host permissions in F10 after joining.","Sdílej jen v důvěryhodné LAN/VPN. Zavřením launcheru tento server zastavíš. Oprávnění nastav po připojení v F10.")}</p></>
                     : <p className="server-browser-note">{tr("Running relay address unavailable. Refresh status.","Adresa běžícího serveru není dostupná. Obnov stav.")}</p>}
                   <button className="button button-secondary server-connect-button" disabled={!!busy} onClick={() => void stopServer()}><Power size={15}/>{tr("STOP LAN SERVER","ZASTAVIT LAN SERVER")}</button>
                 </Panel>}

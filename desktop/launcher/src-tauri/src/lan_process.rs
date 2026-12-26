@@ -13,6 +13,13 @@ use std::{
 };
 
 pub(crate) fn stop(child: &mut Child) {
+    // Closing the dedicated parent lifetime pipe is the normal relay stop.
+    // If an unexpected process refuses to exit, reap it defensively.
+    drop(child.stdin.take());
+    let deadline=Instant::now()+Duration::from_millis(750);
+    while Instant::now()<deadline {
+        match child.try_wait() { Ok(Some(_))=>return, Ok(None)=>thread::sleep(Duration::from_millis(20)), Err(_)=>break }
+    }
     if child.try_wait().ok().flatten().is_none() {
         let _ = child.kill();
     }
@@ -29,8 +36,8 @@ pub(crate) fn start(binary: &Path, bind: Ipv4Addr, port: u16, discovery: u16) ->
         command.creation_flags(0x08000000); // CREATE_NO_WINDOW
     }
     let mut child=command
-        .args(["--bind",&bind.to_string(),"--port",&port.to_string(),"--discovery-port",&discovery.to_string()])
-        .stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::null())
+        .args(["--bind",&bind.to_string(),"--port",&port.to_string(),"--discovery-port",&discovery.to_string(),"--parent-pipe"])
+        .stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::null())
         .spawn().map_err(|_|"Could not start the bundled LAN relay.")?;
     let Some(stdout)=child.stdout.take() else {
         stop(&mut child);return Err("Could not verify the LAN relay startup.");
@@ -90,6 +97,22 @@ mod tests {
         assert!(UdpSocket::bind((Ipv4Addr::LOCALHOST,p)).is_err());
         assert!(UdpSocket::bind((Ipv4Addr::LOCALHOST,d)).is_err());
         stop(&mut child);
+        assert!(UdpSocket::bind((Ipv4Addr::LOCALHOST,p)).is_ok());
+        assert!(UdpSocket::bind((Ipv4Addr::LOCALHOST,d)).is_ok());
+    }
+    #[test]
+    fn parent_pipe_eof_releases_both_ports_without_kill() {
+        let a=socket();let b=socket();let p=port(&a);let d=port(&b);drop((a,b));
+        let mut child=start(&binary(),Ipv4Addr::LOCALHOST,p,d).unwrap();
+        let parent=child.stdin.take().expect("launcher must hold the lifetime pipe");
+        assert!(child.try_wait().unwrap().is_none());
+        drop(parent);
+        let deadline=Instant::now()+Duration::from_secs(3);
+        loop {
+            if let Some(status)=child.try_wait().unwrap(){assert!(status.success());break;}
+            if Instant::now()>=deadline{stop(&mut child);panic!("relay outlived its parent pipe");}
+            thread::sleep(Duration::from_millis(25));
+        }
         assert!(UdpSocket::bind((Ipv4Addr::LOCALHOST,p)).is_ok());
         assert!(UdpSocket::bind((Ipv4Addr::LOCALHOST,d)).is_ok());
     }

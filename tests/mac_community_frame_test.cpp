@@ -8,6 +8,7 @@ using namespace std::chrono_literals;
 // with synthetic read-only native functions; forbidden writes are not defined.
 #include <bit>
 #include <initializer_list>
+#include <limits>
 struct Ctx{};
 static Ctx ctx;static Ctx* g_c=&ctx;
 static std::array<uint32_t,7> out{};
@@ -121,7 +122,7 @@ int main(){
     m.end();assert(!m.peers(afterRollback+603ms));assert(!m.can_send(*sixth,afterRollback+604ms));
     assert(m.begin(2));assert(!m.begin(3));assert(!m.end(1));
     m.revoke(1);assert(m.admitted());
-    assert(!m.frame({0.0f/0.0f,0,0},afterRollback+700ms,outside));
+    assert(!m.frame({std::numeric_limits<float>::quiet_NaN(),0,0},afterRollback+700ms,outside));
     assert(!m.frame({1,2,3},afterRollback+701ms,SceneWitness{}));
     m.revoke(2);assert(!m.admitted());assert(m.end(2));assert(m.begin(3));
     m.revoke(2);assert(m.admitted());assert(m.end(3));

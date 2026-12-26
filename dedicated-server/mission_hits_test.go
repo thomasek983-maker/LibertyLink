@@ -83,6 +83,22 @@ func TestHostBoundedMissionHits(t *testing.T) {
 	if !applyMissionHit(&s, h, actors, world, guest, event, fresh) {
 		t.Fatal("new valid hit rejected")
 	}
+	// Expiry retires the pending delivery even while the mission continues.
+	// The guest cannot replay the expired sequence to create fresh damage.
+	later := fresh.Add(missionHitTTL)
+	syncMissionHits(&s, h, later)
+	if s.guests[guest.id].pending.seq != 0 || s.guests[guest.id].seq != event.seq {
+		t.Fatal("expired pending hit lost replay watermark")
+	}
+	guest.seen, actors.seen, w.Seen = later, later, later
+	world[guest.id] = w
+	if applyMissionHit(&s, h, actors, world, guest, event, later) {
+		t.Fatal("expired hit replay accepted")
+	}
+	event.seq++
+	if !applyMissionHit(&s, h, actors, world, guest, event, later) {
+		t.Fatal("fresh hit denied after pending expiry")
+	}
 	h.active = false
 	h.epoch++
 	syncMissionHits(&s, h, fresh)

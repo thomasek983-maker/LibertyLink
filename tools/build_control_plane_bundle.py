@@ -20,11 +20,14 @@ MAX_BYTES=32*1024*1024
 README="""LIBERTYLINK COMMUNITY CONTROL-PLANE QA
 Source-only staging bundle. This is NOT a game server or 1.0 release.
 
-On the Linux VPS, unpack as a normal user in a separate staging directory.
-From the unpacked directory run:
-    sha256sum -c SHA256SUMS.txt
-    (cd community-server && node --test)
-    python3 community-server/deploy/verify-operator.py
+Before unpacking on the Linux VPS, obtain the separately reviewed
+tools/rehearse_control_plane_bundle.py, exact commit and archive SHA256
+through the trusted operator approval channel (not from this archive).
+Run as a normal user, never sudo:
+    python3 rehearse_control_plane_bundle.py --archive <archive.tar.gz> \
+        --source-sha <approved-commit> --archive-sha256 <approved-sha256>
+The rehearsal validates and extracts to a fresh private temporary tree,
+runs Node 24 and disposable operator tests, then removes that tree.
 
 The operator checklist is community-server/deploy/CHECKLIST.md.
 Keep the existing root-owned service environment, TLS configuration, SQLite

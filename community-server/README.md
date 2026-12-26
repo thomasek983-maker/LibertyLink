@@ -58,7 +58,16 @@ The operator key is read only from the private root-owned environment file, neve
 
 ## Source-only operator staging bundle
 
-From a repository with the exact tested commit, `python3 tools/build_control_plane_bundle.py --source-sha <full SHA> --output LibertyLink-Control-Plane-QA.tar.gz` produces a reproducible source archive containing the community service, website and a SHA256 inventory, but no credentials, database or game files. Transfer it only to the approved VPS, validate checksums and run its disposable tests before any reviewed service upgrade. The archive is not a game server or a release.
+From a repository with the exact tested commit, `python3 tools/build_control_plane_bundle.py --source-sha <full SHA> --output LibertyLink-Control-Plane-QA.tar.gz` produces a reproducible source archive containing the community service, website and a SHA256 inventory, but no credentials, database or game files. Transfer it only to the approved VPS. Independently obtain the exact commit, archive SHA256 printed by the reviewed builder and the separately reviewed `tools/rehearse_control_plane_bundle.py` from the trusted operator approval channel. Do **not** treat the bundle's own manifest or commit marker as authentication.
+
+On Linux as a normal unprivileged operator (never sudo), run the trusted checker before extracting or running any archive content:
+
+```sh
+python3 rehearse_control_plane_bundle.py --archive LibertyLink-Control-Plane-QA.tar.gz \
+  --source-sha <approved-commit> --archive-sha256 <approved-archive-SHA256>
+```
+
+The checker validates every file and canonical manifest, rejects links and non-source paths, then stages a temporary private tree with a fresh HOME/TMPDIR, no inherited service configuration, Node 24 tests and the disposable operator CLI fixture. Tests use only temporary SQLite and ephemeral loopback HTTP; the checker never opens a production connection or calls systemd. It is **not a sandbox for untrusted code**: use only approved archives from a reviewed commit and never run it as root. The JSON result reports the exact source digest and outstanding backup/restore, compatibility, retained rollback and independent HTTPS gates. It does not install files, preserve a staging tree, authorize deployment or open registration or gameplay. The archive is not a game server or a release.
 
 ## Public HTTPS readiness (read-only)
 

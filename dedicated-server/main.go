@@ -8,6 +8,7 @@ import (
  "errors"
  "flag"
  "fmt"
+ "io"
  "math"
  "net"
  "os"
@@ -635,9 +636,11 @@ func run(args []string)error{
  bind:=fs.String("bind","127.0.0.1","explicit private IPv4 address")
  port:=fs.Int("port",nativePort,"native position UDP port")
  dp:=fs.Int("discovery-port",nativeDiscoveryPort,"LAN discovery port; 0 disables discovery")
+ parentPipe:=fs.Bool("parent-pipe",false,"exit when the owning launcher closes its stdin pipe")
  if e:=fs.Parse(args);e!=nil{return e}
  if !localIP(*bind)||*port<1024||*port>65535{return errors.New("use explicit local IPv4 and port 1024-65535")}
  if *dp!=0&&(*dp<1024||*dp>65535||*dp==*port){return errors.New("invalid discovery port")}
+ if *parentPipe{info,e:=os.Stdin.Stat();if e!=nil||info.Mode()&os.ModeNamedPipe==0{return errors.New("--parent-pipe requires a launcher-owned stdin pipe")}}
  a:=&net.UDPAddr{IP:net.ParseIP(*bind).To4(),Port:*port}
  c,e:=listenRelayUDP(a);if e!=nil{return e};defer c.Close()
  fmt.Printf("LLMP LLN3 native server listening %s (trusted LAN only; no authentication)\n",c.LocalAddr())
@@ -647,7 +650,13 @@ func run(args []string)error{
   defer d.Close();go nativeDiscoveryServe(d,a.IP,*port,&count)
   fmt.Printf("Discovery UDP %d\n",*dp)
  }
- return nativeServeCount(c,&count)
+ // A launcher-owned relay must not outlive the launcher. Ordinary manual
+ // servers are unaffected. EOF is local process lifetime, not a network command.
+ var parentGone atomic.Bool
+ if *parentPipe{go func(){_,_=io.Copy(io.Discard,os.Stdin);parentGone.Store(true);_ = c.Close()}()}
+ e=nativeServeCount(c,&count)
+ if parentGone.Load()&&errors.Is(e,net.ErrClosed){return nil}
+ return e
 }
 func main(){if e:=run(os.Args[1:]);e!=nil{if errors.Is(e,flag.ErrHelp){return};fmt.Fprintln(os.Stderr,e);os.Exit(1)}}
 
