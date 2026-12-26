@@ -1,0 +1,18 @@
+# Same-login Windows boundary probe (engineering only; no GTA)
+
+This prototype tests an actual Windows kernel primitive on an existing ordinary login, without creating a Windows user or asking a player for a second account. It is not referenced by any launcher, release or workflow. It never accepts a path to a game, production server, credentials or save directory.
+
+Run as a non-elevated engineering test **on Windows** using .NET 8: `dotnet run --project tools/windows-community-same-login/Probe.csproj -c Release`. Exit 0 means only the synthetic checks passed, 2 means inconclusive, and 3 means no Windows kernel. An actual Windows-run result (including useful failure) is needed; compiling on Linux does not establish one.
+
+- The controller creates a random temporary AppContainer profile using Windows' supported API, plus a separate test directory. Both are removed on normal exit; interruption can leave **only test artifacts**. No normal Windows user or system setting is created/changed.
+- A fixed PowerShell helper starts suspended with an explicit AppContainer token, no capabilities, no inherited handles and a minimal environment. The controller checks the child's container SID and same login SID before resuming the exact process handle. It never launches a game, Steam, Rockstar or anything supplied by an operator as an executable. There is no network test or connection.
+- Inside the child, an allowed read must succeed; an independently protected synthetic marker must fail both read and write with access denied (not merely “file missing”); and a new file under the permitted synthetic low-integrity folder must round-trip. The controller checks the original marker is unchanged and the expected write occurred. No real campaign files or platform credentials are used.
+- If Windows disallows PowerShell or its dependencies inside this restrictive container, the result is **inconclusive**; do not broaden access to the real user profile. This proof deliberately grants no rights on Documents, the game install or game saves.
+
+## Why this is not gameplay admission
+
+The [native Documents redirect experiment](../../docs/WINDOWS-GUEST-ISOLATION-PREFLIGHT.md) intercepts selected static folder API imports within a test process, not pre-start I/O, direct file access, brokered processes or cloud clients. Environment overrides or a verified copy do not confine writes. The legacy Windows profile checker requires two distinct users and expressly refuses AppContainer tokens. Do not weaken it or interpret this probe's exit code as replacement authorization.
+
+For an actual implementation, use a separate launch path that maintains live OS evidence, not a file/report/flag. Demonstrate a compatible legitimate platform chain confined from its first game/profile access (including helpers or broker reuse); restrict worker and file capabilities; provide separate Community state with no campaign import; observe trusted child/IPC binding; and prove server-side **cloud** state is untouched as well. If the legitimate game authenticates through a broker outside the boundary, stop until an independently supported isolation design exists. Read-only visual observation is the next pairing milestone; mutating real avatars still requires engine-owned allocation lifetime, per the [allocation contract](../windows-community-allocation/README.md). Nothing in this probe opens game entry or changes production.
+
+Official foundation: [AppContainer for legacy Win32](https://learn.microsoft.com/en-us/windows/win32/secauthz/appcontainer-for-legacy-applications-), [AppContainer isolation](https://learn.microsoft.com/en-us/windows/win32/secauthz/appcontainer-isolation). No third-party code or DRM modifications are involved.

@@ -1,0 +1,91 @@
+name: Private QA - Windows same-login file boundary (no game)
+on:
+  push:
+    branches: [validation/community-same-login-hosted-43fc]
+permissions:
+  contents: read
+jobs:
+  boundary:
+    if: github.repository == 'thomasek983-maker/LibertyLink' && github.event.repository.private == false && github.ref == 'refs/heads/validation/community-same-login-hosted-43fc'
+    runs-on: windows-2022
+    timeout-minutes: 8
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+          fetch-depth: 1
+          sparse-checkout-cone-mode: false
+          sparse-checkout: |
+            /tools/windows-community-same-login/Program.cs
+            /tools/windows-community-same-login/Probe.csproj
+      - uses: actions/setup-dotnet@67a3573c9a986a3f9c594539f4ab511d57bb3ce9
+        with:
+          dotnet-version: 8.0.428
+      - name: Verify the two exact inputs and build outside checkout
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          if ($env:RUNNER_ENVIRONMENT -ne 'github-hosted' -or $env:RUNNER_OS -ne 'Windows') { throw 'Expected standard hosted Windows' }
+          $dir = Join-Path $env:RUNNER_TEMP 'll-clean-build'
+          New-Item -ItemType Directory -Path $dir -ErrorAction Stop | Out-Null
+          $pins = @{
+            'Program.cs' = 'da9131f7c9d1ac5dd9d9b20705cdbaee5e27860e14f70854ef80029644d4300e'
+            'Probe.csproj' = 'd5af7eff0f90dc1d8bc5fc08a7bf0359e426610dd18a1dc421c6e99e7c25bbaa'
+          }
+          foreach ($n in $pins.Keys) {
+            $s = [IO.File]::ReadAllText((Join-Path $env:GITHUB_WORKSPACE "tools/windows-community-same-login/$n")).Replace("`r`n","`n")
+            $f = Join-Path $dir $n
+            [IO.File]::WriteAllText($f,$s,[Text.UTF8Encoding]::new($false))
+            if ((Get-FileHash $f -Algorithm SHA256).Hash -ne $pins[$n]) { throw "Unreviewed source: $n" }
+          }
+          Set-Location $dir
+          '{"sdk":{"version":"8.0.428","rollForward":"disable"}}' | Set-Content -Encoding utf8NoBOM global.json
+          '<configuration><packageSources><clear/></packageSources></configuration>' | Set-Content -Encoding utf8NoBOM NuGet.Config
+          if ((dotnet --version) -ne '8.0.428') { throw 'Unexpected SDK' }
+          dotnet restore Probe.csproj --configfile NuGet.Config -p:NuGetAudit=false
+          if ($LASTEXITCODE -ne 0) { throw 'Restore failed' }
+          $pub = Join-Path $env:PUBLIC "LibertyLinkProbe-$env:GITHUB_RUN_ID-$env:GITHUB_RUN_ATTEMPT"
+          if (Test-Path $pub) { throw 'Output exists' }
+          dotnet publish Probe.csproj -c Release --no-restore -p:UseAppHost=false -o $pub
+          if ($LASTEXITCODE -ne 0) { throw 'Build failed' }
+      - name: Run OS probe as standard user only on this disposable runner
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          if ($env:RUNNER_ENVIRONMENT -ne 'github-hosted') { throw 'Refusing other runner' }
+          $pub = Join-Path $env:PUBLIC "LibertyLinkProbe-$env:GITHUB_RUN_ID-$env:GITHUB_RUN_ATTEMPT"
+          $dotnet = (Get-Command dotnet.exe -CommandType Application | Select-Object -First 1).Source
+          $dll = Join-Path $pub 'Probe.dll'
+          # GitHub's Windows automation identity is admin. Give the fixture a
+          # temporary ordinary CI identity; no owner's device, key, or account.
+          $user = 'llqa' + [guid]::NewGuid().ToString('N').Substring(0,12)
+          $password = ConvertTo-SecureString ([guid]::NewGuid().ToString('N')+'!aA7') -AsPlainText -Force
+          $created = $false
+          try {
+            $account = New-LocalUser -Name $user -Password $password -Description 'Disposable hosted runner fixture'
+            $created = $true
+            $users = Get-LocalGroup -SID 'S-1-5-32-545'
+            if (!(Get-LocalGroupMember $users | Where-Object { $_.SID -eq $account.SID })) {
+              Add-LocalGroupMember -Group $users -Member $account
+            }
+            $cred = [pscredential]::new("$env:COMPUTERNAME\$user",$password)
+            $out = Join-Path $env:RUNNER_TEMP 'boundary-out.txt'
+            $err = Join-Path $env:RUNNER_TEMP 'boundary-err.txt'
+            $tmp = Join-Path $pub 'scratch'
+            New-Item -ItemType Directory -Path $tmp -ErrorAction Stop | Out-Null
+            & "$env:SystemRoot\System32\icacls.exe" $tmp /inheritance:r /grant:r ("*"+$account.SID.Value+':(OI)(CI)F') '*S-1-5-18:(OI)(CI)F' '*S-1-5-32-544:(OI)(CI)F' | Out-Null
+            if ($LASTEXITCODE -ne 0) { throw 'Scratch initialization failed' }
+            $childEnv = @{ TEMP=$tmp; TMP=$tmp; DOTNET_ROOT=(Split-Path $dotnet); DOTNET_CLI_TELEMETRY_OPTOUT='1' }
+            $proc = Start-Process -FilePath $dotnet -ArgumentList ('"'+$dll+'"') -WorkingDirectory $pub -Credential $cred -LoadUserProfile -UseNewEnvironment -Environment $childEnv -PassThru -RedirectStandardOutput $out -RedirectStandardError $err
+            if (!$proc.WaitForExit(55000)) { $proc.Kill(); throw 'Ordinary-user probe timed out' }
+            $proc.Refresh()
+            $line = [IO.File]::ReadAllText($out).Trim()
+            if ($proc.ExitCode -ne 0 -or $line -ne 'PASS: synthetic same-login AppContainer file boundary only; real GTA/cloud/IPC not verified; gameplay closed.') {
+              if ($line -match '^INCONCLUSIVE: [A-Za-z0-9]+; code=[0-9A-F]{8}\. No gameplay authorization\.$') { Write-Host $line }
+              throw 'Boundary not established: no gameplay authorization'
+            }
+            Write-Host $line
+          } finally {
+            if ($created) { Remove-LocalUser -Name $user }
+            $password.Dispose()
+          }
