@@ -240,7 +240,8 @@ static void test_server_browser_rows(){
  };
  reply_scan();
  bool count_seen=false,full_seen=false;
- for(const auto& value:labels){if(value.starts_with("2/4   "))count_seen=true;if(value.starts_with("4/4   ")&&value.ends_with("FULL"))full_seen=true;}
+ for(const auto& value:labels){if(value.starts_with("2/4   "))count_seen=true;if(value.starts_with("4/4   "))full_seen=true;}
+ assert(has("FULL")&&has("AVAILABLE")&&has("CONNECTION"));
  assert(count_seen&&full_seen);
  for(int i=0;i<4;i++)frame(0x28); // focus full discovery row
  frame(0x0d);assert(menu.open()&&!menu.active()); // full is informational
@@ -261,8 +262,9 @@ static void test_server_browser_rows(){
  frame(0x79);reply_scan();
  assert(has("Connection in progress"));
  bool current_seen=false,locked_seen=false;
- for(const auto& value:labels){if(value.starts_with("2/4   ")&&value.ends_with("CURRENT"))current_seen=true;
-  if(value.starts_with("1/4   ")&&value.ends_with("DISCONNECT FIRST"))locked_seen=true;}
+ for(const auto& value:labels){if(value.starts_with("2/4   "))current_seen=true;
+  if(value.starts_with("1/4   "))locked_seen=true;}
+ assert(has("CURRENT")&&has("DISCONNECT FIRST"));
  assert(current_seen&&locked_seen);
  for(int i=0;i<5;i++)frame(0x28); // another available server, but locked
  frame(0x0d);assert(menu.active()&&menu.open()&&menu.target().port==37990);

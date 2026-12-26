@@ -166,6 +166,168 @@ struct HudTheme {
   rect(x+.007f,y+h-.002f,(w-.007f)*(.18f+.13f*std::clamp(pulse,0.f,1.f)),.002f,orange_r,orange_g,orange_b,a(220));
  }
 };
+// F10 uses its own wide native composition. No extra renderer/font/texture
+// hook: draw calls use exactly the existing normalized rectangles and text.
+enum class F10RowTone {Plain,Available,Current,Full,Locked,Empty};
+struct F10Presentation {
+ bool shown=false,home=false,top_level=false,scanning=false,held=false,connected=false;
+ unsigned tab=0;
+ size_t selected=0;
+ float openness=0.f;
+ std::string title,subtitle,status,stats,notice,secondary_notice,selected_verb;
+};
+struct F10Layout {
+ static constexpr float left=.085f,width=.83f,height=.88f;
+ static constexpr size_t home_visible=4,list_visible=7;
+ // Windows has a 40-string HUD bank. Keep the full menu below it, and
+ // reserve space for the native gameplay HUD drawn afterward.
+ static constexpr size_t text_budget=36;
+ static std::string label(const char* en,const char* cs){return czech_ui()?cs:en;}
+ struct Fit {std::string value;float scale;};
+ static float estimate(std::string_view value,float scale){
+  // Deliberately conservative normalized width budget, not a GTA font
+  // measurement. The fixture uses the same bound; live font QA still needed.
+  float units=0;
+  for(unsigned char c:value){
+   if((c&0xc0)==0x80)continue; // never split UTF-8 continuation bytes
+   units+=c==' '?0.45f:c=='i'||c=='l'||c=='I'||c=='.'||c==':'?0.50f:c=='M'||c=='W'||c=='@'?1.f:.76f;
+  }
+  return units*scale*.036f;
+ }
+ static Fit fit(std::string value,float scale,float allowed,float minimum=.18f){
+  for(char& c:value)if(static_cast<unsigned char>(c)<32)c=' ';
+  const float measured=estimate(value,scale);
+  if(measured>allowed&&measured>0)scale=std::max(std::min(minimum,scale),scale*allowed/measured);
+  if(value.size()<=124&&estimate(value,scale)<=allowed)return {std::move(value),scale};
+  // Retain whole UTF-8 code points and leave room for the ellipsis.
+  if(value.size()>121){
+   size_t end=121;
+   while(end&&((static_cast<unsigned char>(value[end])&0xc0)==0x80))--end;
+   value.resize(end);
+  }
+  while(!value.empty()&&estimate(value+"...",scale)>allowed){
+   size_t end=value.size()-1;
+   while(end&&((static_cast<unsigned char>(value[end])&0xc0)==0x80))--end;
+   value.resize(end);
+  }
+  if(estimate(value+"...",scale)<=allowed)value+="...";
+  else value.clear();
+  return {std::move(value),scale};
+ }
+ template<class Rows,class Rect,class Text>
+ static void draw(const F10Presentation& p,const Rows& rows,Rect rect,Text render){
+  const float e=std::clamp(p.openness,0.f,1.f);
+  const float x=left,y=.055f+(1-e)*.014f,w=width,h=height;
+  const auto alpha=[&](float a){return unsigned(std::clamp(a*e,0.f,255.f));};
+  size_t strings=0;
+  auto text=[&](float px,float py,const std::string& value,float scale,float allowed,unsigned r=229,unsigned g=234,unsigned b=232){
+   if(strings>=text_budget)return;
+   auto clipped=fit(ui_text(value),scale,allowed);
+   if(!clipped.value.empty()){render(px,py,clipped.value,clipped.scale,r,g,b);++strings;}
+  };
+  rect(x-.008f,y-.008f,w+.016f,h+.016f,0,0,0,alpha(158));
+  rect(x,y,w,h,17,21,24,alpha(250));
+  rect(x,y,w,.005f,250,189,64,alpha(255));
+  if(!p.shown)return;
+  text(x+.026f,y+.024f,"LIBERTYLINK",.49f,.42f,245,245,241);
+  text(x+.027f,y+.078f,label("PRIVATE LAN / COMMUNITY LOCKED","SOUKROMA LAN / KOMUNITNI HRA ZAMCENA"),.23f,.45f,168,181,185);
+
+  unsigned sr=p.connected?88u:p.held?242u:154u,sg=p.connected?216u:p.held?181u:169u,sb=p.connected?157u:p.held?82u:184u;
+  rect(x+.524f,y+.020f,.284f,.086f,27,34,38,alpha(255));
+  rect(x+.537f,y+.034f,.008f,.013f,sr,sg,sb,alpha(255));
+  text(x+.552f,y+.028f,p.status,.27f,.245f,sr,sg,sb);
+  text(x+.537f,y+.073f,p.stats,.235f,.259f,175,188,192);
+  const std::array<std::string,3> tabs={label("SERVERS","SERVERY"),label("SESSION","RELACE"),label("SETTINGS","NASTAVENI")};
+  for(unsigned i=0;i<tabs.size();++i){
+   const float tx=x+.022f+float(i)*.266f;
+   const bool current=i==p.tab;
+   rect(tx,y+.122f,.254f,.052f,current?43u:26u,current?47u:31u,current?41u:36u,alpha(255));
+   if(current)rect(tx,y+.170f,.254f,.004f,250,189,64,alpha(255));
+   text(tx+.016f,y+.137f,tabs[i],.28f,.22f,current?250u:173u,current?189u:183u,current?64u:186u);
+  }
+  auto card=[&](const auto& row,size_t i,float rx,float ry,float rw,float rh,bool badge){
+   const bool selected=i==p.selected,actionable=row.action!=0;
+   rect(rx,ry,rw,rh,selected?43u:28u,selected?54u:34u,selected?45u:39u,alpha(245));
+   if(selected)rect(rx,ry,.004f,rh,250,189,64,alpha(255));
+   const auto tone=row.tone;
+   std::string state;
+   if(badge){
+    switch(tone){
+    case F10RowTone::Available:state=label("AVAILABLE","DOSTUPNE");break;
+    case F10RowTone::Current:state=label("CURRENT","AKTUALNI");break;
+    case F10RowTone::Full:state=label("FULL","PLNO");break;
+    case F10RowTone::Locked:state=label("DISCONNECT FIRST","NEJDRIV SE ODPOJ");break;
+    default:break;
+    }
+   }
+   const float state_width=state.empty()?0.f:tone==F10RowTone::Locked?.133f:tone==F10RowTone::Full?.060f:.095f;
+   const float title_width=rw-.026f-state_width;
+   text(rx+.013f,ry+.007f,row.title,badge?.335f:.315f,title_width,actionable?242u:182u,actionable?246u:192u,actionable?241u:191u);
+   text(rx+.013f,ry+(rh>.07f?.043f:.030f),row.detail,.242f,rw-.025f,selected?231u:163u,selected?227u:177u,selected?200u:180u);
+   if(!state.empty()){
+    const bool good=tone==F10RowTone::Current||tone==F10RowTone::Available;
+    const bool full=tone==F10RowTone::Full;
+    rect(rx+rw-state_width-.009f,ry+.009f,state_width,.022f,good?32u:full?58u:44u,good?61u:full?48u:49u,good?45u:full?29u:52u,alpha(255));
+    text(rx+rw-state_width-.004f,ry+.010f,state,.215f,state_width-.009f,good?103u:full?238u:171u,good?220u:full?184u:180u,good?155u:full?103u:181u);
+   }
+  };
+  if(p.home&&rows.size()>=3){
+   const float lx=x+.022f,lw=.489f,rx=x+.525f,rw=.283f;
+   rect(lx,y+.194f,lw,.534f,21,27,30,alpha(255));
+   rect(rx,y+.194f,rw,.534f,21,27,30,alpha(255));
+   text(lx+.014f,y+.207f,p.title,.31f,lw-.028f,250,189,64);
+   text(lx+.014f,y+.240f,p.subtitle,.25f,lw-.028f,167,182,186);
+   text(rx+.014f,y+.207f,label("CONNECTION","PRIPOJENI"),.31f,rw-.028f,250,189,64);
+   text(rx+.014f,y+.240f,label("Your session and actions","Tvoje relace a akce"),.24f,rw-.028f,167,182,186);
+   for(size_t i=0;i<3;++i)card(rows[i],i,rx+.009f,y+.280f+float(i)*.096f,rw-.018f,.086f,false);
+   rect(rx+.015f,y+.577f,rw-.030f,.001f,65,76,77,alpha(255));
+   text(rx+.015f,y+.592f,p.held?(p.connected?label("Disconnect in Session to switch","Pro zmenu se odpoj v relaci"):label("Cancel in Session to switch","Pro zmenu zrus pripojovani")):label("Select a server or Quick connect","Vyber server nebo rychle pripojeni"),.24f,rw-.030f,172,186,185);
+
+   if(rows.size()==3){
+    rect(lx+.010f,y+.280f,lw-.020f,.081f,28,34,39,alpha(255));
+    text(lx+.023f,y+.293f,p.scanning?label("Looking for replies...","Cekam na odpovedi..."):label("No discovered servers","Zadne nalezene servery"),.30f,lw-.046f,181,191,190);
+    text(lx+.023f,y+.332f,label("Results will appear here","Vysledky se zobrazi zde"),.22f,lw-.046f,154,170,174);
+   }else{
+    const auto first=p.selected>=3+home_visible?std::min(p.selected-home_visible+1,rows.size()-home_visible):size_t(3);
+    const auto end=std::min(first+home_visible,rows.size());
+    bool discovery_rows=false;
+    for(size_t i=first;i<end;++i){
+     discovery_rows|=rows[i].tone!=F10RowTone::Empty;
+     card(rows[i],i,lx+.009f,y+.280f+float(i-first)*.089f,lw-.024f,.079f,true);
+    }
+    if(discovery_rows){
+     text(lx+.014f,y+.696f,std::to_string(first-2)+"-"+std::to_string(end-3)+label(" of "," z ")+std::to_string(rows.size()-3)+label(" LAN results"," LAN vysledku"),.22f,lw-.030f,159,172,173);
+     if(rows.size()>3+home_visible){
+      const float track=.346f;
+      const float thumb=track*float(home_visible)/float(rows.size()-3);
+      const float pos=(track-thumb)*float(first-3)/float(rows.size()-3-home_visible);
+      rect(lx+lw-.008f,y+.280f,.003f,track,55,66,69,alpha(255));
+      rect(lx+lw-.008f,y+.280f+pos,.003f,thumb,250,189,64,alpha(255));
+     }
+    }
+   }
+  }else{
+   text(x+.028f,y+.207f,p.title,.31f,w-.056f,250,189,64);
+   text(x+.028f,y+.240f,p.subtitle,.25f,w-.056f,164,182,186);
+   const size_t first=p.selected>=list_visible?p.selected-list_visible+1:0;
+   for(size_t i=first;i<rows.size()&&i<first+list_visible;++i)
+    card(rows[i],i,x+.024f,y+.277f+float(i-first)*.061f,w-.048f,.055f,false);
+  }
+  // Separate notices from the footer and bound them to their own line;
+  // no text-layer overlap for asynchronous permission confirmations.
+  if(!p.notice.empty()||!p.secondary_notice.empty()){
+   rect(x+.023f,y+.740f,w-.046f,.048f,37,43,40,alpha(255));
+   text(x+.033f,y+.744f,p.notice,.23f,w-.066f,244,190,106);
+   text(x+.033f,y+.768f,p.secondary_notice,.19f,w-.066f,181,192,191);
+  }
+  rect(x+.023f,y+.799f,w-.046f,.002f,69,82,83,alpha(255));
+  text(x+.026f,y+.813f,p.top_level?label("LEFT/RIGHT  TABS    UP/DOWN  SELECT","VLEVO/VPRAVO  ZALOZKY    NAHORU/DOLU  VYBER"):label("UP/DOWN  SELECT    BACKSPACE  BACK","NAHORU/DOLU  VYBER    BACKSPACE  ZPET"),.245f,.49f,185,194,196);
+  const bool actionable=p.selected<rows.size()&&rows[p.selected].action!=0;
+  text(x+.535f,y+.813f,(actionable?(p.selected_verb.empty()?label("ENTER  OPEN","ENTER  OTEVRIT"):p.selected_verb):label("INFO ONLY","POUZE INFO"))+"    "+std::to_string(p.selected+1)+"/"+std::to_string(rows.size()),.245f,.273f,actionable?250u:155u,actionable?189u:172u,actionable?64u:174u);
+  text(x+.026f,y+.851f,label("F10 CLOSE   /   F3 ACTIVITIES   /   F4 TRAINER (ACCESS RULES APPLY)","F10 ZAVRIT   /   F3 AKTIVITY   /   F4 TRAINER (DLE OPRAVNENI)"),.23f,w-.052f,250,189,64);
+ }
+};
+
 struct AvatarChoice {const char* label;const char* model;};
 inline constexpr AvatarChoice avatar_choices[]={{"Story character",""},{"Roman Bellic","IG_ROMAN"},{"Little Jacob","IG_JACOB"},{"Brucie Kibbutz","IG_BRUCIE"},{"Packie McReary","IG_PACKIE"},{"Mallorie","IG_MALLORIE"},{"Police officer","M_Y_COP"}};
 inline uint32_t avatar_hash(std::string_view value){
@@ -323,7 +485,7 @@ class Menu {
   if(ec){std::filesystem::remove(tmp,ec);notice_="Cannot contact launcher";return false;}
   notice_="Request sent to launcher";return true;
  }
- struct Row{std::string title,detail;int action;uint64_t peer=0;uint32_t invitation=0;uint8_t code=0;};
+ struct Row{std::string title,detail;int action;uint64_t peer=0;uint32_t invitation=0;uint8_t code=0;F10RowTone tone=F10RowTone::Plain;};
  Row social_armed_{};
  enum {Join=1,Scan,PlayerList,Options,Invite,Leave,Close,Back,ToggleCars,Host,StopHost,CopyInvite,HostOptions,ACLDefaultHeal,ACLDefaultVehicle,ACLDefaultUnarmed,ACLPlayerHeal,ACLPlayerVehicle,ACLPlayerUnarmed,ACLPlayerInherit,ChatOpen,SocialOpen,SocialInvite,SocialRespond,SocialStats,KickOpen,KickNow,SessionOpen,Choose=100,ACLChoose=200};
  public:
@@ -447,7 +609,7 @@ class Menu {
     label("Refresh to find nearby LAN sessions","Obnov pro vyhledani mistnich her");
    const bool target_ok=target_.trusted(),launcher_ok=!request_path_.empty();
    if(session_held)rows.push_back({connected?label("Current LAN session","Aktualni LAN relace"):label("Connection in progress","Probiha pripojovani"),
-    target_.label()+label("  /  Open session controls","  /  Otevrit ovladani relace"),SessionOpen});
+    target_.label(),SessionOpen});
    else rows.push_back({label("Quick connect","Rychle pripojeni"),
     target_ok?target_.label():label("Choose a private LAN address in the launcher","Vyber soukromou adresu v launcheru"),target_ok?Join:0});
    rows.push_back({label("Refresh LAN servers","Obnovit LAN servery"),
@@ -458,14 +620,15 @@ class Menu {
     for(size_t i=0;i<browser.results.size();++i){
      const auto& endpoint=browser.results[i];
      const bool full=endpoint.count>=4, current=session_held&&endpoint.same(target_);
-     const std::string suffix=current?label("   CURRENT","   AKTUALNI"):session_held?
-       label("   DISCONNECT FIRST","   NEJDRIV SE ODPOJ"):full?label("   FULL","   PLNO"):"";
      rows.push_back({endpoint.label(),std::to_string(endpoint.count)+"/4   "+std::to_string(endpoint.ping)+
-       label(" ms discovery"," ms odezva hledani")+suffix,current?SessionOpen:session_held||full?0:Choose+int(i)});
+       label(" ms discovery"," ms odezva hledani"),current?SessionOpen:session_held||full?0:Choose+int(i)});
+     rows.back().tone=current?F10RowTone::Current:session_held?F10RowTone::Locked:full?F10RowTone::Full:F10RowTone::Available;
     }
    }
-   if(!browser.scanning()&&(!browser.fresh(now)||browser.results.empty()))
+   if(!browser.scanning()&&(!browser.fresh(now)||browser.results.empty())){
     rows.push_back({label("No current LAN results","Zadne aktualni LAN vysledky"),session_held?label("Refresh or open current session","Obnov nebo otevri aktualni relaci"):label("Refresh or use Quick connect","Obnov nebo pouzij rychle pripojeni"),0});
+    rows.back().tone=F10RowTone::Empty;
+   }
   }else if(page==Session){
    if(connected){
     const auto host_story=client.story(now);
@@ -593,66 +756,43 @@ class Menu {
   armed_server_valid_=shown&&page==presented_page&&page==Home&&rows[cursor].action>=Choose&&
     size_t(rows[cursor].action-Choose)<browser.results.size();
   if(armed_server_valid_)armed_server_=browser.results[size_t(rows[cursor].action-Choose)];
-  const float e=std::clamp(open_amount_,0.f,1.f);
-  // CitizenIV-inspired server-first shell: graphite cards, amber focus,
-  // real local session status, three stable tabs. Native GTA text has no
-  // alpha, so hide it immediately on close and animate only the background.
-  const float x=.12f,y=.067f+(1.f-e)*.018f,w=.76f,h=.86f;
-  const auto alpha=[&](float value){return unsigned(std::clamp(value*e,0.f,255.f));};
-  rect(x-.008f,y-.008f,w+.016f,h+.016f,0,0,0,alpha(150));
-  rect(x,y,w,h,18,21,24,alpha(248));
-  rect(x,y,w,.006f,250,189,64,alpha(255));
-  if(!shown)return;
-  text(x+.027f,y+.023f,"LIBERTYLINK",.49f,245,245,241);
-  text(x+.029f,y+.078f,label("PRIVATE LAN / COMMUNITY LOCKED","SOUKROMA LAN / KOMUNITNI HRA ZAMCENA"),.23f,167,174,181);
-  const std::string status=connected?label("CONNECTED","PRIPOJENO"):active_?label("WAITING FOR RELAY","CEKAM NA SERVER"):label("NOT CONNECTED","NEPRIPOJENO");
-  const unsigned sr=connected?88u:active_?242u:154u,sg=connected?216u:active_?181u:169u,sb=connected?157u:active_?82u:184u;
-  rect(x+.488f,y+.035f,.011f,.013f,sr,sg,sb,alpha(255));
-  text(x+.508f,y+.028f,status,.25f,sr,sg,sb);
+  F10Presentation presentation{};
+  presentation.shown=shown;
+  presentation.home=presented_page==Home;
+  presentation.top_level=top_level(presented_page);
+  presentation.scanning=browser.scanning();
+  presentation.held=session_held;
+  presentation.connected=connected;
+  presentation.tab=tab_index(presented_page);
+  presentation.selected=presented_cursor;
+  presentation.openness=open_amount_;
+  presentation.status=connected?label("CONNECTED","PRIPOJENO"):active_?label("WAITING FOR RELAY","CEKAM NA SERVER"):label("NOT CONNECTED","NEPRIPOJENO");
   unsigned count=connected?1u:0u;
   if(connected)for(const auto& peer:client.peers)if(peer.id&&now>=peer.seen&&now-peer.seen<std::chrono::seconds(3))++count;
-  const std::string stats=label("Players seen: ","Videno hracu: ")+(connected?std::to_string(count):"--")+
+  presentation.stats=label("Players seen: ","Videno hracu: ")+(connected?std::to_string(count):"--")+
    "   RTT "+(connected&&client.ping_ms()>=0?std::to_string(client.ping_ms())+" ms":"--");
-  text(x+.488f,y+.076f,stats,.22f,180,185,190);
-
-  const std::array<std::string,3> tabs={label("SERVERS","SERVERY"),label("SESSION","RELACE"),label("SETTINGS","NASTAVENI")};
-  constexpr float tab_width=.228f;
-  for(unsigned i=0;i<tabs.size();++i){
-   const float tx=x+.028f+float(i)*(tab_width+.010f);
-   const bool current=i==tab_index(presented_page);
-   rect(tx,y+.123f,tab_width,.050f,current?43u:27u,current?40u:30u,current?29u:34u,alpha(255));
-   if(current)rect(tx,y+.169f,tab_width,.004f,250,189,64,alpha(255));
-   text(tx+.017f,y+.135f,tabs[i],.28f,current?250u:171u,current?189u:178u,current?64u:182u);
-  }
-  const auto page_name=presented_page==Home?label("LAN SERVER BROWSER","MISTNI SERVERY"):presented_page==Session?label("SESSION CONTROLS","OVLADANI RELACE"):presented_page==Players?label("PLAYERS","HRACI"):presented_page==Settings?label("SETTINGS","NASTAVENI"):presented_page==Social?label("SOCIAL","SPOLECENSTVI"):presented_page==HostSettings||presented_page==PlayerPermissions||presented_page==KickConfirm?label("PERMISSIONS","OPRAVNENI"):label("INVITES","POZVANKY");
-  text(x+.030f,y+.193f,page_name,.30f,250,189,64);
-  text(x+.030f,y+.228f,subtitle,.23f,177,181,185);
-  constexpr size_t visible=7;
-  const size_t first=presented_cursor>=visible?presented_cursor-visible+1:0;
-  const float row_top=y+.268f,row_height=.063f;
-  for(size_t i=first;i<rows.size()&&i<first+visible;++i){
-   const float ry=row_top+float(i-first)*row_height;
-   const bool selected=i==presented_cursor,actionable=rows[i].action!=0;
-   rect(x+.025f,ry,w-.050f,.057f,selected?44u:27u,selected?41u:31u,selected?31u:36u,alpha(245));
-   if(selected)rect(x+.025f,ry,.005f,.057f,250,189,64,alpha(255));
-   text(x+.040f,ry+.005f,rows[i].title,.315f,actionable?245u:181u,actionable?245u:187u,actionable?239u:191u);
-   text(x+.040f,ry+.030f,rows[i].detail,.23f,selected?235u:158u,selected?215u:168u,selected?167u:177u);
-   if(selected)text(x+w-.105f,ry+.015f,actionable?label("ENTER","ENTER"):label("INFO","INFO"),.22f,actionable?250u:148u,actionable?189u:155u,actionable?64u:163u);
-  }
-  std::string shown_notice=notice_;
+  presentation.title=presented_page==Home?label("LAN SERVER BROWSER","MISTNI SERVERY"):presented_page==Session?label("SESSION CONTROLS","OVLADANI RELACE"):presented_page==Players?label("PLAYERS","HRACI"):presented_page==Settings?label("SETTINGS","NASTAVENI"):presented_page==Social?label("SOCIAL","SPOLECENSTVI"):presented_page==HostSettings||presented_page==PlayerPermissions||presented_page==KickConfirm?label("PERMISSIONS","OPRAVNENI"):label("INVITES","POZVANKY");
+  presentation.subtitle=subtitle;
+  const int focused_action=rows[presented_cursor].action;
+  if(focused_action==Join||(focused_action>=Choose&&focused_action<Choose+24))presentation.selected_verb=label("ENTER  JOIN","ENTER  PRIPOJIT");
+  else if(focused_action==Scan)presentation.selected_verb=label("ENTER  REFRESH","ENTER  OBNOVIT");
+  else if(focused_action==Host)presentation.selected_verb=label("ENTER  HOST","ENTER  ZALOZIT");
+  else if(focused_action==SessionOpen)presentation.selected_verb=label("ENTER  SESSION","ENTER  RELACE");
+  else if(focused_action==Leave)presentation.selected_verb=connected?label("ENTER  DISCONNECT","ENTER  ODPOJIT"):label("ENTER  CANCEL","ENTER  ZRUSIT");
+  else if(focused_action==StopHost)presentation.selected_verb=label("ENTER  REQUEST STOP","ENTER  ZADAT STOP");
+  else if(focused_action==CopyInvite)presentation.selected_verb=label("ENTER  COPY","ENTER  KOPIROVAT");
+  else if(focused_action==ToggleCars)presentation.selected_verb=label("ENTER  CHANGE","ENTER  ZMENIT");
+  else if((focused_action>=ACLDefaultHeal&&focused_action<=ACLPlayerInherit)||focused_action==KickNow)
+   presentation.selected_verb=label("ENTER  REQUEST","ENTER  POZADAT");
+  presentation.notice=notice_;
   if(presented_page==HostSettings||presented_page==PlayerPermissions){
-   if(write_view==WriteView::Pending)shown_notice=label("Permission request sent","Zmena opravneni odeslana");
-   else if(write_view==WriteView::Confirmed)shown_notice=label("Permission confirmed by server","Opravneni potvrzeno serverem");
-   else if(write_view==WriteView::Unconfirmed)shown_notice=label("Permission unconfirmed; reconnect to edit","Opravneni nepotvrzeno; pripoj se znovu");
+   if(write_view==WriteView::Pending){
+    presentation.notice=label("Permission request sent","Zmena opravneni odeslana");
+    presentation.secondary_notice=label("Awaiting server confirmation","Cekam na potvrzeni serveru");
+   }else if(write_view==WriteView::Confirmed)presentation.notice=label("Permission confirmed by server","Opravneni potvrzeno serverem");
+   else if(write_view==WriteView::Unconfirmed)presentation.notice=label("Permission unconfirmed; reconnect to edit","Opravneni nepotvrzeno; pripoj se znovu");
   }
-  if(!shown_notice.empty())text(x+.030f,y+.720f,shown_notice,.23f,244,190,106);
-  if(write_view==WriteView::Pending&&(presented_page==HostSettings||presented_page==PlayerPermissions))
-   text(x+.410f,y+.720f,label("Awaiting server confirmation","Cekam na potvrzeni serveru"),.23f,181,187,191);
-  rect(x+.028f,y+.758f,w-.056f,.002f,73,75,77,alpha(200));
-  text(x+.030f,y+.773f,top_level(presented_page)?label("LEFT/RIGHT  TABS   UP/DOWN  SELECT   ENTER  OPEN","VLEVO/VPRAVO ZALOZKY   NAHORU/DOLU VYBER   ENTER OTEVRIT"):label("UP/DOWN  SELECT   ENTER  OPEN   BACKSPACE  BACK","NAHORU/DOLU VYBER   ENTER OTEVRIT   BACKSPACE ZPET"),.21f,185,190,195);
-  text(x+.030f,y+.813f,label("F10 CLOSE   F3 ACTIVITIES   F4 TRAINER (ACCESS RULES APPLY)","F10 ZAVRIT   F3 AKTIVITY   F4 TRAINER (DLE OPRAVNENI)"),.21f,250,189,64);
-  text(x+w-.080f,y+.773f,std::to_string(presented_cursor+1)+"/"+std::to_string(rows.size()),.21f,180,185,190);
-
+  F10Layout::draw(presentation,rows,rect,render);
  }
 };
 }
