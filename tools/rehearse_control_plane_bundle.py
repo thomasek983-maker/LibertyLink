@@ -38,14 +38,15 @@ SOURCE_EXTENSIONS = {".mjs", ".js", ".json", ".md", ".txt", ".go", ".mod", ".py"
 TEST_FILES = {
     "community-server/activities.test.mjs", "community-server/domain.test.mjs",
     "community-server/entry.test.mjs", "community-server/properties.test.mjs",
-    "community-server/server.test.mjs",
+    "community-server/server.test.mjs", "community-server/verify-route-catalog.test.mjs",
 }
 REQUIRED = TEST_FILES | {
     "QA-SOURCE.txt", "SHA256SUMS.txt", "START-HERE.txt", "LICENSE", "VERSION",
     "community-server/server.mjs", "community-server/package.json",
     "community-server/deploy/libertylink-community.service",
     "community-server/deploy/community-ctl.py", "community-server/deploy/check-public.py",
-    "community-server/deploy/verify-operator.py", "website/community.html",
+    "community-server/deploy/verify-operator.py", "community-server/deploy/verify-community-backup.mjs",
+    "community-server/verify-route-catalog.mjs", "website/community.html",
 }
 ROOT_FILES = {"QA-SOURCE.txt", "SHA256SUMS.txt", "START-HERE.txt", "LICENSE", "VERSION"}
 SPECIAL_SOURCE = {"community-server/.gitignore", "community-server/deploy/Caddyfile"}

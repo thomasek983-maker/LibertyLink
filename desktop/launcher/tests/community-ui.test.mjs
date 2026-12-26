@@ -331,6 +331,9 @@ test("actual Community account screen handles bilingual native account operation
     await waitFor(()=>button("OVĚŘIT INSTALACI"));
     assert.ok(text().includes("Snímek je záloha, ne izolace hosta"));
     assert.ok(text().includes("INSTALACE GTA IV"));
+    assert.ok(text().includes("INSTALACE A KOMPATIBILITA"));
+    assert.ok(text().includes("Vyber instalaci GTA IV a ověř multiplayerový modul."));
+    assert.ok(!text().includes("INSTALLATION & COMPATIBILITY"));
     (await waitFor(()=>button("Nastavení"))).click();
     await waitFor(()=>text().includes("PŘEDVOLBY KLIENTA"));
     assert.ok(text().includes("Omezení animací"));

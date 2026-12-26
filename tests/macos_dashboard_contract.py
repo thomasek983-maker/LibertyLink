@@ -69,7 +69,11 @@ assert "MacDashboardPolicy.privateIPv4(host) ? host : \"\"" in discover
 assert "current == server" in installer and "current.players < current.cap" in installer
 host_model = installer.split("    func startServer() {",1)[1].split("    private func clearGameRequest()",1)[0]
 assert "startServerAt(bind, hostPort)" in host_model and "host = bind" not in host_model
-assert "guard self.server === process else { return }" in host_model
+assert "self?.finishServer(process, code: code)" in host_model
+finish = host_model.split("private func finishServer(",1)[1].split("func retryHostVerification()",1)[0]
+assert "guard server === process else { return }" in finish
+assert finish.index("guard server === process") < finish.index("serverLifetime?.stop()") < finish.index("server = nil")
+assert "if let former = server { finishServer(former, code: former.terminationStatus) }" in host_model
 assert "guard server === instance, instance.isRunning, hostPhase == .verifying" in installer
 assert "if !offline && (!endpoint() || joinBlock != nil)" in installer
 assert "let launchGame = game, launchHost = host, launchPort = port, launchNickname = nickname" in installer

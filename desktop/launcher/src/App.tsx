@@ -70,6 +70,25 @@ const titles: Record<Page, { title: string; eyebrow: string; description: string
   settings: { title: "Settings", eyebrow: "PREFERENCES", description: "Personalize the client and connection defaults." }
 };
 
+const titlesCs: Record<Page,{eyebrow:string;description:string}> = {
+  community:{eyebrow:"OFICIÁLNÍ SVĚT",description:"Ověřený seznam a informace o komunitním světě."},
+  servers:{eyebrow:"LIBERTY CITY / MULTIPLAYER",description:"Vyber server nebo se připoj přímo ke kamarádovi."},
+  players:{eyebrow:"SEZNAM HRÁČŮ",description:"Stav seznamu hráčů aktuální relace."},
+  gameSetup:{eyebrow:"INSTALACE A KOMPATIBILITA",description:"Vyber instalaci GTA IV a ověř multiplayerový modul."},
+  mods:{eyebrow:"MODULY LIBERTYLINK",description:"Zkontroluj herní modul a dostupné součásti."},
+  diagnostics:{eyebrow:"KONTROLA SYSTÉMU",description:"Ověř lokální síť, server a vyhledávací port."},
+  keybinds:{eyebrow:"OVLÁDÁNÍ",description:"Předvolby kláves v launcheru; herní změny nejsou aktivní."},
+  settings:{eyebrow:"PŘEDVOLBY",description:"Přizpůsob klienta a výchozí připojení."}
+};
+const gameStatusCs:Record<GameInstallState,string>={
+  missingGame:"GTAIV.exe nebyl nalezen. Vyber původní složku GTA IV.",
+  unsupportedGame:"Tento Windows modul podporuje GTA IV 1.2.0.59.",
+  installRequired:"Kompatibilní GTA IV. Nainstaluj ověřený modul LibertyLink.",
+  updateRequired:"Ověřený starší modul potřebuje aktualizaci.",
+  current:"Aktuální modul LibertyLink a instalační záznam ověřeny.",
+  repairRequired:"Instalaci nelze bezpečně ověřit. Před aktualizací obnov původní zaznamenané soubory.",
+  bridgeUnavailable:"Je vyžadován kompletní ověřený Windows balíček."
+};
 function App() {
   const [page, setPage] = useState<Page>("servers");
   const prefersReducedMotion=useReducedMotion();
@@ -118,7 +137,7 @@ function App() {
 
 
   const active = useMemo(() => nav.find(item => item.id === page)!, [page]);
-  const pageInfo = titles[page];
+  const pageInfo = cz ? {...titles[page],...titlesCs[page]} : titles[page];
 
   function log(message: string) {
     setLogs(current => [new Date().toLocaleTimeString() + "  " + message, ...current].slice(0, 40));
@@ -408,7 +427,7 @@ function App() {
           <div className="brand-mark"><span>LL</span><i /></div>
           <div><div className="brand-name">LIBERTY<span>LINK</span></div><div className="brand-sub">MULTIPLAYER PLATFORM</div></div>
         </div>
-        <div className="sidebar-status"><span className="status-dot" /> DESKTOP CLIENT <span className="version-tag">DEV</span></div>
+        <div className="sidebar-status"><span className="status-dot" /> {tr("DESKTOP CLIENT","DESKTOP KLIENT")} <span className="version-tag">DEV</span></div>
         <nav className="nav-group primary-nav" aria-label={tr("Main navigation", "Hlavní navigace")}>
           <button className={"nav-item " + (page === "servers" || page === "community" ? "active" : "")} aria-current={page === "servers" ? "page" : undefined} onClick={() => setPage("servers")}><Server size={19}/><span>{tr("Servers","Servery")}</span>{page === "servers" && <ChevronRight className="nav-chevron" size={14}/>}</button>
           <button className="nav-item" onClick={() => serverStatus.running?setPage("servers"):setHostOpen(true)} disabled={!!busy||!serverStatusKnown}><Plus size={19}/><span>{serverStatus.running?tr("Local server","Lokální server"):tr("Host LAN","Hostovat LAN")}</span></button>
@@ -424,8 +443,8 @@ function App() {
         <div className="sidebar-bottom">
           <div className="profile-card">
             <div className="avatar">LL</div>
-            <div className="profile-copy"><strong>{settings.nickname || "Player"}</strong><span>LOCAL PROFILE</span></div>
-            <button className="icon-button" title="Settings" onClick={() => setPage("settings")}><SettingsIcon size={16} /></button>
+            <div className="profile-copy"><strong>{settings.nickname || "Player"}</strong><span>{tr("LOCAL PROFILE","LOKÁLNÍ PROFIL")}</span></div>
+            <button className="icon-button" title={tr("Settings","Nastavení")} onClick={() => setPage("settings")}><SettingsIcon size={16} /></button>
           </div>
           <div className="sidebar-foot"><span>LIBERTYLINK</span><span>0.5 DEV</span></div>
         </div>
@@ -435,7 +454,7 @@ function App() {
         <header className="topbar">
           <div className="breadcrumbs"><span>LIBERTYLINK</span><ChevronRight size={13} /><strong>{label(active.id,active.label).toUpperCase()}</strong></div>
           <div className="top-actions">
-            <div className="platform-chip"><Monitor size={14} /> {runtime ? runtime.os.toUpperCase() + " / " + runtime.arch.toUpperCase() : "DETECTING PLATFORM"}</div>
+            <div className="platform-chip"><Monitor size={14} /> {runtime ? runtime.os.toUpperCase() + " / " + runtime.arch.toUpperCase() : tr("DETECTING PLATFORM","ZJIŠŤUJI PLATFORMU")}</div>
             <button className="icon-button top-icon" title={tr("Refresh servers","Obnovit servery")} onClick={() => void scan()} disabled={!!busy}><RefreshCw size={16} className={busy === "scan" ? "spin" : ""} /></button>
           </div>
         </header>
@@ -509,8 +528,8 @@ function App() {
             {page === "community" && <><button className="button button-secondary detail-back" onClick={() => setPage("servers")}><ChevronRight size={14} className="back-icon"/>{tr("Back to servers","Zpět na servery")}</button><CommunityPage language={settings.language} /></>}
 
             {page === "players" && <Panel>
-              <PanelTitle title="SESSION ROSTER" detail="LIVE PLAYERS FROM YOUR ACTIVE SESSION" />
-              <EmptyState icon={<Users size={22} />} title="No active session roster" detail="The current LLN3 relay does not yet expose a public roster endpoint. Player rows will appear here when the in-game roster bridge is connected." action={<button className="button button-secondary" onClick={() => setPage("servers")}>OPEN MULTIPLAYER</button>} />
+              <PanelTitle title={tr("SESSION ROSTER","SEZNAM HRÁČŮ")} detail={tr("LIVE PLAYERS FROM YOUR ACTIVE SESSION","HRÁČI AKTUÁLNÍ RELACE")} />
+              <EmptyState icon={<Users size={22} />} title={tr("No active session roster","Seznam hráčů není dostupný")} detail={tr("The current LLN3 relay does not yet expose a public roster endpoint. Player rows will appear here when the in-game roster bridge is connected.","Současný LLN3 relay neposkytuje veřejný seznam hráčů. Hráči se zde zobrazí až po ověření herního propojení.")} action={<button className="button button-secondary" onClick={() => setPage("servers")}>{tr("OPEN MULTIPLAYER","OTEVŘÍT MULTIPLAYER")}</button>} />
             </Panel>}
 
             {page === "gameSetup" && <section className="two-column">
@@ -518,7 +537,7 @@ function App() {
                 <PanelTitle title={tr("GTA IV INSTALLATION","INSTALACE GTA IV")} detail={tr("SELECT THE ORIGINAL GAME FOLDER","VYBER PŮVODNÍ SLOŽKU HRY")} />
                 <div className="game-detect-card">
                   <div className="game-icon"><Gamepad2 size={27} /></div>
-                  <div className="game-detect-copy"><strong>Grand Theft Auto IV</strong><span>{gameStatus?.details || tr("Choose Verify installation to check this folder.","Klikni na Ověřit instalaci pro kontrolu této složky.")}</span></div>
+                  <div className="game-detect-copy"><strong>Grand Theft Auto IV</strong><span>{(gameStatus ? (cz ? gameStatusCs[gameStatus.state] : gameStatus.details) : null) || tr("Choose Verify installation to check this folder.","Klikni na Ověřit instalaci pro kontrolu této složky.")}</span></div>
                   <div className={"status-tag " + (moduleReady ? "tag-good" : "tag-warn")}>{moduleLabel}</div>
                 </div>
                 <Field label={tr("GAME DIRECTORY","SLOŽKA HRY")}><input value={settings.gamePath} onChange={e => patch({ gamePath: e.target.value })} placeholder={tr("Select your GTA IV folder...","Vyber složku GTA IV...")} /></Field>
@@ -537,46 +556,46 @@ function App() {
 
             {page === "mods" && <section className="two-column">
               <Panel className="wide-panel">
-                <PanelTitle title="LIBERTYLINK CORE" detail="INSTALLED COMPONENTS" />
-                <ModuleRow icon={<Gamepad2 size={18} />} title="Game integration" detail="ASI / native Liberty Pro Max adapter" state={moduleLabel} good={moduleReady} />
-                <ModuleRow icon={<Network size={18} />} title="LLN3 networking" detail="UDP transport, discovery and relay" state="AVAILABLE" good />
-                <ModuleRow icon={<Server size={18} />} title="Dedicated relay" detail="Bundled LAN server sidecar" state={!serverStatusKnown?"UNVERIFIED":serverStatus.running?"RUNNING":"STOPPED"} good={serverStatusKnown&&serverStatus.running} />
-                <ModuleRow icon={<Activity size={18} />} title="World synchronization" detail="Player and initial ambient entity replication" state="EXPERIMENTAL" />
+                <PanelTitle title={tr("LIBERTYLINK CORE","LIBERTYLINK CORE")} detail={tr("INSTALLED COMPONENTS","NAINSTALOVANÉ SOUČÁSTI")} />
+                <ModuleRow icon={<Gamepad2 size={18} />} title={tr("Game integration","Herní integrace")} detail={tr("ASI / native Liberty Pro Max adapter","ASI / nativní adaptér Liberty Pro Max")} state={moduleLabel} good={moduleReady} />
+                <ModuleRow icon={<Network size={18} />} title={tr("LLN3 networking","LLN3 síť")} detail={tr("UDP transport, discovery and relay","UDP transport, vyhledávání a relay")} state={tr("AVAILABLE","DOSTUPNÉ")} good />
+                <ModuleRow icon={<Server size={18} />} title={tr("Dedicated relay","LAN server")} detail={tr("Bundled LAN server sidecar","Přibalená služba LAN serveru")} state={!serverStatusKnown?tr("UNVERIFIED","NEOVĚŘENO"):serverStatus.running?tr("RUNNING","BĚŽÍ"):tr("STOPPED","ZASTAVENO")} good={serverStatusKnown&&serverStatus.running} />
+                <ModuleRow icon={<Activity size={18} />} title={tr("World synchronization","Synchronizace světa")} detail={tr("Player and initial ambient entity replication","Hráči a počáteční replikace okolních postav")} state={tr("EXPERIMENTAL","EXPERIMENTÁLNÍ")} />
               </Panel>
               <Panel>
-                <PanelTitle title="COMPONENT POLICY" detail="SAFE INSTALLATION" />
-                <p className="body-copy">The redesigned launcher reuses the existing 0.4.0 install receipt and relay. It will not overwrite game files it does not own.</p>
-                <div className="notice-box"><AlertTriangle size={17} /><span>Full NPC, police, vehicle physics and story-event synchronization are not yet verified as complete.</span></div>
+                <PanelTitle title={tr("COMPONENT POLICY","PRAVIDLA MODULŮ")} detail={tr("SAFE INSTALLATION","BEZPEČNÁ INSTALACE")} />
+                <p className="body-copy">{tr("The redesigned launcher reuses the existing 0.4.0 install receipt and relay. It will not overwrite game files it does not own.","Nový launcher používá stávající instalační záznam a relay verze 0.4.0. Nepřepisuje soubory, které mu nepatří.")}</p>
+                <div className="notice-box"><AlertTriangle size={17} /><span>{tr("Full NPC, police, vehicle physics and story-event synchronization are not yet verified as complete.","Úplná synchronizace NPC, policie, fyziky vozidel a příběhu ještě není ověřena.")}</span></div>
               </Panel>
             </section>}
 
             {page === "diagnostics" && <section className="two-column">
               <Panel>
-                <PanelTitle title="NETWORK DIAGNOSTICS" detail="TEST THE SELECTED SERVER" action={<button className="button button-secondary" onClick={() => void runDiagnostics()} disabled={busy === "diagnostics"}><RefreshCw size={14} className={busy === "diagnostics" ? "spin" : ""} /> RUN TEST</button>} />
-                <Field label="TARGET IP"><input value={settings.host} onChange={e => patch({ host: e.target.value })} /></Field>
-                <Field label="GAME PORT"><input type="number" value={settings.port} onChange={e => patch({ port: Number(e.target.value) || 27890 })} /></Field>
+                <PanelTitle title={tr("NETWORK DIAGNOSTICS","SÍŤOVÁ DIAGNOSTIKA")} detail={tr("TEST THE SELECTED SERVER","OVĚŘ VYBRANÝ SERVER")} action={<button className="button button-secondary" onClick={() => void runDiagnostics()} disabled={busy === "diagnostics"}><RefreshCw size={14} className={busy === "diagnostics" ? "spin" : ""} /> {tr("RUN TEST","SPUSTIT TEST")}</button>} />
+                <Field label={tr("TARGET IP","CÍLOVÁ IP")}><input value={settings.host} onChange={e => patch({ host: e.target.value })} /></Field>
+                <Field label={tr("GAME PORT","HERNÍ PORT")}><input type="number" value={settings.port} onChange={e => patch({ port: Number(e.target.value) || 27890 })} /></Field>
                 {diagnostic ? <div className="diagnostic-stack">
-                  <div className="diagnostic-head"><div className={"diagnostic-icon " + (diagnostic.success ? "good" : "bad")}>{diagnostic.success ? <CheckCircle2 size={20} /> : <XCircle size={20} />}</div><div><strong>{diagnostic.success ? "Preflight passed" : "Preflight failed"}</strong><span>Protocol: {diagnostic.protocol}</span></div></div>
+                  <div className="diagnostic-head"><div className={"diagnostic-icon " + (diagnostic.success ? "good" : "bad")}>{diagnostic.success ? <CheckCircle2 size={20} /> : <XCircle size={20} />}</div><div><strong>{diagnostic.success ? tr("Preflight passed","Kontrola prošla") : tr("Preflight failed","Kontrola selhala")}</strong><span>Protocol: {diagnostic.protocol}</span></div></div>
                   <DiagnosticRow title={`UDP ${diagnosticRun?.port ?? settings.port} · GAME`} item={diagnostic.gamePort} />
                   <DiagnosticRow title="UDP 27891 · DISCOVERY" item={diagnostic.discoveryPort} />
                   {(diagnostic.recommendations || []).map((item, i) => <div className="recommendation" key={i}><AlertTriangle size={14} />{item}</div>)}
-                </div> : <EmptyState icon={<Activity size={20} />} title="No diagnostic report" detail="Run a test to check the LLN3 handshake and discovery port." />}
+                </div> : <EmptyState icon={<Activity size={20} />} title={tr("No diagnostic report","Žádný výsledek diagnostiky")} detail={tr("Run a test to check the LLN3 handshake and discovery port.","Spusť test pro ověření LLN3 spojení a vyhledávacího portu.")} />}
               </Panel>
               <Panel>
-                <PanelTitle title="LOCAL NETWORK" detail="AVAILABLE INTERFACES" action={<button className="text-button" onClick={() => void refreshNetwork()}><RefreshCw size={13} /> REFRESH</button>} />
-                {interfaces.map(item => <div className="interface-row" key={item.ip}><div className="interface-icon"><Network size={15} /></div><div><strong>{item.ip}</strong><span>{item.name}</span></div><button className={"select-mini " + (settings.bindIp === item.ip ? "selected" : "")} onClick={() => patch({ bindIp: item.ip })}>{settings.bindIp === item.ip ? <Check size={14} /> : "SELECT"}</button></div>)}
-                {!interfaces.length && <div className="muted-copy">No eligible non-loopback IPv4 interface detected.</div>}
+                <PanelTitle title={tr("LOCAL NETWORK","LOKÁLNÍ SÍŤ")} detail={tr("AVAILABLE INTERFACES","DOSTUPNÉ ADAPTÉRY")} action={<button className="text-button" onClick={() => void refreshNetwork()}><RefreshCw size={13} /> {tr("REFRESH","OBNOVIT")}</button>} />
+                {interfaces.map(item => <div className="interface-row" key={item.ip}><div className="interface-icon"><Network size={15} /></div><div><strong>{item.ip}</strong><span>{item.name}</span></div><button className={"select-mini " + (settings.bindIp === item.ip ? "selected" : "")} onClick={() => patch({ bindIp: item.ip })}>{settings.bindIp === item.ip ? <Check size={14} /> : tr("SELECT","VYBRAT")}</button></div>)}
+                {!interfaces.length && <div className="muted-copy">{tr("No eligible non-loopback IPv4 interface detected.","Nenalezen vhodný síťový adaptér IPv4 mimo loopback.")}</div>}
               </Panel>
               <Panel className="wide-panel">
-                <PanelTitle title="CLIENT LOG" detail="LATEST CONNECTION AND SYSTEM EVENTS" action={<button className="text-button" onClick={() => setLogs([])}>CLEAR LOG</button>} />
-                <div className="log-console">{logs.length ? logs.map((line, i) => <div key={i}><span>{String(i + 1).padStart(2, "0")}</span>{line}</div>) : <span className="muted-copy">No events recorded yet.</span>}</div>
+                <PanelTitle title={tr("CLIENT LOG","ZÁZNAM KLIENTA")} detail={tr("LATEST CONNECTION AND SYSTEM EVENTS","POSLEDNÍ SÍŤOVÉ A SYSTÉMOVÉ UDÁLOSTI")} action={<button className="text-button" onClick={() => setLogs([])}>{tr("CLEAR LOG","VYMAZAT ZÁZNAM")}</button>} />
+                <div className="log-console">{logs.length ? logs.map((line, i) => <div key={i}><span>{String(i + 1).padStart(2, "0")}</span>{line}</div>) : <span className="muted-copy">{tr("No events recorded yet.","Zatím žádné události.")}</span>}</div>
               </Panel>
             </section>}
 
             {page === "keybinds" && <Panel>
-              <PanelTitle title="CONTROL PROFILE" detail="SELECT A BINDING AND PRESS THE NEW KEY" action={<button className="text-button" onClick={() => { const next = { ...settings, keybinds: defaults.keybinds }; void save(next); }}>RESET DEFAULTS</button>} />
-              <div className="keybind-list">{Object.entries(settings.keybinds).map(([action, key]) => <div className="keybind-row" key={action}><div className="keybind-action"><Keyboard size={16} /><strong>{action}</strong></div><button className={"keybind-value " + (capture === action ? "capturing" : "")} onClick={() => setCapture(action)}>{capture === action ? "PRESS A KEY…" : key}<span>{capture === action ? <Activity size={14} /> : <Command size={13} />}</span></button></div>)}</div>
-              <div className="notice-box"><CircleHelp size={17} /><span>Keybind profiles are stored by the new launcher. Full in-game remapping is applied only after the native game input bridge is completed; the current 0.4.0 game module retains its existing F4/F10 behavior.</span></div>
+              <PanelTitle title={tr("CONTROL PROFILE","PROFIL OVLÁDÁNÍ")} detail={tr("SELECT A BINDING AND PRESS THE NEW KEY","VYBER PŘEDVOLBU A STISKNI KLÁVESU")} action={<button className="text-button" onClick={() => { const next = { ...settings, keybinds: defaults.keybinds }; void save(next); }}>{tr("RESET DEFAULTS","OBNOVIT VÝCHOZÍ")}</button>} />
+              <div className="keybind-list">{Object.entries(settings.keybinds).map(([action, key]) => <div className="keybind-row" key={action}><div className="keybind-action"><Keyboard size={16} /><strong>{action}</strong></div><button className={"keybind-value " + (capture === action ? "capturing" : "")} onClick={() => setCapture(action)}>{capture === action ? tr("PRESS A KEY…","STISKNI KLÁVESU…") : key}<span>{capture === action ? <Activity size={14} /> : <Command size={13} />}</span></button></div>)}</div>
+              <div className="notice-box"><CircleHelp size={17} /><span>{tr("Keybind profiles are stored by the launcher. Full in-game remapping is not active; the current 0.4.0 game module retains its existing F4/F10 behavior.","Předvolby kláves se ukládají do launcheru. Změny kláves ve hře nejsou aktivní; modul 0.4.0 zachovává stávající F4/F10.")}</span></div>
             </Panel>}
 
             {page === "settings" && <section className="two-column">
@@ -594,7 +613,7 @@ function App() {
               </Panel>
               <Panel className="wide-panel">
                 <PanelTitle title={tr("ABOUT LIBERTYLINK","O LIBERTYLINK")} detail={tr("CLIENT INFORMATION","INFORMACE O KLIENTOVI")} />
-                <div className="about-grid"><AboutItem icon={<Monitor size={17} />} label={tr("PLATFORM","PLATFORMA")} value={runtime ? runtime.os + " / " + runtime.arch : tr("Detecting","Zjišťuji")} /><AboutItem icon={<FileCheck2 size={17} />} label="LAUNCHER" value="0.5.0-dev.1" /><AboutItem icon={<Network size={17} />} label={tr("NETWORK","SÍŤ")} value="LLN3" /><AboutItem icon={<ShieldCheck size={17} />} label={tr("WORLD MODEL","MODEL SVĚTA")} value={tr("Original Liberty City overlay","Původní Liberty City s multiplayerem")} /></div>
+                <div className="about-grid"><AboutItem icon={<Monitor size={17} />} label={tr("PLATFORM","PLATFORMA")} value={runtime ? runtime.os + " / " + runtime.arch : tr("Detecting","Zjišťuji")} /><AboutItem icon={<FileCheck2 size={17} />} label={tr("LAUNCHER","LAUNCHER")} value="0.5.0-dev.1" /><AboutItem icon={<Network size={17} />} label={tr("NETWORK","SÍŤ")} value="LLN3" /><AboutItem icon={<ShieldCheck size={17} />} label={tr("WORLD MODEL","MODEL SVĚTA")} value={tr("Original Liberty City overlay","Původní Liberty City s multiplayerem")} /></div>
               </Panel>
             </section>}
           </motion.div>
