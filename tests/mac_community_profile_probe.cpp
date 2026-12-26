@@ -5,5 +5,10 @@ int main(int argc,char** argv){
     using llmp_community::Startup;
     const auto r=llmp_community::startup(argc,argv);
     if(r==Startup::ProbePassed){std::cout<<"profile probe passed; game not started\n";return 0;}
-    return r==Startup::Refused?2:3;
+    if(r==Startup::Refused){
+        const auto* reason=llmp_community::probe_failure();
+        std::cerr<<"profile probe refused: "<<(reason?reason:"invalid-invocation")<<"\n";
+        return 2;
+    }
+    return 3;
 }

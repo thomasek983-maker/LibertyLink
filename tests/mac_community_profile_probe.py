@@ -4,7 +4,7 @@ import os, pathlib, subprocess, sys, tempfile, uuid
 probe = pathlib.Path(sys.argv[1]).resolve()
 
 def result(env, *args):
-    return subprocess.run([str(probe),*args],env=env,stdout=subprocess.DEVNULL,check=False).returncode
+    return subprocess.run([str(probe),*args],env=env,stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL,check=False).returncode
 
 with tempfile.TemporaryDirectory() as work:
     root = pathlib.Path(work).resolve()
