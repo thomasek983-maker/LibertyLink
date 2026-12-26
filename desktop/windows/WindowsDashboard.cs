@@ -681,15 +681,15 @@ internal sealed partial class Launcher
 
         var origin = CommunityOrigin();
         var community = Card(multiplayer, cz ? "ÚČET LIBERTYLINK" : "LIBERTYLINK ACCOUNT",
-            origin?.Authority ?? (cz ? "Komunitní služba není nastavena." : "Community service is not configured."), 244);
+            origin?.Authority ?? (cz ? "Komunitní služba není nastavena." : "Community service is not configured."), 298);
         string? session = null;
         var user = new TextBox { MaxLength = 24 };
         var password = new TextBox { MaxLength = 128, UseSystemPasswordChar = true };
         StyleField(user, cz ? "Uživatel" : "Username");
         StyleField(password, cz ? "Vlastní heslo · min. 12 znaků" : "Unique password · 12+ characters", 278);
         var mode = new ComboBox { DropDownStyle = ComboBoxStyle.DropDownList, Width = 130,
-            AccessibleName = cz ? "Oblíbený režim" : "Preferred mode" };
-        mode.Items.AddRange(new object[] { "Freeroam", "Story", "Minigames" });
+            AccessibleName = cz ? "Oblíbená aktivita" : "Preferred activity" };
+        mode.Items.AddRange(new object[] { "Freeroam", "Jobs", "Racing", "Minigames" });
         mode.SelectedIndex = 0;
         var message = SectionLabel(cz ? "Nikdy nepoužívej heslo Rockstar." : "Never use your Rockstar password.");
         var directory = SectionLabel(cz ? "Veřejná hra nedostupná" : "Public play unavailable");
@@ -697,8 +697,11 @@ internal sealed partial class Launcher
         var login = MakeButton(cz ? "Přihlásit" : "Sign in", () => submit?.Invoke("login"), width: 110);
         var register = MakeButton(cz ? "Vytvořit účet" : "Register", () => submit?.Invoke("accounts"), width: 130);
         var logout = MakeButton(cz ? "Odhlásit" : "Sign out", () => submit?.Invoke("logout"), width: 110);
-        var save = MakeButton(cz ? "Uložit režim" : "Save mode", () => submit?.Invoke("me"), width: 135);
+        var save = MakeButton(cz ? "Uložit aktivitu" : "Save activity", () => submit?.Invoke("me"), width: 135);
         var refresh = MakeButton(cz ? "Obnovit" : "Refresh", () => submit?.Invoke("servers"), width: 110);
+        Add(community, new Label { ForeColor = DashboardTheme.Muted, Text = cz
+            ? "Plánovaný trvalý svět bez kampaně. Práce, byty, garáže a závody. Stejná práva pro všechny, bez OP a výhod z traineru. Příběh patří do soukromého co-opu."
+            : "Planned persistent world with jobs, apartments, garages and races. Equal access, no OP or trainer perks. Story co-op is private only." }, 50);
         Add(community, Row(directory, refresh), 42);
         Add(community, Row(user, password), 36);
         var authControls = Row(login, register);
@@ -746,7 +749,7 @@ internal sealed partial class Launcher
                 }
                 message.Text = route switch {
                     "logout" => cz ? "Odhlášeno" : "Signed out",
-                    "me" => cz ? "Režim uložen" : "Mode saved",
+                    "me" => cz ? "Aktivita uložena" : "Activity saved",
                     _ => cz ? "Přihlášeno" : "Signed in"
                 };
             }

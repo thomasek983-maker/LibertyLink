@@ -1,0 +1,33 @@
+// SPDX-License-Identifier: GPL-3.0-only
+using System.Net;
+
+namespace LibertyLink;
+
+internal sealed partial class Launcher
+{
+    static async Task Main()
+    {
+        var origin = CommunityOrigin();
+        if (origin == null || origin.Host != "127.0.0.1")
+            throw new InvalidOperationException("Expected a loopback HTTPS endpoint");
+        var user = new { username = "ClientTest", password = Guid.NewGuid().ToString("N") };
+        var registration = await CommunityRequest(origin, "accounts", null, user);
+        var token = registration.GetProperty("token").GetString();
+        var directory = await CommunityRequest(origin, "servers", null, null);
+        if (directory.GetProperty("servers")[0].GetProperty("joinable").GetBoolean())
+            throw new Exception("Unexpected public join");
+        await CommunityRequest(origin, "me", token, new { preferredMode = "Racing" });
+        await CommunityRequest(origin, "logout", token, null);
+        try
+        {
+            await CommunityRequest(origin, "me", token, new { preferredMode = "Freeroam" });
+            throw new Exception("Revoked session accepted");
+        }
+        catch (HttpRequestException e) when (e.StatusCode == HttpStatusCode.Unauthorized) { }
+        var login = await CommunityRequest(origin, "login", null, user);
+        if (login.GetProperty("preferredMode").GetString() != "Racing")
+            throw new Exception("Lost mode");
+        await CommunityRequest(origin, "logout", login.GetProperty("token").GetString(), null);
+        Console.WriteLine("Launcher HTTPS registration, directory, preferences, login and revocation passed");
+    }
+}

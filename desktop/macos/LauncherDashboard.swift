@@ -721,7 +721,7 @@ private final class NoCommunityRedirect: NSObject, URLSessionTaskDelegate {
                 let state = row.joinable ? (cz ? "Klient nepodporován" : "Client unsupported") : "OFFLINE"
                 directory = [row.name, row.mode, state].joined(separator: " · ")
             case "logout": message = cz ? "Odhlášeno" : "Signed out"
-            case "me": message = cz ? "Režim uložen" : "Mode saved"
+            case "me": message = cz ? "Aktivita uložena" : "Activity saved"
             default:
                 let login = try JSONDecoder().decode(Login.self, from: data)
                 username = login.account.username
@@ -755,13 +755,16 @@ private struct CommunityCard: View {
                 Spacer()
                 Button(cz ? "Obnovit" : "Refresh") { submit("servers") }
             }
+            Text(cz ? "Plánovaný trvalý svět bez kampaně. Práce, byty, garáže a závody. Stejná práva pro všechny, bez OP a výhod z traineru. Příběh patří do soukromého co-opu."
+                    : "Planned persistent world with jobs, apartments, garages and races. Equal access, no OP or trainer perks. Story co-op is private only.")
+                .font(.caption).foregroundStyle(Color.llMuted).fixedSize(horizontal: false, vertical: true)
             if account.signedIn {
                 Text(account.username).bold()
-                Picker(cz ? "Režim" : "Mode", selection: $account.mode) {
-                    ForEach(["Freeroam","Story","Minigames"], id: \.self) { Text($0) }
+                Picker(cz ? "Aktivita" : "Activity", selection: $account.mode) {
+                    ForEach(["Freeroam","Jobs","Racing","Minigames"], id: \.self) { Text($0) }
                 }
                 HStack {
-                    Button(cz ? "Uložit režim" : "Save mode") { submit("me") }
+                    Button(cz ? "Uložit aktivitu" : "Save activity") { submit("me") }
                     Button(cz ? "Odhlásit" : "Sign out") { submit("logout") }
                 }
             } else {

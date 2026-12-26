@@ -29,11 +29,17 @@ async function body(req) {
 }
 const sameToken=(a,b)=>typeof a==='string' && typeof b==='string' && timingSafeEqual(Buffer.from(digest(a),'hex'),Buffer.from(digest(b),'hex'));
 const valueFields=['name','description','mode','maxPlayers','allowRegistration'];
+const activities = ['Freeroam','Jobs','Racing','Minigames'];
+const officialWorld = {
+  mode:'Freeroam', persistent:true, campaign:false, equalPlayerAccess:true,
+  playerOperators:false, privilegedTrainer:false,
+  plannedActivities:['Jobs','Apartments','Garages','Racing','Minigames']
+};
 const defaultSettings = {name:'LibertyLink Community',description:'Official community server',mode:'Freeroam',maxPlayers:4,allowRegistration:true};
 function validateSettings(input, existing) {
   if (Object.keys(input).some(k=>!valueFields.includes(k))) reject(400,'Unknown settings field');
   const next={...existing,...input};
-  if(typeof next.name!=='string'||!next.name.trim()||next.name.length>64||typeof next.description!=='string'||next.description.length>280||!['Freeroam','Story','Minigames'].includes(next.mode)||!Number.isInteger(next.maxPlayers)||next.maxPlayers<1||next.maxPlayers>4||typeof next.allowRegistration!=='boolean') reject(400,'Invalid settings');
+  if(typeof next.name!=='string'||!next.name.trim()||next.name.length>64||typeof next.description!=='string'||next.description.length>280||next.mode!=='Freeroam'||!Number.isInteger(next.maxPlayers)||next.maxPlayers<1||next.maxPlayers>4||typeof next.allowRegistration!=='boolean') reject(400,'Invalid settings');
   return next;
 }
 const assets = new Map([['index.html','text/html'],['community.html','text/html'],['getting-started.html','text/html'],['server-guide.html','text/html'],['styles.css','text/css'],['experience.css','text/css'],['app.js','text/javascript'],['experience.js','text/javascript'],['community.js','text/javascript'],['community-config.js','text/javascript'],['assets/liberty-city.svg','image/svg+xml']]);
@@ -48,10 +54,18 @@ export function createCommunity({database=':memory:', adminKey, now=Date.now, pu
   db.exec(`PRAGMA journal_mode=WAL; PRAGMA foreign_keys=ON;
     CREATE TABLE IF NOT EXISTS accounts (id TEXT PRIMARY KEY, username TEXT NOT NULL UNIQUE COLLATE NOCASE, salt TEXT NOT NULL, hash TEXT NOT NULL, created INTEGER NOT NULL);
     CREATE TABLE IF NOT EXISTS sessions (hash TEXT PRIMARY KEY, account_id TEXT NOT NULL REFERENCES accounts(id) ON DELETE CASCADE, expires INTEGER NOT NULL);
+    CREATE INDEX IF NOT EXISTS session_expiry ON sessions(expires);
+    CREATE INDEX IF NOT EXISTS session_owner ON sessions(account_id);
     CREATE TABLE IF NOT EXISTS preferences (account_id TEXT PRIMARY KEY REFERENCES accounts(id) ON DELETE CASCADE, mode TEXT NOT NULL);
     CREATE TABLE IF NOT EXISTS settings (id INTEGER PRIMARY KEY CHECK(id=1), data TEXT NOT NULL);`);
-  db.prepare('INSERT OR IGNORE INTO settings VALUES (1,?)').run(JSON.stringify(defaultSettings));
+  db.prepare('INSERT OR IGNORE INTO settings VALUES (1,?)').run(JSON.stringify({...defaultSettings,allowRegistration:!proxy}));
   const settings=()=>JSON.parse(db.prepare('SELECT data FROM settings WHERE id=1').get().data);
+  // This database stores only the official community listing and its account preferences.
+  const previous=settings();
+  if(previous.mode !== 'Freeroam'){
+    db.prepare('UPDATE settings SET data=? WHERE id=1').run(JSON.stringify({...previous,mode:'Freeroam'}));
+  }
+  db.prepare("UPDATE preferences SET mode='Freeroam' WHERE mode='Story'").run();
   const getAccount=req=>{
     const auth=req.headers.authorization;
     if(typeof auth!=='string'||!/^Bearer [A-Za-z0-9_-]{43}$/.test(auth)) reject(401,'Authentication required');
@@ -63,6 +77,8 @@ export function createCommunity({database=':memory:', adminKey, now=Date.now, pu
   const preferredMode=id=>db.prepare('SELECT mode FROM preferences WHERE account_id=?').get(id)?.mode ?? 'Freeroam';
   const issueSession=account=>{
     const sessionToken=token(); db.prepare('DELETE FROM sessions WHERE expires<=?').run(now());
+    // Bound storage and invalidate the oldest sessions on repeated logins.
+    db.prepare('DELETE FROM sessions WHERE rowid IN (SELECT rowid FROM sessions WHERE account_id=? ORDER BY rowid DESC LIMIT -1 OFFSET 7)').run(account.id);
     db.prepare('INSERT INTO sessions VALUES (?,?,?)').run(digest(sessionToken),account.id,now()+7*86400000);
     return {account,preferredMode:preferredMode(account.id),token:sessionToken,expiresIn:604800};
   };
@@ -82,6 +98,10 @@ export function createCommunity({database=':memory:', adminKey, now=Date.now, pu
     try {
       const path=new URL(req.url,'http://localhost').pathname;
       const verb=req.method;
+      if(proxy && req.headers.origin !== undefined &&
+          (!publicOrigin || req.headers.origin !== publicOrigin || path.startsWith('/v1/admin/'))) {
+        reject(403,'Origin not allowed');
+      }
       if(publicOrigin&&req.headers.origin===publicOrigin){
         res.setHeader('Access-Control-Allow-Origin',publicOrigin);res.setHeader('Vary','Origin');
         res.setHeader('Access-Control-Allow-Methods','GET, POST, PATCH, OPTIONS');res.setHeader('Access-Control-Allow-Headers','Content-Type, Authorization');
@@ -106,11 +126,13 @@ export function createCommunity({database=':memory:', adminKey, now=Date.now, pu
       limit(`api:${ip}`,120,60000);
       if(verb==='GET'&&path==='/health') return json(res,200,{status:'ok',service:'libertylink-community',version:1});
       if(verb==='GET'&&path==='/v1/servers') {
-        const s=settings(); return json(res,200,{servers:[{id:'official-community',name:s.name,description:s.description,mode:s.mode,maxPlayers:s.maxPlayers,online:false,players:null,joinable:false,reason:'Public gameplay transport is not yet verified'}]});
+        const s=settings(); return json(res,200,{servers:[{id:'official-community',name:s.name,description:s.description,...officialWorld,maxPlayers:s.maxPlayers,online:false,players:null,joinable:false,reason:'Public gameplay transport is not yet verified'}]});
       }
       if(verb==='POST'&&(path==='/v1/accounts'||path==='/v1/login')) {
         limit(`auth:${ip}`,10,60000);
-        const {username,password}=await body(req);
+        const credentials=await body(req);
+        if(Object.keys(credentials).some(k=>!['username','password'].includes(k))) reject(400,'Unexpected account field');
+        const {username,password}=credentials;
         if(!validName(username)||!validPassword(password)) reject(400,'Username 3–24 letters, numbers, _ or -; password at least 12 characters');
         if(path==='/v1/accounts') {
           if(!settings().allowRegistration) reject(403,'Registration closed');
@@ -128,7 +150,7 @@ export function createCommunity({database=':memory:', adminKey, now=Date.now, pu
       if(verb==='PATCH'&&path==='/v1/me'){
         const data=await body(req);
         const {account}=getAccount(req);
-        if(Object.keys(data).length!==1 || !['Freeroam','Story','Minigames'].includes(data.preferredMode)) reject(400,'Invalid mode');
+        if(Object.keys(data).length!==1 || !activities.includes(data.preferredMode)) reject(400,'Invalid mode');
         db.prepare('INSERT OR REPLACE INTO preferences VALUES (?,?)').run(account.id,data.preferredMode);
         return json(res,200,data);
       }

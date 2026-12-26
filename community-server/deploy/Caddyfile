@@ -1,17 +1,17 @@
 {$LL_API_HOST} {
-    request_body {
-        max_size 8KB
-    }
-    @private path /v1/room/* /v1/admin/*
-    respond @private 404
-    @public path /health /v1/accounts /v1/login /v1/logout /v1/me /v1/servers
-    handle @public {
-        reverse_proxy 127.0.0.1:8080 {
-            header_up X-Real-IP {remote_host}
-            header_up -Cookie
-        }
-    }
-    handle {
-        respond 404
-    }
+	request_body {
+		max_size 8KB
+	}
+	@private path /v1/room/* /v1/admin/*
+	respond @private 404
+	@public path /health /v1/accounts /v1/login /v1/logout /v1/me /v1/servers
+	handle @public {
+		reverse_proxy 127.0.0.1:8080 {
+			header_up X-Real-IP {remote_host}
+			header_up -Cookie
+		}
+	}
+	handle {
+		respond 404
+	}
 }

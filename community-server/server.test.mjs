@@ -59,9 +59,9 @@ test('preferred mode is account-specific and survives login, room disabled by de
   const [,a]=await call('/v1/accounts',{method:'POST',body:creds});
   const save=body=>call('/v1/me',{method:'PATCH',bearer:a.token,body});
   assert.equal((await save({preferredMode:'bad'}))[0],400);
-  assert.equal((await save({preferredMode:'Story',username:'x'}))[0],400);
-  assert.equal((await save({preferredMode:'Story'}))[0],200);
-  assert.equal((await call('/v1/login',{method:'POST',body:creds}))[1].preferredMode,'Story');
+  assert.equal((await save({preferredMode:'Racing',username:'x'}))[0],400);
+  assert.equal((await save({preferredMode:'Racing'}))[0],200);
+  assert.equal((await call('/v1/login',{method:'POST',body:creds}))[1].preferredMode,'Racing');
   assert.equal((await call('/v1/accounts',{method:'POST',body:{...creds,username:'Other'}}))[1].preferredMode,'Freeroam');
   assert.equal((await call('/v1/room/join',{method:'POST',body:{},bearer:a.token}))[0],404);
 });
@@ -109,4 +109,67 @@ test('proxy mode requires an explicit valid address from the local proxy',async 
   const url='http://127.0.0.1:'+s.address().port+'/health';
   assert.equal((await fetch(url)).status,400);
   assert.equal((await fetch(url,{headers:{'X-Real-IP':'192.0.2.1'}})).status,200);
+});
+
+test('proxy defaults to closed registration and rejects foreign browser writes',async t=>{
+  const trusted='https://portal.example';
+  const s=createCommunity({adminKey:key,proxy:true,publicOrigin:trusted});
+  s.listen(0,'127.0.0.1'); await once(s,'listening');
+  t.after(()=>new Promise(resolve=>s.close(resolve)));
+  const root='http://127.0.0.1:'+s.address().port;
+  const headers={'content-type':'application/json','x-real-ip':'192.0.2.2'};
+  const create=origin=>fetch(root+'/v1/accounts',{method:'POST',headers:{...headers,origin},body:JSON.stringify(creds)});
+  assert.equal((await create(trusted)).status,403);
+  const patch=extra=>fetch(root+'/v1/admin/settings',{method:'PATCH',
+    headers:{...headers,authorization:'Bearer '+key,...extra},body:'{"allowRegistration":true}'});
+  assert.equal((await patch({origin:trusted})).status,403);
+  assert.equal((await patch({})).status,200);
+  assert.equal((await create('https://other.example')).status,403);
+  assert.equal((await create(trusted)).status,201);
+});
+
+test('login keeps at most eight active sessions per account',async t=>{
+  const call=await api(t);
+  const tokens=[];
+  for(let i=0;i<9;i++){
+    const [,data]=await call(i?'/v1/login':'/v1/accounts',{method:'POST',body:creds});
+    tokens.push(data.token);
+  }
+  for(const [i,bearer] of tokens.entries()) {
+    assert.equal((await call('/v1/me',{bearer}))[0],i===0?401:200);
+  }
+});
+
+test('official world excludes campaign, player privileges and alternate server modes',async t=>{
+  const call=await api(t);
+  for(const body of [{mode:'Story'},{mode:'Minigames'},{campaign:true},{playerOperators:true},{privilegedTrainer:true}]){
+    assert.equal((await call('/v1/admin/settings',{method:'PATCH',body,bearer:key}))[0],400);
+  }
+  assert.equal((await call('/v1/accounts',{method:'POST',body:{...creds,op:true}}))[0],400);
+  const [,user]=await call('/v1/accounts',{method:'POST',body:creds});
+  for(const body of [{preferredMode:'Story'},{role:'admin'},{op:true}]){
+    assert.equal((await call('/v1/me',{method:'PATCH',body,bearer:user.token}))[0],400);
+  }
+  assert.equal((await call('/v1/admin/settings',{bearer:user.token}))[0],403);
+  const [world]=(await call('/v1/servers'))[1].servers;
+  assert.equal(world.mode,'Freeroam');
+  assert.equal(world.equalPlayerAccess,true);
+  for(const field of ['campaign','playerOperators','privilegedTrainer','joinable']) assert.equal(world[field],false);
+});
+
+test('legacy official Story settings migrate while preserving other values',async t=>{
+  const {DatabaseSync}=await import('node:sqlite');
+  const dir=await mkdtemp(join(tmpdir(),'ll-upgrade-'));
+  t.after(()=>rm(dir,{recursive:true,force:true}));
+  const database=join(dir,'legacy.sqlite');
+  const db=new DatabaseSync(database);
+  db.exec('CREATE TABLE settings (id INTEGER PRIMARY KEY, data TEXT NOT NULL)');
+  db.prepare('INSERT INTO settings VALUES(1,?)').run(JSON.stringify({
+    name:'Existing',description:'Local test',mode:'Story',allowRegistration:false,maxPlayers:3
+  }));
+  db.close();
+  const call=await api(t,{database});
+  const [,settings]=await call('/v1/admin/settings',{bearer:key});
+  assert.deepEqual(settings,{name:'Existing',description:'Local test',mode:'Freeroam',allowRegistration:false,maxPlayers:3});
+  assert.equal((await call('/v1/servers'))[1].servers[0].mode,'Freeroam');
 });

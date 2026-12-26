@@ -22,6 +22,16 @@ The service binds to `127.0.0.1:8080` only. Open `http://127.0.0.1:8080/communit
 - `GET /v1/me` and `POST /v1/logout` use that bearer session.
 - `GET` and `PATCH /v1/admin/settings` require the separate administration secret. Only `name`, `description`, `mode`, `maxPlayers` (1–4), `allowRegistration` are accepted.
 
+## Official community world
+
+The official listing is fixed to Freeroam. This planned persistent world covers jobs, apartments, garages, races and other free-roam activities. All players have equal gameplay rights. No player OP, administrative rank or trainer advantage exists in the account contract. Technical configuration and moderation stay outside gameplay. The service has no game authority. The directory reports planned rules and remains offline pending actual game verification.
+
+On startup, legacy official listings with a different mode and legacy community Story preferences are reset to Freeroam. No private server or story co-op configuration is read or changed. Fresh proxy databases start with registration closed. Existing databases retain their registration policy, so review it before allowing external traffic. Accounts retain up to eight active sessions.
+
+## HTTPS regression
+
+On Linux with Node 24, .NET 8 SDK, Python 3, OpenSSL and Caddy in PATH run `python3 deploy/verify-https.py` from community-server/. The test validates the Caddyfile, starts a temporary loopback-only proxy and database, checks the public route allowlist, preflight and registration policy, and builds a probe linked to the Windows launcher's actual HTTP client. Certificate trust is scoped to the probe process. No trust store changes, public listeners, UI automation or live accounts are involved.
+
 ## Deployment prerequisites
 
 Use a VPS with Node 24, a DNS name, TLS reverse proxy, restricted system account, durable database storage, backups, and abuse controls. Set `LL_COMMUNITY_ADMIN_KEY`, `LL_COMMUNITY_DATABASE` to an absolute path in a private persistent directory, and optional `LL_COMMUNITY_PORT`. Proxy only HTTPS requests to localhost; do not make the origin or existing UDP LAN relay directly reachable. For the GitHub Pages frontend, set `community-config.js` to the independently verified HTTPS API origin, and set `LL_COMMUNITY_PUBLIC_ORIGIN` on the API to the exact Pages origin. Leave the frontend origin empty until the real API is installed and verified. A reverse proxy should enforce per-client rate limits; the app's rate limiter uses the socket peer and intentionally does not trust spoofable forwarded headers. Review account recovery, moderation, data deletion and security before public registration.
@@ -30,13 +40,13 @@ No hosting account, credentials, DNS, VPS, public gameplay service, or live serv
 
 ## Launcher setup and staging
 
-Set the **launcher process** variable `LL_COMMUNITY_ORIGIN` to an operator-verified HTTPS origin without a trailing slash. Check the displayed host before using an independent LibertyLink password. No endpoint is built in. Both native launchers support directory refresh, registration, login and logout. The bearer is kept in process memory. Saving a preferred mode uses `PATCH /v1/me` with `{"preferredMode":"Freeroam"}`, `Story` or `Minigames`. The selection persists in SQLite and returns on login. This preference grants no game permissions. Logout while connected to revoke the session immediately.
+Set the **launcher process** variable `LL_COMMUNITY_ORIGIN` to an operator-verified HTTPS origin without a trailing slash. Check the displayed host before using an independent LibertyLink password. No endpoint is built in. Both native launchers support directory refresh, registration, login and logout. The bearer is kept in process memory. Saving a preferred activity uses `PATCH /v1/me` with `{"preferredMode":"Freeroam"}`, `Jobs`, `Racing` or `Minigames`. The selection persists in SQLite and returns on login. This preference grants no game permissions. Logout while connected to revoke the session immediately.
 
 Staging on a dedicated Linux host with no untrusted local users:
 
 1. Install Node 24 at /usr/bin/node and Caddy. Copy community-server/ and website/ (source only) into /opt/libertylink as root-owned, read-only application code. Keep all secrets and databases outside that tree.
 2. Create /etc/libertylink/community.env as root with mode 0600. Set LL_COMMUNITY_ADMIN_KEY to a unique random 32-byte base64url secret and LL_COMMUNITY_PUBLIC_ORIGIN to https://thomasek983-maker.github.io only after approving that origin. CORS applies to the whole origin. The systemd unit enables proxy mode, so only use it behind the provided direct edge proxy which overwrites X-Real-IP. Do not chain an untrusted proxy.
-3. Install deploy/libertylink-community.service under /etc/systemd/system, run systemctl daemon-reload and systemctl start libertylink-community. Before opening ingress, PATCH /v1/admin/settings locally with allowRegistration false using the admin bearer and X-Real-IP: 127.0.0.1. Admin routes remain local. Use a protected local client without logging headers. The public Pages admin form cannot access them.
+3. Install deploy/libertylink-community.service under /etc/systemd/system, run systemctl daemon-reload and systemctl start libertylink-community. Before opening ingress, PATCH /v1/admin/settings locally with allowRegistration false using the admin bearer and X-Real-IP: 127.0.0.1. Admin routes remain local. Use a protected local client without logging headers. The Pages UI keeps the local admin form hidden.
 4. Set LL_API_HOST to the chosen DNS hostname in Caddy's environment. Validate deploy/Caddyfile with caddy validate --config deploy/Caddyfile --adapter caddyfile. Configure edge abuse protection and restrict ingress to approved testers during staging. Permit only HTTPS and required certificate provisioning traffic, keeping 8080 and game UDP private. Verify TLS, /health, /v1/servers and that admin and room requests return 404 from outside. Test registration only within the restricted staging group.
 5. Verify an encrypted SQLite online backup and restore, session revocation, per-client limits and moderation before enabling registration. Update the Pages API origin in a separate website PR after acceptance. For rollback disable ingress, stop the service and revert the frontend origin. Preserve the private database and backups.
 
