@@ -42,6 +42,7 @@ struct NetworkDiagnostic: Decodable {
     @Published var servers: [LANServer] = []
     @Published var interfaces: [LocalAddress] = []
     @Published var scanBusy = false
+    @Published private(set) var discoveryFailed = false
     @Published var selectedServer: String?
     @Published var bind = ""
     @Published var networkMessage = "Search your local network"
@@ -209,7 +210,8 @@ struct NetworkDiagnostic: Decodable {
     }
     func discover() {
         guard !scanBusy else { return }
-        scanBusy = true; networkMessage = "Scanning LAN…"
+        scanBusy = true; discoveryFailed = false; servers = []; selectedServer = nil
+        networkMessage = "Scanning LAN…"
         let exe = root.appendingPathComponent("bin/LibertyLink-Server")
         let target = host
         Task {
@@ -218,7 +220,8 @@ struct NetworkDiagnostic: Decodable {
                 let data = try await Task.detached { try Self.query(exe, ["discover", "--target", target]) }.value
                 self.servers = try JSONDecoder().decode([LANServer].self, from: data)
                 self.networkMessage = self.servers.isEmpty ? "No reachable server found. Check firewall or virtual LAN." : "\(self.servers.count) reachable LAN server(s)"
-            } catch { self.reportError(.networkDiscovery); self.networkMessage = "Scan failed — check host address"; self.append("\(error)\n") }
+            } catch { self.discoveryFailed = true; self.servers = []; self.selectedServer = nil
+                self.reportError(.networkDiscovery); self.networkMessage = "Scan failed — check host address"; self.append("\(error)\n") }
         }
     }
     func choose(_ server: LANServer, join: Bool = false) {
