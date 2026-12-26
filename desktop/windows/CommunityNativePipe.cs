@@ -46,6 +46,7 @@ internal sealed class CommunityNativePipe : IAsyncDisposable
         if (Interlocked.Exchange(ref started, 1) != 0) throw new InvalidOperationException("Pipe already used");
         try
         {
+            await transport.EnsureActiveFixtureAsync(cancellationToken).ConfigureAwait(false);
             if (expectedChild.HasExited) throw new InvalidOperationException("Expected child unavailable");
             // Opening the SafeHandle pins the process object until the caller disposes it.
             _ = expectedChild.SafeHandle;
@@ -59,6 +60,7 @@ internal sealed class CommunityNativePipe : IAsyncDisposable
                     !GetNamedPipeClientSessionId(pipe.SafePipeHandle, out uint sid) ||
                     sid != (uint)expectedChild.SessionId)
                     throw new UnauthorizedAccessException("Unexpected Community pipe peer");
+                await transport.EnsureActiveFixtureAsync(admission.Token).ConfigureAwait(false);
                 await pipe.WriteAsync("CIP1"u8.ToArray().AsMemory(), admission.Token).ConfigureAwait(false);
             }
             var op = new byte[1];
@@ -91,6 +93,7 @@ internal sealed class CommunityNativePipe : IAsyncDisposable
                     BinaryPrimitives.WriteSingleBigEndian(reply.AsSpan(offset + 13,4), s.Position.Z);
                 }
                 // No token, binding, challenge, account identity or OS save path on the pipe.
+                await transport.EnsureActiveFixtureAsync(frame.Token).ConfigureAwait(false);
                 await pipe.WriteAsync(reply.AsMemory(), frame.Token).ConfigureAwait(false);
             }
         }

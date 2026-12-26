@@ -20,6 +20,17 @@ const LLMPNativeConfig& llmp_native_config(){
   }();return cfg;
 }
 const std::string& llmp_native_host(){return llmp_native_config().host;}
+// Community has a separate startup context. A malformed or unavailable
+// Community configuration must NEVER fall through to LAN/story/trainer.
+static bool llmp_community_requested(){
+  static const bool requested=std::getenv("LLCT1_MODE")!=nullptr;
+  return requested;
+}
+// Owned by the future isolated native startup coordinator, with process
+// lifetime. The current build intentionally has no setter/launch integration:
+// verifying only an environment variable or an IAT redirect is not save proof.
+static std::atomic<llct1::FrameBridge*> llmp_community_worker{nullptr};
+
 enum class LLMPReplicaMode { Safe, PlayerTasks, Full };
 static LLMPReplicaMode llmp_replica_mode(){
   static const auto mode=[] {
@@ -473,8 +484,43 @@ static void LLMPZombieFrame(bool network_active,n::Ped me,llmp_native::Clock::ti
  checkpoint_rush().tick(allowed,playable&&!n::IsCharInAnyCar(me),me,pose,now,ops.safe_position);
 }
 
+// Actual native main-script frame entry point, read-only until the verified
+// process/profile coordinator supplies a live worker. No LAN, story, trainer,
+// remote entity spawning, or save operations are reachable here.
+static void llmp_community_tick(){
+  auto* worker=llmp_community_worker.load(std::memory_order_acquire);
+  if(!worker){
+    static bool logged=false;
+    if(!logged){logged=true;log::warn("LibertyLink Community: native profile isolation not verified; connection disabled");}
+    return;
+  }
+  llct1::FrameInput frame{};
+  frame.profile_verified=true; // only the trusted profile coordinator may bind a worker
+  frame.main_script=true; // called exclusively from native main-script WAIT hook
+  if(worker->state()!=llct1::FrameBridge::State::Live)return;
+  if(n::available()&&n::handler(0x62E319C6u)&&n::handler(0x08274BA4u)&&
+     n::handler(0x511454A9u)&&n::handler(0x46531797u)&&n::handler(0x2B5C06E6u)){
+    const auto player=n::GetPlayerId();
+    if(n::IsPlayerPlaying(player)){
+      const auto ped=n::GetPlayerChar(player);
+      if(ped&&n::DoesCharExist(ped)){
+        frame.world_ready=true;
+        frame.free_roam=LLMPMiniAccess(false,ped)==llmp_native::MiniAccess::Ready;
+        if(frame.free_roam){
+          const auto pos=n::GetCharCoordinates(ped);
+          frame.position={pos.x,pos.y,pos.z};
+        }
+      }
+    }
+  }
+  worker->offer(frame);
+  // Snapshots are intentionally not applied to game entities until generation,
+  // identity and actual save isolation are proven with both live clients.
+}
+
 void llmp_native_tick() {
   using namespace llmp_native;
+  if(llmp_community_requested()){llmp_community_tick();return;}
   trainer_local_vehicle=0;
   trainer_session_rights=0;
   if(llmp_native_host().empty()){static bool logged=false;if(!logged){logged=true;log::error("LLMP: native mode selected but configuration is invalid");}return;}

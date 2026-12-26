@@ -74,3 +74,26 @@ pipe; the launcher tests both accepted and wrong-PID child connections.
 
 No public listener, real accounts, game assets, native save directories,
 community gameplay, release, or personal CI runner are part of these tests.
+
+## Native frame boundary (development candidate)
+
+The launcher captures a monotonic account/origin selection generation. A
+selection change after A, while A is in flight, or around P/S and CIP1
+handoff terminates that transport without a stale reconnect. Once J/R may
+have been consumed, a lost or malformed A invalidates the remembered binding;
+a fresh user-confirmed join must wait for prior revocation/expiry.
+
+`game-client/community_frame_bridge.h` adds a latest-frame mailbox and dedicated
+Windows IPC worker. Frame callbacks never wait on network I/O; unsafe world
+state invalidates snapshots. Captures expire after 250 ms, snapshots after
+750 ms, and a delayed response cannot be published across an invalidation
+epoch. The Windows fixture verifies a withheld reply is cancelled by an actual
+native child and that a frame stream stops when the game context becomes unsafe.
+
+The patched Win32 native main-script frame has a separate Community selector
+and read-only coordinate capture path. The default Community startup worker
+is intentionally null: no real account-bound save/profile proof exists yet.
+The selector will reject activation rather than reach LAN/story/trainer.
+Do not pass it to the ordinary launcher Play flow. The actual GTA frame,
+profile isolation, remote entities and activities still need acceptance on
+the legally installed game, with no user story data at risk.
