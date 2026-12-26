@@ -51,5 +51,5 @@ export function createRoom(now, reject) {
       .filter(p => p.position)
       .map(p => ({name:p.name, position:p.position, sequence:p.sequence}))};
   }
-  return {exchange, revoke, reset: () => members.clear()};
+  return {exchange, revoke, revokeAccount: accountId=>members.delete(accountId), reset: () => members.clear()};
 }

@@ -23,12 +23,18 @@ export async function snapshot(source, target) {
     const copy=new DatabaseSync(file);
     try {
       copy.exec('PRAGMA trusted_schema=OFF; PRAGMA journal_mode=DELETE; PRAGMA secure_delete=ON; DELETE FROM sessions');
+      // Recovery codes are single-use security credentials, not durable
+      // profile data. A previously consumed code must never reappear when
+      // an older sanitized snapshot is restored. Legacy schemas have no table.
+      const hasRecovery=copy.prepare("SELECT 1 FROM sqlite_schema WHERE type='table' AND name='account_recovery_codes'").get();
+      if(hasRecovery) copy.exec('DELETE FROM account_recovery_codes');
       const settings=JSON.parse(copy.prepare('SELECT data FROM settings WHERE id=1').get().data);
       copy.prepare('UPDATE settings SET data=? WHERE id=1').run(JSON.stringify({...settings,allowRegistration:false}));
       copy.exec('VACUUM');
       if(copy.prepare('PRAGMA integrity_check').get().integrity_check!=='ok' ||
          copy.prepare('PRAGMA foreign_key_check').get() ||
-         copy.prepare('SELECT 1 FROM sessions').get()) throw new Error('Invalid snapshot');
+         copy.prepare('SELECT 1 FROM sessions').get() ||
+         (hasRecovery && copy.prepare('SELECT 1 FROM account_recovery_codes').get())) throw new Error('Invalid snapshot');
     } finally { copy.close(); }
     // link fails on an existing target, including symlinks. Never replace a live file.
     linkSync(file,target);

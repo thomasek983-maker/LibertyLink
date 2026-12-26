@@ -107,5 +107,8 @@ export function createEntry(db, now, reject, elapsed, maxPlayers = () => 4) {
   function revoke(session) {
     for(const map of [pending,live]) for(const [id,item] of map) if(item.session===session) map.delete(id);
   }
-  return {issue,redeem,verify,inspect,revoke};
+  function revokeAccount(accountId) {
+    for(const map of [pending,live]) for(const [id,item] of map) if(item.id===accountId) map.delete(id);
+  }
+  return {issue,redeem,verify,inspect,revoke,revokeAccount};
 }
