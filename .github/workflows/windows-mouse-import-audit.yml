@@ -1,0 +1,61 @@
+name: LibertyLink Windows mouse offline import audit (actual x86 MSVC fixtures)
+on:
+  push:
+    branches:
+      - validation/windows-mouse-import-audit-20261226
+permissions:
+  contents: read
+env:
+  SOURCE_SHA: 2e9845e051be9d83c68a70b91d5fbbb65f99bff0
+jobs:
+  pe-fixtures:
+    if: github.repository == 'thomasek983-maker/LibertyLink' && github.event_name == 'push' && github.ref == 'refs/heads/validation/windows-mouse-import-audit-20261226' && github.actor == 'thomasek983-maker'
+    runs-on: windows-2025
+    timeout-minutes: 8
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
+          ref: ${{ env.SOURCE_SHA }}
+      - name: Require actual ephemeral Windows and exact source
+        shell: pwsh
+        run: |
+          if ($env:RUNNER_ENVIRONMENT -ne 'github-hosted' -or (git rev-parse HEAD) -ne $env:SOURCE_SHA) { throw 'Unexpected runner or source' }
+      - name: Build original x86 PE fixtures, never load them
+        shell: cmd
+        run: |
+          for /f "usebackq tokens=*" %%I in (`"%ProgramFiles(x86)%\Microsoft Visual Studio\Installer\vswhere.exe" -latest -products * -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath`) do set "VSROOT=%%I"
+          if not defined VSROOT exit /b 1
+          call "%VSROOT%\Common7\Tools\VsDevCmd.bat" -arch=x86 -host_arch=x64 || exit /b 1
+          mkdir "%RUNNER_TEMP%\ll-pe-import-audit" || exit /b 1
+          set "ORIGINAL=%CD%\experiments\windows-trainer-mouse\pe_fixture.cpp"
+          cd /d "%RUNNER_TEMP%\ll-pe-import-audit" || exit /b 1
+          cl /nologo /LD /O2 /EHsc "%ORIGINAL%" user32.lib dinput8.lib /link /MACHINE:X86 /OUT:static.dll || exit /b 1
+          cl /nologo /LD /O2 /EHsc "%ORIGINAL%" user32.lib dinput8.lib delayimp.lib /link /MACHINE:X86 /DELAYLOAD:dinput8.dll /OUT:delay.dll || exit /b 1
+      - name: Scan actual PE32 imports and compare typed expectations, no gameplay
+        shell: pwsh
+        run: |
+          python -X utf8 experiments/windows-trainer-mouse/test_inspect.py
+          if ($LASTEXITCODE) { throw 'Synthetic PE checks failed' }
+          $stage=Join-Path $env:RUNNER_TEMP 'll-pe-import-audit'
+          $a=python -X utf8 experiments/windows-trainer-mouse/inspect_input_imports.py "$stage/static.dll"
+          if ($LASTEXITCODE) { throw 'Static PE scanner failed' }
+          $b=python -X utf8 experiments/windows-trainer-mouse/inspect_input_imports.py "$stage/delay.dll"
+          if ($LASTEXITCODE) { throw 'Delay PE scanner failed' }
+          $aObj=$a | ConvertFrom-Json; $bObj=$b | ConvertFrom-Json
+          if ($aObj.format -ne 'PE32-x86' -or $bObj.format -ne 'PE32-x86') { throw 'Expected x86 fixture' }
+          foreach ($sym in @('user32.dll!getrawinputdata','user32.dll!getcursorpos')) {
+            if ($aObj.static_input_api_imports -notcontains $sym -or $bObj.static_input_api_imports -notcontains $sym) { throw "Missing expected static API $sym" }
+          }
+          if ($aObj.static_input_api_imports -notcontains 'dinput8.dll!directinput8create' -or $bObj.delay_input_api_imports -notcontains 'dinput8.dll!directinput8create') { throw 'Expected distinct direct/delay import' }
+          if ($aObj.exclusive_capture_verified -or $bObj.exclusive_capture_verified -or $aObj.actual_gameplay_input_verified -or $bObj.actual_gameplay_input_verified) { throw 'Invalid gameplay claim' }
+          New-Item -ItemType Directory -Force pe-input-audit | Out-Null
+          $a | Set-Content -Encoding utf8 pe-input-audit/static.json
+          $b | Set-Content -Encoding utf8 pe-input-audit/delay.json
+          Write-Host 'PASS actual MSVC PE32 static and delay imports (not loaded, no GTA access, no input ownership verification)'
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: windows-mouse-pe-input-audit-evidence
+          path: pe-input-audit/
+          retention-days: 1
+          if-no-files-found: error
