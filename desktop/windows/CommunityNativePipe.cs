@@ -1,0 +1,110 @@
+// SPDX-License-Identifier: GPL-3.0-only
+using System.Buffers.Binary;
+using System.Diagnostics;
+using System.IO.Pipes;
+using System.Runtime.InteropServices;
+using System.Security.Cryptography;
+using Microsoft.Win32.SafeHandles;
+
+namespace LibertyLink;
+
+// A one-use bridge between the authenticated launcher and a specifically launched
+// native fixture process. Pipe names are routing identifiers, never credentials.
+// This has no Play() integration until native save/profile isolation is verified.
+internal sealed class CommunityNativePipe : IAsyncDisposable
+{
+    private readonly NamedPipeServerStream pipe;
+    private readonly CommunityTransport transport;
+    private int started;
+    internal string Name { get; }
+    internal const string Prefix = "llct1-";
+
+    internal CommunityNativePipe(CommunityTransport connected)
+    {
+        if (!OperatingSystem.IsWindows()) throw new PlatformNotSupportedException("Windows native pipe only");
+        if (connected.State != CommunityTransport.ConnectionState.Connected)
+            throw new InvalidOperationException("Authenticated Community connection required");
+        transport = connected;
+        Name = Prefix + Convert.ToHexString(RandomNumberGenerator.GetBytes(16)).ToLowerInvariant();
+        pipe = new NamedPipeServerStream(Name, PipeDirection.InOut, 1, PipeTransmissionMode.Byte,
+            PipeOptions.Asynchronous | PipeOptions.CurrentUserOnly, 256, 256);
+    }
+
+    [DllImport("kernel32.dll", SetLastError = true)]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    private static extern bool GetNamedPipeClientProcessId(SafePipeHandle handle, out uint pid);
+
+    [DllImport("kernel32.dll", SetLastError = true)]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    private static extern bool GetNamedPipeClientSessionId(SafePipeHandle handle, out uint sessionId);
+
+    // Keep the process object/handle live throughout the admission. A native process
+    // must be started by this launcher, not discovered by scanning unrelated processes.
+    internal async Task RunFixtureAsync(Process expectedChild, CancellationToken cancellationToken = default)
+    {
+        ArgumentNullException.ThrowIfNull(expectedChild);
+        if (Interlocked.Exchange(ref started, 1) != 0) throw new InvalidOperationException("Pipe already used");
+        try
+        {
+            if (expectedChild.HasExited) throw new InvalidOperationException("Expected child unavailable");
+            // Opening the SafeHandle pins the process object until the caller disposes it.
+            _ = expectedChild.SafeHandle;
+            using (var admission = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken))
+            {
+                admission.CancelAfter(TimeSpan.FromSeconds(10));
+                await pipe.WaitForConnectionAsync(admission.Token).ConfigureAwait(false);
+                if (expectedChild.HasExited ||
+                    !GetNamedPipeClientProcessId(pipe.SafePipeHandle, out uint pid) ||
+                    pid != (uint)expectedChild.Id ||
+                    !GetNamedPipeClientSessionId(pipe.SafePipeHandle, out uint sid) ||
+                    sid != (uint)expectedChild.SessionId)
+                    throw new UnauthorizedAccessException("Unexpected Community pipe peer");
+                await pipe.WriteAsync("CIP1"u8.ToArray().AsMemory(), admission.Token).ConfigureAwait(false);
+            }
+            var op = new byte[1];
+            var position = new byte[12];
+            while (!expectedChild.HasExited)
+            {
+                using var frame = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+                frame.CancelAfter(TimeSpan.FromSeconds(15));
+                await pipe.ReadExactlyAsync(op.AsMemory(), frame.Token).ConfigureAwait(false);
+                if (op[0] == (byte)'Q') return;
+                if (op[0] != (byte)'P') throw new InvalidDataException("Unknown Community pipe operation");
+                await pipe.ReadExactlyAsync(position.AsMemory(), frame.Token).ConfigureAwait(false);
+                var pose = new CommunityTransport.Pose(BinaryPrimitives.ReadSingleBigEndian(position.AsSpan(0,4)),
+                    BinaryPrimitives.ReadSingleBigEndian(position.AsSpan(4,4)),
+                    BinaryPrimitives.ReadSingleBigEndian(position.AsSpan(8,4)));
+                if (!pose.Valid) throw new InvalidDataException("Invalid Community pipe position");
+                var samples = await transport.ExchangeFixturePoseAsync(pose, frame.Token).ConfigureAwait(false);
+                if (samples.Count > 3) throw new InvalidDataException("Invalid Community pipe snapshot");
+                var reply = new byte[2 + 17 * samples.Count];
+                reply[0] = (byte)'S';
+                reply[1] = (byte)samples.Count;
+                for (int i = 0; i < samples.Count; i++)
+                {
+                    int offset = 2 + i * 17;
+                    var s = samples[i];
+                    reply[offset] = s.Slot;
+                    BinaryPrimitives.WriteUInt32BigEndian(reply.AsSpan(offset + 1,4), s.Sequence);
+                    BinaryPrimitives.WriteSingleBigEndian(reply.AsSpan(offset + 5,4), s.Position.X);
+                    BinaryPrimitives.WriteSingleBigEndian(reply.AsSpan(offset + 9,4), s.Position.Y);
+                    BinaryPrimitives.WriteSingleBigEndian(reply.AsSpan(offset + 13,4), s.Position.Z);
+                }
+                // No token, binding, challenge, account identity or OS save path on the pipe.
+                await pipe.WriteAsync(reply.AsMemory(), frame.Token).ConfigureAwait(false);
+            }
+        }
+        finally
+        {
+            pipe.Dispose();
+            // The game child exiting or a malformed IPC frame ends the session; no LAN fallback.
+            await transport.LeaveAsync().ConfigureAwait(false);
+        }
+    }
+
+    public async ValueTask DisposeAsync()
+    {
+        pipe.Dispose();
+        await transport.LeaveAsync().ConfigureAwait(false);
+    }
+}
