@@ -56,6 +56,7 @@ struct State{bool menu=false;std::vector<int> pages{0};std::unordered_map<int,in
 struct Item {const char* label;std::string value;std::function<void(int)> act;int page=-1;TrainerPermissionKind permission=TrainerPermissionKind::OfflineOnly;};
 static int actions=0,lastDir=99,notices=0;
 static bool TrainerLocalFreeRoam(){return true;}
+static bool TrainerAvatarFreeRoam(){return true;}
 static uint32_t TrainerOwnVehicle(){return 0;}
 static bool TrainerMayAct(TrainerPermissionKind p){return trainer_permission_allowed(trainer_network_active,trainer_session_rights,p,true,false);}
 static void Say(const std::string&){++notices;}
