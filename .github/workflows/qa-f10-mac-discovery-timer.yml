@@ -1,0 +1,115 @@
+name: LibertyLink exact 8499 Apple package and Darwin timer-coalescing fixture repair
+on:
+  push:
+    branches:
+      - validation/qa-f10-mac-discovery-timer-20261226
+permissions:
+  contents: read
+env:
+  SOURCE_SHA: 8499b0eef88d5af10357ab93a83e19d5589a0f0b
+concurrency:
+  group: liberty-trainer-names-mac-repair
+  cancel-in-progress: false
+jobs:
+  mac-manifest:
+    if: github.repository == 'thomasek983-maker/LibertyLink' && github.event_name == 'push' && github.ref == 'refs/heads/validation/qa-f10-mac-discovery-timer-20261226' && github.actor == 'thomasek983-maker'
+    runs-on: [self-hosted, macOS, ARM64, libertylink-mac-build]
+    timeout-minutes: 25
+    steps:
+      - name: Require authorized isolated nonpersonal Mac account
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$RUNNER_ENVIRONMENT" = self-hosted
+          test "$RUNNER_NAME" = LibertyBuild-Mac-persistent
+          test "$(uname -m)" = arm64
+          test "$(id -un)" = libertybuild
+          test "$(id -u)" -ne 0
+          test "$HOME" = /Users/libertybuild
+          if id -Gn | tr ' ' '\n' | grep -qx admin; then exit 1; fi
+          for home in /Users/*; do
+            case "$home" in /Users/libertybuild|/Users/Shared) continue ;; esac
+            test ! -d "$home" || test ! -x "$home" || exit 1
+          done
+          for path in "$RUNNER_TEMP" "$GITHUB_WORKSPACE"; do
+            canonical="$(cd -P -- "$path" && pwd -P)"
+            case "$canonical" in /Users/libertybuild/*) ;; *) exit 1 ;; esac
+          done
+          test "$(uname -s)" = Darwin
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
+          ref: ${{ env.SOURCE_SHA }}
+      - name: Prepare isolated tool cache
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$SOURCE_SHA"
+          mkdir -p "$RUNNER_TEMP/ll-current-cross-toolcache"
+          echo "RUNNER_TOOL_CACHE=$RUNNER_TEMP/ll-current-cross-toolcache" >> "$GITHUB_ENV"
+      - uses: actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16
+        with:
+          go-version: '1.26.12'
+          cache: false
+      - name: Revalidate corrected named LAN fixture and restore exact package source
+        shell: bash
+        run: |
+          set -euo pipefail
+          printf %s 'Ly8gU1BEWC1MaWNlbnNlLUlkZW50aWZpZXI6IEdQTC0zLjAtb25seQojaW5jbHVkZSAiLi4vZ2FtZS1hZGFwdGVycy9saWJlcnR5LXByby1tYXgvbGxtcF9tZW51LmgiCiNpbmNsdWRlIDxjYXNzZXJ0PgojaW5jbHVkZSA8aW9zdHJlYW0+CiNpbmNsdWRlIDx0aHJlYWQ+CnVzaW5nIG5hbWVzcGFjZSBsbG1wX25hdGl2ZTsKdXNpbmcgUXVlcnk9c3RkOjphcnJheTx1aW50OF90LDI0PjsKdXNpbmcgQnl0ZXM9c3RkOjp2ZWN0b3I8dWludDhfdD47CiNpZmRlZiBfV0lOMzIKdXNpbmcgQWRkckxlbj1pbnQ7CiNlbHNlCnVzaW5nIEFkZHJMZW49c29ja2xlbl90OwojZW5kaWYKc3RhdGljIEJ5dGVzIHJlcGx5KGNvbnN0IFF1ZXJ5JiBxLHVuc2lnbmVkIHBvcnQsdW5zaWduZWQgcGxheWVycyxzdGQ6OnN0cmluZ192aWV3IG5hbWU9e30sYm9vbCBuYW1lZD1mYWxzZSl7CiBCeXRlcyBiKDMyKTtzdGQ6Om1lbWNweShiLmRhdGEoKSxuYW1lZD8iTExOM05BTVIiOiJMTE4zSEVSRSIsOCk7CiBzdGQ6OmNvcHkocS5iZWdpbigpKzgscS5lbmQoKSxiLmJlZ2luKCkrOCk7CiBiWzI0XT0xMjc7YlsyN109MTtiWzI4XT11aW50OF90KHBvcnQ+PjgpO2JbMjldPXVpbnQ4X3QocG9ydCk7YlszMF09dWludDhfdChwbGF5ZXJzKTtiWzMxXT00OwogaWYobmFtZWQpe2IucHVzaF9iYWNrKHVpbnQ4X3QobmFtZS5zaXplKCkpKTtiLmluc2VydChiLmVuZCgpLG5hbWUuYmVnaW4oKSxuYW1lLmVuZCgpKTt9CiByZXR1cm4gYjsKfQpzdGF0aWMgdm9pZCB3aXJlKCl7CiBRdWVyeSBvbGR7fSxuYW1lZHt9O3N0ZDo6bWVtY3B5KG9sZC5kYXRhKCksIkxMTjNGSU5EIiw4KTtzdGQ6Om1lbWNweShuYW1lZC5kYXRhKCksIkxMTjNOQU1FIiw4KTsKIHN0ZDo6ZmlsbChvbGQuYmVnaW4oKSs4LG9sZC5lbmQoKSwweDU1KTtzdGQ6OmZpbGwobmFtZWQuYmVnaW4oKSs4LG5hbWVkLmVuZCgpLDB4NzcpOwogRW5kcG9pbnQgZTsKIGF1dG8gZ29vZD1yZXBseShuYW1lZCwzNzk5MCwyLCJOb3J0aCBMaWJlcnR5IDIiLHRydWUpOwogYXNzZXJ0KHBhcnNlX25hbWVkX2Rpc2NvdmVyeShnb29kLmRhdGEoKSxnb29kLnNpemUoKSxuYW1lZCwweDdmMDAwMDAxdSw5LGUpKTsKIGFzc2VydChlLm5hbWU9PSJOb3J0aCBMaWJlcnR5IDIiJiZlLmlwPT0iMTI3LjAuMC4xIiYmZS5wb3J0PT0zNzk5MCYmZS5jb3VudD09MiYmZS5waW5nPT05KTsKIGFzc2VydCghcGFyc2VfZGlzY292ZXJ5KGdvb2QuZGF0YSgpLGdvb2Quc2l6ZSgpLG9sZCwweDdmMDAwMDAxdSw5LGUpKTsKIGF1dG8gbGVnYWN5PXJlcGx5KG9sZCwzNzk5MCwxKTsKIGFzc2VydChwYXJzZV9kaXNjb3ZlcnkobGVnYWN5LmRhdGEoKSxsZWdhY3kuc2l6ZSgpLG9sZCwweDdmMDAwMDAxdSwzLGUpJiZlLm5hbWUuZW1wdHkoKSYmZS5jb3VudD09MSk7CiBhc3NlcnQoIXBhcnNlX25hbWVkX2Rpc2NvdmVyeShnb29kLmRhdGEoKSxnb29kLnNpemUoKSxvbGQsMHg3ZjAwMDAwMXUsOSxlKSk7CiBhc3NlcnQoIXBhcnNlX25hbWVkX2Rpc2NvdmVyeShnb29kLmRhdGEoKSxnb29kLnNpemUoKSxuYW1lZCwweDA4MDgwODA4dSw5LGUpKTsKIGFzc2VydCghcGFyc2VfbmFtZWRfZGlzY292ZXJ5KGdvb2QuZGF0YSgpLGdvb2Quc2l6ZSgpLG5hbWVkLDB4YzBhODAwMDF1LDksZSkpOwogYXNzZXJ0KCFwYXJzZV9uYW1lZF9kaXNjb3ZlcnkoZ29vZC5kYXRhKCksZ29vZC5zaXplKCksbmFtZWQsMHg3ZjAwMDAwMXUsLTEsZSkpOwogZm9yKGNvbnN0IHN0ZDo6c3RyaW5nJiBiYWQ6c3RkOjp2ZWN0b3I8c3RkOjpzdHJpbmc+eyIiLCIgYSIsImEgIiwiLWEiLCJhXyIsImh0dHBzOi8vYSIsImFAZXhhbXBsZSIsImEuYiIsImEvYiIsIjx4PiIsImFcbmIiLHN0ZDo6c3RyaW5nKCJhXDBiIiwzKSwiXHhjM1x4YTkiLHN0ZDo6c3RyaW5nKDMzLCdaJyl9KXsKICBhdXRvIGI9cmVwbHkobmFtZWQsMzc5OTAsMixiYWQsdHJ1ZSk7YXNzZXJ0KCF2YWxpZF9sYW5fbmFtZShiYWQpJiYhcGFyc2VfbmFtZWRfZGlzY292ZXJ5KGIuZGF0YSgpLGIuc2l6ZSgpLG5hbWVkLDB4N2YwMDAwMDF1LDksZSkpOwogfQogZm9yKGNvbnN0IHN0ZDo6c3RyaW5nJiB2YWx1ZTpzdGQ6OnZlY3RvcjxzdGQ6OnN0cmluZz57IkEiLCJOb3J0aCBMaWJlcnR5IDIiLCJBLTFfQiIsc3RkOjpzdHJpbmcoMzIsJ1cnKX0pewogIGF1dG8gYj1yZXBseShuYW1lZCwzNzk5MCwyLHZhbHVlLHRydWUpO2Fzc2VydCh2YWxpZF9sYW5fbmFtZSh2YWx1ZSkmJnBhcnNlX25hbWVkX2Rpc2NvdmVyeShiLmRhdGEoKSxiLnNpemUoKSxuYW1lZCwweDdmMDAwMDAxdSw5LGUpJiZlLm5hbWU9PXZhbHVlKTsKIH0KIGZvcih1bnNpZ25lZCBtb2RlPTA7bW9kZTw5OysrbW9kZSl7CiAgYXV0byBiPWdvb2Q7CiAgc3dpdGNoKG1vZGUpe2Nhc2UgMDpiWzhdXj0xO2JyZWFrO2Nhc2UgMTpiWzBdXj0xO2JyZWFrO2Nhc2UgMjorK2JbMzJdO2JyZWFrO2Nhc2UgMzorK2JbMzFdO2JyZWFrO2Nhc2UgNDpiWzMwXT01O2JyZWFrO2Nhc2UgNTpiWzI0XT04O2JyZWFrO2Nhc2UgNjpiWzI4XT0wO2JbMjldPTIyO2JyZWFrO2Nhc2UgNzpiLnJlc2l6ZSgzMyk7YnJlYWs7Y2FzZSA4OmIucHVzaF9iYWNrKCdYJyk7YnJlYWs7fQogIGFzc2VydCghcGFyc2VfbmFtZWRfZGlzY292ZXJ5KGIuZGF0YSgpLGIuc2l6ZSgpLG5hbWVkLDB4N2YwMDAwMDF1LDksZSkpOwogfQp9CnN0YXRpYyBTb2NrZXQgcmVzcG9uZGVyKHVpbnQzMl90IGlwLHVuc2lnbmVkIHBvcnQsYm9vbCByZXF1aXJlZD10cnVlKXsKIFNvY2tldCBmZD1zb2NrZXQoQUZfSU5FVCxTT0NLX0RHUkFNLElQUFJPVE9fVURQKTthc3NlcnQoZmQhPWludmFsaWQpOwogc29ja2FkZHJfaW4gYWRkcmVzc3t9O2FkZHJlc3Muc2luX2ZhbWlseT1BRl9JTkVUO2FkZHJlc3Muc2luX2FkZHIuc19hZGRyPWh0b25sKGlwKTthZGRyZXNzLnNpbl9wb3J0PWh0b25zKHBvcnQpOwogaWYoOjpiaW5kKGZkLHJlaW50ZXJwcmV0X2Nhc3Q8c29ja2FkZHIqPigmYWRkcmVzcyksc2l6ZW9mIGFkZHJlc3MpIT0wKXtjbG9zZV9zb2NrZXQoZmQpO2Fzc2VydCghcmVxdWlyZWQpO3JldHVybiBpbnZhbGlkO30KIGFzc2VydChub25ibG9ja2luZyhmZCkpO3JldHVybiBmZDsKfQpzdGF0aWMgdm9pZCBzZW5kX3JlcGx5KFNvY2tldCBmZCxjb25zdCBzb2NrYWRkcl9pbiYgcGVlcixCeXRlcyBiKXsKIGFzc2VydChzZW5kdG8oZmQscmVpbnRlcnByZXRfY2FzdDxjb25zdCBjaGFyKj4oYi5kYXRhKCkpLGludChiLnNpemUoKSksMCxyZWludGVycHJldF9jYXN0PGNvbnN0IHNvY2thZGRyKj4oJnBlZXIpLHNpemVvZiBwZWVyKT09c3RhdGljX2Nhc3Q8aW50PihiLnNpemUoKSkpOwp9CnN0YXRpYyBRdWVyeSByZWNlaXZlX3F1ZXJ5KFNvY2tldCBmZCxCcm93c2VyJiBicm93c2VyLHNvY2thZGRyX2luJiBwZWVyLHN0ZDo6c3RyaW5nX3ZpZXcgbWFnaWMpewogY29uc3QgYXV0byBlbmQ9Q2xvY2s6Om5vdygpK3N0ZDo6Y2hyb25vOjpzZWNvbmRzKDIpOwogd2hpbGUoQ2xvY2s6Om5vdygpPGVuZCl7CiAgYnJvd3Nlci5wb2xsKENsb2NrOjpub3coKSk7UXVlcnkgcXt9O0FkZHJMZW4gbGVuPXNpemVvZiBwZWVyOwogIGNvbnN0IGF1dG8gbj1yZWN2ZnJvbShmZCxyZWludGVycHJldF9jYXN0PGNoYXIqPihxLmRhdGEoKSksaW50KHEuc2l6ZSgpKSwwLHJlaW50ZXJwcmV0X2Nhc3Q8c29ja2FkZHIqPigmcGVlciksJmxlbik7CiAgaWYobj09aW50KHEuc2l6ZSgpKSYmIXN0ZDo6bWVtY21wKHEuZGF0YSgpLG1hZ2ljLmRhdGEoKSw4KSlyZXR1cm4gcTsKICBzdGQ6OnRoaXNfdGhyZWFkOjp5aWVsZCgpOwogfQogYXNzZXJ0KGZhbHNlJiYiZGlzY292ZXJ5IHF1ZXJ5IGRpZCBub3QgYXJyaXZlIik7cmV0dXJuIHt9Owp9CnN0YXRpYyBjb25zdCBFbmRwb2ludCogZmluZChjb25zdCBCcm93c2VyJiBicm93c2VyLHVuc2lnbmVkIHBvcnQpewogZm9yKGNvbnN0IGF1dG8mIGU6YnJvd3Nlci5yZXN1bHRzKWlmKGUucG9ydD09cG9ydClyZXR1cm4gJmU7CiByZXR1cm4gbnVsbHB0cjsKfQpzdGF0aWMgdm9pZCBwdWxzZShCcm93c2VyJiBicm93c2VyLHVuc2lnbmVkIG1zKXsKIGNvbnN0IGF1dG8gZW5kPUNsb2NrOjpub3coKStzdGQ6OmNocm9ubzo6bWlsbGlzZWNvbmRzKG1zKTsKIC8vIFRoZSBpc29sYXRlZCBEYXJ3aW4gcnVubmVyIGNvYWxlc2NlcyAybXMgc2xlZXBzIGludG8gfjEwMOKAkzEzMG1zLgogLy8gVGhpcyBmaXh0dXJlIGhhcyBtYW55IHNlcXVlbnRpYWwgc3RhZ2VzIHdpdGhpbiB0aGUgcmVhbCAxNDAwbXMgc2NhbgogLy8gZGVhZGxpbmU7IHlpZWxkIHJhdGhlciB0aGFuIHNsZWVwIHRvIHRlc3QgdGhlIGFjdHVhbCByZWNlaXZlIHBhdGgKIC8vIHdpdGhvdXQgZXh0ZW5kaW5nIG9yIHNpbXVsYXRpbmcgdGhlIHByb2R1Y3Rpb24gY2xvY2suCiBkb3ticm93c2VyLnBvbGwoQ2xvY2s6Om5vdygpKTtzdGQ6OnRoaXNfdGhyZWFkOjp5aWVsZCgpO313aGlsZShDbG9jazo6bm93KCk8ZW5kKTsKfQpzdGF0aWMgdm9pZCBwYWlyaW5nKCl7CiBjb25zdCBhdXRvIHByaW1hcnk9cmVzcG9uZGVyKDB4N2YwMDAwMDF1LDI3ODkxKSx3cm9uZ19wb3J0PXJlc3BvbmRlcigweDdmMDAwMDAxdSwwKTsKIC8vIExpbnV4IHN1cHBvcnRzIGFsbCBvZiAxMjcvODsgc29tZSBXaW5kb3dzIHNldHVwcyBtYXkgbm90IGJpbmQgMTI3LjAuMC4yLgogY29uc3QgYXV0byB3cm9uZ19pcD1yZXNwb25kZXIoMHg3ZjAwMDAwMnUsMjc4OTEsZmFsc2UpOwogaWYod3JvbmdfaXA9PWludmFsaWQpc3RkOjpjb3V0PDwiQWx0ZXJuYXRlIGxvb3BiYWNrIGFkZHJlc3MgdW5hdmFpbGFibGU7IHdyb25nLXNvdXJjZS1wb3J0IHJlZ3Jlc3Npb24gcmV0YWluZWRcbiI7CiBCcm93c2VyIGJyb3dzZXI7Y29uc3QgYXV0byBiZWdhbj1DbG9jazo6bm93KCk7CiBicm93c2VyLnN0YXJ0KHsiMTI3LjAuMC4xIiwzNzk5MH0sRGlzY292ZXJ5U2NvcGU6Okxvb3BiYWNrT25seSk7CiBzb2NrYWRkcl9pbiBwZWVye30sbmFtZV9wZWVye307CiBjb25zdCBhdXRvIGxlZ2FjeT1yZWNlaXZlX3F1ZXJ5KHByaW1hcnksYnJvd3NlcixwZWVyLCJMTE4zRklORCIpOwogc2VuZF9yZXBseShwcmltYXJ5LHBlZXIscmVwbHkobGVnYWN5LDM3OTkwLDEpKTtzZW5kX3JlcGx5KHByaW1hcnkscGVlcixyZXBseShsZWdhY3ksMzc5OTEsMikpOwogc2VuZF9yZXBseShwcmltYXJ5LHBlZXIscmVwbHkobGVnYWN5LDM3OTk0LDMpKTtzZW5kX3JlcGx5KHByaW1hcnkscGVlcixyZXBseShsZWdhY3ksMzc5OTUsNCkpOwogLy8gQSBsZWdhY3kgcGFja2V0IGZyb20gdGhlIHdyb25nIGRpc2NvdmVyeSBzb3VyY2UgcG9ydCBpcyBub3QgYSByb3cuCiBzZW5kX3JlcGx5KHdyb25nX3BvcnQscGVlcixyZXBseShsZWdhY3ksMzgwMDAsMSkpOwogY29uc3QgYXV0byBuYW1lZD1yZWNlaXZlX3F1ZXJ5KHByaW1hcnksYnJvd3NlcixuYW1lX3BlZXIsIkxMTjNOQU1FIik7CiBhc3NlcnQoQ2xvY2s6Om5vdygpLWJlZ2FuPj1zdGQ6OmNocm9ubzo6bWlsbGlzZWNvbmRzKDQwKSk7CiBhc3NlcnQoIXN0ZDo6ZXF1YWwobGVnYWN5LmJlZ2luKCkrOCxsZWdhY3kuZW5kKCksbmFtZWQuYmVnaW4oKSs4KSk7CiBhc3NlcnQocGVlci5zaW5fcG9ydD09bmFtZV9wZWVyLnNpbl9wb3J0JiZwZWVyLnNpbl9hZGRyLnNfYWRkcj09bmFtZV9wZWVyLnNpbl9hZGRyLnNfYWRkcik7CiBwdWxzZShicm93c2VyLDE1KTthc3NlcnQoYnJvd3Nlci5yZXN1bHRzLnNpemUoKT09NCYmIWZpbmQoYnJvd3NlciwzODAwMCkpOwogYXNzZXJ0KGZpbmQoYnJvd3NlciwzNzk5MCkmJmZpbmQoYnJvd3NlciwzNzk5MCktPm5hbWUuZW1wdHkoKSk7CiBjb25zdCBpbnQgcGluZz1maW5kKGJyb3dzZXIsMzc5OTApLT5waW5nOwogc2VuZF9yZXBseShwcmltYXJ5LHBlZXIscmVwbHkobmFtZWQsMzc5OTAsNCwiTm9ydGggTGliZXJ0eSAyIix0cnVlKSk7CiBzZW5kX3JlcGx5KHByaW1hcnkscGVlcixyZXBseShuYW1lZCwzNzk5MCwzLCJDaGFuZ2VkIE5hbWUiLHRydWUpKTsKIHNlbmRfcmVwbHkocHJpbWFyeSxwZWVyLHJlcGx5KGxlZ2FjeSwzNzk5MCw0KSk7CiBzZW5kX3JlcGx5KHdyb25nX3BvcnQscGVlcixyZXBseShuYW1lZCwzNzk5MSwxLCJXcm9uZyBQb3J0Iix0cnVlKSk7CiBpZih3cm9uZ19pcCE9aW52YWxpZClzZW5kX3JlcGx5KHdyb25nX2lwLHBlZXIscmVwbHkobmFtZWQsMzc5OTEsMSwiV3JvbmcgQWRkcmVzcyIsdHJ1ZSkpOwogYXV0byBpbnZhbGlkX25hbWU9cmVwbHkobmFtZWQsMzc5OTQsMSwiPEJhZD4iLHRydWUpO3NlbmRfcmVwbHkocHJpbWFyeSxwZWVyLGludmFsaWRfbmFtZSk7CiBhdXRvIG5vbmNlPXJlcGx5KG5hbWVkLDM3OTk0LDEsIldyb25nIE5vbmNlIix0cnVlKTtub25jZVs4XV49MTtzZW5kX3JlcGx5KHByaW1hcnkscGVlcixub25jZSk7CiBhdXRvIG92ZXJzaXplZD1yZXBseShuYW1lZCwzNzk5NCwxLCJXcm9uZyBTaXplIix0cnVlKTtvdmVyc2l6ZWQucmVzaXplKDUxMiwxKTtzZW5kX3JlcGx5KHByaW1hcnkscGVlcixvdmVyc2l6ZWQpOwogc2VuZF9yZXBseShwcmltYXJ5LHBlZXIscmVwbHkobmFtZWQsMzc5OTUsMSxzdGQ6OnN0cmluZygzMiwnVycpLHRydWUpKTsKIC8vIEEgbWF0Y2hpbmcgdGl0bGUgbWF5IGFycml2ZSBiZWZvcmUgaXRzIGxlZ2FjeSByb3c7IG5hbWVkLW9ubHkgcmVzdWx0cwogLy8gbmV2ZXIgY3JlYXRlIGEgdmlzaWJsZSByb3cuIEZsb29kIHVubWF0Y2hlZCB0aXRsZXMgdG8gdGVzdCBib3VuZGVkIGNhY2hlLgogLy8gR2l2ZSB0aGUgcmVhbCBub25ibG9ja2luZyBicm93c2VyIGEgY2hhbmNlIHRvIGRyYWluIGJldHdlZW4gc21hbGwKIC8vIGJ1cnN0cy4gVURQIHNlbmQgc3VjY2VzcyBkb2VzIG5vdCBwcm92ZSBkZWxpdmVyeSwgYW5kIHRoZSBEYXJ3aW4KIC8vIHNvY2tldCByZWNlaXZlIGJ1ZmZlciBtYXkgZHJvcCBhIHN5bnRoZXRpYyBhbGwtYXQtb25jZSA0Mi1wYWNrZXQgYnVyc3QuCiAvLyBUaGlzIHN0aWxsIGV4Y2VlZHMgbWF4X3BlbmRpbmdfbmFtZXMgKDI0KSBhbmQgY2hlY2tzIGFkbWlzc2lvbiBvcmRlci4KIHB1bHNlKGJyb3dzZXIsMTUpOwogc2VuZF9yZXBseShwcmltYXJ5LHBlZXIscmVwbHkobmFtZWQsMzc5OTIsNCwiTGF0ZSBMaWJlcnR5Iix0cnVlKSk7CiBzZW5kX3JlcGx5KHByaW1hcnkscGVlcixyZXBseShuYW1lZCwzNzk5MywyLCJOYW1lZCBPbmx5Iix0cnVlKSk7CiBwdWxzZShicm93c2VyLDE1KTsKIGZvcih1bnNpZ25lZCBpPTA7aTwzMjsrK2kpewogIHNlbmRfcmVwbHkocHJpbWFyeSxwZWVyLHJlcGx5KG5hbWVkLDM4MTAwK2ksMSwiUGVuZGluZyIsdHJ1ZSkpOwogIGlmKGklND09MylwdWxzZShicm93c2VyLDUpOwogfQogcHVsc2UoYnJvd3Nlciw0MCk7CiBhc3NlcnQoYnJvd3Nlci5yZXN1bHRzLnNpemUoKT09NCYmIWZpbmQoYnJvd3NlciwzNzk5MikmJiFmaW5kKGJyb3dzZXIsMzc5OTMpKTsKIGNvbnN0IGF1dG8qIG1haW49ZmluZChicm93c2VyLDM3OTkwKTthc3NlcnQobWFpbiYmbWFpbi0+bmFtZT09Ik5vcnRoIExpYmVydHkgMiImJm1haW4tPmNvdW50PT0xJiZtYWluLT5waW5nPT1waW5nJiZtYWluLT5pcD09IjEyNy4wLjAuMSIpOwogYXNzZXJ0KGZpbmQoYnJvd3NlciwzNzk5MSktPm5hbWUuZW1wdHkoKSYmZmluZChicm93c2VyLDM3OTk0KS0+bmFtZS5lbXB0eSgpKTsKIGFzc2VydChmaW5kKGJyb3dzZXIsMzc5OTUpLT5uYW1lPT1zdGQ6OnN0cmluZygzMiwnVycpJiZmaW5kKGJyb3dzZXIsMzc5OTUpLT5jb3VudD09NCk7CiBzZW5kX3JlcGx5KHByaW1hcnkscGVlcixyZXBseShsZWdhY3ksMzc5OTIsMCkpOwogcHVsc2UoYnJvd3NlciwxMCk7CiBzZW5kX3JlcGx5KHByaW1hcnkscGVlcixyZXBseShsZWdhY3ksMzgxMzEsMikpOwogY29uc3QgYXV0byBkZWxpdmVyeV9kZWFkbGluZT1DbG9jazo6bm93KCkrc3RkOjpjaHJvbm86Om1pbGxpc2Vjb25kcygyMDApOwogd2hpbGUoYnJvd3Nlci5yZXN1bHRzLnNpemUoKTw2JiZicm93c2VyLnNjYW5uaW5nKCkmJkNsb2NrOjpub3coKTxkZWxpdmVyeV9kZWFkbGluZSlwdWxzZShicm93c2VyLDUpOwogYXNzZXJ0KGJyb3dzZXIucmVzdWx0cy5zaXplKCk9PTYmJiJib3RoIGxhdGUgbGVnYWN5IHJvd3MgbXVzdCBhcnJpdmUiKTsKIGNvbnN0IGF1dG8qIGxhdGU9ZmluZChicm93c2VyLDM3OTkyKTtjb25zdCBhdXRvKiBjYXBwZWQ9ZmluZChicm93c2VyLDM4MTMxKTsKIGFzc2VydChsYXRlJiZsYXRlLT5uYW1lPT0iTGF0ZSBMaWJlcnR5IiYmbGF0ZS0+Y291bnQ9PTApOwogYXNzZXJ0KGNhcHBlZCYmY2FwcGVkLT5uYW1lLmVtcHR5KCkmJmNhcHBlZC0+Y291bnQ9PTIpOwogLy8gRGlzY292ZXJ5IHJlZnJlc2ggZm9yZ2V0cyBvbGQgdGl0bGVzIGFuZCBub25jZXM7IGEgc3RhbGUgcmVwbHkgY2Fubm90CiAvLyBhdHRhY2ggYSBuYW1lIHRvIHRoZSBmcmVzaGx5IGRpc2NvdmVyZWQgZW5kcG9pbnQuCiBicm93c2VyLnN0b3AoKTticm93c2VyLnN0YXJ0KHsiMTI3LjAuMC4xIiwzNzk5MH0sRGlzY292ZXJ5U2NvcGU6Okxvb3BiYWNrT25seSk7CiBjb25zdCBhdXRvIHJlZnJlc2hlZD1yZWNlaXZlX3F1ZXJ5KHByaW1hcnksYnJvd3NlcixwZWVyLCJMTE4zRklORCIpOwogYXNzZXJ0KCFzdGQ6OmVxdWFsKHJlZnJlc2hlZC5iZWdpbigpKzgscmVmcmVzaGVkLmVuZCgpLGxlZ2FjeS5iZWdpbigpKzgpKTsKIHNlbmRfcmVwbHkocHJpbWFyeSxwZWVyLHJlcGx5KHJlZnJlc2hlZCwzNzk5MCwyKSk7CiBjb25zdCBhdXRvIG5hbWVfcmVmcmVzaGVkPXJlY2VpdmVfcXVlcnkocHJpbWFyeSxicm93c2VyLG5hbWVfcGVlciwiTExOM05BTUUiKTsKIHNlbmRfcmVwbHkocHJpbWFyeSxuYW1lX3BlZXIscmVwbHkobmFtZWQsMzc5OTAsMCwiU3RhbGUgTmFtZSIsdHJ1ZSkpO3B1bHNlKGJyb3dzZXIsMjApOwogYXNzZXJ0KGJyb3dzZXIucmVzdWx0cy5zaXplKCk9PTEmJmZpbmQoYnJvd3NlciwzNzk5MCktPm5hbWUuZW1wdHkoKSk7CiBzZW5kX3JlcGx5KHByaW1hcnksbmFtZV9wZWVyLHJlcGx5KG5hbWVfcmVmcmVzaGVkLDM3OTkwLDQsIk5ldyBOYW1lIix0cnVlKSk7cHVsc2UoYnJvd3NlciwyMCk7CiBhc3NlcnQoZmluZChicm93c2VyLDM3OTkwKS0+bmFtZT09Ik5ldyBOYW1lIiYmZmluZChicm93c2VyLDM3OTkwKS0+Y291bnQ9PTIpOwogYnJvd3Nlci5zdG9wKCk7Y2xvc2Vfc29ja2V0KHByaW1hcnkpO2Nsb3NlX3NvY2tldCh3cm9uZ19wb3J0KTtpZih3cm9uZ19pcCE9aW52YWxpZCljbG9zZV9zb2NrZXQod3JvbmdfaXApOwp9CnN0YXRpYyB2b2lkIGdvX3Byb2JlKHN0ZDo6c3RyaW5nX3ZpZXcgZXhwZWN0ZWQpewogQnJvd3NlciBicm93c2VyO2Jyb3dzZXIuc3RhcnQoeyIxMjcuMC4wLjEiLDM3OTkwfSxEaXNjb3ZlcnlTY29wZTo6TG9vcGJhY2tPbmx5KTsKIGNvbnN0IGF1dG8gZW5kPUNsb2NrOjpub3coKStzdGQ6OmNocm9ubzo6c2Vjb25kcygzKTsKIHdoaWxlKGJyb3dzZXIuc2Nhbm5pbmcoKSYmQ2xvY2s6Om5vdygpPGVuZCl7YnJvd3Nlci5wb2xsKENsb2NrOjpub3coKSk7c3RkOjp0aGlzX3RocmVhZDo6c2xlZXBfZm9yKHN0ZDo6Y2hyb25vOjptaWxsaXNlY29uZHMoMikpO30KIGFzc2VydCghYnJvd3Nlci5zY2FubmluZygpJiZicm93c2VyLnJlc3VsdHMuc2l6ZSgpPT0xJiZicm93c2VyLmZyZXNoKENsb2NrOjpub3coKSkpOwogY29uc3QgYXV0byYgZT1icm93c2VyLnJlc3VsdHMuZnJvbnQoKTsKIGFzc2VydChlLmlwPT0iMTI3LjAuMC4xIiYmZS5wb3J0PT0zNzk5MCYmZS5jb3VudD09MiYmZS5waW5nPj0wKTsKIGFzc2VydChlLm5hbWU9PShleHBlY3RlZD09Ii0tdW5uYW1lZCI/c3RkOjpzdHJpbmdfdmlld3t9OmV4cGVjdGVkKSk7CiBzdGQ6OmNvdXQ8PCJBY3R1YWwgR28gcmVwbHk6IDEyNy4wLjAuMTozNzk5MCwgbGVnYWN5IGNvdW50IHByZXNlcnZlZCwgbmFtZSAiPDwoZS5uYW1lLmVtcHR5KCk/IjxmYWxsYmFjaz4iOiJwYWlyZWQiKTw8IlxuIjsKfQppbnQgbWFpbihpbnQgYXJnYyxjaGFyKiogYXJndil7CiNpZmRlZiBfV0lOMzIKIFdTQURBVEEgd3t9O2Fzc2VydCghV1NBU3RhcnR1cChNQUtFV09SRCgyLDIpLCZ3KSk7CiNlbmRpZgogaWYoYXJnYz09Milnb19wcm9iZShhcmd2WzFdKTtlbHNle2Fzc2VydChhcmdjPT0xKTt3aXJlKCk7cGFpcmluZygpO3N0ZDo6Y291dDw8Ik5hbWVkIG5hdGl2ZSB3aXJlLCBzb3VyY2Uvbm9uY2UgcGFpcmluZywgYm91bmRzIGFuZCByZWZyZXNoIHBhc3NlZFxuIjt9CiNpZmRlZiBfV0lOMzIKIFdTQUNsZWFudXAoKTsKI2VuZGlmCn0K' | base64 -D > tests/native_named_discovery_test.cpp
+          test "$(git hash-object tests/native_named_discovery_test.cpp)" = 0334d89ffc11dc594412a1093a286b53e5658092
+          test "$(git diff --name-only)" = tests/native_named_discovery_test.cpp
+          python3 tests/run_native_regressions.py --compiler clang++ --jobs 1 --case native_named_discovery_test
+          git restore -- tests/native_named_discovery_test.cpp
+          test "$(git rev-parse HEAD)" = "$SOURCE_SHA"
+          test -z "$(git status --porcelain)"
+      - name: Compile real SwiftUI dashboard preview binary
+        shell: bash
+        run: |
+          set -euo pipefail
+          xcrun swiftc -disable-sandbox -swift-version 5 -D LL_DASHBOARD_PREVIEW -parse-as-library -target arm64-apple-macos15.0 \
+            desktop/macos/LibertyLink.swift desktop/macos/MacSaveProtection.swift desktop/macos/LauncherDashboard.swift \
+            desktop/macos/StructuredDiagnostics.swift desktop/macos/MacCommunityProfile.swift tests/macos_dashboard_preview.swift \
+            -o "$RUNNER_TEMP/ll-dashboard-preview"
+      - name: Render actual dashboard cards and verify synthetic static fields
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p mac-dashboard-preview
+          "$RUNNER_TEMP/ll-dashboard-preview" mac-dashboard-preview
+          python3 tests/verify-macos-dashboard-preview.py mac-dashboard-preview
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: mac-dashboard-visual-QA
+          path: mac-dashboard-preview/*.png
+          retention-days: 1
+          if-no-files-found: error
+      - name: Exercise exact native manifest and package current Mac LAN QA app
+        shell: bash
+        run: |
+          set -euo pipefail
+          python3 tests/macos_native_manifest_test.py
+          python3 tests/macos_community_account_test.py
+          (cd dedicated-server && go test -count=1 ./...)
+          bash desktop/macos/package.sh
+          project="dist-mac/LibertyLink.app/Contents/Resources/project"
+          python3 "$project/tools/macos-native-manifest.py" "$project" > "$RUNNER_TEMP/manifest-check"
+          cmp "$project/NATIVE-MANIFEST" "$RUNNER_TEMP/manifest-check"
+          extract="$(mktemp -d "$RUNNER_TEMP/ll-app-check.XXXXXX")"
+          trap 'rm -rf "$extract"' EXIT
+          ditto -x -k dist-mac/LibertyLink-macOS-arm64.zip "$extract"
+          test "$(lipo -archs "$extract/LibertyLink.app/Contents/MacOS/LibertyLink")" = arm64
+          codesign --verify --deep --strict "$extract/LibertyLink.app"
+          mkdir mac-qa
+          cp dist-mac/LibertyLink-macOS-arm64.zip mac-qa/LibertyLink-macOS-LAN-QA.zip
+          cp "$project/NATIVE-MANIFEST" mac-qa/NATIVE-MANIFEST
+          cp docs/QA-CS.md mac-qa/
+          printf '%s\n' "$SOURCE_SHA" > mac-qa/QA-SOURCE.txt
+          printf '%s\n' 'INTERNAL LAN QA ONLY; NOT A PUBLIC RELEASE.' 'Back up story saves first; updated native game rebuild is required in Game setup.' > mac-qa/START-HERE.txt
+          (cd mac-qa && shasum -a 256 LibertyLink-macOS-LAN-QA.zip > SHA256SUMS.txt)
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: LibertyLink-macOS-Manifest-QA
+          path: mac-qa/
+          retention-days: 1
+          compression-level: 0
+          if-no-files-found: error
