@@ -114,6 +114,9 @@ func TestTerminalAttemptPersistsAfterPresentationAndResets(t *testing.T) {
 	if missionAttemptTerminal(r, host) {
 		t.Fatal("inactive epoch unexpectedly terminal")
 	}
+	if packet := missionResultPacketForStory(r, host, later); string(packet[:8]) != "LLS7DN01" || packet[25] != 2 || binary.BigEndian.Uint32(packet[16:20]) != s.epoch {
+		t.Fatal("inactive result expiry lost replay barrier")
+	}
 	host.epoch++
 	host.active = true
 	syncMissionResult(&r, host)
