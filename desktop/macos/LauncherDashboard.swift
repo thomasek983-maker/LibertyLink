@@ -709,7 +709,8 @@ private final class NoCommunityRedirect: NSObject, URLSessionTaskDelegate {
         }
         var request = URLRequest(url: origin.appendingPathComponent("v1").appendingPathComponent(route))
         request.httpMethod = route == "servers" ? "GET" : route == "me" ? "PATCH" : "POST"
-        if let token, route != "servers" {
+        let authenticatedRoute = route == "me" || route == "logout"
+        if authenticatedRoute, let token {
             request.setValue("Bearer " + token, forHTTPHeaderField: "Authorization")
         }
         do {
@@ -720,7 +721,8 @@ private final class NoCommunityRedirect: NSObject, URLSessionTaskDelegate {
             }
             let (bytes, response) = try await Self.client.bytes(for: request)
             let status = (response as? HTTPURLResponse)?.statusCode
-            if status == 401 { token = nil }
+            // The public directory (and public login/register) cannot revoke a session.
+            if status == 401, request.value(forHTTPHeaderField: "Authorization") != nil { token = nil }
             guard status == 200 || status == 201 else { throw URLError(.badServerResponse) }
             var data = Data()
             for try await byte in bytes {
@@ -732,7 +734,14 @@ private final class NoCommunityRedirect: NSObject, URLSessionTaskDelegate {
                 guard let row = try JSONDecoder().decode(Directory.self, from: data).servers.first,
                       row.id == "official-community", row.mode == "Freeroam", !row.joinable || row.online
                     else { throw URLError(.badServerResponse) }
-                let state = row.joinable ? (cz ? "Klient nepodporován" : "Client unsupported") : "OFFLINE"
+                let state: String
+                if row.joinable {
+                    state = cz ? "ONLINE · Klient nepodporován" : "ONLINE · Client unsupported"
+                } else if row.online {
+                    state = cz ? "ONLINE · Vstup uzavřen" : "ONLINE · Entry closed"
+                } else {
+                    state = "OFFLINE"
+                }
                 directory = [row.name, row.mode, state].joined(separator: " · ")
             case "logout": message = cz ? "Odhlášeno" : "Signed out"
             case "me": message = cz ? "Aktivita uložena" : "Activity saved"
@@ -749,7 +758,10 @@ private final class NoCommunityRedirect: NSObject, URLSessionTaskDelegate {
                 message = cz ? "Přihlášeno" : "Signed in"
             }
         } catch {
-            if route == "servers" { directory = cz ? "Seznam nedostupný" : "Directory unavailable" }
+            if route == "servers" {
+                directory = cz ? "Seznam nedostupný" : "Directory unavailable"
+                return // Do not change the independent sign-in status or message.
+            }
             message = route == "logout" ? (cz ? "Odhlášeno pouze lokálně" : "Signed out locally only")
                 : (cz ? "Zkontroluj údaje a připojení." : "Check credentials and connection.")
         }

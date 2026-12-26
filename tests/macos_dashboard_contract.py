@@ -39,6 +39,15 @@ for page in ("gameSetup", "community", "diagnostics", "keybinds"):
 assert "model.autoResumeStory" in settings and "reducedMotion" in settings
 account = ui.split("// BEGIN CommunityEntryV1", 1)[1]
 assert "model.play(" not in account and "model.choose(" not in account
+# An anonymous directory failure must not invalidate an authenticated account or
+# overwrite the account feedback. Online status is independent of admission.
+assert 'let authenticatedRoute = route == "me" || route == "logout"' in account
+assert 'if authenticatedRoute, let token' in account
+assert 'if status == 401, request.value(forHTTPHeaderField: "Authorization") != nil { token = nil }' in account
+assert 'if status == 401 { token = nil }' not in account
+assert 'else if row.online {' in account and 'ONLINE · Entry closed' in account
+assert 'Directory unavailable"\n                return' in account
+
 discover = installer.split("    func discover() {", 1)[1].split("    func choose(", 1)[0]
 assert "servers = []; selectedServer = nil" in discover
 assert "self.discoveryFailed = true; self.servers = []; self.selectedServer = nil" in discover
