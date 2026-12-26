@@ -1,0 +1,90 @@
+name: LibertyLink Windows internal QA package
+on:
+  push:
+    branches:
+      - validation/quality-windows-qa-20261226
+permissions:
+  contents: read
+  actions: read
+env:
+  SOURCE_SHA: 52aa0e7d3f0c939b864d421e547c57fc82b39062
+  PRIOR_RUN: '51894780527'
+  PRIOR_WORKFLOW_SHA: 42e73d99ffd66c47db232b691572a176e1069447
+jobs:
+  qa-package:
+    if: github.repository == 'thomasek983-maker/LibertyLink' && github.event_name == 'push' && github.ref == 'refs/heads/validation/quality-windows-qa-20261226' && github.actor == 'thomasek983-maker'
+    runs-on: windows-2025
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
+          ref: ${{ env.SOURCE_SHA }}
+      - name: Verify preserved build artifact provenance
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          if ((git rev-parse HEAD) -ne $env:SOURCE_SHA) { throw 'Unexpected source commit' }
+          $items = @(
+            @{ id=17891211785; name='validation-windows-dashboard'; digest='sha256:2f1550c7d2a3c3b2b1ae17665f73b1ef54be08a427127ef0e05dae402cfec408' },
+            @{ id=17891124581; name='validation-windows-engine'; digest='sha256:60d46a134edab5d421ace26e07a8e1656410e541b1f2a50311fe04ad43af24a1' }
+          )
+          foreach ($item in $items) {
+            $a = gh api "repos/$env:GITHUB_REPOSITORY/actions/artifacts/$($item.id)" | ConvertFrom-Json
+            if ($LASTEXITCODE -or $a.expired -or $a.name -ne $item.name -or $a.digest -ne $item.digest -or $a.workflow_run.id -ne [long]$env:PRIOR_RUN -or $a.workflow_run.head_sha -ne $env:PRIOR_WORKFLOW_SHA) { throw 'Unexpected preserved artifact' }
+          }
+          $jobs = gh api "repos/$env:GITHUB_REPOSITORY/actions/runs/$env:PRIOR_RUN/jobs" | ConvertFrom-Json
+          foreach ($name in @('windows-native','tauri-windows','portable-integration','linux-transport-fixtures')) {
+            if (@($jobs.jobs | Where-Object { $_.name -eq $name -and $_.conclusion -eq 'success' }).Count -ne 1) { throw "Prior job missing: $name" }
+          }
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
+        with:
+          name: validation-windows-engine
+          path: qa-portable
+          run-id: 51894780527
+          github-token: ${{ github.token }}
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
+        with:
+          name: validation-windows-dashboard
+          path: dashboard-input
+          run-id: 51894780527
+          github-token: ${{ github.token }}
+      - uses: actions/setup-dotnet@26b0ec14cb23fa6904739307f278c14f94c95bf1
+        with:
+          dotnet-version: '8.0.416'
+      - name: Assemble internal LAN QA bundle and baseline observer (never start GTA)
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          & ./desktop/windows/integrate-dashboard.ps1 -PortableDirectory qa-portable -DashboardExecutable dashboard-input/libertylink-launcher.exe
+          New-Item -ItemType Directory -Force qa-observer,qa-output | Out-Null
+          Set-Content -Encoding ascii global.json '{"sdk":{"version":"8.0.416","rollForward":"disable"}}'
+          dotnet publish tools/windows-community-acceptance/Acceptance.csproj -c Release -r win-x64 --self-contained true -p:PublishSingleFile=true -p:DebugType=None -o qa-observer
+          if ($LASTEXITCODE) { throw 'Observer build failed' }
+          & "./qa-observer/Acceptance.exe" --self-test
+          if ($LASTEXITCODE) { throw 'Observer self-test failed' }
+          Copy-Item tools/windows-community-acceptance/README.md qa-observer/README.md
+          Copy-Item docs/COMMUNITY-QUALITY-CANDIDATE.md qa-portable/README-QUALITY.md
+          Set-Content -Encoding ascii qa-portable/START-HERE.txt @'
+          INTERNAL LAN QA ONLY; NOT A PUBLIC RELEASE
+          Start LibertyLink-Dashboard.exe from this folder. LibertyLink.exe is
+          the classic fallback. Use a legitimate supported GTA IV installation.
+          Back up story saves before trying LAN. Community is still locked.
+          Do not run any real-game tests on the build runner or CI.
+          '@
+          Compress-Archive qa-portable/* qa-output/LibertyLink-Windows-LAN-QA.zip
+          Compress-Archive qa-observer/* qa-output/LibertyLink-Windows-Profile-Observer-QA.zip
+          $files=@('LibertyLink-Windows-LAN-QA.zip','LibertyLink-Windows-Profile-Observer-QA.zip')
+          $lines=foreach($name in $files){
+            "$((Get-FileHash (Join-Path qa-output $name) -Algorithm SHA256).Hash.ToLowerInvariant())  $name"
+          }
+          Set-Content -Encoding ascii qa-output/SHA256SUMS.txt $lines
+          Get-Content qa-output/SHA256SUMS.txt
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: LibertyLink-Windows-QA
+          path: qa-output/
+          retention-days: 1
+          compression-level: 0
+          if-no-files-found: error
