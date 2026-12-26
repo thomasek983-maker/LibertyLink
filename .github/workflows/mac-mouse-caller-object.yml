@@ -1,0 +1,75 @@
+name: LibertyLink experimental Mac F4 actual Apple ARM64 caller object
+on:
+  push:
+    branches:
+      - validation/mac-mouse-caller-object-20261226
+permissions:
+  contents: read
+env:
+  SOURCE_SHA: 22899e3081db8ca66334ceec1b0fd8ad50dd48b2
+jobs:
+  apple-caller-object:
+    if: github.repository == 'thomasek983-maker/LibertyLink' && github.event_name == 'push' && github.ref == 'refs/heads/validation/mac-mouse-caller-object-20261226' && github.actor == 'thomasek983-maker'
+    runs-on: [self-hosted, macOS, ARM64, libertylink-mac-build]
+    timeout-minutes: 12
+    steps:
+      - name: Require authorized isolated nonpersonal Mac account
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$RUNNER_ENVIRONMENT" = self-hosted
+          test "$RUNNER_NAME" = LibertyBuild-Mac-persistent
+          test "$(uname -m)" = arm64
+          test "$(id -un)" = libertybuild
+          test "$(id -u)" -ne 0
+          test "$HOME" = /Users/libertybuild
+          if id -Gn | tr ' ' '\n' | grep -qx admin; then exit 1; fi
+          for home in /Users/*; do
+            case "$home" in /Users/libertybuild|/Users/Shared) continue ;; esac
+            test ! -d "$home" || test ! -x "$home" || exit 1
+          done
+          for path in "$RUNNER_TEMP" "$GITHUB_WORKSPACE"; do
+            canonical="$(cd -P -- "$path" && pwd -P)"
+            case "$canonical" in /Users/libertybuild/*) ;; *) exit 1 ;; esac
+          done
+          test "$(uname -s)" = Darwin
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
+          ref: ${{ env.SOURCE_SHA }}
+      - name: Compile the separate generated caller against actual pinned runtime provider API
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$SOURCE_SHA"
+          unset LLMP_MAC_MOUSE_EXPERIMENT LLMP_MAC_TRAINER_MOUSE_CALLER GTAIV_GAME_DIR
+          export PYTHONDONTWRITEBYTECODE=1
+          stage="$(mktemp -d "$RUNNER_TEMP/ll-mouse-caller.XXXXXX")"
+          trap 'rm -rf "$stage"' EXIT
+          git init "$stage/lpm"
+          git -C "$stage/lpm" remote add origin https://github.com/Awis13/liberty-pro-max.git
+          git -C "$stage/lpm" fetch --no-tags --depth=1 origin 9bc800e54577fe1d6b11d122e1e016a362473b6e
+          git -C "$stage/lpm" checkout --detach FETCH_HEAD
+          test "$(git -C "$stage/lpm" rev-parse HEAD)" = 9bc800e54577fe1d6b11d122e1e016a362473b6e
+          bash tools/fetch-mac-runtime.sh "$stage/lpm"
+          runtime="$stage/lpm/vendor/x86recomp"
+          python3 experiments/mac-trainer-mouse/patch_runtime.py "$runtime"
+          python3 experiments/mac-trainer-mouse-caller/test_caller.py "$stage/lpm" "$runtime"
+          python3 tools/patch_liberty_pro_max.py "$stage/lpm" 9bc800e54577fe1d6b11d122e1e016a362473b6e
+          python3 experiments/mac-trainer-mouse-caller/patch_caller.py "$stage/lpm/src/trainer.cpp" "$stage/trainer_experiment.cpp"
+          xcrun clang++ -std=c++20 -arch arm64 -O2 -I "$runtime/src" -I "$stage/lpm/src" -c "$stage/trainer_experiment.cpp" -o "$stage/trainer_experiment.o"
+          test "$(xcrun lipo -archs "$stage/trainer_experiment.o")" = arm64
+          mkdir mouse-caller-evidence
+          xcrun nm -u "$stage/trainer_experiment.o" > mouse-caller-evidence/undefined-symbols.txt
+          grep -F TrainerMouseRequest mouse-caller-evidence/undefined-symbols.txt
+          grep -F TrainerMouseRead mouse-caller-evidence/undefined-symbols.txt
+          grep -F OnMainThread mouse-caller-evidence/undefined-symbols.txt
+          file "$stage/trainer_experiment.o" | tee mouse-caller-evidence/architecture.txt
+          shasum -a 256 "$stage/trainer_experiment.o" | tee mouse-caller-evidence/object-sha256.txt
+          printf '%s\n' 'PASS APPLE_ARM64_EXPERIMENTAL_CALLER_OBJECT (compiled, not linked to game, not loaded, no actual mouse/gameplay verification)' | tee mouse-caller-evidence/validation.txt
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: mac-mouse-experimental-caller-object-evidence
+          path: mouse-caller-evidence/
+          retention-days: 1
+          if-no-files-found: error
