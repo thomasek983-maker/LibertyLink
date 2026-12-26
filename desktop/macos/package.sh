@@ -3,12 +3,20 @@ set -euo pipefail
 ROOT=$(cd "$(dirname "$0")/../.." && pwd)
 cd "$ROOT"
 [[ $(uname -m) == arm64 ]]
+# Internal QA/release packages must use the exact committed inputs. A fresh
+# staging directory cannot inherit stale app files or generated Python cache.
+git rev-parse --verify HEAD >/dev/null
+git diff --quiet HEAD -- desktop/macos tools game-adapters dedicated-server VERSION LICENSE || {
+  echo "Commit the exact package inputs before building the macOS QA archive."; exit 1;
+}
 mkdir -p dist-mac
-app="$ROOT/dist-mac/LibertyLink.app"
+stage=$(mktemp -d "$ROOT/dist-mac/.package.XXXXXXXX")
+trap 'rm -rf -- "$stage"' EXIT
+app="$stage/LibertyLink.app"
 mkdir -p "$app/Contents/MacOS" "$app/Contents/Resources/project/bin"
 cp desktop/macos/Info.plist "$app/Contents/Info.plist"
-test_stage=$(mktemp -d)
-trap 'rm -rf "$test_stage"' EXIT
+test_stage="$stage/tests"
+mkdir "$test_stage"
 # The self-hosted Mac runner is already sandboxed; disable Swift's nested macro sandbox.
 xcrun swiftc -disable-sandbox -parse-as-library desktop/macos/MacSaveProtection.swift tests/macos_save_protection_test.swift -o "$test_stage/save-protection-test"
 "$test_stage/save-protection-test"
@@ -23,11 +31,10 @@ python3 tests/mac_community_profile_probe.py "$test_stage/community-profile-prob
 xcrun swiftc -disable-sandbox -swift-version 5 -parse-as-library desktop/macos/MacCommunityProfile.swift tests/macos_community_profile_test.swift -o "$test_stage/community-profile-test"
 "$test_stage/community-profile-test" "$test_stage/community-profile-probe"
 rm -rf "$test_stage"
-trap - EXIT
 xcrun swiftc -disable-sandbox -swift-version 5 -parse-as-library -O -target arm64-apple-macos15.0 desktop/macos/LibertyLink.swift desktop/macos/MacSaveProtection.swift desktop/macos/LauncherDashboard.swift desktop/macos/StructuredDiagnostics.swift desktop/macos/MacCommunityProfile.swift -o "$app/Contents/MacOS/LibertyLink"
 (cd dedicated-server && go build -trimpath -o "$app/Contents/Resources/project/bin/LibertyLink-Server" .)
-cp -R tools game-adapters "$app/Contents/Resources/project/"
-cp LICENSE VERSION "$app/Contents/Resources/project/"
+# Archive only the audited tracked sources (no untracked cache, keys or old outputs).
+git archive HEAD tools game-adapters LICENSE VERSION | tar -xf - -C "$app/Contents/Resources/project"
 python3 "$app/Contents/Resources/project/tools/macos-native-manifest.py" "$app/Contents/Resources/project" > "$app/Contents/Resources/project/NATIVE-MANIFEST"
 release_version=$(sed -n 's/^LibertyLink=//p' "$ROOT/VERSION")
 /usr/libexec/PlistBuddy -c "Set :CFBundleShortVersionString $release_version" "$app/Contents/Info.plist"
@@ -36,6 +43,14 @@ codesign --force --sign - "$app"
 codesign --verify --strict "$app"
 # The isolated self-hosted runner cannot mount disk images under /Volumes.
 # Preserve the complete .app bundle (resource forks, metadata and symlinks) in a ZIP instead.
-ditto -c -k --sequesterRsrc --keepParent "$app" "$ROOT/dist-mac/LibertyLink-macOS-arm64.zip"
-(cd dist-mac && shasum -a 256 LibertyLink-macOS-arm64.zip > SHA256SUMS.txt)
+ditto -c -k --sequesterRsrc --keepParent "$app" "$stage/LibertyLink-macOS-arm64.zip"
+(cd "$stage" && shasum -a 256 LibertyLink-macOS-arm64.zip > SHA256SUMS.txt)
+# Keep an existing completed generated app rather than merge old bundle files.
+if [[ -e "$ROOT/dist-mac/LibertyLink.app" ]]; then
+  previous=$(mktemp -d "$ROOT/dist-mac/.previous-app.XXXXXXXX")
+  mv "$ROOT/dist-mac/LibertyLink.app" "$previous/LibertyLink.app"
+fi
+mv "$app" "$ROOT/dist-mac/LibertyLink.app"
+mv -f "$stage/LibertyLink-macOS-arm64.zip" "$stage/SHA256SUMS.txt" "$ROOT/dist-mac/"
+(cd dist-mac && shasum -a 256 -c SHA256SUMS.txt)
 
