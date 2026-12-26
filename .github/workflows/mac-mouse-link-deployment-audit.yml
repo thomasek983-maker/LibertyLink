@@ -1,0 +1,101 @@
+name: LibertyLink experimental Mac mouse link with deployment-target-pinned SPIRV-Cross
+on:
+  push:
+    branches:
+      - validation/mac-mouse-link-deployment-audit-20261226
+permissions:
+  contents: read
+env:
+  SOURCE_SHA: 3e8e17f8fa9522d0baef9b2a029591430977c644
+jobs:
+  apple-mouse-source:
+    if: github.repository == 'thomasek983-maker/LibertyLink' && github.event_name == 'push' && github.ref == 'refs/heads/validation/mac-mouse-link-deployment-audit-20261226' && github.actor == 'thomasek983-maker'
+    runs-on: [self-hosted, macOS, ARM64, libertylink-mac-build]
+    timeout-minutes: 30
+    steps:
+      - name: Require authorized isolated nonpersonal Mac account
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$RUNNER_ENVIRONMENT" = self-hosted
+          test "$RUNNER_NAME" = LibertyBuild-Mac-persistent
+          test "$(uname -m)" = arm64
+          test "$(id -un)" = libertybuild
+          test "$(id -u)" -ne 0
+          test "$HOME" = /Users/libertybuild
+          if id -Gn | tr ' ' '\n' | grep -qx admin; then exit 1; fi
+          for home in /Users/*; do
+            case "$home" in /Users/libertybuild|/Users/Shared) continue ;; esac
+            test ! -d "$home" || test ! -x "$home" || exit 1
+          done
+          for path in "$RUNNER_TEMP" "$GITHUB_WORKSPACE"; do
+            canonical="$(cd -P -- "$path" && pwd -P)"
+            case "$canonical" in /Users/libertybuild/*) ;; *) exit 1 ;; esac
+          done
+          test "$(uname -s)" = Darwin
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
+          ref: ${{ env.SOURCE_SHA }}
+      - name: Exact pinned public runtime dependencies and actual Apple dylib link
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$SOURCE_SHA"
+          command -v brew >/dev/null
+          export SDL3_PREFIX="$(brew --prefix sdl3)"
+          export GLSLANG_PREFIX="$(brew --prefix glslang)"
+          export LLVM_PREFIX="$(brew --prefix llvm@22)"
+          test -f "$SDL3_PREFIX/include/SDL3/SDL.h" || { echo 'Approved SDL3 headers unavailable'; exit 1; }
+          test -x "$GLSLANG_PREFIX/bin/glslangValidator" || { echo 'Approved glslang tool unavailable'; exit 1; }
+          test -f "$LLVM_PREFIX/lib/libLLVMDemangle.a" || { echo 'Approved LLVM22 demangler unavailable'; exit 1; }
+          command -v cmake >/dev/null; command -v ninja >/dev/null; command -v pkg-config >/dev/null
+          stage="$(mktemp -d "$RUNNER_TEMP/ll-mouse-link.XXXXXX")"
+          trap 'rm -rf "$stage"' EXIT
+          fetch_pin() {
+            git init "$1"
+            git -C "$1" remote add origin "$2"
+            git -C "$1" fetch --no-tags --depth=1 origin "$3"
+            git -C "$1" checkout --detach FETCH_HEAD
+            test "$(git -C "$1" rev-parse HEAD)" = "$3"
+          }
+          fetch_pin "$stage/runtime" https://github.com/Awis13/x86recomp.git 81f4bd71c2bf61ebb39fc3ec361c2be406ad91e3
+          fetch_pin "$stage/softfloat" https://github.com/ucb-bar/berkeley-softfloat-3.git 5c06db33fc1e2130f67c045327b0ec949032df1d
+          # Exact original CORE-MATH commit, mirrored on GitHub; upstream GitLab was unreachable.
+          fetch_pin "$stage/coremath" https://github.com/Cactus-proj/core-math.git 74fcd1094a316164c94481f40f5c9658439bee63
+          fetch_pin "$stage/zydis" https://github.com/zyantific/zydis.git a2278f1d254e492f6a6b39f6cb5d1f5d515659dc
+          # Official release tag vulkan-sdk-1.4.370.0 resolved to its exact
+          # commit; same version as installed Homebrew but compiled locally
+          # with the intended 15.0 deployment target, never installed globally.
+          fetch_pin "$stage/spirv-cross" https://github.com/KhronosGroup/SPIRV-Cross.git 9386697ee5848b5244ebd39009568822a9d915bb
+          export SPIRV_CROSS_PREFIX="$stage/spirv-prefix"
+          cmake -S "$stage/spirv-cross" -B "$stage/spirv-build" -G Ninja \
+            -DCMAKE_BUILD_TYPE=Release -DCMAKE_OSX_ARCHITECTURES=arm64 \
+            -DCMAKE_OSX_DEPLOYMENT_TARGET=15.0 -DCMAKE_OSX_SYSROOT="$(xcrun --sdk macosx --show-sdk-path)" \
+            -DCMAKE_C_COMPILER="$(xcrun --find clang)" -DCMAKE_CXX_COMPILER="$(xcrun --find clang++)" \
+            -DSPIRV_CROSS_ENABLE_TESTS=OFF -DSPIRV_CROSS_STATIC=ON -DSPIRV_CROSS_SHARED=OFF \
+            -DSPIRV_CROSS_CLI=ON -DSPIRV_CROSS_FORCE_PIC=ON -DCMAKE_INSTALL_PREFIX="$SPIRV_CROSS_PREFIX"
+          cmake --build "$stage/spirv-build" --parallel 2
+          cmake --install "$stage/spirv-build"
+          test -x "$SPIRV_CROSS_PREFIX/bin/spirv-cross"
+          git -C "$stage/zydis" submodule update --init --depth 1 dependencies/zycore
+          export SOFTFLOAT_SRC="$stage/softfloat" COREMATH_SRC="$stage/coremath" ZYDIS_SRC="$stage/zydis"
+          mkdir mouse-link-evidence
+          bash experiments/mac-trainer-mouse/validate_apple.sh link "$stage/runtime" "$stage/out" 2>&1 | tee mouse-link-evidence/validation.txt
+          cp "$stage/out/window-symbols.txt" "$stage/out/input-symbols.txt" "$stage/out/dinput-imports.txt" "$stage/out/runtime-exports.txt" "$stage/out/dinput-dylib-imports.txt" "$stage/out/dinput-linkage.txt" mouse-link-evidence/
+          # Confirm this actual local prefix won CMake resolution. Inspect
+          # Mach-O metadata only; never load the runtime or a game.
+          for module in core glsl msl; do
+            grep -E "^spirv_cross_${module}_DIR:PATH=" "$stage/out/build/CMakeCache.txt" | grep -F "$SPIRV_CROSS_PREFIX/"
+          done
+          for lib in "$stage/out/build/librecomp_runtime.dylib" "$stage/out/build/librecomp_dinput8.dylib"; do
+            xcrun vtool -show-build "$lib" | tee -a mouse-link-evidence/deployment.txt | awk '$1=="minos" {seen=1; if ($2!="15.0" && $2!="15.0.0") bad=1} END {exit (!seen || bad)}'
+          done
+          if grep -E 'libspirv-cross.*built for newer' mouse-link-evidence/validation.txt; then exit 1; fi
+          printf '%s\n' 'PASS PINNED SPIRV-CROSS DEPLOYMENT LINK (metadata only; no older OS/gameplay claim)' | tee -a mouse-link-evidence/deployment.txt
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: mac-mouse-source-deployment-link-evidence
+          path: mouse-link-evidence/
+          retention-days: 1
+          if-no-files-found: error
