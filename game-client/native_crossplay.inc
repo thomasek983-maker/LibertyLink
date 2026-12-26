@@ -690,8 +690,10 @@ void llmp_native_tick() {
   MiniGameKeyFrame mini_input;
   mini_input.sample([&](int vk){return input::pressed(vk,mini_keys[vk]);});
   auto& mini=minigames_menu();
-  const bool f10=input::pressed(VK_F10,keys[VK_F10]);
-  const bool f4=trainer_input.pressed(VK_F4),f3=mini_input.pressed(VK_F3)&&!f4&&!f10;
+  const bool physical_f10=input::pressed(VK_F10,keys[VK_F10]),physical_f4=trainer_input.pressed(VK_F4);
+  const auto phone_shortcut=mini.take_shortcut(!trainer_edges.reset&&trainer_edges.window&&trainer_edges.window==LLMPTrainerFocusedWindow());
+  const bool f10=physical_f10||(!physical_f4&&phone_shortcut==PhoneMenuShortcut::Multiplayer);
+  const bool f4=physical_f4||(!physical_f10&&phone_shortcut==PhoneMenuShortcut::Trainer),f3=mini_input.pressed(VK_F3)&&!f4&&!f10;
   if(f4||f10)mini.close_immediate();
   if(f10&&!f4)trainer.suspend_ui();
   if(input::pressed(VK_F11,direct_key)&&!menu.active()){mini.close_immediate();menu.join_configured(client);log::info("LLMP: F11 direct join requested");}
@@ -793,7 +795,7 @@ void llmp_native_tick() {
   const bool local_driver_wire_capable=local_driver_natives&&menu.vehicles();
   if(local_driver_wire_capable&&driver_capture.reportable)own=driver_capture.pose;
   auto now=Clock::now();
-  auto trainer_key=[&](int vk){return !mini.open()&&!f3&&(!f10||f4)&&trainer_edges.window&&trainer_edges.window==LLMPTrainerFocusedWindow()&&trainer_input.pressed(vk);};
+  auto trainer_key=[&](int vk){return !mini.open()&&!f3&&(!f10||f4)&&trainer_edges.window&&trainer_edges.window==LLMPTrainerFocusedWindow()&&(vk==VK_F4?f4:trainer_input.pressed(vk));};
   // On LAN, process queued relay permissions before executing the F4 action.
   // Offline frame remains independent; never process a menu action twice.
   const bool network_trainer=menu.active()||client.connected(now);

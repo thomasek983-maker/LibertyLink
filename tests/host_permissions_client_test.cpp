@@ -100,6 +100,7 @@ int main(int argc,char** argv){
  // Programmatic menu open deliberately avoids the regular fixed-port F10 discovery query.
  menu.toggle(false);step(0x27);step(0x28);step(0x0d);step(0);
  assert(std::find(labels.begin(),labels.end(),"Default: heal + armour")!=labels.end());
+ step(0x28); // individual heal row follows master
  until([&](){step(0x0d);return std::find(labels.begin(),labels.end(),"Permission request sent")!=labels.end();});
  until([&](){return guest.trainer_rights(Clock::now())==aclHeal;});
  if(delayed_proxy){

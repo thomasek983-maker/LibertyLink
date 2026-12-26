@@ -154,7 +154,7 @@ void LLMPEnvironmentSuspend(){
  if(llmp_native::environment_sync_enabled())LLMPNativeClient().withdraw_environment(now);
  if(llmp_native::wanted_hud_enabled())LLMPNativeClient().withdraw_wanted(now);
 }
-void LLMPNativeFrame(bool trainer_toggle) {
+void LLMPNativeFrame(bool trainer_toggle,bool phone_network=false) {
     using namespace llmp_native;
     AvatarFrameGuard avatar_guard;
     GuestMissionVisualFrameGuard story_visual_frame;
@@ -174,7 +174,7 @@ void LLMPNativeFrame(bool trainer_toggle) {
     MiniGameKeyFrame mini_input;
     mini_input.sample([&](int vk){return mini_keys.pressed(vk,recomp::g_key_down[uint8_t(vk)].load(std::memory_order_relaxed)!=0);});
     auto& mini=minigames_menu();
-    const bool f10=llmp_keys.pressed(0x79,recomp::g_key_down[0x79].load(std::memory_order_relaxed)!=0);
+    const bool f10=llmp_keys.pressed(0x79,recomp::g_key_down[0x79].load(std::memory_order_relaxed)!=0)||(phone_network&&!trainer_toggle);
     const bool f3=mini_input.pressed(0x72)&&!trainer_toggle&&!f10;
     minigame_input_owned=!trainer_toggle&&!f10&&(mini.open()||f3);
     if(trainer_toggle||f10)mini.close_immediate();
@@ -203,7 +203,7 @@ void LLMPNativeFrame(bool trainer_toggle) {
       if(!menu.active()&&!client.connected(Clock::now())){
        mini_local_rendered=true;
        const auto access=mini.open()?LLMPMiniAccess(false):MiniAccess::Unavailable;
-       mini.frame(Clock::now(),access,access==MiniAccess::Ready&&!B(0x71184DA3u,{g.ped}),mini_input,f3,rect,text);
+       mini.frame(Clock::now(),access,access==MiniAccess::Ready&&!B(0x71184DA3u,{g.ped}),mini_input,f3,rect,text,true);
       }
     }
     // Menu rendering may cache ACL for display; actions are enabled only by a fresh native frame.

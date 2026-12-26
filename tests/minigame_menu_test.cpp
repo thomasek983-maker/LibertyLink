@@ -41,6 +41,21 @@ int main(){
  menu.toggle();frame(MiniAccess::Ready,true,0x28);frame(MiniAccess::Ready,true,0x0d);assert(rush.running());
  menu.toggle();frame(MiniAccess::Ready,true,0x28);frame(MiniAccess::Ready,true,0x28);frame(MiniAccess::Ready,true,0x0d);assert(!minigame_active()&&menu.open());
  suspend_minigames();assert(!menu.open()&&!minigame_menu_open&&!minigame_active()&&zombie_mode_reset_pending);
+ // F3 Events remains the direct default. One directional jump enters the
+ // original phone-inspired app rows; no actual phone hook or action bypass.
+ MiniGamesMenu apps;MiniGameKeyFrame app_keys;
+ auto app_frame=[&](std::initializer_list<int> taps,MiniAccess access=MiniAccess::Ready,bool network=false,bool toggled=false){
+  app_keys.hit.fill(false);for(int vk:taps)app_keys.hit[vk]=true;
+  apps.frame(start,access,true,app_keys,toggled,rect,text,network);
+ };
+ apps.toggle();app_frame({0x27,0x0d},MiniAccess::Ready,true);assert(apps.open()&&apps.take_shortcut()==PhoneMenuShortcut::None);
+ app_frame({0x0d},MiniAccess::Ready,false);assert(apps.open()&&apps.take_shortcut()==PhoneMenuShortcut::None);
+ app_frame({0x0d},MiniAccess::Unavailable,true);assert(apps.open()&&apps.take_shortcut()==PhoneMenuShortcut::None);
+ app_frame({0x0d},MiniAccess::Story,true);assert(!apps.open()&&apps.take_shortcut()==PhoneMenuShortcut::Multiplayer&&apps.take_shortcut()==PhoneMenuShortcut::None);
+ apps.toggle();app_frame({0x27});app_frame({0x28});app_frame({0x0d});assert(!apps.open()&&apps.take_shortcut(false)==PhoneMenuShortcut::None&&apps.take_shortcut()==PhoneMenuShortcut::None);
+ apps.toggle();app_frame({0x27});app_frame({0x28});app_frame({0x0d});assert(!apps.open()&&apps.take_shortcut()==PhoneMenuShortcut::Trainer);
+ apps.toggle();app_frame({0x27});app_frame({0x28});app_frame({0x0d});apps.close_immediate();assert(apps.take_shortcut()==PhoneMenuShortcut::None);
+
  assert(rects>0&&texts>0);
  MiniGameKeyFrame sampled;MenuKeyEdges edges;
  bool held=true;sampled.sample([&](int vk){return edges.pressed(vk,vk==0x72&&held);});assert(sampled.pressed(0x72));

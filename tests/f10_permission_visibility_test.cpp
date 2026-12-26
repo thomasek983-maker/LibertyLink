@@ -59,7 +59,7 @@ int main(int argc,char** argv){
  assert(has(cs?"Vychozi: zivot a vesta":"Default: heal + armour"));
  const bool host_pause=has(cs?"TRAINER POZASTAVEN":"TRAINER PAUSED");
  const bool default_pause=has(cs?"Nastaveni: Povoleno / pozastaveno":"Grant: Allowed / paused");
- for(size_t i=0;i<3+unsigned((acl.supported&aclAvatar)!=0)+index;++i)frame(host_menu,host,0x28);
+ for(size_t i=0;i<4+unsigned((acl.supported&aclAvatar)!=0)+index;++i)frame(host_menu,host,0x28);
  frame(host_menu,host,0x0d);frame(host_menu,host);
  const bool player_pause=has(cs?"TRAINER POZASTAVEN":"TRAINER PAUSED");
  const bool player_state=has(cs?"Nastaveni: Povoleno / Server: Zakazano":"Grant: Allowed / Relay: Blocked");
@@ -67,6 +67,7 @@ int main(int argc,char** argv){
   std::cerr<<"F10 hides paused trainer grants: host header="<<host_pause<<", default paused="<<default_pause<<", player header="<<player_pause<<", configured/effective detail="<<player_state<<"\n";
   return 2;
  }
+ frame(host_menu,host,0x28);frame(host_menu,host); // individual heal row after master
  // A real configuration request may be confirmed while the trainer is
  // paused. Show its updated grant, not a fictitious active effect.
  auto configured=[&]{
@@ -107,5 +108,40 @@ int main(int argc,char** argv){
  until([&]{return host.send_module(ModuleCommand::StopRace,Clock::now());});
  until([&]{return !host.host_permissions(Clock::now()).suspended&&guests[0].trainer_rights(Clock::now())==aclHeal;});
  frame(guest_menu,guests[0]);assert(!has(cs?"TRAINER POZASTAVEN":"TRAINER PAUSED"));
- std::cout<<"F10 full-roster host, per-player and guest configured/effective visibility passed\n";
+ // Atomic bulk switches drive the very same F10 action path. Distinct avatar
+ // and explicit per-player overrides must survive the default switch.
+ until([&]{return host.send_acl(ACLCommand::SetPlayer,Clock::now(),aclHeal|aclAvatar,target);});
+ until([&]{return configured()==(aclHeal|aclAvatar)&&host.acl_write_status(Clock::now())==ACLWriteStatus::Confirmed;});
+ frame(host_menu,host,0x26);frame(host_menu,host);
+ assert(has(cs?"LAN cheaty hrace":"Player LAN cheats")&&has(cs?"CASTECNE":"PARTIAL"));
+ std::this_thread::sleep_for(std::chrono::milliseconds(130));
+ frame(host_menu,host,0x0d);
+ until([&]{return configured()==aclAvatar&&host.acl_write_status(Clock::now())==ACLWriteStatus::Confirmed;});
+ frame(host_menu,host);assert(has(cs?"VYPNUTO":"OFF"));
+ std::this_thread::sleep_for(std::chrono::milliseconds(130));
+ frame(host_menu,host,0x0d);
+ until([&]{return configured()==aclAll&&host.acl_write_status(Clock::now())==ACLWriteStatus::Confirmed;});
+ frame(host_menu,host);assert(has(cs?"ZAPNUTO":"ON"));
+ // Default is independent: set avatar + partial cheats and turn the bulk
+ // mask OFF then ON through actual menu, leaving explicit target override.
+ until([&]{return host.send_acl(ACLCommand::SetDefault,Clock::now(),aclHeal|aclAvatar);});
+ until([&]{return host.host_permissions(Clock::now()).default_rights==(aclHeal|aclAvatar)&&host.acl_write_status(Clock::now())==ACLWriteStatus::Confirmed;});
+ frame(host_menu,host,0x08);frame(host_menu,host);
+ assert(has(cs?"Vychozi LAN cheaty (dedene)":"Default LAN cheats (inherited)")&&has(cs?"CASTECNE":"PARTIAL"));
+ std::this_thread::sleep_for(std::chrono::milliseconds(130));
+ frame(host_menu,host,0x0d);
+ until([&]{return host.host_permissions(Clock::now()).default_rights==aclAvatar&&host.acl_write_status(Clock::now())==ACLWriteStatus::Confirmed;});
+ assert(configured()==aclAll);
+ until([&]{return guests[1].trainer_rights(Clock::now())==aclAvatar&&guests[0].trainer_rights(Clock::now())==aclAll;});
+ frame(host_menu,host);assert(has(cs?"VYPNUTO":"OFF"));
+ std::this_thread::sleep_for(std::chrono::milliseconds(130));
+ frame(host_menu,host,0x0d);
+ until([&]{return host.host_permissions(Clock::now()).default_rights==aclAll&&host.acl_write_status(Clock::now())==ACLWriteStatus::Confirmed;});
+ until([&]{return guests[1].trainer_rights(Clock::now())==aclAll;});
+ assert(configured()==aclAll);
+ // Guest summary is informational and Enter cannot send a grant request.
+ frame(guest_menu,guests[0]);assert(has(cs?"LAN cheaty":"LAN cheats"));
+ frame(guest_menu,guests[0],0x0d);
+ assert(!guests[0].send_acl(ACLCommand::SetDefault,Clock::now(),0));
+ std::cout<<"F10 full-roster configured/effective visibility and atomic cheat switches passed\n";
 }
