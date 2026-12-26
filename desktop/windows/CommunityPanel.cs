@@ -20,6 +20,16 @@ internal sealed partial class Launcher
             && u.UserInfo == "" && u.GetLeftPart(UriPartial.Authority) == value ? u : null;
     }
 
+    private static string CheckedSession(JsonElement data, string username)
+    {
+        string? token = data.GetProperty("token").GetString();
+        if (token is not { Length: 43 } || !token.All(c => char.IsAsciiLetterOrDigit(c) || c is '-' or '_') ||
+            !string.Equals(data.GetProperty("account").GetProperty("username").GetString(), username, StringComparison.OrdinalIgnoreCase) ||
+            data.GetProperty("preferredMode").GetString() is not ("Freeroam" or "Jobs" or "Racing" or "Minigames"))
+            throw new InvalidDataException("Invalid account response");
+        return token;
+    }
+
     private static async Task<JsonElement> CommunityRequest(Uri origin, string route, string? token, object? payload)
     {
         var method = route == "servers" ? HttpMethod.Get : route == "me" ? HttpMethod.Patch : HttpMethod.Post;

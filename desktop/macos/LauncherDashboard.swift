@@ -735,7 +735,7 @@ private final class NoCommunityRedirect: NSObject, URLSessionTaskDelegate {
         let preferredMode: String
     }
     private struct Directory: Decodable {
-        struct Entry: Decodable { let name, mode: String; let joinable: Bool }
+        struct Entry: Decodable { let id, name, mode: String; let online, joinable: Bool }
         let servers: [Entry]
     }
     func send(_ route: String, password: String = "", cz: Bool) async {
@@ -767,7 +767,8 @@ private final class NoCommunityRedirect: NSObject, URLSessionTaskDelegate {
             }
             switch route {
             case "servers":
-                guard let row = try JSONDecoder().decode(Directory.self, from: data).servers.first
+                guard let row = try JSONDecoder().decode(Directory.self, from: data).servers.first,
+                      row.id == "official-community", row.mode == "Freeroam", !row.joinable || row.online
                     else { throw URLError(.badServerResponse) }
                 let state = row.joinable ? (cz ? "Klient nepodporován" : "Client unsupported") : "OFFLINE"
                 directory = [row.name, row.mode, state].joined(separator: " · ")
@@ -775,6 +776,11 @@ private final class NoCommunityRedirect: NSObject, URLSessionTaskDelegate {
             case "me": message = cz ? "Aktivita uložena" : "Activity saved"
             default:
                 let login = try JSONDecoder().decode(Login.self, from: data)
+                guard login.account.username.lowercased() == username.lowercased(),
+                      login.token.utf8.count == 43,
+                      login.token.range(of: "^[A-Za-z0-9_-]{43}$", options: .regularExpression) != nil,
+                      ["Freeroam","Jobs","Racing","Minigames"].contains(login.preferredMode)
+                    else { throw URLError(.badServerResponse) }
                 username = login.account.username
                 mode = login.preferredMode
                 token = login.token

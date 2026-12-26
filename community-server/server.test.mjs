@@ -173,3 +173,55 @@ test('legacy official Story settings migrate while preserving other values',asyn
   assert.deepEqual(settings,{name:'Existing',description:'Local test',mode:'Freeroam',allowRegistration:false,maxPlayers:3});
   assert.equal((await call('/v1/servers'))[1].servers[0].mode,'Freeroam');
 });
+
+test('password rotation revokes every device and rejects the previous password',async t=>{
+  const call=await api(t);
+  const [,a]=await call('/v1/accounts',{method:'POST',body:creds});
+  const [,b]=await call('/v1/login',{method:'POST',body:creds});
+  const next='next independent password';
+  const change=(currentPassword,newPassword,bearer=a.token)=>call('/v1/password',{
+    method:'POST',bearer,body:{currentPassword,newPassword}});
+  assert.equal((await change('wrong',next))[0],403);
+  assert.equal((await change(creds.password,creds.password))[0],400);
+  assert.equal((await change(creds.password,'short'))[0],400);
+  assert.equal((await change(creds.password,next))[0],200);
+  for(const bearer of [a.token,b.token]) assert.equal((await call('/v1/me',{bearer}))[0],401);
+  assert.equal((await call('/v1/login',{method:'POST',body:creds}))[0],401);
+  const [,fresh]=await call('/v1/login',{method:'POST',body:{...creds,password:next}});
+  assert.equal((await call('/v1/logout-all',{method:'POST',bearer:fresh.token}))[0],200);
+  assert.equal((await call('/v1/me',{bearer:fresh.token}))[0],401);
+});
+
+test('only one simultaneous password change can commit',async t=>{
+  const call=await api(t);
+  const [,a]=await call('/v1/accounts',{method:'POST',body:creds});
+  const results=await Promise.all(['different password A','different password B'].map(newPassword=>
+    call('/v1/password',{method:'POST',bearer:a.token,body:{currentPassword:creds.password,newPassword}})));
+  assert.deepEqual(results.map(([status])=>status).sort(),[200,401]);
+});
+
+test('live WAL snapshot restores preferences but no sessions or open registration',async t=>{
+  const {snapshot}=await import('./deploy/snapshot.mjs');
+  const dir=await mkdtemp(join(tmpdir(),'ll-restore-'));
+  t.after(()=>rm(dir,{recursive:true,force:true}));
+  const database=join(dir,'source.sqlite'),target=join(dir,'restored.sqlite');
+  const original=await api(t,{database});
+  const [,a]=await original('/v1/accounts',{method:'POST',body:creds});
+  assert.equal((await original('/v1/me',{method:'PATCH',bearer:a.token,body:{preferredMode:'Jobs'}}))[0],200);
+  await snapshot(database,target);
+  await assert.rejects(snapshot(database,target),{code:'EEXIST'});
+  const restored=await api(t,{database:target});
+  assert.equal((await restored('/health'))[1].registrationOpen,false);
+  assert.equal((await restored('/v1/me',{bearer:a.token}))[0],401);
+  assert.equal((await original('/v1/me',{bearer:a.token}))[0],200);
+  const [,login]=await restored('/v1/login',{method:'POST',body:creds});
+  assert.equal(login.preferredMode,'Jobs');
+  assert.equal(login.account.id,a.account.id);
+});
+
+test('operator registration lock takes precedence over previously open settings',async t=>{
+  const call=await api(t,{registrationLocked:true});
+  assert.equal((await call('/health'))[1].registrationOpen,false);
+  assert.equal((await call('/v1/admin/settings',{method:'PATCH',bearer:key,body:{allowRegistration:true}}))[0],403);
+  assert.equal((await call('/v1/accounts',{method:'POST',body:creds}))[0],403);
+});

@@ -738,15 +738,20 @@ internal sealed partial class Launcher
                 if (route == "servers")
                 {
                     var item = result.GetProperty("servers")[0];
+                    if (item.GetProperty("id").GetString() != "official-community" ||
+                        item.GetProperty("mode").GetString() != "Freeroam" ||
+                        item.GetProperty("joinable").GetBoolean() && !item.GetProperty("online").GetBoolean())
+                        throw new InvalidDataException("Invalid server directory");
                     directory.Text = $"{item.GetProperty("name").GetString()} · {item.GetProperty("mode").GetString()} · " +
                         (item.GetProperty("joinable").GetBoolean() ? (cz ? "Klient nepodporován" : "Client unsupported") : "OFFLINE");
                     return;
                 }
                 if (route is "login" or "accounts")
                 {
+                    var validated = CheckedSession(result, user.Text);
                     user.Text = result.GetProperty("account").GetProperty("username").GetString();
                     mode.SelectedItem = result.GetProperty("preferredMode").GetString();
-                    communitySession = result.GetProperty("token").GetString();
+                    communitySession = validated;
                 }
                 message.Text = route switch {
                     "logout" => cz ? "Odhlášeno" : "Signed out",

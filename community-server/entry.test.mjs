@@ -127,3 +127,13 @@ test('clock rollback cannot extend tickets or bindings',async t=>{
   monotonic+=90000;
   await check(grant,403);
 });
+
+test('password rotation also revokes an active binding and pending reconnect',async t=>{
+  const {user,issue,redeem,check,post}=await fixture(t);
+  const token=await user('Alpha');
+  const grant=await redeem(await issue(token));
+  const pending=await issue(token,{...initial,challenge:next,previous:grant.binding});
+  await post('/v1/password',{currentPassword:'only a test password',newPassword:'updated test password'},token);
+  await check(grant,403);
+  await redeem(pending,403);
+});

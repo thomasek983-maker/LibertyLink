@@ -57,7 +57,7 @@ with tempfile.TemporaryDirectory() as d, ExitStack() as stack:
     api = port()
     secret = secrets.token_urlsafe(32)
     node = stack.enter_context(subprocess.Popen(['node',root.parent/'server.mjs'],env=dict(env,
-        LL_TRUST_LOCAL_PROXY='1', LL_COMMUNITY_ENTRY_KEY=secrets.token_urlsafe(32), LL_COMMUNITY_PORT=str(api), LL_COMMUNITY_ADMIN_KEY=secret,
+        LL_TRUST_LOCAL_PROXY='1', LL_ENABLE_REGISTRATION='1', LL_COMMUNITY_ENTRY_KEY=secrets.token_urlsafe(32), LL_COMMUNITY_PORT=str(api), LL_COMMUNITY_ADMIN_KEY=secret,
         LL_COMMUNITY_DATABASE=str(local/'accounts.sqlite'), LL_COMMUNITY_PUBLIC_ORIGIN=portal)))
     stack.callback(node.terminate)
     wait_ready(node, api)
