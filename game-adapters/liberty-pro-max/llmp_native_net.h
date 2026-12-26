@@ -613,6 +613,7 @@ class RelayIncarnation {
  struct Request{uint32_t sequence=0;Clock::time_point sent{};};
  std::array<Request,8> requests_{};uint32_t received_=0;uint64_t incarnation_=0;
  public:
+ uint64_t value()const{return incarnation_;}
  enum class Status:uint8_t {Ignored,Current,Changed};
  void sent(uint32_t request,Clock::time_point now){requests_[request%requests_.size()]={request,now};}
  Status observe(const RelayIncarnationReceipt& r,uint64_t own,Clock::time_point now){
@@ -626,6 +627,28 @@ class RelayIncarnation {
   received_=r.sequence;incarnation_=r.incarnation;return Status::Current;
  }
 };
+// LLW2 proves only a complete host visual observation committed at this relay.
+// A zero/unknown status never means that the guest's own world was suppressed.
+inline constexpr size_t host_world_header=40,host_world_status_size=52,host_world_poll_size=28;
+inline constexpr uint16_t host_world_peds=1,host_world_vehicles=2,host_world_all=3;
+inline constexpr size_t host_world_max=112;
+inline uint32_t host_world_u32(const uint8_t* b){return uint32_t(b[0])<<24|uint32_t(b[1])<<16|uint32_t(b[2])<<8|uint32_t(b[3]);}
+inline void host_world_put32(uint8_t* b,uint32_t v){for(int i=0;i<4;++i)b[i]=uint8_t(v>>(24-8*i));}
+struct HostWorldObservation{uint64_t recipient=0,incarnation=0,host=0;uint32_t epoch=0,request=0,committed=0;uint16_t flags=0,peds=0,cars=0;bool observation=false,strict=false;Clock::time_point seen{};};
+inline bool parse_host_world_observation(const uint8_t* b,size_t n,HostWorldObservation& out){
+ if(n!=host_world_status_size||std::memcmp(b,"LLW2DN00",8)||b[50]>1||b[51]>1)return false;
+ HostWorldObservation o{};o.recipient=get64(b+8);o.incarnation=get64(b+16);o.host=get64(b+24);o.epoch=host_world_u32(b+32);o.request=host_world_u32(b+36);o.committed=host_world_u32(b+40);o.flags=get16(b+44);o.peds=get16(b+46);o.cars=get16(b+48);o.observation=b[50]!=0;o.strict=b[51]!=0;
+ if(!o.recipient||!o.incarnation||(o.flags&~host_world_all)||size_t(o.peds)+o.cars>host_world_max||(!o.observation&&(o.committed||o.flags||o.peds||o.cars))||(o.observation&&(!o.strict||!o.host||!o.epoch))||(o.peds&&!(o.flags&host_world_peds))||(o.cars&&!(o.flags&host_world_vehicles)))return false;
+ out=o;return true;
+}
+inline std::array<uint8_t,host_world_poll_size> host_world_poll(uint64_t own,uint64_t incarnation,uint32_t request){std::array<uint8_t,host_world_poll_size> b{};std::memcpy(b.data(),"LLW2QRY0",8);put64(b.data()+8,own);put64(b.data()+16,incarnation);host_world_put32(b.data()+24,request);return b;}
+inline bool host_world_scope(const HostWorldObservation& o,const HostStoryState& h,uint64_t own,uint64_t inc,Clock::time_point now){return own&&inc&&o.recipient==own&&o.incarnation==inc&&o.host==h.id&&o.epoch==h.epoch&&(!o.observation||!h.active)&&o.seen!=Clock::time_point{}&&now>=o.seen&&now-o.seen<=std::chrono::milliseconds(600);}
+inline std::vector<std::vector<uint8_t>> host_world_upload(uint64_t host,uint64_t inc,uint32_t epoch,uint32_t seq,uint16_t flags,const std::vector<WorldEntity>& records){
+ if(!host||!inc||!epoch||(flags&~host_world_all)||records.size()>host_world_max||(!flags&&!records.empty()))return {};
+ std::vector<uint64_t> ids;for(const auto& e:records){if(!valid_world(e)||e.owner!=host||e.id==host||e.op!=WorldSpawn||!((e.kind==WorldPed&&e.flags==1&&(flags&host_world_peds))||(e.kind==WorldVehicle&&(flags&host_world_vehicles)))||std::find(ids.begin(),ids.end(),e.id)!=ids.end())return {};ids.push_back(e.id);}
+ const size_t chunks=std::max<size_t>(1,(records.size()+world_max_records-1)/world_max_records);std::vector<std::vector<uint8_t>> out;
+ for(size_t chunk=0;chunk<chunks;++chunk){const size_t start=chunk*world_max_records,end=std::min(start+world_max_records,records.size());std::vector<uint8_t> b(host_world_header+(end-start)*world_record_size);std::memcpy(b.data(),"LLW2UP00",8);put64(b.data()+8,host);put64(b.data()+16,inc);host_world_put32(b.data()+24,epoch);host_world_put32(b.data()+28,seq);put16(b.data()+32,flags);put16(b.data()+34,uint16_t(end-start));put16(b.data()+36,uint16_t(chunk));put16(b.data()+38,uint16_t(chunks));for(size_t i=start;i<end;++i)encode_world_record(b.data()+host_world_header+(i-start)*world_record_size,records[i]);out.push_back(std::move(b));}return out;
+}
 // Acknowledged local host active-state edges (public collaboration origin
 // 20c5e2e27cb86b6c7c4407ff52bffce383e76abf). Keep new mission effects
 // suspended until an actual relay epoch acknowledges queued transitions.
@@ -2205,6 +2228,7 @@ class Client {
  std::unordered_map<uint64_t,WorldEntity> world_map;
  WorldChunkWindow snapshot_window;Clock::time_point parked_appearance_cap_seen{};bool parked_appearance_cap_batch=false;
  HostStoryState host_story{};StorySampleQueue story_samples_{};RelayIncarnation relay_incarnation_{};
+ HostWorldObservation host_world_{};uint32_t host_world_request_=0,host_world_upload_seq_=0;Clock::time_point host_world_polled_{},host_world_uploaded_{};
  HostMissionCandidate host_mission_candidate{},result_candidate_witness{};uint32_t mission_seq=0;
  HostMissionCue host_mission_cue{};uint32_t cue_seq=0;Clock::time_point cue_sent{};
  HostWaypoint host_waypoint{};uint32_t waypoint_seq=0;
@@ -2592,7 +2616,7 @@ class Client {
   }
   chat_.reset();social_.reset();
   kicked_=false;kick_pending_={};kick_confirmed_={};kick_sent_=kick_confirmed_at_={};kick_sequence_=0;
-  own=0;seq=ack_seq=world_seq=story_seq=0;sent=attempt=ack=world_sent=nickname_sent=mission_sent=waypoint_sent=environment_sent=environment_requested={};host_environment={};environment_seq=0;environment_published=false;observed_wanted={};wanted_seq=0;wanted_sent={};wanted_published=false;modules_={};modules_seq=0;modules_sent={};cargo_handle_=cargo_model_=cargo_generation_=cargo_sent_seq_=0;cargo_announced_=false;taxi_generation_.reset();taxi_sent_seq_=0;human_previous_={};human_sent_seq_=0;acl_={};acl_write_={};acl_seq=0;acl_sent={};host_story={};story_samples_={};relay_incarnation_={};host_mission_candidate={};result_candidate_witness={};mission_seq=0;host_mission_cue={};cue_seq=0;cue_sent={};host_waypoint={};waypoint_seq=0;host_route={};route_seq=0;route_sent={};host_coordinates={};coordinate_seq=0;coordinate_sent={};host_checkpoints={};checkpoint_seq=0;checkpoint_sent={};host_result={};result_sent={};verified_result_epoch_sent_=verified_result_seq_sent_=0;host_actors={};actors_sent={};actors_seq=0;reset_hits();host_scene_camera={};scene_camera_seq=0;scene_camera_sent={};peers={};world_map.clear();snapshot_window={};parked_appearance_cap_seen={};parked_appearance_cap_batch=false;world_entities.clear();local_tracks.clear();local_entity_sequence=1;acknowledged={};acknowledged_at=seat_revoked_at={};history={};rtt=-1;
+  own=0;seq=ack_seq=world_seq=story_seq=0;sent=attempt=ack=world_sent=nickname_sent=mission_sent=waypoint_sent=environment_sent=environment_requested={};host_environment={};environment_seq=0;environment_published=false;observed_wanted={};wanted_seq=0;wanted_sent={};wanted_published=false;modules_={};modules_seq=0;modules_sent={};cargo_handle_=cargo_model_=cargo_generation_=cargo_sent_seq_=0;cargo_announced_=false;taxi_generation_.reset();taxi_sent_seq_=0;human_previous_={};human_sent_seq_=0;acl_={};acl_write_={};acl_seq=0;acl_sent={};host_story={};story_samples_={};relay_incarnation_={};host_world_={};host_world_request_=host_world_upload_seq_=0;host_world_polled_=host_world_uploaded_={};host_mission_candidate={};result_candidate_witness={};mission_seq=0;host_mission_cue={};cue_seq=0;cue_sent={};host_waypoint={};waypoint_seq=0;host_route={};route_seq=0;route_sent={};host_coordinates={};coordinate_seq=0;coordinate_sent={};host_checkpoints={};checkpoint_seq=0;checkpoint_sent={};host_result={};result_sent={};verified_result_epoch_sent_=verified_result_seq_sent_=0;host_actors={};actors_sent={};actors_seq=0;reset_hits();host_scene_camera={};scene_camera_seq=0;scene_camera_sent={};peers={};world_map.clear();snapshot_window={};parked_appearance_cap_seen={};parked_appearance_cap_batch=false;world_entities.clear();local_tracks.clear();local_entity_sequence=1;acknowledged={};acknowledged_at=seat_revoked_at={};history={};rtt=-1;
  }
  Client()=default;Client(const Client&)=delete;Client& operator=(const Client&)=delete;
  ~Client(){if(fd!=invalid)close_socket(fd);
@@ -2613,6 +2637,13 @@ class Client {
   fd=s;return true;
  }
  bool connected(Clock::time_point now)const{return ack!=Clock::time_point{}&&now-ack<std::chrono::seconds(3);}
+ HostWorldObservation host_world_status(Clock::time_point now=Clock::now())const{return connected(now)&&host_world_scope(host_world_,story(now),own,relay_incarnation_.value(),now)?host_world_:HostWorldObservation{};}
+ // Deliberately not invoked by legacy local scanners. A platform adapter must
+ // supply a complete, verified host observation rather than infer it from flags.
+ bool send_host_world(uint16_t flags,const std::vector<WorldEntity>& records,Clock::time_point now=Clock::now()){
+  const auto h=story(now);const auto inc=relay_incarnation_.value();if(!connected(now)||fd==invalid||!inc||host_world_status(now).incarnation!=inc||h.id!=own||h.active||!h.epoch||(host_world_uploaded_!=Clock::time_point{}&&(now<host_world_uploaded_||now-host_world_uploaded_<std::chrono::milliseconds(100))))return false;
+  auto batch=host_world_upload(own,inc,h.epoch,host_world_upload_seq_+1,flags,records);if(batch.empty())return false;++host_world_upload_seq_;host_world_uploaded_=now;bool ok=true;for(const auto& b:batch)if(send(fd,reinterpret_cast<const char*>(b.data()),static_cast<int>(b.size()),0)!=static_cast<int>(b.size()))ok=false;return ok;
+ }
  bool parked_appearance_capable(Clock::time_point now)const{return connected(now)&&parked_appearance_cap_seen!=Clock::time_point{}&&now>=parked_appearance_cap_seen&&now-parked_appearance_cap_seen<=std::chrono::milliseconds(600);}
  const WorldEntity* world_entity(uint64_t entity)const{
   for(const auto& e:world_entities)if(e.id==entity)return &e;
@@ -2703,10 +2734,14 @@ class Client {
    if(!packet.empty())(void)send(fd,reinterpret_cast<const char*>(packet.data()),static_cast<int>(packet.size()),0);
   }
   if(connected(now)&&(nickname_sent==Clock::time_point{}||now-nickname_sent>=seconds(1))){auto b=nickname_packet(own,nickname_);(void)send(fd,reinterpret_cast<const char*>(b.data()),static_cast<int>(b.size()),0);nickname_sent=now;}
+  if(connected(now)&&relay_incarnation_.value()&&(host_world_polled_==Clock::time_point{}||now-host_world_polled_>=milliseconds(250))){auto b=host_world_poll(own,relay_incarnation_.value(),++host_world_request_);if(send(fd,reinterpret_cast<const char*>(b.data()),static_cast<int>(b.size()),0)==static_cast<int>(b.size()))host_world_polled_=now;}
   if(modules_sent==Clock::time_point{}||now-modules_sent>=milliseconds(500))send_module(ModuleCommand::Poll,now);
   if(acl_sent==Clock::time_point{}||now-acl_sent>=milliseconds(500))send_acl(ACLCommand::Poll,now);
   for(int i=0;i<32;++i){std::array<uint8_t,1200> data{};auto n=recv(fd,reinterpret_cast<char*>(data.data()),static_cast<int>(data.size()),0);if(n<0)break;
    if(n>=4&&!std::memcmp(data.data(),"LLC1",4)){if(connected(now)){if(n>=6&&data[5]>=8&&data[5]<=13){if(chat_ready(now))social_.accept(data.data(),size_t(n),now);}else chat_.accept(data.data(),size_t(n),own,now);}continue;}
+   if(n==static_cast<decltype(n)>(host_world_status_size)&&!std::memcmp(data.data(),"LLW2DN00",8)){
+    HostWorldObservation o{};if(connected(now)&&parse_host_world_observation(data.data(),size_t(n),o)&&o.request==host_world_request_&&host_world_.request!=o.request&&host_world_polled_!=Clock::time_point{}&&now>=host_world_polled_&&now-host_world_polled_<=milliseconds(600)){o.seen=now;if(host_world_scope(o,story(now),own,relay_incarnation_.value(),now))host_world_=o;}continue;
+   }
    if(n==static_cast<decltype(n)>(kick_wire_size)&&!std::memcmp(data.data(),"LLK1DN00",8)){
     KickPacket k{};if(!parse_kick_notice(data.data(),size_t(n),k))continue;
     if(k.kind==3&&k.target==own&&own&&connected(now)){disconnect();kicked_=true;return;}

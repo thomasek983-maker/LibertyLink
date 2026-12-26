@@ -25,7 +25,7 @@ PURE=(
     'native_menu_layout_test','native_menu_layout_test_cs','trainer_ui_layout_test','trainer_ui_layout_test_cs','online_menu_controller_test','mac_draw_copy_guard_test',
     'trainer_permission_policy_test','moving_traffic_test','community_frame_bridge_test',
     'community_generation_replicas_test','community_pipe_codec_test','community_native_domain_test',
-    'community_menu_test','mac_community_frame_test',
+    'community_menu_test','mac_community_frame_test','native_host_world_test',
 )
 NETWORK=(
     'relay_mission_cue_integration','relay_host_visual_ped_integration','relay_mission_route_integration',
@@ -36,7 +36,7 @@ NETWORK=(
     'relay_host_terminal_reconnect_integration',
     'zombie_preview_client_test','session_admin_client_test','relay_expanded_mission_coverage_integration',
     'taxi_job_client_test','f3_party_race_lifecycle','lan_menu_connection_test','online_minigame_config_relay_test',
-    'relay_waypoint_lifecycle_integration','f10_permission_visibility_test','f10_permission_visibility_test_cs',
+    'relay_waypoint_lifecycle_integration','f10_permission_visibility_test','f10_permission_visibility_test_cs','relay_host_world_integration',
 )
 RESTART=("relay_acl_restart_integration","relay_acl_epoch_recovery_integration")
 TESTS=PURE+NETWORK+RESTART

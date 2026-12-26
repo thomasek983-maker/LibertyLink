@@ -1,0 +1,89 @@
+# Host world observation contract (LLW2, source integration only)
+
+**Not shared gameplay proof.** The current public d346 uses separate local
+worlds, with optional host visual replicas. A connected player or a complete
+relay snapshot is not a clean guest world. LLW2 establishes one bounded,
+explicit host observation cut at the existing LAN relay. No game adapter
+currently calls `Client::send_host_world`; no experimental ambient flags or
+population suppression are enabled. `Client::host_world_status()` reports only
+a correlated relay response, not an actual game render or successful effect.
+Community is separate and unchanged.
+
+## Wire contract
+
+Big endian, same registered LLN3 UDP endpoint; all messages remain within the
+existing 1200-byte maximum. This is a trusted-LAN protocol, not internet-facing
+authentication. No raw handles or protected game data are transferred.
+
+| Message | Fields after eight-byte magic |
+|---|---|
+| `LLW2UP00` | owner u64, LLR1 relay incarnation u64, current LLS1 host epoch u32, observation sequence u32, scope flags u16, count u16, chunk index u16, total chunks u16, exact LLW1 64-byte records |
+| `LLW2QRY0` | recipient u64, relay incarnation u64, request u32 |
+| `LLW2DN00` | recipient u64, relay incarnation u64, host u64, epoch u32, echoed request u32, committed observation sequence u32, flags u16, ped count u16, vehicle count u16, valid observation u8, strict latch u8 |
+
+Scope flags: `1` host visual peds, `2` host visual vehicles. Both mean two
+observed categories; neither means no capabilities claimed. Counts refer to
+**the host's bounded local observation**, not every entity in Liberty City,
+not recipient interest, not render success. A zero-count valid observation is
+explicitly different from unavailable (`valid=0`, flags, counts and committed
+sequence zero). The status is polled only after a correlated LLR1 receipt and
+accepted only for the current host, epoch, incarnation and latest outstanding
+request. A client considers receipt fresh for at most 600 ms. Old relays ignore
+the new datagrams; old clients still read ordinary LLW1 snapshots.
+
+Only a fresh, registered host endpoint matching the current inactive-story
+scope can publish. Each cut has at most 112 records, eight chunks of at most
+14 records, exact canonical partition; incomplete packets never mutate the
+cache. All records must be host-owned SPAWN observations, flagged visual peds
+or supported vehicle records; existing moving-traffic experimental relay gate
+still applies. Duplicate IDs, conflicting duplicate chunks, model/kind/owner
+changes, reused retired IDs and over-capacity cuts are rejected in full.
+Unacknowledged or lost chunks expire after 400 ms. Signed-wrap sequence rules
+reject stale cuts within the scope; a relay restart changes LLR1 incarnation.
+A complete cut is atomically reconciled into the existing LLW1 relay cache;
+missing ambient network generations become tombstones, player and object
+records unaffected. A complete cut expires after 1200 ms; old generations
+cannot restart after expiry. The bounded retired-ID set fails closed instead
+of reusing an exhausted generation space (new host epoch required). Host loss,
+mission transition and epoch change retire the observation. Once a relay
+accepts any complete LLW2 cut, legacy ambient LLW1 uploads are blocked for that
+relay lifetime; player LLW1 metadata remains compatible. No fallback from a
+negotiated authoritative source to independent guest ambient uploads.
+
+## Platform integration prerequisites
+
+1. Host must capture a complete, bounded local ped/vehicle view using verified
+   pool/handle/model/position identity, current frame eligibility and new stable
+   virtual IDs after lifecycle loss/epoch changes. A disabled or incomplete scan
+   is not an authoritative empty cut. Host never uploads guest replicas as its
+   own population. Only call `send_host_world` after this evidence exists.
+2. Guest must apply a complete host epoch **to independently owned local
+   replicas**, verify actual creation/updates/removals, and distinguish missing
+   pool/readback from successful emptiness. The current LLW1 interest stream
+   remains partial/chunked at the receiver; no complete guest snapshot receipt
+   or guest application proof exists yet. Do not equate LLW2 receipt with it.
+3. Native guest traffic/ped/police population suppression needs version-specific
+   proof, mission exclusions, bounded ownership and reliable restoration on
+   timeout/disconnect/offline. Do not delete arbitrary NPCs or force the user's
+   existing game pool. Neither SAFE nor an environment flag proves capability.
+4. Real host-authoritative police/AI/tasks, damage, effects, weather/time and
+   story/save effects need their own verified native observation and application
+   paths. The current free-roam LLW2 contract does not cover them.
+
+## References and test scope
+
+GrandCoopIV public project documents an explicit mission host and a clean-world
+partner mode suppressing contradictory ambient traffic/police, on Windows CE
+1.2.0.59: https://github.com/BreadChaser/GrandCoopIV. Architectural inspiration
+only; no code, binary streaming loader, offsets or game assets copied. IV:MP
+and IV-SDK show version-specific native multiplayer/SDK boundaries:
+https://github.com/Neproify/ivmultiplayer and https://github.com/Zolika1351/iv-sdk
+(the latter targets 1.0.8.0/1.0.7.0); not compatibility proof for this native
+Mac adapter or Windows SAFE.
+
+Source/relay tests cover atomically completed reordered chunks, fragment loss,
+conflicting duplicates, ownership, capacity, tombstones, explicit empty,
+incarnation restart, old epoch, guest reconnect, legacy upload downgrade and
+lifecycle expiry. Actual C++ client queries and publishes synthetic bounded
+records to actual local Go relay. No real gameplay, local profile, external
+service, production clean-world suppression or new release was tested.
