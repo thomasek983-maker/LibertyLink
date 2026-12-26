@@ -1,0 +1,148 @@
+name: Windows native status v2 and dashboard verification
+on:
+  push:
+    branches:
+      - validation/windows-status-v2-20261226
+permissions:
+  contents: read
+env:
+  SOURCE_SHA: 60adadbeca0c2ee5bdac63882685c742dd4908b5
+jobs:
+  native-status:
+    if: github.repository == 'thomasek983-maker/LibertyLink' && github.event_name == 'push' && github.ref == 'refs/heads/validation/windows-status-v2-20261226' && github.actor == 'thomasek983-maker'
+    runs-on: windows-2025
+    timeout-minutes: 10
+    env:
+      DOTNET_CLI_TELEMETRY_OPTOUT: '1'
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
+          ref: ${{ env.SOURCE_SHA }}
+      - uses: actions/setup-dotnet@26b0ec14cb23fa6904739307f278c14f94c95bf1
+        with:
+          dotnet-version: '8.0.416'
+      - name: Native status fixture and complete launcher build
+        shell: pwsh
+        run: |
+          $ErrorActionPreference='Stop'
+          if ($env:RUNNER_ENVIRONMENT -ne 'github-hosted' -or (git rev-parse HEAD) -ne $env:SOURCE_SHA) { throw 'Unexpected runner or source' }
+          Set-Content -Encoding ascii global.json '{"sdk":{"version":"8.0.416","rollForward":"disable"}}'
+          dotnet build tests/windows_dashboard_bridge_fixture/Fixture.csproj -c Release -o "$env:RUNNER_TEMP/ll-bridge-fixture"
+          if ($LASTEXITCODE) { throw 'Bridge fixture build failed' }
+          dotnet "$env:RUNNER_TEMP/ll-bridge-fixture/Fixture.dll"
+          if ($LASTEXITCODE) { throw 'Bridge fixture failed' }
+          dotnet publish desktop/windows/LibertyLink.csproj -c Release -r win-x64 --self-contained true -o "$env:RUNNER_TEMP/ll-native-v2" -p:DebugType=None
+          if ($LASTEXITCODE) { throw 'Native launcher build failed' }
+      - name: Execute actual Windows native v2 bridge without running a game
+        shell: pwsh
+        run: |
+          $ErrorActionPreference='Stop'
+          $native=Join-Path $env:RUNNER_TEMP 'll-native-v2/LibertyLink.exe'
+          $payload=Join-Path $env:RUNNER_TEMP 'll-native-v2/payload'
+          $game=Join-Path $env:RUNNER_TEMP 'll-status-test-game'
+          New-Item -ItemType Directory -Force $payload,$game | Out-Null
+          Copy-Item VERSION "$payload/LibertyLink-Version.txt"
+          Set-Content -Encoding ascii "$payload/iv-coop.asi" 'synthetic module fixture'
+          $hash=(Get-FileHash "$payload/iv-coop.asi" -Algorithm SHA256).Hash.ToLowerInvariant()
+          Set-Content -Encoding ascii "$payload/SHA256SUMS.txt" "$hash  iv-coop.asi"
+          function Invoke-Bridge([string[]]$arguments) {
+            $psi=[Diagnostics.ProcessStartInfo]::new()
+            $psi.FileName=$native
+            $psi.UseShellExecute=$false
+            $psi.CreateNoWindow=$true
+            $psi.RedirectStandardOutput=$true
+            $psi.RedirectStandardError=$true
+            foreach($arg in $arguments) { $psi.ArgumentList.Add($arg) }
+            $p=[Diagnostics.Process]::Start($psi)
+            try {
+              $out=$p.StandardOutput.ReadToEndAsync()
+              $err=$p.StandardError.ReadToEndAsync()
+              if (!$p.WaitForExit(20000)) { $p.Kill(); throw 'Bridge timeout' }
+              if ($p.ExitCode -ne 0) { throw 'Bridge failed' }
+              return $out.Result.Trim()
+            } finally { $p.Dispose() }
+          }
+          function State([string]$expected) {
+            $before=@(Get-ChildItem $game -File -Recurse | ForEach-Object { "$($_.FullName):$((Get-FileHash $_.FullName).Hash)" })
+            $response=Invoke-Bridge @('--tauri-lan-status',$game) | ConvertFrom-Json
+            if ($response.state -ne $expected) { throw "Bridge returned $($response.state) instead of $expected" }
+            $after=@(Get-ChildItem $game -File -Recurse | ForEach-Object { "$($_.FullName):$((Get-FileHash $_.FullName).Hash)" })
+            if (($before -join '|') -ne ($after -join '|')) { throw 'Status modified fixture files' }
+            Write-Host "PASS native bridge state $expected"
+          }
+          if ((Invoke-Bridge @('--tauri-lan-probe')) -ne 'LibertyLink-LAN-Bridge/2') { throw 'Wrong bridge version' }
+          State 'missingGame'
+          Copy-Item "$env:RUNNER_TEMP/ll-bridge-fixture/Fixture.dll" "$game/GTAIV.exe"
+          State 'installRequired'
+          New-Item -ItemType Directory -Force "$game/plugins" | Out-Null
+          Set-Content -Encoding ascii "$game/plugins/iv-coop.asi" 'foreign module fixture'
+          State 'repairRequired'
+          Copy-Item -Force "$payload/iv-coop.asi" "$game/plugins/iv-coop.asi"
+          Set-Content -Encoding ascii "$game/dinput8.dll" 'synthetic loader fixture'
+          $receipt=@{GameSha=(Get-FileHash "$game/GTAIV.exe").Hash.ToLowerInvariant();Files=@(
+            @{RelativePath='plugins/iv-coop.asi';Hash=$hash},
+            @{RelativePath='dinput8.dll';Hash=(Get-FileHash "$game/dinput8.dll").Hash.ToLowerInvariant()}
+          )}
+          $receipt | ConvertTo-Json -Depth 5 | Set-Content -Encoding ascii "$game/plugins/libertylink-install.json"
+          State 'current'
+          Set-Content -Encoding ascii "$game/plugins/iv-coop.asi" 'corrupted module fixture'
+          State 'repairRequired'
+          python -X utf8 tests/windows_qa_installer_contract.py
+          if ($LASTEXITCODE) { throw 'Installer contract failed' }
+  tauri-windows:
+    if: github.repository == 'thomasek983-maker/LibertyLink' && github.event_name == 'push' && github.ref == 'refs/heads/validation/windows-status-v2-20261226' && github.actor == 'thomasek983-maker'
+    runs-on: windows-2025
+    timeout-minutes: 30
+    env:
+      GOTOOLCHAIN: local
+      CARGO_TERM_COLOR: always
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
+          ref: ${{ env.SOURCE_SHA }}
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
+        with:
+          node-version: '24.24.0'
+      - uses: actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16
+        with:
+          go-version: '1.26.12'
+          cache: false
+      - name: Verify frozen source
+        shell: pwsh
+        run: |
+          if ((git rev-parse HEAD) -ne $env:SOURCE_SHA) { throw 'Unexpected source commit' }
+      - name: Build local LAN relay resource
+        working-directory: dedicated-server
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force ../desktop/launcher/src-tauri/resources | Out-Null
+          go build -trimpath -o ../desktop/launcher/src-tauri/resources/LibertyLink-Server.exe .
+          if ($LASTEXITCODE) { throw 'LAN relay build failed' }
+      - name: Locked frontend and directory tests
+        working-directory: desktop/launcher
+        shell: pwsh
+        run: |
+          npm ci
+          if ($LASTEXITCODE) { throw 'npm ci failed' }
+          npm test
+          if ($LASTEXITCODE) { throw 'Frontend tests failed' }
+          rustc --version
+          cargo test --manifest-path src-tauri/community-directory/Cargo.toml --locked
+          if ($LASTEXITCODE) { throw 'Rust directory tests failed' }
+      - name: Native Tauri application build (no distribution)
+        working-directory: desktop/launcher
+        shell: pwsh
+        run: |
+          npm run tauri:build -- --no-bundle -- --locked
+          if ($LASTEXITCODE) { throw 'Native Tauri build failed' }
+          git diff --exit-code -- src-tauri/Cargo.lock
+          if ($LASTEXITCODE) { throw 'Unexpected Cargo lockfile change' }
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: validation-windows-dashboard
+          path: desktop/launcher/src-tauri/target/release/libertylink-launcher.exe
+          retention-days: 1
+          compression-level: 0
+          if-no-files-found: error
