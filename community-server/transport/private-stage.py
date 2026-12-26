@@ -130,10 +130,11 @@ def provision_qa(folder,issuer,env,count):
     return files
 
 @contextmanager
-def stage(binary,api_port,relay_port,qa_users=0,pose_only=False):
+def stage(binary,api_port,relay_port,qa_users=0,pose_only=False,scene_clock=False):
     if api_port==relay_port or not all(1024<=p<=65535 for p in (api_port,relay_port)):raise ValueError('Distinct loopback ports required')
     if qa_users not in (0,2,3,4):raise ValueError('QA roster must contain 2–4 testers')
     if pose_only and not qa_users:raise ValueError('Pose-only mode requires a closed QA roster')
+    if scene_clock and not (qa_users and pose_only):raise ValueError('Scene clock requires closed pose-only QA')
     with tempfile.TemporaryDirectory(prefix='ll-private-stage-') as work,ExitStack() as stack:
         folder=Path(work);os.chmod(folder,0o700)
         pem,key,der=[folder/x for x in ('public.pem','private.key','public.der')]
@@ -160,6 +161,7 @@ def stage(binary,api_port,relay_port,qa_users=0,pose_only=False):
         relay_args=[str(binary),'-api',str(issuer),'-port',str(relay_port),'-cert',str(pem),'-key',str(key)]
         if not pose_only:relay_args.append('-domain')
         if qa_users:relay_args.append('-generation-only')
+        if scene_clock:relay_args.append('-scene-clock')
         relay_env={k:v for k,v in env.items() if k not in ('LL_COMMUNITY_ADMIN_KEY','STAGE_DB')}
         relay=start(stack,relay_args,relay_env,b'LCT1 test listener ready on loopback')
         ctx=ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER);ctx.minimum_version=ssl.TLSVersion.TLSv1_3;ctx.maximum_version=ssl.TLSVersion.TLSv1_3;ctx.load_cert_chain(pem,key)
@@ -167,20 +169,22 @@ def stage(binary,api_port,relay_port,qa_users=0,pose_only=False):
         worker=threading.Thread(target=edge.serve_forever,daemon=True);worker.start()
         def finish():edge.shutdown();worker.join(timeout=5)
         stack.callback(finish)
-        yield {'api':api_port,'relay':relay_port,'pem':pem,'der':der,'sha256':hashlib.sha256(der.read_bytes()).hexdigest(),'node':node,'transport':relay,'testers':testers,'poseOnly':pose_only}
+        yield {'api':api_port,'relay':relay_port,'pem':pem,'der':der,'sha256':hashlib.sha256(der.read_bytes()).hexdigest(),'node':node,'transport':relay,'testers':testers,'poseOnly':pose_only,'sceneClock':scene_clock}
 
 def main():
     parser=argparse.ArgumentParser(description=__doc__);parser.add_argument('--go-binary',type=Path,required=True);parser.add_argument('--api-port',type=int,required=True);parser.add_argument('--transport-port',type=int,required=True);parser.add_argument('--minutes',type=int,default=10);parser.add_argument('--qa-users',type=int,choices=(2,3,4),help='Pre-provision a closed generation-only roster; credentials in private per-tester files');parser.add_argument('--pose-only',action='store_true',help='Omit the entire domain adapter for read-only native pose QA; requires --qa-users')
+    parser.add_argument('--scene-clock',action='store_true',help='Opt-in shared server scene clock; requires closed pose-only QA')
     args=parser.parse_args()
     if not 1<=args.minutes<=30:parser.error('Stage duration must be 1–30 minutes')
     if args.pose_only and not args.qa_users:parser.error('--pose-only requires --qa-users')
+    if args.scene_clock and not (args.qa_users and args.pose_only):parser.error('--scene-clock requires --qa-users and --pose-only')
     binary=args.go_binary.resolve(strict=True)
     done=threading.Event()
     for name in ('SIGTERM','SIGINT','SIGHUP'):
         if hasattr(signal,name):signal.signal(getattr(signal,name),lambda *_:done.set())
-    with stage(binary,args.api_port,args.transport_port,args.qa_users or 0,args.pose_only) as s:
+    with stage(binary,args.api_port,args.transport_port,args.qa_users or 0,args.pose_only,args.scene_clock) as s:
         info={'stage':'isolated visual/virtual only','api':s['api'],'transport':s['relay'],'publicCertificateDER':str(s['der']),'publicCertificateSHA256':s['sha256'],'expiresInMinutes':args.minutes}
-        if s['testers']:info.update({'registration':'closed','generationOnly':True,'poseOnly':s['poseOnly'],'privateTesterFiles':[str(x) for x in s['testers']]})
+        if s['testers']:info.update({'registration':'closed','generationOnly':True,'poseOnly':s['poseOnly'],'sceneClock':s['sceneClock'],'privateTesterFiles':[str(x) for x in s['testers']]})
         print(json.dumps(info,indent=2),flush=True)
         deadline=time.monotonic()+args.minutes*60
         while time.monotonic()<deadline and not done.wait(.5):
