@@ -8,8 +8,37 @@ int main(int argc,char** argv){
  assert(acl_request(p,42,1,1,ACLCommand::SetPlayer,aclAll,55));
  assert(!acl_request(p,42,1,1,ACLCommand::SetPlayer,aclAll,0));
  assert(!acl_request(p,42,1,1,ACLCommand::SetDefault,8,0));
+ // Same-revision snapshots cannot contradict authority policy; roster-only
+ // additions are legitimate and may retain the revision.
+ const auto t=Clock::now();HostStoryState authority{42,3,false,t};
+ ACLState first{};first.host=first.recipient=42;first.epoch=3;first.revision=7;
+ first.supported=aclAll;first.default_rights=first.rights=aclHeal;first.suspended=false;
+ first.count=1;first.rows[0]={42,aclHeal,aclHeal,false};
+ ACLState accepted{};assert(accept_acl_state(accepted,first,authority,42,t));
+ auto contradictory=first;contradictory.default_rights=contradictory.rights=0;
+ contradictory.rows[0]={42,0,0,false};
+ assert(!accept_acl_state(accepted,contradictory,authority,42,t+std::chrono::milliseconds(1)));
+ auto roster=first;roster.count=2;roster.rows[1]={55,aclHeal,aclHeal,false};
+ assert(accept_acl_state(accepted,roster,authority,42,t+std::chrono::milliseconds(2)));
+ contradictory.revision++;
+ assert(accept_acl_state(accepted,contradictory,authority,42,t+std::chrono::milliseconds(3)));
+ assert(!accept_acl_state(accepted,first,authority,42,t+std::chrono::milliseconds(4)));
+ ACLWrite write;write.begin(authority,ACLCommand::SetPlayer,aclVehicle,55,t);
+ assert(write.status(authority,42,t)==ACLWriteStatus::Pending);
+ write.observe(roster,authority,42,t+std::chrono::milliseconds(1));
+ assert(write.status(authority,42,t)==ACLWriteStatus::Pending);
+ auto expected=roster;expected.revision++;expected.rows[1]={55,aclVehicle,aclVehicle,true};
+ write.observe(expected,authority,42,t+std::chrono::milliseconds(2));
+ assert(write.status(authority,42,t+std::chrono::milliseconds(2))==ACLWriteStatus::Confirmed);
+ write.begin(authority,ACLCommand::ClearPlayer,0,55,t);
+ assert(write.status(authority,42,t+std::chrono::seconds(2))==ACLWriteStatus::Unconfirmed);
+ write.observe(roster,authority,42,t+std::chrono::seconds(3));
+ assert(write.status(authority,42,t+std::chrono::seconds(3))==ACLWriteStatus::Unconfirmed);
+ write.begin(authority,ACLCommand::SetDefault,aclVehicle,0,t);
+ auto migrated=authority;migrated.epoch++;migrated.id=55;
+ assert(write.status(migrated,42,t)==ACLWriteStatus::Unconfirmed);
  if(argc!=2)return 0;
- Client host,guest;Menu menu;menu.init("127.0.0.1",27890,true);menu.join_configured(host);Pose h{},g{};
+ Client host,guest;Menu menu;menu.init("127.0.0.1",27890,true,DiscoveryScope::LoopbackOnly);menu.join_configured(host);Pose h{},g{};
  const unsigned port=std::strtoul(argv[1],nullptr,10);bool mission=false;
  auto pump=[&](){auto now=Clock::now();host.tick(h,now,"127.0.0.1",port);guest.tick(g,now,"127.0.0.1",port);host.send_story_sample(mission,now);if(host.story(now).id==host.identity())guest.send_story_sample(false,now);std::this_thread::sleep_for(std::chrono::milliseconds(25));};
  auto until=[&](auto condition){auto end=Clock::now()+std::chrono::seconds(4);while(Clock::now()<end){pump();if(condition())return;}assert(false&&"timed out");};
@@ -19,7 +48,7 @@ int main(int argc,char** argv){
  // Drive actual F10 menu navigation against a real relay, not just direct API.
  std::vector<std::string> labels;int key=0;
  auto step=[&](int k){key=k;labels.clear();menu.frame(host,Clock::now(),[&](int v){return key==v;},[](float,float,float,float,unsigned,unsigned,unsigned,unsigned){},[&](float,float,const std::string& value,float,unsigned,unsigned,unsigned){labels.push_back(value);});};
- step(0x79);for(int i=0;i<8;i++)step(0x28);step(0x0d);step(0);
+ step(0x79);step(0x27);step(0x28);step(0x0d);step(0);
  assert(std::find(labels.begin(),labels.end(),"Default: heal + armour")!=labels.end());
  until([&](){step(0x0d);return std::find(labels.begin(),labels.end(),"Permission request sent")!=labels.end();});
  until([&](){return guest.trainer_rights(Clock::now())==aclHeal;});
@@ -31,6 +60,20 @@ int main(int argc,char** argv){
  send(host,ACLCommand::SetPlayer,aclHeal|aclVehicle,guest.identity());
  until([&](){return guest.trainer_rights(Clock::now())==(aclHeal|aclVehicle);});
  assert(host.trainer_rights(Clock::now())==0);
+ // Withhold host receive processing (e.g. latency/frame stalls) after a write.
+ // Before the relay confirmation, the old cached mask must not authorize a
+ // second read-modify-write toggle that overwrites the first one.
+ send(host,ACLCommand::SetDefault,aclHeal);
+ assert(host.acl_write_status(Clock::now())==ACLWriteStatus::Pending);
+ std::this_thread::sleep_for(std::chrono::milliseconds(130));
+ assert(host.host_permissions(Clock::now()).default_rights==0);
+ assert(!host.send_acl(ACLCommand::SetDefault,Clock::now(),aclVehicle));
+ until([&](){return host.host_permissions(Clock::now()).default_rights==aclHeal;});
+ assert(host.acl_write_status(Clock::now())==ACLWriteStatus::Confirmed);
+ send(host,ACLCommand::SetDefault,aclHeal|aclVehicle);
+ until([&](){return host.host_permissions(Clock::now()).default_rights==(aclHeal|aclVehicle);});
+ send(host,ACLCommand::SetDefault,0);
+ until([&](){return host.host_permissions(Clock::now()).default_rights==0;});
  // Version 2 solo Time Trial shares the server active-event lock with races.
  // Other enrolled/connected players are spectators, not trial participants.
  until([&](){return host.modules(Clock::now()).supported==module_supported&&guest.modules(Clock::now()).supported==module_supported;});
@@ -56,5 +99,16 @@ int main(int argc,char** argv){
  send(host,ACLCommand::SetPlayer,0,guest.identity());
  until([&](){return guest.trainer_rights(Clock::now())==0;});
  guest.disconnect();assert(guest.trainer_rights(Clock::now())==0);
+ const auto oldHost=host.identity();
+ send(host,ACLCommand::SetDefault,aclAll);
+ until([&](){return host.host_permissions(Clock::now()).default_rights==aclAll;});
+ host.disconnect();assert(host.acl_write_status(Clock::now())==ACLWriteStatus::Idle);
+ // Allow old identities and host lease to expire. Reconnection is a new
+ // authority: default grants and per-player overrides must not carry over.
+ std::this_thread::sleep_for(std::chrono::milliseconds(3200));
+ until([&](){return host.story(Clock::now()).id==host.identity()&&
+     host.host_permissions(Clock::now()).supported==aclAll&&guest.host_permissions(Clock::now()).supported==aclAll;});
+ assert(host.identity()!=oldHost&&host.host_permissions(Clock::now()).default_rights==0);
+ assert(host.trainer_rights(Clock::now())==0&&guest.trainer_rights(Clock::now())==0);
  std::puts("native LLA1 per-player authority, solo trial suspension/result cleanup, mission suspension and revocation passed");
 }

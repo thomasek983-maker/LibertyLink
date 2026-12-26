@@ -135,3 +135,47 @@ verified. `run_fixture` requires the existing empty private-profile probe
 environment and is not called by native game startup. The real game still
 refuses Community launch until the separate authenticated IPC, live isolated
 profile/runtime path proof and gameplay acceptance gates are satisfied.
+
+## Explicit generation-aware CIP2 mailbox
+
+The Mac mailbox now accepts the same **opt-in fixture** generation grammar as
+Windows, without changing ordinary CIP1/S or inventing a second game wire.
+The authenticated launcher uses LCT1 `j/r` admission and receives B containing
+the server epoch (16 bytes), nonzero generation (uint64 big-endian), and rotating
+binding (43 bytes). The launcher alone retains the binding and account bearer.
+After B, it sends only the admitted 24-byte generation key over the existing
+inherited IPC channel as `CIP2 + epoch + generation`. Native sends P with its
+12-byte position; launcher assigns the LCT1 sequence. The T snapshot consists of
+count (0–3), then exactly count 40-byte rows (epoch, generation, uint32 sequence,
+three f32 positions, network byte order).
+
+The Mac mailbox separately pins its local worker generation/capture epoch and
+admitted server peer key. The server epoch/generation never serves as a local
+authorization or a save/account ID. The native codec rejects duplicates, zero
+generation/sequence, self, other epochs, invalid coordinates and S downgrade.
+Mailbox publication additionally rejects mismatched admission or local capture
+epoch; stale/revoked snapshots never become frame data. A reconnect uses a new
+authenticated B identity and a freshly inherited child channel; no old visual
+observation is copied forward.
+
+Run the shared native frame and inherited-channel fixture:
+```sh
+tmp=$(mktemp -d)
+c++ -std=c++20 -Wall -Wextra -Werror -pthread tests/mac_community_frame_test.cpp -o "$tmp/frame"
+"$tmp/frame"
+c++ -std=c++20 -Wall -Wextra -Werror -pthread tests/mac_community_mailbox_ipc_fixture.cpp -o "$tmp/native"
+(cd community-server/transport && go build -trimpath -o "$tmp/lct1" .)
+LLMP_MAC_GENERATION_MAILBOX_FIXTURE="$tmp/native" python3 community-server/transport/verify.py "$tmp/lct1"
+LLMP_MAC_MAILBOX_FIXTURE="$tmp/native" python3 community-server/transport/verify.py "$tmp/lct1"
+```
+
+Verified on a disposable Linux POSIX host: genuine Node Entry + Go TLS admission
+with two peers, snapshot reaches native mailbox, both keys rotate on reconnect,
+old observations disappear, logout/cancel/suspend, malformed keys and no
+downgrade, and unchanged legacy fixture. This is not a real Mac game launch.
+The `getpeereid` Apple branch and production Swift launcher channel need actual
+macOS validation; Martin's Swift IPC work must still be reconciled with this
+codec, and runtime game/save/cloud isolation, exact native entity ownership,
+coordinator cleanup and actual cross-platform GTA gameplay remain unproven.
+No rendering, reward, vehicle, story, trainer, public listener or launch gate
+was enabled.

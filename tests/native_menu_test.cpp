@@ -3,6 +3,7 @@
 #include <vector>
 #include <iostream>
 #include <limits>
+#include <thread>
 using namespace llmp_native;
 static_assert(!replica_register_with_gta_network,
  "LLMP visuals are local replicas; GTA's native multiplayer registration must remain disabled");
@@ -183,8 +184,86 @@ void test_avatar_preference_and_hud(){
  HudTheme::panel_frame(rect,.625f,.12f,.335f,.72f,.5f);assert(count==6); // shadow, panel, header, inset, accent, divider
  HudTheme::selection(rect,.64f,.3f,.30f,.04f,.5f,.5f);assert(count==9);
 }
+// A disposable loopback discovery responder exercises the actual F10 row
+// pipeline. No fake production servers, user data or gameplay connection.
+static void test_server_browser_rows(){
+#ifdef _WIN32
+ WSADATA w{};assert(!WSAStartup(MAKEWORD(2,2),&w));
+#endif
+ Socket fd=socket(AF_INET,SOCK_DGRAM,IPPROTO_UDP);assert(fd!=invalid);
+ sockaddr_in local_address{};local_address.sin_family=AF_INET;
+ local_address.sin_addr.s_addr=htonl(0x7f000001u);local_address.sin_port=htons(27891);
+ assert(::bind(fd,reinterpret_cast<sockaddr*>(&local_address),sizeof local_address)==0&&nonblocking(fd));
+ Client c;Menu menu;menu.init("127.0.0.1",27890,true,DiscoveryScope::LoopbackOnly);
+ std::vector<std::string> labels;const auto initial=Clock::now();
+ auto frame=[&](int key,Clock::time_point now=Clock::now()){
+  labels.clear();menu.frame(c,now,[&](int code){return key==code;},
+   [](float x,float y,float width,float height,unsigned r,unsigned g,unsigned b,unsigned a){
+    assert(std::isfinite(x)&&std::isfinite(y)&&width>0&&height>0);
+    assert(x>=0&&y>=0&&x+width<=1.f&&y+height<=1.f&&r<256&&g<256&&b<256&&a<256);
+   },[&](float x,float y,const std::string& value,float scale,unsigned,unsigned,unsigned){
+    assert(x>=0&&x<1&&y>=0&&y<1&&scale>0&&value.size()<128);labels.push_back(value);
+   });
+ };
+ auto has=[&](const std::string& value){return std::find(labels.begin(),labels.end(),value)!=labels.end();};
+ std::array<uint8_t,24> query{};sockaddr_in source{};
+#ifdef _WIN32
+ int len=sizeof source;
+#else
+ socklen_t len=sizeof source;
+#endif
+ // A programmatic menu open (native startup, not F10) must not send
+ // discovery at all. The loopback responder should have nothing queued.
+ menu.toggle();assert(menu.open());
+ assert(recvfrom(fd,reinterpret_cast<char*>(query.data()),int(query.size()),0,reinterpret_cast<sockaddr*>(&source),&len)<0);
+ menu.toggle();assert(!menu.open());
+ frame(0x79);assert(menu.open()&&!menu.active());
+ auto reply_scan=[&](){
+  const auto deadline=Clock::now()+std::chrono::seconds(2);
+  bool responded=false;
+  while(Clock::now()<deadline&&!responded){
+   auto n=recvfrom(fd,reinterpret_cast<char*>(query.data()),int(query.size()),0,reinterpret_cast<sockaddr*>(&source),&len);
+   if(n==static_cast<decltype(n)>(query.size())&&std::memcmp(query.data(),"LLN3FIND",8)==0){
+    std::array<uint8_t,32> reply{};std::memcpy(reply.data(),"LLN3HERE",8);
+    std::copy(query.begin()+8,query.end(),reply.begin()+8);
+    reply[24]=127;reply[27]=1;reply[31]=4;
+    auto send_reply=[&](unsigned port,unsigned players){
+     reply[28]=uint8_t(port>>8);reply[29]=uint8_t(port);reply[30]=uint8_t(players);
+     assert(sendto(fd,reinterpret_cast<const char*>(reply.data()),int(reply.size()),0,reinterpret_cast<sockaddr*>(&source),len)==static_cast<int>(reply.size()));
+    };
+    send_reply(37990,2);send_reply(37991,4);responded=true;
+   }else std::this_thread::sleep_for(std::chrono::milliseconds(2));
+  }
+  assert(responded);
+  while(Clock::now()<deadline){frame(0);if(has("127.0.0.1:37990")&&has("127.0.0.1:37991"))break;std::this_thread::sleep_for(std::chrono::milliseconds(2));}
+  assert(has("127.0.0.1:37990")&&has("127.0.0.1:37991"));
+ };
+ reply_scan();
+ bool count_seen=false,full_seen=false;
+ for(const auto& value:labels){if(value.starts_with("2/4   "))count_seen=true;if(value.starts_with("4/4   ")&&value.ends_with("FULL"))full_seen=true;}
+ assert(count_seen&&full_seen);
+ for(int i=0;i<4;i++)frame(0x28); // focus full discovery row
+ frame(0x0d);assert(menu.open()&&!menu.active()); // full is informational
+ frame(0x26); // focus available endpoint
+ // Expired snapshots must not perform an accidental join from the old row.
+ frame(0,initial+std::chrono::seconds(20));
+ assert(has("No current LAN results")&&!has("127.0.0.1:37990"));
+ frame(0x0d,initial+std::chrono::seconds(20));assert(menu.open()&&!menu.active());
+ frame(0x79,initial+std::chrono::seconds(20));assert(!menu.open());
+ // Drain duplicate requests from the retired scan. The new scan must use
+ // a fresh challenge and an explicit Enter on its presented result.
+ while(recvfrom(fd,reinterpret_cast<char*>(query.data()),int(query.size()),0,reinterpret_cast<sockaddr*>(&source),&len)>=0){}
+ frame(0x79);reply_scan();
+ for(int i=0;i<3;i++)frame(0x28); // focus available discovery row
+ frame(0x0d);assert(!menu.open()&&menu.active()&&menu.target().port==37990&&menu.target().ip=="127.0.0.1");
+ close_socket(fd);
+#ifdef _WIN32
+ WSACleanup();
+#endif
+}
 int main(){
  test_avatar_preference_and_hud();
+ test_server_browser_rows();
  test_trainer_frame_keys();
  test_mission_cue_trace();
  test_mission_cue_wire();
@@ -196,7 +275,7 @@ int main(){
  test_environment_sync();
  assert(menu_toggle_key(0x79));
  assert(!menu_toggle_key(0x73)); // F4 belongs to the trainer, not the multiplayer menu
- Menu m;Client c;m.init("192.168.0.10",27890,true);
+ Menu m;Client c;m.init("192.168.0.10",27890,true,DiscoveryScope::LoopbackOnly);
  int pressed=0;std::vector<std::string> labels;
  auto key=[&](int k){return k==pressed;};
  auto rect=[](float,float,float,float,unsigned,unsigned,unsigned,unsigned){};
@@ -204,16 +283,33 @@ int main(){
  auto frame=[&](int k){pressed=k;labels.clear();m.frame(c,Clock::now(),key,rect,text);};
  frame(0);assert(!m.open()&&!m.active());
  frame(0x79);assert(m.open()&&!m.active()&&!labels.empty());
+ auto has_label=[&](const std::string& value){return std::find(labels.begin(),labels.end(),value)!=labels.end();};
+ assert(has_label("SERVERS")&&has_label("SESSION")&&has_label("SETTINGS"));
+ assert(has_label("LAN SERVER BROWSER")&&has_label("Quick connect"));
+ assert(has_label("PRIVATE LAN / COMMUNITY LOCKED")&&has_label("NOT CONNECTED"));
+ assert(has_label("Players seen: --   RTT --")); // never invent a player count
+ assert(has_label("Open desktop launcher first")); // visibly unavailable hosting
+ // Right enters stable Session tab; permission controls cannot be opened
+ // without a live LAN session. Enter on the informational row does nothing.
+ frame(0x27);assert(has_label("SESSION CONTROLS")&&has_label("Permissions"));
+ frame(0x28);frame(0x0d);assert(has_label("SESSION CONTROLS")&&!m.active());
+ frame(0x27);assert(has_label("Vehicle replication")&&has_label("Network diagnostics"));
+ frame(0x27);assert(has_label("LAN SERVER BROWSER")); // tabs wrap
  frame(0x0d);assert(!m.open()&&m.active());
- frame(0x79);assert(m.open());
- for(int i=0;i<6;i++)frame(0x28);
+ frame(0x79);assert(m.open()&&has_label("WAITING FOR RELAY"));
+ frame(0x27);
+ for(int i=0;i<5;i++)frame(0x28);
  frame(0x0d);assert(!m.active()&&m.open());
- frame(0x79);assert(!m.open());
+ frame(0);assert(has_label("LAN SERVER BROWSER")&&has_label("Disconnected"));
+ frame(0x79);assert(!m.open()&&labels.empty());
  std::array<uint8_t,24> q{};std::memcpy(q.data(),"LLN3FIND",8);
  uint8_t b[32]{};std::memcpy(b,"LLN3HERE",8);b[24]=192;b[25]=168;b[26]=0;b[27]=10;b[28]=0x6c;b[29]=0xf2;b[30]=2;b[31]=4;
  Endpoint ep;assert(parse_discovery(b,sizeof b,q,0xc0a8000a,12,ep));
  assert(ep.ip=="192.168.0.10"&&ep.port==27890&&ep.count==2);
  b[8]=1;assert(!parse_discovery(b,sizeof b,q,0xc0a8000a,12,ep));
+ // An unavailable host command is informational and cannot start a join.
+ frame(0x79);frame(0x28);frame(0x28);frame(0x0d);assert(m.open()&&!m.active());
+ frame(0x79);assert(!m.open());
  // Host command is written atomically, and Join is activated only after a request is queued.
  auto path=std::filesystem::temp_directory_path()/("llmp-menu-test-"+std::to_string(Clock::now().time_since_epoch().count()));
  m.controls("127.0.0.1",27890,path,"0123456789abcdef0123456789abcdef");

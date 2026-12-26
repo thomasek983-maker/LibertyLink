@@ -38,7 +38,7 @@ public:
     // - authorized(): local verified launcher/child channel, ongoing state
     // - exchange(position, deadline, maySend, mayReceive): bounded dedicated
     //   worker I/O. Invoke maySend before EVERY send attempt and mayReceive
-    //   during reads; false cancels/closes. Parse a complete validated S.
+    //   during reads; false cancels/closes. Parse a complete validated S or explicitly negotiated T.
     // - idle_until(deadline, alive): bounded wait that detects EOF/IPC errors
     // - close(): idempotent, nonblocking local close, no reconnect/fallback.
     // The launcher alone owns TLS, selection/lease checks and all credentials.
@@ -50,13 +50,13 @@ public:
     // True means this fixture worker acquired mailbox ownership initially,
     // not that a later exchange or account operation succeeded.
     template<class Channel>
-    bool run_fixture(Channel& channel,uint64_t local_generation) {
+    bool run_fixture(Channel& channel,uint64_t local_generation,PeerKey admitted_self={}) {
         State expected=State::New;
         if(!state_.compare_exchange_strong(expected,State::Starting))return false;
         bool started=false;
         try {
             if(!stop_.load()&&local_generation&&valid_probe_environment()&&
-               channel.authorized()&&box_.begin(local_generation)){
+               channel.authorized()&&box_.begin(local_generation,admitted_self)){
                 started=true;
                 owned_.store(local_generation);
                 State starting=State::Starting;

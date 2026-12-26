@@ -21,7 +21,7 @@ test("actual React Community page selects, refreshes and fails closed; LAN does 
   const dom = new JSDOM(html, { url: "http://127.0.0.1:1420", pretendToBeVisual: true });
   const w = dom.window;
   const calls = [];
-  let mode = "offline";
+  let mode = "offline", lanMode = "ready";
   // Use real browser globals expected by React and framer-motion.
   const globals = ["window","document","navigator","HTMLElement","Element","SVGElement","MutationObserver","getComputedStyle","requestAnimationFrame","cancelAnimationFrame","Event"];
   const previous = new Map(globals.map(name => [name, Object.getOwnPropertyDescriptor(globalThis,name)]));
@@ -36,7 +36,7 @@ test("actual React Community page selects, refreshes and fails closed; LAN does 
     if (name === "runtime_info") return {os:"windows", arch:"x64"};
     if (name === "list_interfaces") return [{name:"Test adapter",ip:"192.168.10.2"}];
     if (name === "server_status") return {running:false,pid:null};
-    if (name === "discover_servers") return [{ip:"192.168.10.3",port:27890,players:1,cap:4,pingMs:5}];
+    if (name === "discover_servers") { if (lanMode === "error") throw Error("fixture-discovery-failed"); return [{ip:"192.168.10.3",port:27890,players:1,cap:4,pingMs:5}]; }
     if (name === "save_settings") return null;
     if (name === "community_directory") {
       if (mode === "error") throw Error("secret-token-rejected");
@@ -50,7 +50,27 @@ test("actual React Community page selects, refreshes and fails closed; LAN does 
   try {
     const script = w.document.querySelector('script[type="module"]').getAttribute("src");
     await import(new URL(script.replace(/^\//, ""), dist));
-    (await waitFor(() => button("Community"))).click();
+    await waitFor(() => w.document.querySelector(".server-browser-layout .server-row"));
+    assert.ok(body().includes("LibertyLink Community") && body().includes("OFFLINE"));
+    assert.ok(body().includes("192.168.10.3:27890"));
+    assert.equal(w.document.querySelector(".official-server-status .server-metric").textContent.trim(),"—");
+    assert.equal(button("KOMUNITA UZAMČENA").disabled,true);
+    assert.deepEqual([...w.document.querySelectorAll(".primary-nav button")].map(b=>b.textContent.trim()),["Servery","Hostovat LAN","Nastavení"]);
+    assert.equal(w.document.querySelector(".advanced-nav"),null,"advanced navigation must not occupy the default server browser");
+    await waitFor(()=>!button("OBNOVIT").disabled);
+    mode="online";button("OBNOVIT").click();
+    await waitFor(()=>w.document.querySelector(".official-server-status .server-metric").textContent.trim()==="2/4");
+    assert.equal(button("KOMUNITA UZAMČENA").disabled,true);
+    await waitFor(()=>!button("OBNOVIT").disabled);
+    mode="error";lanMode="error";button("OBNOVIT").click();
+    await waitFor(()=>body().includes("Vyhledávání LAN selhalo") && body().includes("Adresář není dostupný"));
+    assert.equal(w.document.querySelector(".server-row"),null,"failed discovery must clear stale LAN rows");
+    assert.ok(!body().includes("LibertyLink Community") && !body().includes("secret-token-rejected"));
+    assert.equal(w.document.querySelector(".official-server-status .server-metric").textContent.trim(),"—");
+    await waitFor(()=>!button("OBNOVIT").disabled);
+    mode="offline";lanMode="ready";button("OBNOVIT").click();
+    await waitFor(()=>w.document.querySelector(".server-row") && body().includes("LibertyLink Community"));
+    button("Detail komunity").click();
     await waitFor(() => body().includes("HTTPS adresář odpověděl"));
     assert.ok(body().includes("Neznámý") && body().includes("Offline"));
     assert.equal(button("Hraní zatím nedostupné").disabled, true);
@@ -66,10 +86,10 @@ test("actual React Community page selects, refreshes and fails closed; LAN does 
     await waitFor(() => body().includes("Adresář není dostupný"));
     assert.ok(!body().includes("LibertyLink Community") && !body().includes("secret-token-rejected"));
     assert.ok(!calls.some(x => ["connect_server","host_server"].includes(x.name)));
-    button("Servers").click();
+    button("Zpět na servery").click();
     (await waitFor(() => w.document.querySelector(".server-row"))).click();
-    await waitFor(() => button("LAUNCH LOCKED"));
-    assert.equal(button("LAUNCH LOCKED").disabled, true);
+    await waitFor(() => button("SPUŠTĚNÍ UZAMČENO"));
+    assert.equal(button("SPUŠTĚNÍ UZAMČENO").disabled, true);
     assert.ok(!calls.some(x => x.name === "connect_server"));
   } finally {
     w.close();
@@ -90,16 +110,18 @@ test("integrated dashboard uses only explicit native LAN Play/Install and never 
     Object.defineProperty(globalThis,name,{value,configurable:true,writable:true});
   }
   w.matchMedia=()=>({matches:true,addListener(){},removeListener(){},addEventListener(){},removeEventListener(){}});
-  let active=false, installComplete=false;
+  let active=false, installComplete=false, hosting=false;
   w.__TAURI_INTERNALS__={invoke:async(name,args)=>{
     calls.push({name,args});
     switch(name){
       case "load_settings": return {language:"en",reducedMotion:true,gamePath:"C:\\Games\\GTAIV",host:"192.168.10.3",port:27890,bindIp:"192.168.10.2",nickname:"Player"};
       case "runtime_info": return {os:"windows",arch:"x64"};
       case "lan_bridge_available": return true;
-      case "poll_lan_bridge": return {active,messages:[],server:{running:false,pid:null}};
+      case "poll_lan_bridge": return {active,messages:[],server:{running:hosting,pid:hosting?123:null}};
       case "list_interfaces": return [{name:"Test adapter",ip:"192.168.10.2"}];
-      case "server_status": return {running:false,pid:null};
+      case "server_status": return {running:hosting,pid:hosting?123:null};
+      case "host_server": hosting=true;return {pid:123,endpoint:"192.168.10.2:27890",rulesEnforced:false};
+      case "stop_server": hosting=false;return null;
       case "discover_servers": return [{ip:"192.168.10.3",port:27890,players:1,cap:4,pingMs:5}];
       case "save_settings": return null;
       case "game_status": return {gameDetected:true,executableExists:true,multiplayerInstalled:installComplete,details:"Test fixture"};
@@ -114,11 +136,32 @@ test("integrated dashboard uses only explicit native LAN Play/Install and never 
     const script=w.document.querySelector('script[type="module"]').getAttribute("src");
     const url=new URL(script.replace(/^\//,""),dist);url.searchParams.set("fixture","native-lan");
     await import(url);
-    (await waitFor(()=>button("Community"))).click();
+    await waitFor(()=>w.document.querySelector(".server-browser-layout .server-row") && button("PLAY / JOIN LAN") && !button("PLAY / JOIN LAN").disabled);
+    assert.equal(button("COMMUNITY LOCKED").disabled,true);
+    assert.ok(calls.some(x=>x.name==="game_status" && x.args.gamePath==="C:\\Games\\GTAIV"),"startup checks the loaded path, not blank defaults");
+    assert.ok(calls.some(x=>x.name==="discover_servers" && x.args.target==="192.168.10.3"),"startup discovers the saved target");
+    button("Host LAN").click();
+    const modal=await waitFor(()=>w.document.querySelector('[role="dialog"]'));
+    assert.equal(modal.querySelector(".rule-block"),null,"advanced host presets collapsed by default");
+    assert.ok(modal.textContent.includes("PRIVATE LAN ONLY"));
+    assert.ok(!calls.some(x=>x.name==="host_server"),"opening host settings never starts a relay");
+    button("Advanced profile presets (not enforced)").click();
+    await waitFor(()=>modal.querySelector(".rule-block"));
+    assert.equal(modal.querySelector('option[value="public"]'),null,"no unsupported public option");
+    button("Advanced profile presets (not enforced)").click();
+    button("START LAN SERVER").click();
+    await waitFor(()=>calls.some(x=>x.name==="host_server"));
+    const hostCall=calls.find(x=>x.name==="host_server");
+    assert.equal(hostCall.args.rules.public,false);
+    assert.equal(hostCall.args.bindIp,"192.168.10.2");
+    (await waitFor(()=>button("STOP LAN SERVER"))).click();
+    await waitFor(()=>calls.some(x=>x.name==="stop_server"));
+    button("Community details").click();
     await waitFor(()=>button("Gameplay not available yet"));
     assert.equal(button("Gameplay not available yet").disabled,true);
     assert.ok(!calls.some(x=>x.name==="lan_play"));
-    button("Game Setup").click();
+    button("Back to servers").click();
+    (await waitFor(()=>button("Game Setup"))).click();
     const install=await waitFor(()=>button("INSTALL / UPDATE MODULE"));
     assert.equal(install.disabled,false);
     install.click();

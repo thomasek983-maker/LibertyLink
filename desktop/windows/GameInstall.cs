@@ -27,6 +27,7 @@ internal static class GameInstall
             throw new InvalidOperationException($"Unsupported executable version {v.FileVersion}. Current Windows adapter targets 1.2.0.59 only.");
         return Hash(exe);
     }
+    [System.Runtime.Versioning.SupportedOSPlatform("windows")]
     internal static string? Detect() {
         var roots=new HashSet<string>(StringComparer.OrdinalIgnoreCase);
         foreach (var (hive,key,value) in new[]{

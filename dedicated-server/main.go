@@ -398,8 +398,20 @@ func nativeServeCount(c *net.UDPConn,count *atomic.Int32)error{
    snapshotClock.request();flushWorld(now);continue
   }
   if n==aclSize && string(buf[:8])=="LLA1UP00"{
+   revision:=permissions.revision
    request,valid:=parseACL(buf[:n]); if !valid||!permissions.apply(hostStory,peers,a.String(),request,!modules.start.IsZero(),now){continue}
-   _,_=c.WriteToUDP(permissions.packet(request.id,peers,now),a);continue
+   _,_=c.WriteToUDP(permissions.packet(request.id,peers,now),a)
+   // A changed grant/revocation is pushed to negotiated, currently registered
+   // endpoints. Polls still refresh lost UDP messages, and no new endpoint or
+   // untrusted player can acquire host authority through this notification.
+   if revision!=permissions.revision{
+    for key,client:=range permissions.clients{
+     p,ok:=peers[key]
+     if key==a.String()||!ok||p.id!=client.id||p.address==nil||p.address.String()!=key||now.Sub(p.seen)>nativeTTL{continue}
+     _,_=c.WriteToUDP(permissions.packet(p.id,peers,now),p.address)
+    }
+   }
+   continue
   }
   if n==modPacket && string(buf[:8])=="LLM1UP00"{
    request,valid:=parseModRequest(buf[:n]); if !valid||!modules.apply(hostStory,peers,a.String(),request,now){continue}

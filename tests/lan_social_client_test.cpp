@@ -16,11 +16,11 @@ static void safety(){
  a.observe(300);assert(a.invites().empty()&&!a.stats().ready);
 }
 static void loopback(unsigned port){
- Client a,b;Menu menu;menu.init("127.0.0.1",port,true);menu.join_configured(a);Pose p{100,100,10,0},q{103,100,10,90};std::vector<std::string>rendered;
+ Client a,b;Menu menu;menu.init("127.0.0.1",port,true,DiscoveryScope::LoopbackOnly);menu.join_configured(a);Pose p{100,100,10,0},q{103,100,10,90};std::vector<std::string>rendered;
  auto frame=[&](int key=0){auto now=Clock::now();a.tick(p,now,"127.0.0.1",port);b.tick(q,now,"127.0.0.1",port);rendered.clear();menu.frame(a,now,[&](int vk){return vk==key;},[](float,float,float,float,unsigned,unsigned,unsigned,unsigned){},[&](float,float,const std::string& value,float,unsigned,unsigned,unsigned){rendered.push_back(value);});std::this_thread::sleep_for(std::chrono::milliseconds(20));};
  auto until=[&](auto predicate){auto end=Clock::now()+std::chrono::seconds(4);while(Clock::now()<end){frame();if(predicate())return true;}return false;};
  assert(until([&]{auto n=Clock::now();return a.chat_ready(n)&&b.chat_ready(n)&&a.social_live_peer(b.identity(),n)&&b.social_live_peer(a.identity(),n);}));
- frame(0x79);frame(0x26);frame(0x26);frame(0x26);frame(0x0d);frame();assert(std::find(rendered.begin(),rendered.end(),"SOCIAL")!=rendered.end());
+ frame(0x79);frame(0x27);frame(0x28);frame(0x28);frame(0x28);frame(0x0d);frame();assert(std::find(rendered.begin(),rendered.end(),"SOCIAL")!=rendered.end());
  frame(0x0d);assert(until([&]{return a.social().stats().ready;}));assert(a.social().stats().found&&a.social().stats().subject==a.identity());
  assert(until([&]{return a.social_invite(b.identity(),2,Clock::now());}));
  assert(until([&]{return !b.social().invites().empty()&&a.social().invites().front().state==State::Pending;}));

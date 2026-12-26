@@ -27,12 +27,14 @@ type seat struct {
 	deadline       time.Time
 	handle         *actorregistry.Handle
 	generationWire bool
+	lastDomain     time.Time
 }
 type room struct {
 	sync.Mutex // atomically associate each issuer grant, exact socket and registry handle
 	verifier
-	reg   *actorregistry.Registry
-	seats [4]*seat
+	reg    *actorregistry.Registry
+	seats  [4]*seat
+	domain *domainAdapter
 }
 
 func newRoom(v verifier) (*room, error) {
@@ -167,6 +169,9 @@ func (r *room) admit(conn net.Conn, challenge, ticket, previous string, until ti
 	}
 	r.drop(slot) // exact former incarnation, not the new handle
 	s := &seat{grant: g, socket: conn, deadline: now.Add(actorregistry.LeaseDuration), handle: h, generationWire: generationWire}
+	if old != nil {
+		s.lastDomain = old.lastDomain
+	}
 	r.seats[slot] = s
 	r.retired()
 	accepted = true
@@ -333,6 +338,26 @@ func (r *room) serve(raw net.Conn, cfg *tls.Config) {
 			if out == nil || !send(c, out) {
 				return
 			}
+		case "D":
+			if !s.generationWire {
+				return
+			}
+			h := read(c, 2)
+			if len(h) != 2 {
+				return
+			}
+			n := int(be.Uint16([]byte(h)))
+			if n < 1 || n > domainMaxRequest {
+				return
+			}
+			b := read(c, n)
+			if len(b) != n {
+				return
+			}
+			out := r.domainFrame(i, s, []byte(b))
+			if out == nil || !send(c, out) {
+				return
+			}
 		default:
 			return
 		}
@@ -344,6 +369,7 @@ func main() {
 	api := flag.Int("api", 8080, "loopback verifier port")
 	cert := flag.String("cert", "", "test certificate path")
 	key := flag.String("key", "", "test private key path")
+	domainEnabled := flag.Bool("domain", false, "enable test-only account-bound domain commands")
 	flag.Parse()
 	pair, err := tls.LoadX509KeyPair(*cert, *key)
 	secret := os.Getenv("LL_COMMUNITY_ENTRY_KEY")
@@ -356,6 +382,13 @@ func main() {
 	if err != nil {
 		fmt.Fprintln(os.Stderr, "invalid registry configuration")
 		os.Exit(2)
+	}
+	if *domainEnabled {
+		r.domain = newDomainAdapter(r.verifier, os.Getenv("LL_COMMUNITY_DOMAIN_KEY"))
+		if r.domain == nil {
+			fmt.Fprintln(os.Stderr, "invalid separate domain service configuration")
+			os.Exit(2)
+		}
 	}
 	l, e := net.Listen("tcp4", local(*port))
 	if e != nil {

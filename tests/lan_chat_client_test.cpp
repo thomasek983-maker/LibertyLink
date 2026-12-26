@@ -55,7 +55,7 @@ static void codec_and_editor(){
  for(auto row:Editor::letters)assert(row.size()==10);
 }
 static void integration(unsigned port){
- Client one,two;Menu menu;menu.init("127.0.0.1",port,true);menu.join_configured(one);
+ Client one,two;Menu menu;menu.init("127.0.0.1",port,true,DiscoveryScope::LoopbackOnly);menu.join_configured(one);
  Pose p{100,100,10,0},q{103,100,10,90};
  std::vector<std::string> rendered;
  auto frame=[&](int key){
@@ -69,7 +69,7 @@ static void integration(unsigned port){
  auto until=[&](auto predicate){const auto end=llmp_chat::Clock::now()+std::chrono::seconds(4);while(llmp_chat::Clock::now()<end){frame(0);if(predicate())return true;}return false;};
  assert(until([&]{const auto n=llmp_chat::Clock::now();return one.chat_ready(n)&&two.chat_ready(n);}));
  const uint64_t first_id=one.identity();
- frame(0x79);frame(0x26);frame(0x26);frame(0x0d);frame(0);
+ frame(0x79);frame(0x27);frame(0x28);frame(0x28);frame(0x0d);frame(0);
  assert(std::find(rendered.begin(),rendered.end(),"LAN CHAT")!=rendered.end());
  // F10 -> chat palette, navigate to h/i. Choosing characters is not Send.
  for(int i=0;i<7;++i)frame(0x27);

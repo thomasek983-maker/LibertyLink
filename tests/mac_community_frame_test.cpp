@@ -70,6 +70,27 @@ int main(){
     m.revoke(2);assert(!m.admitted());assert(!m.frame({1,2,3},now+170ms));
     assert(!m.peers(now+170ms));assert(m.end(2));assert(m.begin(3));
     m.revoke(2);assert(m.admitted());assert(m.end(3));
+    // Generation identity is pinned before a capture; legacy and new
+    // snapshots cannot cross admissions or switch modes within a mailbox.
+    PeerKey self{},peer{};self.epoch[0]=1;self.generation=1;
+    peer.epoch=self.epoch;peer.generation=(1ull<<40)+2;
+    assert(m.begin(4,self));
+    for(unsigned i=0;i<120;++i)assert(!m.frame({1,2,3},now+180ms));
+    assert(m.frame({1,2,3},now+181ms));
+    auto gen=m.take(now+182ms);assert(gen);
+    Snapshot generated{};generated.self=self;generated.count=1;
+    generated.rows[0]={0,1,{7,2,3},peer};
+    assert(m.publish(*gen,generated,now+183ms));
+    assert(m.peers(now+184ms)->rows[0].key==peer);
+    assert(!m.publish(*gen,response,now+185ms)); // legacy downgrade
+    auto bad=generated;bad.self.generation=3;
+    assert(!m.publish(*gen,bad,now+185ms)); // another admission
+    bad=generated;bad.rows[0].key=self;
+    assert(!m.publish(*gen,bad,now+185ms));
+    bad=generated;bad.rows[0].key.epoch[0]=2;
+    assert(!m.publish(*gen,bad,now+185ms));
+    assert(m.end(4));
+    assert(m.begin(5,self));assert(!m.publish(*gen,generated,now+186ms));assert(m.end(5));
     auto& hook=mailbox();assert(hook.begin(1));
     for(unsigned i=0;i<120;++i)LLMPCommunityFrame();
     assert(!hook.take(Clock::now()));LLMPCommunityFrame();
