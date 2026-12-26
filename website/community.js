@@ -61,12 +61,12 @@
     });
     if (!response.ok) {const error = new Error('http');error.status=response.status;throw error;}
     if (response.headers.get('content-type')?.split(';')[0].trim().toLowerCase() !== 'application/json' ||
-        Number(response.headers.get('content-length')) > 65536 || !response.body) throw new Error('contract');
+        Number(response.headers.get('content-length')) > 32768 || !response.body) throw new Error('contract');
     const reader=response.body.getReader(), chunks=[];let size=0;
-    try{for(;;){const {done,value}=await reader.read();if(done)break;size+=value.byteLength;if(size>65536)throw new Error('contract');chunks.push(value);}}
+    try{for(;;){const {done,value}=await reader.read();if(done)break;size+=value.byteLength;if(size>32768)throw new Error('contract');chunks.push(value);}}
     finally{await reader.cancel().catch(()=>{});reader.releaseLock();}
     const bytes=new Uint8Array(size);let offset=0;for(const chunk of chunks){bytes.set(chunk,offset);offset+=chunk.byteLength;}
-    return JSON.parse(new TextDecoder('utf-8',{fatal:true}).decode(bytes));
+    try{return JSON.parse(new TextDecoder('utf-8',{fatal:true}).decode(bytes));}catch{throw new Error('contract');}
   }
   function authError(error) {
     if (error.status === 401) return lang('Invalid login or expired session.','Neplatné přihlášení nebo vypršelá relace.');
@@ -89,12 +89,13 @@
     if (server.online&&server.joinable) status.classList.add('success-text');
     article.append(icon,desc,status);return article;
   }
+  function accountReady(){return !!session&&verified&&accountVerified&&Date.now()<session.expiresAt&&!accountBusy&&!logoutBusy;}
   function controls() {
     lock(accountForm,!verified||authBusy||logoutBusy||!!session);
     registerButton.disabled = registerButton.disabled || !registrationOpen;
     logoutButton.disabled = logoutBusy || accountBusy;
-    lock(preferenceForm,!verified||!accountVerified||!session||accountBusy||logoutBusy);
-    lock(security,!verified||!accountVerified||!session||accountBusy||logoutBusy);
+    lock(preferenceForm,!accountReady());
+    lock(security,!accountReady());
     lock(adminForm,!verified||!localAdmin||adminBusy);
     lock(settingsForm,!verified||!localAdmin||!adminKey||adminBusy);
     settingsForm.elements.mode.disabled = true;
@@ -103,7 +104,7 @@
   function setReady(value,open=false) {
     verified=value;registrationOpen=value&&open;
     controls();
-    if (session&&!value) accountVerified=false;
+    if (session&&!value) {accountVerified=false;setStatus(accountStatus,lang('Directory verification is pending; this account has not been rechecked.','Ověřování služby probíhá; tento účet ještě nebyl znovu ověřen.'));}
     if (!session&&!authBusy&&!logoutBusy) {
       if (!value) setStatus(accountStatus,lang('Public accounts unavailable. Hosting setup is pending.','Veřejné účty nejsou dostupné. Čeká se na hosting.'));
       else if (!registrationOpen) setStatus(accountStatus,lang('Registration is closed. Existing accounts can sign in.','Registrace je uzavřena. Stávající účty se mohou přihlásit.'));
@@ -212,7 +213,7 @@
     } finally {logoutBusy=false;controls();}
   });
   preferenceForm.addEventListener('submit',async e=>{
-    e.preventDefault();if(!session||!verified||!accountVerified||accountBusy||logoutBusy)return;
+    e.preventDefault();if(!accountReady()){controls();return;}
     const preferredMode=preferenceForm.elements.preferredMode.value, current=session, request=generation;
     if(!modes.includes(preferredMode))return;accountBusy=true;controls();
     try{
@@ -225,7 +226,7 @@
     }finally{accountBusy=false;controls();}
   });
   async function revokeAll(route,body){
-    if(!session||!verified||!accountVerified||accountBusy||logoutBusy)return;
+    if(!accountReady()){controls();return;}
     const current=session;accountBusy=true;passwordForm.reset();controls();
     try{
       const result=await call('/v1/'+route,{method:'POST',bearer:current.token,body});
@@ -240,9 +241,11 @@
     }finally{accountBusy=false;controls();}
   }
   passwordForm.addEventListener('submit',e=>{
-    e.preventDefault();const fields=Object.fromEntries(new FormData(passwordForm));
-    if(typeof fields.currentPassword!=='string'||typeof fields.newPassword!=='string'||fields.currentPassword===fields.newPassword||Array.from(fields.newPassword).length<12||new TextEncoder().encode(fields.newPassword).length>128)return;
-    void revokeAll('password',fields);
+    e.preventDefault();const fields=Object.fromEntries(new FormData(passwordForm));passwordForm.reset();
+    if(!accountReady()){controls();return;}
+    const encoder=new TextEncoder();const wellFormed=value=>typeof value==='string'&&!Array.from(value).some(ch=>ch.length===1&&ch.charCodeAt(0)>=0xd800&&ch.charCodeAt(0)<=0xdfff);
+    if(typeof fields.currentPassword!=='string'||!fields.currentPassword||!wellFormed(fields.currentPassword)||encoder.encode(fields.currentPassword).length>128||!wellFormed(fields.newPassword)||fields.currentPassword===fields.newPassword||Array.from(fields.newPassword).length<12||encoder.encode(fields.newPassword).length>128){setStatus(accountStatus,lang('Check the password requirements.','Zkontroluj požadavky na heslo.'),'error');return;}
+    void revokeAll('password',{currentPassword:fields.currentPassword,newPassword:fields.newPassword});
   });
   $('[data-logout-all]').addEventListener('click',()=>void revokeAll('logout-all'));
   adminForm.addEventListener('submit',async e=>{

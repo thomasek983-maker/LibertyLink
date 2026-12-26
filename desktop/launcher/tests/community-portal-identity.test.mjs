@@ -80,5 +80,28 @@ test('portal verified identity and preference share the native account; invalid 
   assert.equal((await direct('/v1/login',{method:'POST',body:creds})).status,401);
   const fresh=await (await direct('/v1/login',{method:'POST',body:{...creds,password:nextPassword}})).json();
   assert.equal(fresh.account.id,native.account.id);assert.equal(fresh.preferredMode,'Jobs');
+  accountForm.elements.username.value=creds.username;accountForm.elements.password.value=nextPassword;
+  accountForm.dispatchEvent(new w.SubmitEvent('submit',{bubbles:true,cancelable:true,submitter:$('[value=login]')}));
+  await waitFor(()=>!$('#account-user').hidden);
+  // Invalid password input is cleared and never leaves the browser.
+  const beforeInvalid=calls.length;
+  passwordForm.elements.currentPassword.value=nextPassword;
+  passwordForm.elements.newPassword.value='this is too long '+('x'.repeat(140));
+  passwordForm.dispatchEvent(new w.SubmitEvent('submit',{bubbles:true,cancelable:true}));
+  await waitFor(()=>passwordForm.elements.newPassword.value==='');
+  assert.equal(calls.length,beforeInvalid);
+  // A locally expired bearer must not be used by any mutation even if the
+  // disposable real server's clock has not advanced.
+  w.Date.now=()=>Date.now()+604801000;
+  const beforeExpiry=calls.length;
+  preference.elements.preferredMode.value='Racing';
+  preference.dispatchEvent(new w.SubmitEvent('submit',{bubbles:true,cancelable:true}));
+  passwordForm.elements.currentPassword.value=nextPassword;passwordForm.elements.newPassword.value='another isolated fixture password';
+  passwordForm.dispatchEvent(new w.SubmitEvent('submit',{bubbles:true,cancelable:true}));
+  $('[data-logout-all]').dispatchEvent(new w.MouseEvent('click',{bubbles:true}));
+  await new Promise(resolve=>setTimeout(resolve,30));
+  assert.equal(calls.length,beforeExpiry,"expired session must not send account mutations");
+  assert.equal(preference.elements.preferredMode.disabled,true);
+  assert.equal(passwordForm.elements.currentPassword.value,'');
   assert.ok(calls.filter(c=>c.path==='/v1/servers'||c.path==='/health'||c.path==='/v1/accounts').every(c=>!c.auth));
 });
