@@ -1,0 +1,71 @@
+diff --git a/.github/workflows/windows-hosted.yml b/.github/workflows/windows-hosted.yml
+new file mode 100644
+index 0000000..20e452f
+--- /dev/null
++++ b/.github/workflows/windows-hosted.yml
+@@ -0,0 +1,65 @@
++name: Windows x64 development validation
++on:
++  workflow_dispatch:
++permissions:
++  contents: read
++jobs:
++  validate:
++    if: github.ref == 'refs/heads/main' && github.event_name == 'workflow_dispatch'
++    runs-on: windows-2025
++    timeout-minutes: 25
++    env:
++      DOTNET_CLI_TELEMETRY_OPTOUT: '1'
++      GOTOOLCHAIN: local
++    steps:
++      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
++        with:
++          persist-credentials: false
++          ref: ${{ github.sha }}
++      - uses: actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16 # v6
++        with:
++          go-version: '1.26.12'
++          cache: false
++      - uses: actions/setup-dotnet@26b0ec14cb23fa6904739307f278c14f94c95bf1 # v5
++        with:
++          dotnet-version: '8.0.416'
++      - name: Test Go modules and build x64
++        shell: pwsh
++        run: |
++          if ((go env GOOS) -ne 'windows' -or (go env GOARCH) -ne 'amd64') { throw 'Unexpected target' }
++          foreach ($dir in 'dedicated-server','community-server/transport') {
++            Push-Location $dir
++            go test -count=1 ./...
++            if ($LASTEXITCODE) { throw 'Go tests failed' }
++            go build -trimpath ./...
++            if ($LASTEXITCODE) { throw 'Go build failed' }
++            Pop-Location
++          }
++      - name: Compile and run C++20 fixtures with MSVC x64
++        shell: cmd
++        run: |
++          for /f "usebackq tokens=*" %%I in (`"%ProgramFiles(x86)%\Microsoft Visual Studio\Installer\vswhere.exe" -latest -products * -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath`) do set "VSROOT=%%I"
++          if not defined VSROOT exit /b 1
++          call "%VSROOT%\Common7\Tools\VsDevCmd.bat" -arch=x64 -host_arch=x64 || exit /b 1
++          for %%T in (native_menu_test minigame_menu_test online_minigame_view_test native_frame_compile) do (
++            cl /nologo /std:c++20 /EHsc /utf-8 /DNOMINMAX /DWIN32_LEAN_AND_ME "tests\%%T.cpp" /Fe:"%RUNNER_TEMP%\%%T.exe" ws2_32.lib user32.lib || exit /b 1
++            "%RUNNER_TEMP%\%%T.exe" || exit /b 1
++          )
++      - name: Build standalone development launcher
++        shell: pwsh
++        run: |
++          Set-Content -Encoding ascii global.json '{"sdk":{"version":"8.0.416","rollForward":"disable"}}'
++          if ((dotnet --version) -ne '8.0.416') { throw 'Unexpected SDK' }
++          dotnet publish desktop/windows/LibertyLink.csproj -c Release -r win-x64 --self-contained true -o "$env:RUNNER_TEMP/launcher" -p:DebugType=None
++          if ($LASTEXITCODE) { throw 'Launcher build failed' }
++          Get-FileHash "$env:RUNNER_TEMP/launcher/LibertyLink.exe" -Algorithm SHA256
++      - name: Retain launcher only on a private repository
++        if: github.event.repository.private == true
++        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
++        with:
++          name: launcher-dev-x64-${{ github.sha }}
++          path: |
++            ${{ runner.temp }}/launcher/LibertyLink.exe
++            ${{ runner.temp }}/launcher/*.dll
++          if-no-files-found: error
++          retention-days: 1
