@@ -1,0 +1,167 @@
+name: Exact Community pose and native named-pipe validation
+on:
+  push:
+    branches:
+      - validation/community-pose-380841-next
+permissions:
+  contents: read
+env:
+  SOURCE_SHA: 380841fe9d01b3ce75b8f0eaad21c9741c210a33
+  SOURCE_TREE: fc6daf38b659f8d5816d3fa3f5aa97842fe8fe15
+  LL_COMMUNITY_ORIGIN: disabled
+  GOTOOLCHAIN: local
+  DOTNET_CLI_TELEMETRY_OPTOUT: '1'
+  DOTNET_NOLOGO: '1'
+  PYTHONDONTWRITEBYTECODE: '1'
+concurrency:
+  group: liberty-community-pose-380841
+  cancel-in-progress: false
+jobs:
+  windows-native-pipe:
+    if: github.repository == 'thomasek983-maker/LibertyLink' && github.event_name == 'push' && github.ref == 'refs/heads/validation/community-pose-380841-next' && github.actor == 'thomasek983-maker' && github.event.repository.private == false
+    runs-on: windows-2025
+    timeout-minutes: 15
+    steps:
+      - name: Require ephemeral GitHub-hosted Windows
+        shell: pwsh
+        run: |
+          if ($env:RUNNER_ENVIRONMENT -ne 'github-hosted' -or $env:RUNNER_OS -ne 'Windows') { throw 'Refusing non-ephemeral runner' }
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
+          ref: ${{ env.SOURCE_SHA }}
+      - uses: actions/setup-dotnet@26b0ec14cb23fa6904739307f278c14f94c95bf1
+        with:
+          dotnet-version: '8.0.416'
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
+        with:
+          node-version: '24.24.0'
+      - uses: actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16
+        with:
+          go-version: '1.26.12'
+          cache: false
+      - name: Verify frozen source and toolchain
+        shell: pwsh
+        run: |
+          if ((git rev-parse HEAD) -ne $env:SOURCE_SHA -or (git rev-parse 'HEAD^{tree}') -ne $env:SOURCE_TREE) { throw 'Unexpected source commit/tree' }
+          if ((go env GOOS) -ne 'windows' -or (go env GOARCH) -ne 'amd64') { throw 'Unexpected Go target' }
+          Set-Content -Encoding ascii global.json '{"sdk":{"version":"8.0.416","rollForward":"disable"}}'
+          if ((dotnet --version) -ne '8.0.416') { throw 'Unexpected managed SDK' }
+          if ((node --version) -ne 'v24.24.0') { throw 'Unexpected Node' }
+          python --version
+      - name: MSVC x86 native frame driver, mailbox, generation codec and actual pipe child
+        shell: cmd
+        run: |
+          for /f "usebackq tokens=*" %%I in (`"%ProgramFiles(x86)%\Microsoft Visual Studio\Installer\vswhere.exe" -latest -products * -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath`) do set "VSROOT=%%I"
+          if not defined VSROOT exit /b 1
+          call "%VSROOT%\Common7\Tools\VsDevCmd.bat" -arch=x86 -host_arch=x64 || exit /b 1
+          pushd "%RUNNER_TEMP%"
+          for %%T in (community_frame_driver_test community_frame_bridge_test community_generation_replicas_test community_pipe_codec_test) do (
+            cl /nologo /std:c++20 /EHsc /utf-8 /DNOMINMAX /DWIN32_LEAN_AND_ME /D_WIN32_WINNT=0x0A00 "%GITHUB_WORKSPACE%\tests\%%T.cpp" /Fe:"%RUNNER_TEMP%\%%T.exe" Ws2_32.lib || exit /b 1
+            "%RUNNER_TEMP%\%%T.exe" || exit /b 1
+            echo PASS MSVC x86 %%T
+          )
+          cl /nologo /std:c++20 /EHsc /utf-8 /DNOMINMAX /DWIN32_LEAN_AND_ME /D_WIN32_WINNT=0x0A00 "%GITHUB_WORKSPACE%\tests\windows_community_pipe_fixture.cpp" /Fe:"%RUNNER_TEMP%\ll-native-pipe.exe" Ws2_32.lib || exit /b 1
+          popd
+      - name: Actual C# TLS and native x86 named-pipe child including CIP2 generation
+        shell: pwsh
+        env:
+          LLCT1_TEST_GENERATION: '1'
+        run: |
+          if (!(Get-Command openssl.exe -ErrorAction SilentlyContinue)) {
+            $gitExe=(Get-Command git.exe).Source
+            $gitRoot=Split-Path (Split-Path $gitExe)
+            $gitOpenSSL=Join-Path $gitRoot 'usr/bin'
+            if (!(Test-Path (Join-Path $gitOpenSSL 'openssl.exe'))) { throw 'OpenSSL not available in Git for Windows' }
+            $env:PATH="$gitOpenSSL;$env:PATH"
+          }
+          openssl.exe version
+          $relay=Join-Path $env:RUNNER_TEMP 'll-pose-pipe-lct1.exe'
+          Push-Location community-server/transport
+          try {
+            go build -trimpath -buildvcs=false -o $relay .
+            if ($LASTEXITCODE) { throw 'Community transport build failed' }
+          } finally { Pop-Location }
+          # Execute the exact fixture with uncaught worker exceptions promoted
+          # to failures. A daemon-thread accept timeout cannot be silently ignored.
+          $strict=@'
+          import runpy, sys, threading
+          failures=[]
+          baseline=set(threading.enumerate())
+          old_hook=threading.excepthook
+          def hook(args):
+              failures.append((args.thread.name, args.exc_type.__name__))
+              old_hook(args)
+          threading.excepthook=hook
+          sys.argv=sys.argv[1:]
+          runpy.run_path(sys.argv[0],run_name="__main__")
+          for t in set(threading.enumerate())-baseline:
+              if "_worker" in t.name or "(worker)" in t.name:
+                  t.join(5)
+                  if t.is_alive(): failures.append((t.name,"unfinished listener"))
+          if failures: raise RuntimeError("TLS fixture worker failure: "+repr(failures))
+          '@
+          python -X utf8 -c $strict community-server/transport/verify-windows-client.py $relay "$env:RUNNER_TEMP/ll-native-pipe.exe"
+          if ($LASTEXITCODE) { throw 'Actual Windows native IPC/TLS fixture failed' }
+          git diff --exit-code
+          if ($LASTEXITCODE) { throw 'Unexpected tracked source changes' }
+  windows-private-stage:
+    if: github.repository == 'thomasek983-maker/LibertyLink' && github.event_name == 'push' && github.ref == 'refs/heads/validation/community-pose-380841-next' && github.actor == 'thomasek983-maker' && github.event.repository.private == false
+    runs-on: windows-2025
+    timeout-minutes: 14
+    steps:
+      - name: Require ephemeral GitHub-hosted Windows
+        shell: pwsh
+        run: |
+          if ($env:RUNNER_ENVIRONMENT -ne 'github-hosted' -or $env:RUNNER_OS -ne 'Windows') { throw 'Refusing non-ephemeral runner' }
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
+          ref: ${{ env.SOURCE_SHA }}
+      - uses: actions/setup-dotnet@26b0ec14cb23fa6904739307f278c14f94c95bf1
+        with:
+          dotnet-version: '8.0.416'
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
+        with:
+          node-version: '24.24.0'
+      - uses: actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16
+        with:
+          go-version: '1.26.12'
+          cache: false
+      - name: Verify frozen source and test real Windows Node/Go pose-only stage
+        shell: pwsh
+        run: |
+          if ((git rev-parse HEAD) -ne $env:SOURCE_SHA -or (git rev-parse 'HEAD^{tree}') -ne $env:SOURCE_TREE) { throw 'Unexpected source commit/tree' }
+          if ((go env GOOS) -ne 'windows' -or (go env GOARCH) -ne 'amd64') { throw 'Unexpected Go target' }
+          Set-Content -Encoding ascii global.json '{"sdk":{"version":"8.0.416","rollForward":"disable"}}'
+          if ((dotnet --version) -ne '8.0.416' -or (node --version) -ne 'v24.24.0') { throw 'Unexpected managed/Node toolchain' }
+          python --version
+          if (!(Get-Command openssl.exe -ErrorAction SilentlyContinue)) {
+            $gitExe=(Get-Command git.exe).Source
+            $gitRoot=Split-Path (Split-Path $gitExe)
+            $gitOpenSSL=Join-Path $gitRoot 'usr/bin'
+            if (!(Test-Path (Join-Path $gitOpenSSL 'openssl.exe'))) { throw 'OpenSSL not available in Git for Windows' }
+            $env:PATH="$gitOpenSSL;$env:PATH"
+          }
+          openssl.exe version
+          $relay=Join-Path $env:RUNNER_TEMP 'll-pose-stage-lct1.exe'
+          Push-Location community-server/transport
+          try {
+            go test -count=1 ./...
+            if ($LASTEXITCODE) { throw 'Community transport tests failed' }
+            go build -trimpath -buildvcs=false -o $relay .
+            if ($LASTEXITCODE) { throw 'Community transport build failed' }
+          } finally { Pop-Location }
+          python -X utf8 community-server/transport/verify-private-qa.py $relay --pose-only
+          if ($LASTEXITCODE) { throw 'Closed roster pose-only regression failed' }
+          $artifacts=Join-Path $env:RUNNER_TEMP 'll-managed'
+          dotnet build tests/community_private_stage_client/Fixture.csproj --artifacts-path $artifacts -c Release
+          if ($LASTEXITCODE) { throw 'Managed fixture build failed' }
+          $dll=(Get-ChildItem (Join-Path $artifacts 'bin') -Recurse -Filter Fixture.dll | Select-Object -First 1).FullName
+          if (!$dll) { throw 'Managed fixture assembly missing' }
+          # Actual managed generation B/T peer, exact certificate/digest check,
+          # disposable default stage distinct from closed pose-only run above.
+          python -X utf8 community-server/transport/verify-private-stage.py $relay --managed $dll
+          if ($LASTEXITCODE) { throw 'Private managed generation TLS fixture failed' }
+          git diff --exit-code
+          if ($LASTEXITCODE) { throw 'Unexpected tracked source changes' }
