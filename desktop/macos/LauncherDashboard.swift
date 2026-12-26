@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-only
 import SwiftUI
+import Foundation
 
 private enum DashboardPage: String, CaseIterable, Identifiable {
     case home, multiplayer, servers, players, gameSetup, mods, diagnostics, keybinds, settings
@@ -126,6 +127,7 @@ struct LibertyLinkDashboard: View {
     @StateObject private var model = Installer()
     @AppStorage("LLMP_UI_LANGUAGE") private var language = Locale.current.language.languageCode?.identifier == "cs" ? "cs" : "en"
     @AppStorage("LLMP_REDUCED_MOTION") private var reducedMotion = false
+    @StateObject private var community = CommunityAccount()
     @State private var activePage: DashboardPage = .servers
     @State private var installConfirm = false
     private var cz: Bool { language == "cs" }
@@ -379,10 +381,7 @@ struct LibertyLinkDashboard: View {
                     serverBrowserCard.frame(maxWidth: .infinity)
                     VStack(spacing: 14) {
                         directConnectCard
-                        LibertyCard(title: cz ? "KOMUNITNÍ SERVER" : "COMMUNITY SERVER") {
-                            Label(cz ? "Zatím nedostupný" : "Not available yet", systemImage: "lock.fill").foregroundStyle(Color.llMuted)
-                            Text(cz ? "Veřejné připojení zpřístupníme až po ověření bezpečného transportu." : "Public sessions will be enabled only after a secure transport is verified.").font(.system(size: 11)).foregroundStyle(Color.llMuted)
-                        }
+                        CommunityCard(account: community, cz: cz)
                     }.frame(width: 350)
                 }
                 hostCard
@@ -646,3 +645,136 @@ struct LibertyLinkDashboard: View {
     }
 }
 
+
+private final class NoCommunityRedirect: NSObject, URLSessionTaskDelegate {
+    func urlSession(_ session: URLSession, task: URLSessionTask,
+                    willPerformHTTPRedirection response: HTTPURLResponse,
+                    newRequest request: URLRequest,
+                    completionHandler: @escaping (URLRequest?) -> Void) {
+        completionHandler(nil)
+    }
+}
+
+@MainActor private final class CommunityAccount: ObservableObject {
+    @Published var username = ""
+    @Published var mode = "Freeroam"
+    @Published var directory = ""
+    @Published var message = ""
+    @Published var busy = false
+    @Published private var token: String?
+    var signedIn: Bool { token != nil }
+    let origin: URL? = {
+        guard let raw = ProcessInfo.processInfo.environment["LL_COMMUNITY_ORIGIN"],
+              let url = URL(string: raw), url.scheme == "https", url.host?.isEmpty == false,
+              url.user == nil, url.password == nil, url.path.isEmpty, url.query == nil,
+              url.fragment == nil else { return nil }
+        return url
+    }()
+    private static let client: URLSession = {
+        let config = URLSessionConfiguration.ephemeral
+        config.httpShouldSetCookies = false
+        config.urlCache = nil
+        config.timeoutIntervalForResource = 8
+        return URLSession(configuration: config, delegate: NoCommunityRedirect(), delegateQueue: nil)
+    }()
+    private struct Login: Decodable {
+        struct Identity: Decodable { let username: String }
+        let account: Identity
+        let token: String
+        let preferredMode: String
+    }
+    private struct Directory: Decodable {
+        struct Entry: Decodable { let name, mode: String; let joinable: Bool }
+        let servers: [Entry]
+    }
+    func send(_ route: String, password: String = "", cz: Bool) async {
+        guard !busy, let origin else { return }
+        busy = true
+        defer {
+            busy = false
+            if route == "logout" { token = nil }
+        }
+        var request = URLRequest(url: origin.appendingPathComponent("v1").appendingPathComponent(route))
+        request.httpMethod = route == "servers" ? "GET" : route == "me" ? "PATCH" : "POST"
+        if let token, route != "servers" {
+            request.setValue("Bearer " + token, forHTTPHeaderField: "Authorization")
+        }
+        do {
+            if ["login","accounts","me"].contains(route) {
+                let payload = route == "me" ? ["preferredMode":mode] : ["username":username,"password":password]
+                request.httpBody = try JSONEncoder().encode(payload)
+                request.setValue("application/json", forHTTPHeaderField: "Content-Type")
+            }
+            let (bytes, response) = try await Self.client.bytes(for: request)
+            let status = (response as? HTTPURLResponse)?.statusCode
+            if status == 401 { token = nil }
+            guard status == 200 || status == 201 else { throw URLError(.badServerResponse) }
+            var data = Data()
+            for try await byte in bytes {
+                guard data.count < 65536 else { throw URLError(.dataLengthExceedsMaximum) }
+                data.append(byte)
+            }
+            switch route {
+            case "servers":
+                guard let row = try JSONDecoder().decode(Directory.self, from: data).servers.first
+                    else { throw URLError(.badServerResponse) }
+                let state = row.joinable ? (cz ? "Klient nepodporován" : "Client unsupported") : "OFFLINE"
+                directory = [row.name, row.mode, state].joined(separator: " · ")
+            case "logout": message = cz ? "Odhlášeno" : "Signed out"
+            case "me": message = cz ? "Režim uložen" : "Mode saved"
+            default:
+                let login = try JSONDecoder().decode(Login.self, from: data)
+                username = login.account.username
+                mode = login.preferredMode
+                token = login.token
+                message = cz ? "Přihlášeno" : "Signed in"
+            }
+        } catch {
+            if route == "servers" { directory = cz ? "Seznam nedostupný" : "Directory unavailable" }
+            message = route == "logout" ? (cz ? "Odhlášeno pouze lokálně" : "Signed out locally only")
+                : (cz ? "Zkontroluj údaje a připojení." : "Check credentials and connection.")
+        }
+    }
+}
+
+private struct CommunityCard: View {
+    @ObservedObject var account: CommunityAccount
+    let cz: Bool
+    @State private var password = ""
+    private func submit(_ route: String) {
+        let secret = password
+        password = ""
+        Task { await account.send(route, password: secret, cz: cz) }
+    }
+    var body: some View {
+        LibertyCard(title: cz ? "ÚČET LIBERTYLINK" : "LIBERTYLINK ACCOUNT",
+                    detail: account.origin?.host ?? (cz ? "Komunitní služba není nastavena." : "Community service is not configured.")) {
+            HStack {
+                Text(account.directory.isEmpty ? (cz ? "Veřejná hra nedostupná" : "Public play unavailable") : account.directory)
+                    .font(.caption).foregroundStyle(Color.llGold)
+                Spacer()
+                Button(cz ? "Obnovit" : "Refresh") { submit("servers") }
+            }
+            if account.signedIn {
+                Text(account.username).bold()
+                Picker(cz ? "Režim" : "Mode", selection: $account.mode) {
+                    ForEach(["Freeroam","Story","Minigames"], id: \.self) { Text($0) }
+                }
+                HStack {
+                    Button(cz ? "Uložit režim" : "Save mode") { submit("me") }
+                    Button(cz ? "Odhlásit" : "Sign out") { submit("logout") }
+                }
+            } else {
+                TextField(cz ? "Uživatel" : "Username", text: $account.username)
+                SecureField(cz ? "Vlastní heslo · min. 12 znaků" : "Unique password · 12+ characters", text: $password)
+                HStack {
+                    Button(cz ? "Přihlásit" : "Sign in") { submit("login") }
+                    Button(cz ? "Vytvořit účet" : "Register") { submit("accounts") }
+                }
+            }
+            Text(account.message.isEmpty ? (cz ? "Nikdy nepoužívej heslo Rockstar." : "Never use your Rockstar password.") : account.message)
+                .font(.caption).foregroundStyle(Color.llMuted)
+        }
+        .disabled(account.origin == nil || account.busy)
+    }
+}

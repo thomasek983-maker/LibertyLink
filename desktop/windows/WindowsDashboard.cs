@@ -679,6 +679,92 @@ internal sealed partial class Launcher
         browserSplit.Controls.Add(connectColumn, 1, 0);
         Add(sessionBrowser, browserSplit, 382);
 
+        var origin = CommunityOrigin();
+        var community = Card(multiplayer, cz ? "ÚČET LIBERTYLINK" : "LIBERTYLINK ACCOUNT",
+            origin?.Authority ?? (cz ? "Komunitní služba není nastavena." : "Community service is not configured."), 244);
+        string? session = null;
+        var user = new TextBox { MaxLength = 24 };
+        var password = new TextBox { MaxLength = 128, UseSystemPasswordChar = true };
+        StyleField(user, cz ? "Uživatel" : "Username");
+        StyleField(password, cz ? "Vlastní heslo · min. 12 znaků" : "Unique password · 12+ characters", 278);
+        var mode = new ComboBox { DropDownStyle = ComboBoxStyle.DropDownList, Width = 130,
+            AccessibleName = cz ? "Oblíbený režim" : "Preferred mode" };
+        mode.Items.AddRange(new object[] { "Freeroam", "Story", "Minigames" });
+        mode.SelectedIndex = 0;
+        var message = SectionLabel(cz ? "Nikdy nepoužívej heslo Rockstar." : "Never use your Rockstar password.");
+        var directory = SectionLabel(cz ? "Veřejná hra nedostupná" : "Public play unavailable");
+        Action<string>? submit = null;
+        var login = MakeButton(cz ? "Přihlásit" : "Sign in", () => submit?.Invoke("login"), width: 110);
+        var register = MakeButton(cz ? "Vytvořit účet" : "Register", () => submit?.Invoke("accounts"), width: 130);
+        var logout = MakeButton(cz ? "Odhlásit" : "Sign out", () => submit?.Invoke("logout"), width: 110);
+        var save = MakeButton(cz ? "Uložit režim" : "Save mode", () => submit?.Invoke("me"), width: 135);
+        var refresh = MakeButton(cz ? "Obnovit" : "Refresh", () => submit?.Invoke("servers"), width: 110);
+        Add(community, Row(directory, refresh), 42);
+        Add(community, Row(user, password), 36);
+        var authControls = Row(login, register);
+        var profileControls = Row(mode, save, logout);
+        var actions = new Panel();
+        actions.Controls.Add(authControls);
+        actions.Controls.Add(profileControls);
+        Add(community, actions, 44);
+        Add(community, message, 30);
+        void SyncCommunity()
+        {
+            community.Enabled = origin != null;
+            authControls.Visible = password.Visible = session == null;
+            profileControls.Visible = session != null;
+            user.ReadOnly = session != null;
+        }
+        submit = route => _ = Send(route);
+        SyncCommunity();
+        async Task Send(string route)
+        {
+            if (origin == null || !community.Enabled) return;
+            community.Enabled = false;
+            try
+            {
+                object? payload = route switch {
+                    "login" or "accounts" => new { username = user.Text, password = password.Text },
+                    "me" => new { preferredMode = mode.Text },
+                    _ => null
+                };
+                password.Clear();
+                var result = await CommunityRequest(origin, route, session, payload);
+                if (community.IsDisposed) return;
+                if (route == "servers")
+                {
+                    var item = result.GetProperty("servers")[0];
+                    directory.Text = $"{item.GetProperty("name").GetString()} · {item.GetProperty("mode").GetString()} · " +
+                        (item.GetProperty("joinable").GetBoolean() ? (cz ? "Klient nepodporován" : "Client unsupported") : "OFFLINE");
+                    return;
+                }
+                if (route is "login" or "accounts")
+                {
+                    user.Text = result.GetProperty("account").GetProperty("username").GetString();
+                    mode.SelectedItem = result.GetProperty("preferredMode").GetString();
+                    session = result.GetProperty("token").GetString();
+                }
+                message.Text = route switch {
+                    "logout" => cz ? "Odhlášeno" : "Signed out",
+                    "me" => cz ? "Režim uložen" : "Mode saved",
+                    _ => cz ? "Přihlášeno" : "Signed in"
+                };
+            }
+            catch (Exception error)
+            {
+                if (community.IsDisposed) return;
+                if (error is System.Net.Http.HttpRequestException { StatusCode: System.Net.HttpStatusCode.Unauthorized }) session = null;
+                if (route == "servers") directory.Text = cz ? "Seznam nedostupný" : "Directory unavailable";
+                message.Text = route == "logout" ? (cz ? "Odhlášeno pouze lokálně" : "Signed out locally only")
+                    : (cz ? "Požadavek selhal. Zkontroluj údaje a připojení." : "Request failed. Check credentials and connection.");
+            }
+            finally
+            {
+                if (route == "logout") session = null;
+                if (!community.IsDisposed) SyncCommunity();
+            }
+        }
+
         var hostCard = Card(multiplayer, cz ? "HOSTOVAT LAN" : "HOST A LAN SESSION",
             cz ? "Vyber síťové rozhraní, na kterém poběží lokální relay." : "Choose the local network interface for your relay.", 140);
         Add(hostCard, Row(bind, start, stop), 48);

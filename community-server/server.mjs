@@ -1,4 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-only
+import { isIP } from 'node:net';
+import { createRoom } from './room.mjs';
 import { createServer } from 'node:http';
 import { createHash, randomBytes, scrypt, timingSafeEqual } from 'node:crypto';
 import { promisify } from 'node:util';
@@ -36,15 +38,17 @@ function validateSettings(input, existing) {
 }
 const assets = new Map([['index.html','text/html'],['community.html','text/html'],['getting-started.html','text/html'],['server-guide.html','text/html'],['styles.css','text/css'],['experience.css','text/css'],['app.js','text/javascript'],['experience.js','text/javascript'],['community.js','text/javascript'],['community-config.js','text/javascript'],['assets/liberty-city.svg','image/svg+xml']]);
 const webRoot=fileURLToPath(new URL('../website/',import.meta.url));
-export function createCommunity({database=':memory:', adminKey, now=Date.now, publicOrigin=''}={}) {
+export function createCommunity({database=':memory:', adminKey, now=Date.now, publicOrigin='', experimentalRoom=false, proxy=false}={}) {
   if(publicOrigin && (new URL(publicOrigin).protocol!=='https:' || new URL(publicOrigin).origin!==publicOrigin)) throw new Error('Public Origin must be an HTTPS origin');
   if(typeof adminKey!=='string'||adminKey.length<32) throw new Error('Provide a randomly generated admin key of at least 32 characters');
   if(database!==':memory:') mkdirSync(dirname(resolve(database)), {recursive:true, mode:0o700});
+  const room=createRoom(now,reject);
   const db=new DatabaseSync(database);
   if(database!==':memory:') chmodSync(database,0o600);
   db.exec(`PRAGMA journal_mode=WAL; PRAGMA foreign_keys=ON;
     CREATE TABLE IF NOT EXISTS accounts (id TEXT PRIMARY KEY, username TEXT NOT NULL UNIQUE COLLATE NOCASE, salt TEXT NOT NULL, hash TEXT NOT NULL, created INTEGER NOT NULL);
     CREATE TABLE IF NOT EXISTS sessions (hash TEXT PRIMARY KEY, account_id TEXT NOT NULL REFERENCES accounts(id) ON DELETE CASCADE, expires INTEGER NOT NULL);
+    CREATE TABLE IF NOT EXISTS preferences (account_id TEXT PRIMARY KEY REFERENCES accounts(id) ON DELETE CASCADE, mode TEXT NOT NULL);
     CREATE TABLE IF NOT EXISTS settings (id INTEGER PRIMARY KEY CHECK(id=1), data TEXT NOT NULL);`);
   db.prepare('INSERT OR IGNORE INTO settings VALUES (1,?)').run(JSON.stringify(defaultSettings));
   const settings=()=>JSON.parse(db.prepare('SELECT data FROM settings WHERE id=1').get().data);
@@ -56,10 +60,11 @@ export function createCommunity({database=':memory:', adminKey, now=Date.now, pu
     if(!account) reject(401,'Authentication required'); return {account,hashed};
   };
   const requireAdmin=req=>{if(!sameToken(req.headers.authorization,`Bearer ${adminKey}`)) reject(403,'Admin credentials required');};
+  const preferredMode=id=>db.prepare('SELECT mode FROM preferences WHERE account_id=?').get(id)?.mode ?? 'Freeroam';
   const issueSession=account=>{
     const sessionToken=token(); db.prepare('DELETE FROM sessions WHERE expires<=?').run(now());
     db.prepare('INSERT INTO sessions VALUES (?,?,?)').run(digest(sessionToken),account.id,now()+7*86400000);
-    return {account,token:sessionToken,expiresIn:604800};
+    return {account,preferredMode:preferredMode(account.id),token:sessionToken,expiresIn:604800};
   };
   const rate=new Map(); let ongoing=0;
   function limit(key,max,interval) {
@@ -87,7 +92,17 @@ export function createCommunity({database=':memory:', adminKey, now=Date.now, pu
         let content;try{content=readFileSync(resolve(webRoot,asset));}catch{return json(res,404,{error:'Asset missing'});}
         res.writeHead(200,{'Content-Type':mime+'; charset=utf-8','Cache-Control':'no-cache','X-Content-Type-Options':'nosniff','Content-Security-Policy':"default-src 'self'; img-src 'self' https://shared.akamai.steamstatic.com; style-src 'self'; script-src 'self'; connect-src 'self'; frame-ancestors 'none'; base-uri 'self'; form-action 'self'"});return res.end(content);
       }
-      const ip=req.socket.remoteAddress??'unknown';
+      const ip=proxy ? req.headers['x-real-ip'] : req.socket.remoteAddress;
+      if(!isIP(ip ?? '')) reject(400,'Client address required');
+      if(experimentalRoom && verb==='POST' && ['/v1/room/join','/v1/room/frame','/v1/room/leave'].includes(path)){
+        limit('room:'+ip,120,1000);
+        const data=await body(req);
+        const session=getAccount(req);
+        const action=path.split('/').pop();
+        limit('player:'+session.account.id,25,1000);
+        if(action==='join') limit('join:'+session.account.id,6,60000);
+        return json(res,200,room.exchange(action,data,session,settings().maxPlayers));
+      }
       limit(`api:${ip}`,120,60000);
       if(verb==='GET'&&path==='/health') return json(res,200,{status:'ok',service:'libertylink-community',version:1});
       if(verb==='GET'&&path==='/v1/servers') {
@@ -100,6 +115,7 @@ export function createCommunity({database=':memory:', adminKey, now=Date.now, pu
         if(path==='/v1/accounts') {
           if(!settings().allowRegistration) reject(403,'Registration closed');
           const salt=randomBytes(16).toString('hex'); const hash=await passwordHash(password,salt);
+          if(!settings().allowRegistration) reject(403,'Registration closed');
           const account={id:randomBytes(16).toString('hex'),username};
           try {db.prepare('INSERT INTO accounts VALUES (?,?,?,?,?)').run(account.id,username,salt,hash,now());} catch(e) {if(String(e.message).includes('UNIQUE constraint')) reject(409,'Username unavailable');throw e;}
           return json(res,201,issueSession(account));
@@ -109,12 +125,22 @@ export function createCommunity({database=':memory:', adminKey, now=Date.now, pu
         if(!found||!sameToken(computed,found.hash)) reject(401,'Invalid login');
         return json(res,200,issueSession({id:found.id,username:found.username}));
       }
-      if(verb==='GET'&&path==='/v1/me') return json(res,200,getAccount(req).account);
-      if(verb==='POST'&&path==='/v1/logout') {const {hashed}=getAccount(req);db.prepare('DELETE FROM sessions WHERE hash=?').run(hashed);return json(res,200,{ok:true});}
+      if(verb==='PATCH'&&path==='/v1/me'){
+        const data=await body(req);
+        const {account}=getAccount(req);
+        if(Object.keys(data).length!==1 || !['Freeroam','Story','Minigames'].includes(data.preferredMode)) reject(400,'Invalid mode');
+        db.prepare('INSERT OR REPLACE INTO preferences VALUES (?,?)').run(account.id,data.preferredMode);
+        return json(res,200,data);
+      }
+      if(verb==='GET'&&path==='/v1/me'){
+        const {account}=getAccount(req);
+        return json(res,200,{...account,preferredMode:preferredMode(account.id)});
+      }
+      if(verb==='POST'&&path==='/v1/logout') {const {hashed}=getAccount(req);db.prepare('DELETE FROM sessions WHERE hash=?').run(hashed);room.revoke(hashed);return json(res,200,{ok:true});}
       if(path==='/v1/admin/settings') {
         requireAdmin(req);
         if(verb==='GET') return json(res,200,settings());
-        if(verb==='PATCH'){const next=validateSettings(await body(req),settings());db.prepare('UPDATE settings SET data=? WHERE id=1').run(JSON.stringify(next));return json(res,200,next);}
+        if(verb==='PATCH'){const next=validateSettings(await body(req),settings());db.prepare('UPDATE settings SET data=? WHERE id=1').run(JSON.stringify(next));room.reset();return json(res,200,next);}
       }
       return json(res,404,{error:'Not found'});
     } catch(e) {
@@ -127,6 +153,6 @@ export function createCommunity({database=':memory:', adminKey, now=Date.now, pu
 if(process.argv[1]&&pathToFileURL(resolve(process.argv[1])).href===import.meta.url){
   const port=Number(process.env.LL_COMMUNITY_PORT??8080);
   if(!Number.isInteger(port)||port<1024||port>65535) throw new Error('Invalid port');
-  const server=createCommunity({database:process.env.LL_COMMUNITY_DATABASE??'./data/community.sqlite',adminKey:process.env.LL_COMMUNITY_ADMIN_KEY,publicOrigin:process.env.LL_COMMUNITY_PUBLIC_ORIGIN??''});
+  const server=createCommunity({database:process.env.LL_COMMUNITY_DATABASE??'./data/community.sqlite',adminKey:process.env.LL_COMMUNITY_ADMIN_KEY,proxy:process.env.LL_TRUST_LOCAL_PROXY==='1',publicOrigin:process.env.LL_COMMUNITY_PUBLIC_ORIGIN??''});
   server.listen(port,'127.0.0.1',()=>console.log(`LibertyLink community control plane on 127.0.0.1:${port}`));
 }
