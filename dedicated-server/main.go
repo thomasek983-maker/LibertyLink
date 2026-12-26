@@ -632,11 +632,11 @@ func run(args []string)error{
  if !localIP(*bind)||*port<1024||*port>65535{return errors.New("use explicit local IPv4 and port 1024-65535")}
  if *dp!=0&&(*dp<1024||*dp>65535||*dp==*port){return errors.New("invalid discovery port")}
  a:=&net.UDPAddr{IP:net.ParseIP(*bind).To4(),Port:*port}
- c,e:=net.ListenUDP("udp4",a);if e!=nil{return e};defer c.Close()
+ c,e:=listenRelayUDP(a);if e!=nil{return e};defer c.Close()
  fmt.Printf("LLMP LLN3 native server listening %s (trusted LAN only; no authentication)\n",c.LocalAddr())
  var count atomic.Int32
  if *dp!=0{
-  d,e:=net.ListenUDP("udp4",&net.UDPAddr{IP:net.IPv4zero,Port:*dp});if e!=nil{return fmt.Errorf("discovery port: %w (use --discovery-port 0 to disable)",e)}
+  d,e:=listenRelayUDP(&net.UDPAddr{IP:net.IPv4zero,Port:*dp});if e!=nil{return fmt.Errorf("discovery port: %w (use --discovery-port 0 to disable)",e)}
   defer d.Close();go nativeDiscoveryServe(d,a.IP,*port,&count)
   fmt.Printf("Discovery UDP %d\n",*dp)
  }

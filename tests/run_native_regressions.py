@@ -83,7 +83,7 @@ def compile_fixture(compiler,source,exe,folder,log):
     is_cl=Path(compiler).stem.lower() in ('cl','clang-cl')
     if is_cl:
         args=[compiler,'/nologo','/std:c++20','/EHsc','/utf-8','/DNOMINMAX','/DWIN32_LEAN_AND_ME',
-              '/D_WIN32_WINNT=0x0A00',str(source),'/Fe:'+str(exe)]
+              '/D_WIN32_WINNT=0x0A00',str(source),'/Fe:'+str(exe),'Ws2_32.lib']
     else:
         args=[compiler,'-std=c++20','-pthread',str(source),'-o',str(exe)]
         if os.name=='nt':args+=['-lws2_32']
