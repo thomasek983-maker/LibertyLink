@@ -96,3 +96,31 @@ test('trusted gameplay service preserves property and activity data across resta
   await api.require('/v1/logout',{},token);
   await api.domain(newActor,'properties.view',{},403);
 });
+
+test('admission and domain maintenance never renew an unrelated idle Entry lease',async t=>{
+  let monotonic=0,wall=1000000;
+  const api=await start(t,{elapsed:()=>monotonic,now:()=>wall,domainConfig:configuration(true)});
+  const sample={sequence:1,position:[0,0,0],freeRoam:true,role:'driver',vehicleId:'fixture-car',vehicleKind:'Taxi'};
+  const actor=async i=>api.entry(await api.newAccount('Idle'+i));
+  const idle=await actor(0);
+  await api.domain(idle,'activities.observe',sample);
+  monotonic=45000;wall+=45000;
+  for(let i=1;i<=3;i++)await api.domain(await actor(i),'activities.observe',sample);
+  // Admission above must not have prolonged the first player's lease.
+  monotonic=90001;wall+=45001;
+  await api.domain(await actor(4),'activities.observe',sample);
+  await api.domain(idle,'activities.status',{},403);
+});
+
+test('domain reads do not refresh even their own lease; only bound transport check does',async t=>{
+  let monotonic=0,wall=1000000;
+  const api=await start(t,{elapsed:()=>monotonic,now:()=>wall,domainConfig:configuration(true)});
+  const a=await api.entry(await api.newAccount('NoRefresh'));
+  const b=await api.entry(await api.newAccount('TransportRefresh'));
+  monotonic=80000;wall+=80000;
+  await api.domain(a,'properties.view');
+  await api.require('/internal/v1/check',b,entryKey);
+  monotonic=90001;wall+=10001;
+  await api.domain(a,'properties.view',{},403);
+  await api.domain(b,'properties.view');
+});

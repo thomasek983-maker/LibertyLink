@@ -9,6 +9,11 @@
 #include <string_view>
 #include <sys/stat.h>
 #include <unistd.h>
+#if defined(__APPLE__)
+#include <crt_externs.h>
+#else
+extern char** environ;
+#endif
 
 namespace llmp_community {
 namespace fs = std::filesystem;
@@ -35,12 +40,46 @@ inline bool empty_dir(const fs::path& path) {
     fs::directory_iterator first(path,ec);
     return !ec&&first==fs::directory_iterator{};
 }
+// Match the exact Swift launcher envp. An unexpected or duplicate variable
+// may carry credentials, loader configuration, or story/LAN/trainer flags.
+inline bool exact_probe_env() {
+    constexpr std::array required{"PATH","XDG_DATA_HOME","HOME","TMPDIR","XDG_CONFIG_HOME","XDG_CACHE_HOME",
+        "LLMP_COMMUNITY_ISOLATED_ROOT","LLMP_COMMUNITY_PROFILE_PROBE","GTAIV_SAVE_SYNC","GTAIV_ACHIEVEMENTS",
+        "GTAIV_STEAM_ACHIEVEMENTS","GTAIV_TRAINER","GTAIV_CONTINUE","GTAIV_SKIP_INTRO","GTAIV_MODS"};
+    constexpr std::array optional{"LANG","LC_ALL","LC_CTYPE","TZ"};
+    std::array<bool,required.size()> found{};
+    std::array<bool,optional.size()> locale{};
+#if defined(__APPLE__)
+    char** variables=*_NSGetEnviron();
+#else
+    char** variables=::environ;
+#endif
+    if(!variables)return false;
+    for(char** p=variables;*p;++p){
+        const std::string_view item(*p);const auto equal=item.find('=');
+        if(equal==std::string_view::npos)return false;
+        const auto key=item.substr(0,equal);const auto val=item.substr(equal+1);
+        bool match=false;
+        for(size_t i=0;i<required.size();++i)if(key==required[i]){
+            if(found[i])return false;
+            found[i]=true;match=true;break;
+        }
+        if(!match)for(size_t i=0;i<optional.size();++i)if(key==optional[i]){
+            if(locale[i]||val.size()>256)return false;
+            locale[i]=true;match=true;break;
+        }
+        if(!match)return false;
+    }
+    for(bool seen:found)if(!seen)return false;
+    return std::string_view(value("PATH"))=="/usr/bin:/bin";
+}
 // No credentials, normal LAN env, trainer, external mods or save-sync flags.
 // The root and each child must be an actual owner-only directory with no prior files.
 // Only static diagnostic codes are returned; never print local paths,
 // account details or any environment values.
 inline const char* probe_failure() noexcept {
     try {
+        if(!exact_probe_env())return "unexpected-probe-environment";
         if(std::string_view(value("LLMP_COMMUNITY_PROFILE_PROBE"))!="1")return "probe-mode";
         fs::path root(value("LLMP_COMMUNITY_ISOLATED_ROOT"));
         if(!private_canonical_dir(root))return "root-path-owner-mode";
@@ -62,10 +101,6 @@ inline const char* probe_failure() noexcept {
         for(const auto* k:{"GTAIV_SAVE_SYNC","GTAIV_ACHIEVEMENTS","GTAIV_STEAM_ACHIEVEMENTS",
                            "GTAIV_TRAINER","GTAIV_CONTINUE","GTAIV_SKIP_INTRO","GTAIV_MODS"})
             if(std::string_view(value(k))!="0")return k;
-        for(const auto* k:{"LLMP_NATIVE_HOST","LLMP_NATIVE_PORT","LLMP_NATIVE_VEHICLES","LLMP_AUTO_JOIN",
-                           "LLMP_LOCAL_BIND","LLMP_MENU_REQUEST","LLMP_MENU_TOKEN","LL_COMMUNITY_ORIGIN",
-                           "GTAIV_LOG","GTAIV_GAME_DIR","DYLD_INSERT_LIBRARIES"})
-            if(std::getenv(k)!=nullptr)return k;
         return nullptr;
     } catch(...) {return "profile-probe-exception";}
 }

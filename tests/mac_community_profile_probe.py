@@ -14,7 +14,7 @@ with tempfile.TemporaryDirectory() as work:
     save.write_bytes(b'original fixture')
     category=root/'community-sessions'
     category.mkdir(mode=0o700)
-    env={}
+    env={"PATH":"/usr/bin:/bin"}
     leaves=('data','home','tmp','config','cache')
     account=root/'community-sessions'/str(uuid.uuid4())
     account.mkdir(mode=0o700)
@@ -33,8 +33,13 @@ with tempfile.TemporaryDirectory() as work:
     assert result({},arg)==2 and result({})==3
     for changes in ({'GTAIV_TRAINER':'1'},{'GTAIV_SAVE_SYNC':'1'},{'LLMP_NATIVE_HOST':'127.0.0.1'},
                     {'XDG_DATA_HOME':str(story)},{'HOME':str(root)},{'GTAIV_LOG':str(save)},
-                    {'LLMP_COMMUNITY_PROFILE_PROBE':'0'},{'LL_COMMUNITY_ORIGIN':'https://example.invalid'}):
+                    {'LLMP_COMMUNITY_PROFILE_PROBE':'0'},{'LL_COMMUNITY_ORIGIN':'https://example.invalid'},
+                    {'TOKEN':'fixture-secret'},{'UNEXPECTED':'fixture'},{'PATH':'/tmp:/usr/bin'},
+                    {'LC_CTYPE':'x'*257},{'LD_PRELOAD':'/nonexistent'}):
         assert result(env|changes,arg)==2,changes
+    assert result(env|{'LANG':'C','TZ':'UTC'},arg)==0
+    for key in ('PATH','HOME','GTAIV_MODS'):
+        assert result({k:v for k,v in env.items() if k!=key},arg)==2
     (account/'data'/'story').mkdir()
     assert result(env,arg)==2
     (account/'data'/'story').rmdir()
