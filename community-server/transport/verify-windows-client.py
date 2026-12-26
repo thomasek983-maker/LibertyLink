@@ -115,7 +115,7 @@ def fake_listener(stack, ctx, malformed):
     l = stack.enter_context(socket.socket())
     l.bind((host, 0))
     l.listen(1)
-    l.settimeout(45)
+    l.settimeout(90)
     def worker():
         try:
             raw, _ = l.accept()
@@ -165,14 +165,11 @@ with tempfile.TemporaryDirectory() as d, contextlib.ExitStack() as stack:
     t = threading.Thread(target=server.serve_forever, daemon=True)
     t.start()
     stack.callback(server.shutdown)
-    untrusted = fake_listener(stack, tls_context(badcrt, badkey), False)
-    wrong = fake_listener(stack, tls_context(wrongcrt, wrongkey), False)
-    tls12 = fake_listener(stack, tls_context(crt, key, legacy=True), False)
-    malformed = fake_listener(stack, tls_context(crt, key), True)
     project = root/'tests/community_lct1_client_fixture/Fixture.csproj'
-    subprocess.run(['dotnet', 'build', str(project), '--artifacts-path', str(root_tmp/'build')], check=True)
+    print('Building managed fixture', flush=True)
+    subprocess.run(['dotnet', 'build', str(project), '--artifacts-path', str(root_tmp/'build')],
+                   check=True, timeout=90)
     dll = next((root_tmp/'build/bin').rglob('Fixture.dll'))
-    cmd = ['dotnet', str(dll), str(port), str(untrusted), str(wrong), str(tls12), str(malformed)]
     if os.name == 'nt':
         # The production client uses OS certificate verification, not an accepting
         # validation callback. Only an ephemeral GitHub-hosted VM may install this
@@ -183,11 +180,27 @@ with tempfile.TemporaryDirectory() as d, contextlib.ExitStack() as stack:
             raise RuntimeError('Native Windows fixture executable required')
         for trusted_root in (crt, wrongcrt):
             fingerprint = subprocess.check_output(['openssl','x509','-in',str(trusted_root),'-noout','-fingerprint','-sha1'],
-                                                   text=True).split('=')[-1].strip().replace(':','')
-            stack.callback(subprocess.run, ['certutil','-user','-delstore','Root',fingerprint],
-                           check=True, stdout=subprocess.DEVNULL)
-            subprocess.run(['certutil','-user','-addstore','Root',str(trusted_root)],check=True,stdout=subprocess.DEVNULL)
+                                                   text=True, timeout=10).split('=')[-1].strip().replace(':','')
+            if len(fingerprint) != 40 or any(c not in '0123456789ABCDEFabcdef' for c in fingerprint):
+                raise RuntimeError('Invalid fixture certificate fingerprint')
+            # CurrentUser Root can raise a modal approval dialog on Windows.
+            # Use only the disposable hosted VM's LocalMachine Root, with the
+            # exact generated certificate removed on every normal/failed exit.
+            print(f'Installing temporary fixture trust: {trusted_root.name}', flush=True)
+            stack.callback(subprocess.run, ['certutil','-delstore','Root',fingerprint],
+                           check=True, timeout=20)
+            subprocess.run(['certutil','-f','-addstore','Root',str(trusted_root)],
+                           check=True, timeout=20)
+    # Start expiring test listeners only after the managed build and trust setup.
+    print('Starting TLS rejection fixtures', flush=True)
+    untrusted = fake_listener(stack, tls_context(badcrt, badkey), False)
+    wrong = fake_listener(stack, tls_context(wrongcrt, wrongkey), False)
+    tls12 = fake_listener(stack, tls_context(crt, key, legacy=True), False)
+    malformed = fake_listener(stack, tls_context(crt, key), True)
+    cmd = ['dotnet', str(dll), str(port), str(untrusted), str(wrong), str(tls12), str(malformed)]
+    if os.name == 'nt':
         cmd.append(str(Path(sys.argv[2]).resolve()))
-    subprocess.run(cmd, check=True,
+    print('Running managed TLS and native IPC fixture', flush=True)
+    subprocess.run(cmd, check=True, timeout=180,
         env=dict(os.environ, SSL_CERT_FILE=str(trust), NO_PROXY=host, no_proxy=host,
                  LL_COMMUNITY_ORIGIN=f'https://{host}:{server.server_port}'))
