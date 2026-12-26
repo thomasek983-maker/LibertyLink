@@ -94,8 +94,13 @@ function App() {
   const [directory, setDirectory] = useState<DirectoryState>({kind: "loading"});
   const [lanState, setLanState] = useState<"loading" | "ready" | "error">("loading");
   const [lanCheckedAt, setLanCheckedAt] = useState<number | null>(null);
+  const [selectedLan, setSelectedLan] = useState<{host:string;port:number;generation:number}|null>(null);
   const directoryGeneration = useRef(0);
   const lanGeneration = useRef(0);
+  const selectedAtCurrentScan=selectedLan?.generation===lanGeneration.current;
+  const selectionStale=!!selectedLan && !selectedAtCurrentScan &&
+    selectedLan.host===settings.host && selectedLan.port===settings.port;
+  const saveQueue=useRef<Promise<void>>(Promise.resolve());
   const cz = settings.language === "cs";
   const tr = (en: string, cs: string) => cz ? cs : en;
   const advancedPages = ["gameSetup", "mods", "diagnostics", "keybinds", "players"] as const;
@@ -147,7 +152,7 @@ function App() {
     setLanCheckedAt(null);
     setServers([]);
     try {
-      const values = await invoke<ServerInfo[]>("discover_servers", { target });
+      const values = checkedLanRows(await invoke<unknown>("discover_servers", { target }));
       if (lanGeneration.current !== current) return;
       setServers(values);
       setLanState("ready");
@@ -239,11 +244,18 @@ function App() {
       setGameCheck(null);
     }
     setSettings(next);
-    try { await invoke("save_settings", { settings: next }); }
-    catch (error) { notify("Could not save settings: " + String(error)); }
+    const pending=saveQueue.current.then(async ()=>{
+      try { await invoke("save_settings", { settings: next }); }
+      catch { notify("Could not save settings."); }
+    });
+    saveQueue.current=pending;
+    await pending;
   }
 
-  function patch(partial: Partial<Settings>) { void save({ ...settings, ...partial }); }
+  function patch(partial: Partial<Settings>) {
+    if (("host" in partial && partial.host!==settings.host)||("port" in partial && partial.port!==settings.port)) setSelectedLan(null);
+    void save({ ...settings, ...partial });
+  }
 
   async function scan() {
     if (busy) return;
@@ -267,8 +279,11 @@ function App() {
 
   // Server selection never starts GTA IV. Only the explicit LAN Play action
   // can call the packaged native engine, which owns all save protection.
-  function selectLanServer(host: string, port: number) {
-    patch({ host, port });
+  function selectLanServer(server: ServerInfo) {
+    if(lanState!=="ready"||server.players>=server.cap||
+       !servers.some(row=>row.ip===server.ip&&row.port===server.port&&row.players<row.cap)) return;
+    setSelectedLan({host:server.ip,port:server.port,generation:lanGeneration.current});
+    void save({...settings,host:server.ip,port:server.port});
     setPage("servers");
     notify(tr("LAN server selected", "LAN server vybrán"));
   }
@@ -282,8 +297,8 @@ function App() {
     bridgeUnavailable:tr("PACKAGE UNAVAILABLE","BALÍČEK NEDOSTUPNÝ")
   } satisfies Record<GameInstallState,string>)[gameStatus.state];
   const canLaunchLan = nativeLanReady && !nativeGameActive && !busy &&
-    moduleReady && !!settings.gamePath.trim() && trustedLanAddress(settings.host) &&
-    Number.isInteger(settings.port) && settings.port >= 1024 && settings.port <= 65535 &&
+    moduleReady && !selectionStale && !!settings.gamePath.trim() && trustedLanAddress(settings.host) && validLanNickname(settings.nickname) &&
+    Number.isInteger(settings.port) && settings.port >= 1024 && settings.port <= 65535 && settings.port!==27891 &&
     interfaces.some(item => trustedLanAddress(item.ip) && (!settings.bindIp || settings.bindIp === item.ip));
   async function launchLan() {
     if (!canLaunchLan) return;
@@ -320,7 +335,8 @@ function App() {
         rules: { ...defaults.serverRules, public:false }
       });
       setServerStatus({ running: true, pid: result.pid });
-      setSettings(current => ({ ...current, host: settings.bindIp }));
+      setSelectedLan(null);
+      void save({...settings,host:settings.bindIp});
       log("LAN relay started at " + result.endpoint);
       notify("LAN server started");
       setHostOpen(false);
@@ -428,7 +444,7 @@ function App() {
                 <div className="browser-toolbar"><div className="search-field"><Search size={16}/><input aria-label={tr("Filter LAN servers","Filtrovat LAN servery")} placeholder={tr("Filter by address…","Filtrovat podle adresy…")} value={directHost} onChange={event => setDirectHost(event.target.value)} /></div></div>
                 {lanState === "loading" ? <EmptyState icon={<RefreshCw size={20}/>} title={tr("Discovering LAN…","Hledám LAN…")} detail={tr("Checking local network and virtual LAN adapters.","Kontroluji síť a virtuální LAN adaptéry.")}/> :
                   lanState === "error" ? <EmptyState icon={<AlertTriangle size={22}/>} title={tr("LAN discovery failed","Vyhledávání LAN selhalo")} detail={tr("Refresh the list or enter a known private address.","Obnov seznam nebo zadej známou privátní adresu.")}/> :
-                  matchingServers.length ? <div className="server-list">{matchingServers.map(server => <ServerRow key={server.ip + ":" + server.port} server={server} selected={settings.host === server.ip && settings.port === server.port} language={settings.language} onSelect={() => selectLanServer(server.ip,server.port)} />)}</div> :
+                  matchingServers.length ? <div className="server-list">{matchingServers.map(server => <ServerRow key={server.ip + ":" + server.port} server={server} selected={selectedAtCurrentScan && selectedLan?.host===server.ip && selectedLan?.port===server.port} language={settings.language} onSelect={() => selectLanServer(server)} />)}</div> :
                   <EmptyState icon={<Network size={22}/>} title={directHost ? tr("No matching LAN server","Žádný odpovídající LAN server") : tr("No LAN servers found","Nenalezeny žádné LAN servery")} detail={tr("Start a local server or use Quick Connect with a friend's private address.","Hostuj lokální server nebo zadej privátní adresu kamaráda.")}/>}
               </Panel>
               <div className="server-browser-side">
@@ -437,9 +453,11 @@ function App() {
                   <Field label={tr("SERVER IP","IP SERVERU")}><input value={settings.host} onChange={event => patch({host:event.target.value})} placeholder="192.168.1.10" /></Field>
                   <Field label={tr("PORT","PORT")}><input value={settings.port || ""} type="number" min={1024} max={65535} onChange={event => patch({port:Number(event.target.value)})} /></Field>
                   <Field label={tr("NICKNAME","PŘEZDÍVKA")}><input value={settings.nickname} onChange={event => patch({nickname:event.target.value})} maxLength={24} /></Field>
+                  {selectionStale && <div className="notice-box" role="status"><AlertTriangle size={17}/><span>{tr("LAN list changed. Select a current server again, or explicitly use this direct address.","Seznam LAN se změnil. Znovu vyber aktuální server nebo potvrď přímou adresu.")}</span></div>}
+                  {selectionStale && <button className="button button-secondary server-connect-button" onClick={()=>setSelectedLan(null)} disabled={!!busy}>{tr("USE DIRECT ADDRESS","POUŽÍT PŘÍMOU ADRESU")}</button>}
                   <button className="button button-primary server-connect-button" disabled={!canLaunchLan} title={tr("Verify module, LAN and local story-save snapshot, then request GTA IV launch.","Ověřit modul, LAN a zálohu příběhového savu, poté spustit GTA IV.")} onClick={() => void launchLan()}>{nativeLanReady ? <Play size={16}/> : <LockKeyhole size={16}/>} {busy === "launch" ? tr("PREPARING GAME","PŘIPRAVUJI HRU") : nativeGameActive ? tr("GAME STARTING / ACTIVE","HRA STARTUJE / BĚŽÍ") : nativeLanReady ? tr("PLAY / JOIN LAN","HRÁT / PŘIPOJIT LAN") : tr("LAUNCH LOCKED","SPUŠTĚNÍ UZAMČENO")}</button>
-                  <div className="server-browser-note" role="status">{!nativeLanReady ? tr("Integrated Windows package required.","Je vyžadován integrovaný Windows balíček.") : !settings.gamePath.trim() ? tr("Choose your GTA IV folder first.","Nejprve vyber složku GTA IV.") : !moduleReady ? tr("Verify and install the current module in Game Setup.","Ověř a nainstaluj aktuální modul v Nastavení hry.") : !trustedLanAddress(settings.host) ? tr("Enter a private LAN address.","Zadej privátní LAN adresu.") : !interfaces.some(item => trustedLanAddress(item.ip) && (!settings.bindIp || settings.bindIp === item.ip)) ? tr("Choose an available network interface in Settings.","Vyber dostupný síťový adaptér v Nastavení.") : tr("LAN uses your local story world and verifies a local save snapshot. Not Community.","LAN používá tvůj lokální příběhový svět a ověřuje zálohu savu. Nejde o komunitu.")}</div>
-                  <button className="button button-secondary server-connect-button" disabled={!!busy || !trustedLanAddress(settings.host) || settings.port < 1024 || settings.port > 65535 || !Number.isInteger(settings.port)} onClick={() => void runDiagnostics()}><Activity size={15}/>{tr("TEST CONNECTION","OTESTOVAT SPOJENÍ")}</button>
+                  <div className="server-browser-note" role="status">{!nativeLanReady ? tr("Integrated Windows package required.","Je vyžadován integrovaný Windows balíček.") : !settings.gamePath.trim() ? tr("Choose your GTA IV folder first.","Nejprve vyber složku GTA IV.") : !moduleReady ? tr("Verify and install the current module in Game Setup.","Ověř a nainstaluj aktuální modul v Nastavení hry.") : selectionStale ? tr("Confirm the current endpoint before joining.","Před připojením potvrď aktuální adresu.") : !trustedLanAddress(settings.host) ? tr("Enter a private LAN address.","Zadej privátní LAN adresu.") : settings.port===27891 ? tr("27891 is the discovery port, not a game port.","27891 je vyhledávací port, ne herní port.") : !validLanNickname(settings.nickname) ? tr("Use up to 24 ASCII letters, digits, spaces, - or _ without leading or trailing spaces.","Přezdívka může mít nejvýše 24 ASCII znaků, bez mezery na začátku či konci.") : !interfaces.some(item => trustedLanAddress(item.ip) && (!settings.bindIp || settings.bindIp === item.ip)) ? tr("Choose an available network interface in Settings.","Vyber dostupný síťový adaptér v Nastavení.") : tr("LAN uses your local story world and verifies a local save snapshot. Not Community.","LAN používá tvůj lokální příběhový svět a ověřuje zálohu savu. Nejde o komunitu.")}</div>
+                  <button className="button button-secondary server-connect-button" disabled={!!busy || !trustedLanAddress(settings.host) || settings.port < 1024 || settings.port > 65535 || settings.port===27891 || !Number.isInteger(settings.port)} onClick={() => void runDiagnostics()}><Activity size={15}/>{tr("TEST CONNECTION","OTESTOVAT SPOJENÍ")}</button>
                   {diagnostic && <span className={"server-test-result " + (diagnostic.success ? "good-text":"bad-text")}>{diagnostic.success ? tr("LLN3 preflight passed","LLN3 kontrola prošla") : tr("Preflight failed","Kontrola selhala")}</span>}
                 </Panel>
                 <Panel>
@@ -568,10 +586,27 @@ function trustedLanAddress(value: string) {
   const [a,b] = octets.map(Number);
   return a === 10 || (a === 172 && b >= 16 && b <= 31) || (a === 192 && b === 168) || (a === 100 && b >= 64 && b <= 127);
 }
+function validLanNickname(value:string):boolean {return value.length<=24&&!value.startsWith(" ")&&!value.endsWith(" ")&&/^[A-Za-z0-9 _-]*$/.test(value);}
+function checkedLanRows(value:unknown):ServerInfo[] {
+  if(!Array.isArray(value)||value.length>256) throw new Error("Invalid discovery response");
+  const unique=new Map<string,ServerInfo>();const duplicates=new Set<string>();
+  for(const item of value) {
+    if(!item||typeof item!=="object")continue;
+    const {ip,port,players,cap,pingMs}=item as Partial<ServerInfo>;
+    if(typeof ip!=="string"||!trustedLanAddress(ip)||typeof port!=="number"||!Number.isInteger(port)||port<1024||port>65535||
+       port===27891||cap!==4||typeof players!=="number"||!Number.isInteger(players)||players<0||players>cap||
+       typeof pingMs!=="number"||!Number.isFinite(pingMs)||pingMs<0||pingMs>60000)continue;
+    const key=ip+":"+port;if(unique.has(key)){duplicates.add(key);continue;}
+    unique.set(key,{ip,port,players,cap,pingMs});
+  }
+  return [...unique.entries()].filter(([key])=>!duplicates.has(key)).map(([,row])=>row);
+}
 function ServerRow({ server, onSelect, selected, language }: { server: ServerInfo; onSelect: () => void; selected: boolean; language: string }) {
   const cs = language === "cs";
-  return <button className={"server-row " + (selected ? "server-row-selected" : "")} aria-pressed={selected} onClick={onSelect}><div className="server-symbol"><Server size={17} /></div><div className="server-main"><strong>{cs ? "LAN relace" : "LAN session"}</strong><span>{server.ip}:{server.port}</span></div><div className="server-metric"><Users size={14} /><span>{server.players}/{server.cap}</span></div><div className="server-metric"><Activity size={14} /><span>{server.pingMs} ms</span></div><span className="join-label">{selected ? cs ? "VYBRÁNO" : "SELECTED" : cs ? "VYBRAT" : "SELECT"} {selected ? <Check size={14}/> : <ArrowRight size={14} />}</span></button>;
+  const full=server.players===server.cap;
+  return <button className={"server-row " + (selected ? "server-row-selected " : "")+(full?"server-row-full":"")} aria-pressed={selected} disabled={full} onClick={onSelect}><div className="server-symbol"><Server size={17} /></div><div className="server-main"><strong>{cs ? "LAN relace" : "LAN session"}</strong><span>{server.ip}:{server.port}</span></div><div className="server-metric"><Users size={14} /><span>{server.players}/{server.cap}</span></div><div className="server-metric"><Activity size={14} /><span>{server.pingMs} ms</span></div><span className="join-label">{full?(cs?"PLNO":"FULL"):selected?(cs?"VYBRÁNO":"SELECTED"):(cs?"VYBRAT":"SELECT")} {full?<LockKeyhole size={14}/>:selected?<Check size={14}/>:<ArrowRight size={14}/>}</span></button>;
 }
+
 function EmptyState({ icon, title, detail, action }: { icon: React.ReactNode; title: string; detail: string; action?: React.ReactNode }) {
   return <div className="empty-state"><div className="empty-icon">{icon}</div><strong>{title}</strong><p>{detail}</p>{action}</div>;
 }

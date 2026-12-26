@@ -606,7 +606,7 @@ async fn lan_play(app:AppHandle, game_path:String, host:String, port:u16,
     #[cfg(windows)] {
         tauri::async_runtime::spawn_blocking(move || {
             let ip=valid_local_ip(&host)?;
-            if port<1024 || !valid_nickname(&nickname) || !["cs","en"].contains(&language.as_str()) {
+            if port<1024 || port==27891 || !valid_nickname(&nickname) || !["cs","en"].contains(&language.as_str()) {
                 return Err("Invalid LAN port, nickname or language.".into());
             }
             let bind=local_bind(&app,&bind_ip)?;

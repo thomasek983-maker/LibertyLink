@@ -1,9 +1,10 @@
 # Official Community activity engine (isolated candidate)
 
 **Status:** real tested server-side state and account-bound SQLite receipts;
-not a live game feature. The module is not imported by the HTTP API, the LAN
-relay or the loopback LCT1 fixture, and it opens no listener. It is disabled
-by default. It neither touches GTA saves nor awards GTA money. Native profile
+not a live game feature. The protected, explicitly configured internal domain
+adapter can compose this engine; it is not a public player API and the LAN
+relay/loopback LCT1 fixture do not supply trusted native evidence. This module
+opens no listener and is disabled by default. It neither touches GTA saves nor awards GTA money. Native profile
 isolation, actual vehicle ownership/model identity and verified driver/runner
 positions must be demonstrated on Windows and macOS before activation.
 
@@ -21,7 +22,31 @@ The official server defines an immutable versioned route ID, kind, ordered
 coordinates, radius, time limit and fixed point award. No catalog is invented
 from unsupported GTA coordinates; only fixture routes are supplied in tests.
 Changing a course must allocate a new route ID so historical best times remain
-comparable. Verified in-game maps, course choice, route rendering, simultaneous
+comparable. When activities are explicitly enabled, the database pins each
+route ID in `community_activity_route_versions` to a canonical version-1 JSON
+definition and its SHA-256 fingerprint. This includes kind, ordered checkpoint
+coordinates, radius, time limit and points: changing any of them under the
+same ID fails startup. Object key order and equivalent finite numbers do not
+change the fingerprint. Omitting a route retires it from the active catalog,
+not from the ledger; the exact definition can be reintroduced later, or a
+changed course can use a new ID. Catalog pinning is transactional and never
+silently updates a prior pin. No coordinates or fingerprints originate from
+player messages.
+
+On migration from a database containing pre-pin receipts, the old receipts
+retain their existing ID, elapsed time and points. Their missing definition
+cannot be inferred from a new config or reward record. Each unknown ID receives
+a permanent `legacy_unknown` registry entry; using it again fails activation
+with `legacy-route-definition-unknown`. The operator must configure a **new**
+route ID, not rename or delete historical receipts. These migration entries
+persist even when a conflicting catalog is rejected or an account is later
+deleted. Existing totals/best times and last receipts remain readable under
+the historic IDs. New receipts require the exact pinned fingerprint, kind and
+points; a downgraded unpinned writer is rejected by SQLite. The registry also
+rejects replacing or editing route pins. Back up and restore the ledger and
+route-version table together (the POSIX snapshot fixture verifies both).
+
+Verified in-game maps, course choice, route rendering, simultaneous
 races/leaderboards and other minigames are separate integration tasks.
 
 ## In-process adapter contract v1 (no socket or HTTP fields allocated)
@@ -30,12 +55,12 @@ Instantiate the activity engine once per official Community issuer/database,
 with the issuer's existing native-entry profile tables and foreign keys enabled:
 
 ```js
-// Deliberately not connected to server.mjs today.
+// In-process contract used by the explicitly guarded domain constructor.
 const activities = createActivities(db, {
   enabled: true,
   routes: trustedOperatorRouteCatalog,
   maxTracked: 4,
-  verifyCurrent: data => entry.verify(data, false),
+  verifyCurrent: data => entry.inspect(data),
   clock: () => performance.now(),
   wallClock: Date.now,
 });

@@ -71,16 +71,29 @@ xcrun swiftc -disable-sandbox -swift-version 5 -D LL_DASHBOARD_PREVIEW \
   desktop/macos/MacCommunityProfile.swift tests/macos_dashboard_preview.swift \
   -o "$tmp/dashboard-preview"
 "$tmp/dashboard-preview" "$tmp/previews"
+python3 tests/verify-macos-dashboard-preview.py "$tmp/previews"
 python3 tests/macos_community_account_test.py
 ```
 
 The preview renders the same real view via SwiftUI ImageRenderer (not a drawn
-mockup). It renders four labeled **SYNTHETIC PREVIEW** PNGs: normal English
+mockup). Because macOS ImageRenderer omits AppKit-backed ScrollView subtrees,
+the compile-only preview uses the exact same page cards in a static clipped
+viewport at the proposed window width and height. Shipped ScrollView remains
+interactive and unchanged. It renders four labeled **SYNTHETIC PREVIEW** PNGs: normal English
 server layout, Czech setup-required layout, compact empty state, and Czech host
 state. The compile-only injection uses disposable data, no live discovery,
 no account network, no actual game/profile/save access, no diagnostic timer or
 sender, and no real account credentials. The fixture's temporary diagnostics
 sink is blocked. The shipped package does not define this build flag.
+
+Before writing any artifact the executable verifies central-content pixel
+variation, bright details and coverage across at least three of five vertical
+bands, excluding the sidebar, top bar and footer. The independent standard-
+library Python verifier checks the same threshold and can inspect downloaded
+artifacts without Swift or AppKit. Its self-test rejects a uniform blank and
+a lone heading; it also rejected every actual blank PNG from the earlier
+ARM64 run 51959716334 (uniform RGB 28,30,34 in the central rectangle).
+Both checks must pass; visual review still matters.
 
 Review the PNGs for text clipping, responsive layout, contrast, correct
 blocked/verified states and right-column availability. ImageRenderer may not

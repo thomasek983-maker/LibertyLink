@@ -35,6 +35,7 @@ NETWORK=(
     'lan_chat_client_test','lan_social_client_test','relay_terminal_lifecycle_integration',
     'zombie_preview_client_test','session_admin_client_test','relay_expanded_mission_coverage_integration',
     'taxi_job_client_test','f3_party_race_lifecycle','lan_menu_connection_test','online_minigame_config_relay_test',
+    'relay_waypoint_lifecycle_integration',
 )
 RESTART=("relay_acl_restart_integration",)
 TESTS=PURE+NETWORK+RESTART

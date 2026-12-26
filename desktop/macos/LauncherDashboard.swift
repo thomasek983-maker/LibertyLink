@@ -304,11 +304,33 @@ private struct StatusChip: View {
         .overlay(alignment: .top) { Rectangle().fill(Color.white.opacity(0.055)).frame(height: 1) }
     }
 
+    // ImageRenderer does not render macOS AppKit-backed ScrollView subtrees.
+    // The preview builds the exact same page content in a clipped static viewport;
+    // production keeps the actual interactive native ScrollView and its layout.
+    @ViewBuilder private func dashboardScroll<Content: View>(@ViewBuilder content: () -> Content) -> some View {
+        #if LL_DASHBOARD_PREVIEW
+        if isPreview {
+            let page = content()
+            GeometryReader { geometry in
+                page
+                    .frame(width: geometry.size.width, alignment: .topLeading)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .frame(width: geometry.size.width, height: geometry.size.height, alignment: .topLeading)
+                    .clipped()
+            }
+        } else {
+            ScrollView { content() }
+        }
+        #else
+        ScrollView { content() }
+        #endif
+    }
+
     @ViewBuilder private var pageContent: some View {
         switch activePage {
         case .servers: sessionBrowserPage
         case .host:
-            ScrollView {
+            dashboardScroll {
                 VStack(alignment: .leading, spacing: 16) {
                     hostCard
                     Button { changePage(.servers) } label: {
@@ -317,7 +339,7 @@ private struct StatusChip: View {
                 }.padding(28)
             }
         case .community:
-            ScrollView {
+            dashboardScroll {
                 VStack(alignment: .leading, spacing: 16) {
                     CommunityCard(account: community, cz: cz)
                     Button { changePage(.servers) } label: {
@@ -333,7 +355,7 @@ private struct StatusChip: View {
     }
 
     private var sessionBrowserPage: some View {
-        ScrollView {
+        dashboardScroll {
             VStack(alignment: .leading, spacing: 16) {
                 HStack(alignment: .center, spacing: 12) {
                     VStack(alignment: .leading, spacing: 5) {
@@ -628,7 +650,7 @@ private struct StatusChip: View {
     }
 
     private var gameSetupPage: some View {
-        ScrollView {
+        dashboardScroll {
             VStack(alignment: .leading, spacing: 18) {
                 LibertyCard(title: cz ? "INSTALACE GTA IV" : "GTA IV INSTALLATION", detail: "Native Apple Silicon · Liberty Pro Max · GTA IV 1.0.8.0") {
                     HStack {
@@ -702,7 +724,7 @@ private struct StatusChip: View {
     }
 
     private var keybindsPage: some View {
-        ScrollView {
+        dashboardScroll {
             VStack(alignment: .leading, spacing: 16) {
                 LibertyCard(title: cz ? "VÝCHOZÍ KLÁVESY HRY" : "DEFAULT IN-GAME KEYS", detail: cz ? "Aktuální mapování 0.4.0 — zatím není editovatelné." : "Current 0.4.0 mappings — not editable yet.") {
                     keyRow("F10", cz ? "Multiplayer menu" : "Multiplayer menu")
@@ -716,7 +738,7 @@ private struct StatusChip: View {
     }
 
     private var settingsPage: some View {
-        ScrollView {
+        dashboardScroll {
             VStack(alignment: .leading, spacing: 16) {
                 LibertyCard(title: cz ? "NASTAVENÍ KLIENTA" : "CLIENT TOOLS") {
                     ForEach([DashboardPage.gameSetup, .community, .diagnostics, .keybinds]) { page in

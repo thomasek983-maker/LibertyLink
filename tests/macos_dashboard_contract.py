@@ -77,4 +77,20 @@ assert "runDiagnostics(launchHost, launchPort)" in installer and 'env["LLMP_NATI
 assert "guard !isPreview else { return }" in ui
 assert "SYNTHETIC PREVIEW" in ui and "#if LL_DASHBOARD_PREVIEW" in ui
 assert "#if !LL_DASHBOARD_PREVIEW" in installer
+# ImageRenderer cannot render the Mac's AppKit-backed ScrollView. The
+# compile-flag-only static viewport must use exactly the shared production
+# cards and not invent an alternate screenshot layout or fake labels.
+wrapper = section("private func dashboardScroll", "@ViewBuilder private var pageContent:")
+assert "#if LL_DASHBOARD_PREVIEW" in wrapper and "if isPreview" in wrapper
+assert "let page = content()" in wrapper and "GeometryReader" in wrapper and ".clipped()" in wrapper
+assert "#else\n        ScrollView { content() }" in wrapper
+assert "dashboardScroll {" in browser
+pages = section("private var pageContent:", "private var sessionBrowserPage:")
+assert "case .host:\n            dashboardScroll {" in pages and "hostCard" in pages
+fixture = (root / "tests/macos_dashboard_preview.swift").read_text(encoding="utf-8")
+assert "LibertyLinkDashboard(preview:state" in fixture and "ImageRenderer(content:view)" in fixture
+for state in (".ready", ".setup", ".empty", ".host"): assert "(" + state in fixture
+assert "try verifyMainContent(image,name:name)" in fixture
+assert fixture.index("try verifyMainContent(image,name:name)") < fixture.index("try data.write(to:output")
+assert "populatedBands >= 3" in fixture and "variance >= 0.0008" in fixture
 print("Mac server-first dashboard source contract passed (not SwiftUI build or live gameplay).")

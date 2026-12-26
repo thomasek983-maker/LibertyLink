@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-only
 // Official Community activity engine. In-process trusted adapter interface ONLY.
 // This module opens no listener and implements no GTA native, LAN or Story path.
-import { randomBytes } from 'node:crypto';
+import { createHash, randomBytes } from 'node:crypto';
 
 const scope = Object.freeze({version:1, server:'official-community', context:'Community', mode:'Freeroam'});
 const permissions = Object.freeze({lanHost:false,trainer:false,admin:false,op:false,campaign:false});
@@ -52,6 +52,98 @@ function evidenceCopy(e){return {...e,position:[...e.position]};}
 function routeView(route){return {id:route.id,kind:route.kind,radiusM:route.radiusM,timeLimitMs:route.timeLimitMs,
   points:route.points,checkpoints:route.checkpoints.map(p=>[...p])};}
 
+// Durable route IDs are version identifiers, not mutable names. Canonical
+// field order is fixed by routeView; JSON normalizes equivalent finite numbers
+// (including -0), but retains ordered checkpoints and all scoring parameters.
+function routeDefinition(route){
+  const definition=JSON.stringify({version:1,...routeView(route)});
+  return {definition,fingerprint:createHash('sha256').update(definition,'utf8').digest('hex')};
+}
+function ownTransaction(db,work){
+  // BEGIN outside catch: never roll back a transaction owned by the caller.
+  db.exec('BEGIN IMMEDIATE');
+  try{const result=work();db.exec('COMMIT');return result;}
+  catch(error){if(db.isTransaction!==false)try{db.exec('ROLLBACK');}catch{}throw error;}
+}
+function migrateActivitySchema(db){
+  ownTransaction(db,()=>{
+    db.exec(`CREATE TABLE IF NOT EXISTS community_activity_receipts (
+      run_id TEXT PRIMARY KEY NOT NULL,
+      account_id TEXT NOT NULL REFERENCES community_profiles(account_id) ON DELETE CASCADE,
+      profile TEXT NOT NULL REFERENCES community_profiles(profile) ON DELETE CASCADE,
+      route_id TEXT NOT NULL,
+      kind TEXT NOT NULL CHECK(kind IN ('Taxi','Cargo','Race','CheckpointSprint')),
+      elapsed_ms INTEGER NOT NULL CHECK(elapsed_ms>=0 AND elapsed_ms<=1800000),
+      points INTEGER NOT NULL CHECK(points>0 AND points<=100000),
+      completed INTEGER NOT NULL CHECK(completed>=0),
+      route_fingerprint TEXT CHECK(route_fingerprint IS NULL OR length(route_fingerprint)=64)
+    );
+    CREATE INDEX IF NOT EXISTS community_activity_owner ON community_activity_receipts(account_id,profile,completed);
+    CREATE INDEX IF NOT EXISTS community_activity_best ON community_activity_receipts(account_id,profile,route_id,elapsed_ms);
+    CREATE INDEX IF NOT EXISTS community_activity_receipt_route ON community_activity_receipts(route_id);`);
+    if(!db.prepare('PRAGMA table_info(community_activity_receipts)').all().some(c=>c.name==='route_fingerprint')){
+      // Old receipts never stored the route geometry. Preserve them verbatim;
+      // NULL explicitly means the historical definition is unknown.
+      db.exec('ALTER TABLE community_activity_receipts ADD COLUMN route_fingerprint TEXT CHECK(route_fingerprint IS NULL OR length(route_fingerprint)=64)');
+    }
+    db.exec(`CREATE TABLE IF NOT EXISTS community_activity_route_versions (
+      route_id TEXT PRIMARY KEY NOT NULL,
+      legacy_unknown INTEGER NOT NULL CHECK(legacy_unknown IN (0,1)),
+      definition TEXT,
+      fingerprint TEXT,
+      kind TEXT,
+      points INTEGER,
+      CHECK((legacy_unknown=1 AND definition IS NULL AND fingerprint IS NULL AND kind IS NULL AND points IS NULL) OR
+        (legacy_unknown=0 AND definition IS NOT NULL AND fingerprint IS NOT NULL AND length(fingerprint)=64 AND
+          fingerprint NOT GLOB '*[^0-9a-f]*' AND kind IS NOT NULL AND kind IN ('Taxi','Cargo','Race','CheckpointSprint') AND
+          points IS NOT NULL AND typeof(points)='integer' AND points>=1 AND points<=100000))
+    );
+    INSERT INTO community_activity_route_versions(route_id,legacy_unknown)
+      SELECT DISTINCT r.route_id,1 FROM community_activity_receipts r
+      WHERE NOT EXISTS(SELECT 1 FROM community_activity_route_versions v WHERE v.route_id=r.route_id);`);
+    // A known definition can never legitimately have a pre-pin/different
+    // receipt. Refuse a corrupted or downgraded ledger rather than grouping
+    // incompatible records under an apparently valid best-time route ID.
+    if(db.prepare(`SELECT 1 FROM community_activity_receipts r JOIN community_activity_route_versions v ON v.route_id=r.route_id
+      WHERE v.legacy_unknown=0 AND (r.route_fingerprint IS NOT v.fingerprint OR r.kind IS NOT v.kind OR r.points IS NOT v.points) LIMIT 1`).get())
+      fail('receipt-route-version-invalid');
+    db.exec(`CREATE TRIGGER IF NOT EXISTS community_activity_route_version_no_update BEFORE UPDATE ON community_activity_route_versions
+      BEGIN SELECT RAISE(ABORT,'activity route version immutable'); END;
+    CREATE TRIGGER IF NOT EXISTS community_activity_route_version_no_delete BEFORE DELETE ON community_activity_route_versions
+      BEGIN SELECT RAISE(ABORT,'activity route version immutable'); END;
+    CREATE TRIGGER IF NOT EXISTS community_activity_route_version_no_replace BEFORE INSERT ON community_activity_route_versions
+      WHEN EXISTS(SELECT 1 FROM community_activity_route_versions v WHERE v.route_id=NEW.route_id)
+      BEGIN SELECT RAISE(ABORT,'activity route version immutable'); END;
+    CREATE TRIGGER IF NOT EXISTS community_activity_receipt_pin_required BEFORE INSERT ON community_activity_receipts
+      WHEN NEW.route_fingerprint IS NULL OR NOT EXISTS(SELECT 1 FROM community_activity_route_versions v WHERE
+        v.route_id=NEW.route_id AND v.legacy_unknown=0 AND v.fingerprint=NEW.route_fingerprint AND v.kind=NEW.kind AND v.points=NEW.points)
+      BEGIN SELECT RAISE(ABORT,'activity receipt route pin required'); END;
+    CREATE TRIGGER IF NOT EXISTS community_activity_receipt_no_update BEFORE UPDATE ON community_activity_receipts
+      BEGIN SELECT RAISE(ABORT,'activity receipt immutable'); END;
+    CREATE TRIGGER IF NOT EXISTS community_activity_receipt_no_replace BEFORE INSERT ON community_activity_receipts
+      WHEN EXISTS(SELECT 1 FROM community_activity_receipts r WHERE r.run_id=NEW.run_id)
+      BEGIN SELECT RAISE(ABORT,'activity receipt immutable'); END;`);
+  });
+}
+function pinActivityCatalog(db,catalog){
+  return ownTransaction(db,()=>{
+    const pins=new Map(),newRoutes=[];
+    const lookup=db.prepare('SELECT legacy_unknown,definition,fingerprint,kind,points FROM community_activity_route_versions WHERE route_id=?');
+    for(const route of catalog.values()){
+      const pin=routeDefinition(route),current=lookup.get(route.id);
+      if(current){
+        if(current.legacy_unknown===1)fail('legacy-route-definition-unknown');
+        if(current.legacy_unknown!==0||current.definition!==pin.definition||current.fingerprint!==pin.fingerprint||
+          current.kind!==route.kind||current.points!==route.points)fail('route-definition-changed');
+      }else newRoutes.push({route,...pin});
+      pins.set(route.id,pin.fingerprint);
+    }
+    const insert=db.prepare('INSERT INTO community_activity_route_versions(route_id,legacy_unknown,definition,fingerprint,kind,points) VALUES (?,0,?,?,?,?)');
+    for(const {route,definition,fingerprint} of newRoutes)insert.run(route.id,definition,fingerprint,route.kind,route.points);
+    return pins;
+  });
+}
+
 /**
  * `verifyCurrent` must synchronously return the current Entry v1 grant using
  * the *trusted adapter's* bound account + binding. Use non-renewing validation, e.g. b=>entry.inspect(b).
@@ -69,20 +161,13 @@ export function createActivities(db,{enabled=false,routes=[],verifyCurrent,clock
   const states=new Map();
   let lastTime=-1;
   let clockFault=false;
+  let routePins=new Map();
   if(enabled){
     if(db.prepare('PRAGMA foreign_keys').get().foreign_keys!==1) fail('foreign-keys-required');
-    db.exec(`CREATE TABLE IF NOT EXISTS community_activity_receipts (
-      run_id TEXT PRIMARY KEY NOT NULL,
-      account_id TEXT NOT NULL REFERENCES community_profiles(account_id) ON DELETE CASCADE,
-      profile TEXT NOT NULL REFERENCES community_profiles(profile) ON DELETE CASCADE,
-      route_id TEXT NOT NULL,
-      kind TEXT NOT NULL CHECK(kind IN ('Taxi','Cargo','Race','CheckpointSprint')),
-      elapsed_ms INTEGER NOT NULL CHECK(elapsed_ms>=0 AND elapsed_ms<=1800000),
-      points INTEGER NOT NULL CHECK(points>0 AND points<=100000),
-      completed INTEGER NOT NULL CHECK(completed>=0)
-    );
-    CREATE INDEX IF NOT EXISTS community_activity_owner ON community_activity_receipts(account_id,profile,completed);
-    CREATE INDEX IF NOT EXISTS community_activity_best ON community_activity_receipts(account_id,profile,route_id,elapsed_ms);`);
+    // Persist legacy-unknown tombstones even when a supplied catalogue is
+    // rejected. A later account deletion must not make old IDs reusable.
+    migrateActivitySchema(db);
+    routePins=pinActivityCatalog(db,catalog);
   }
   function ready(){if(!enabled)fail('activities-disabled');}
   function timeNow(){
@@ -174,8 +259,8 @@ export function createActivities(db,{enabled=false,routes=[],verifyCurrent,clock
       if(totals.completions>=MAX_HISTORY)fail('history-full');
       if(totals.latest!==null&&completed-totals.latest<COOLDOWN_MS)fail('cooldown');
       const r=db.prepare(`INSERT INTO community_activity_receipts
-         (run_id,account_id,profile,route_id,kind,elapsed_ms,points,completed) VALUES (?,?,?,?,?,?,?,?)`)
-        .run(run.id,g.accountId,g.profile,run.route.id,run.route.kind,elapsed,points,completed);
+         (run_id,account_id,profile,route_id,kind,elapsed_ms,points,completed,route_fingerprint) VALUES (?,?,?,?,?,?,?,?,?)`)
+        .run(run.id,g.accountId,g.profile,run.route.id,run.route.kind,elapsed,points,completed,routePins.get(run.route.id));
       if(r.changes!==1)fail('receipt-failed');
       db.exec('COMMIT');ownsTransaction=false;
       state.lastResult={status:'completed',runId:run.id,routeId:run.route.id,kind:run.route.kind,elapsedMs:elapsed,points};

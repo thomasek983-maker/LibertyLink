@@ -5,7 +5,7 @@ import { DatabaseSync } from 'node:sqlite';
 import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { randomBytes } from 'node:crypto';
+import { createHash, randomBytes } from 'node:crypto';
 import { createEntry } from './entry.mjs';
 import { createActivities, ActivityError } from './activities.mjs';
 
@@ -16,7 +16,7 @@ const route=(id,kind,points=125,checkpoints=[[50,0,0],[150,0,0]])=>({id,kind,poi
 const routes=[route('taxi-v1','Taxi'),route('cargo-v1','Cargo',175),route('race-v1','Race',220,[[50,0,0],[150,0,0],[250,0,0]]),route('sprint-v1','CheckpointSprint',80,[[50,0,0],[100,0,0]])];
 const rejects=(fn,code)=>assert.throws(fn,error=>error instanceof ActivityError&&error.code===code);
 
-function fixture(t,{database=':memory:',existing=false,enabled=true,maxTracked=4,clockState={t:1000,wall:1700000000000}}={}){
+function fixture(t,{database=':memory:',existing=false,enabled=true,maxTracked=4,catalog=routes,clockState={t:1000,wall:1700000000000}}={}){
   const db=new DatabaseSync(database);
   t.after(()=>db.close());
   db.exec(`PRAGMA foreign_keys=ON; CREATE TABLE IF NOT EXISTS accounts (id TEXT PRIMARY KEY, username TEXT NOT NULL, salt TEXT NOT NULL, hash TEXT NOT NULL, created INTEGER NOT NULL);
@@ -31,7 +31,7 @@ function fixture(t,{database=':memory:',existing=false,enabled=true,maxTracked=4
     const issued=entry.issue({...scope,challenge,previous},{account:{id:accountId(i)},hashed:`session-${i}`});
     return entry.redeem({...scope,ticket:issued.ticket,challenge,previous});
   }
-  const engine=createActivities(db,{enabled,routes,maxTracked,verifyCurrent:body=>entry.verify(body,false),clock:()=>clockState.t,wallClock:()=>clockState.wall});
+  const engine=createActivities(db,{enabled,routes:catalog,maxTracked,verifyCurrent:body=>entry.verify(body,false),clock:()=>clockState.t,wallClock:()=>clockState.wall});
   function advance(ms){clockState.t+=ms;clockState.wall+=ms;}
   function sample(sequence,x,extra={}){return {sequence,observedAtMs:clockState.t,position:[x,0,0],freeRoam:true,role:'driver',vehicleId:'vehicle-1',vehicleKind:'Taxi',...extra};}
   function observe(g,seq,x,extra={},delta=1000){advance(delta);return engine.observe(g,sample(seq,x,extra));}
@@ -43,6 +43,7 @@ test('activities disabled by default, invalid configuration or duplicate/overlap
   const {db,join,engine}=fixture(t,{enabled:false});const g=join(1);
   rejects(()=>engine.list(g),'activities-disabled');
   assert.equal(db.prepare("SELECT name FROM sqlite_master WHERE name='community_activity_receipts'").get(),undefined);
+  assert.equal(db.prepare("SELECT name FROM sqlite_master WHERE name='community_activity_route_versions'").get(),undefined);
   rejects(()=>createActivities(db,{enabled:true,routes}),'invalid-config');
   rejects(()=>createActivities(db,{routes:[route('x','Taxi',0)]}),'invalid-route');
   rejects(()=>createActivities(db,{routes:[routes[0],routes[0]]}),'duplicate-route');
@@ -181,8 +182,9 @@ test('restart preserves receipts and account profile but never resumes prior act
 
 test('history cap prevents unbounded per-account receipts and further reward attempts',t=>{
   const f=fixture(t),g=f.join(1),{db,engine}=f;
-  const insert=db.prepare('INSERT INTO community_activity_receipts VALUES (?,?,?,?,?,?,?,?)');
-  db.exec('BEGIN');for(let i=0;i<2048;i++)insert.run(accountId(i),g.accountId,g.profile,'taxi-v1','Taxi',1000,1,0);db.exec('COMMIT');
+  const fingerprint=db.prepare('SELECT fingerprint FROM community_activity_route_versions WHERE route_id=?').get('taxi-v1').fingerprint;
+  const insert=db.prepare('INSERT INTO community_activity_receipts VALUES (?,?,?,?,?,?,?,?,?)');
+  db.exec('BEGIN');for(let i=0;i<2048;i++)insert.run(accountId(i),g.accountId,g.profile,'taxi-v1','Taxi',1000,125,0,fingerprint);db.exec('COMMIT');
   f.observe(g,1,0);rejects(()=>engine.start(g,'taxi-v1'),'history-full');assert.equal(engine.profile(g).completions,2048);
 });
 
@@ -281,4 +283,121 @@ test('actual active interruption remains visible, later idle invalidation does n
   assert.equal(engine.profile(g).points,0);rejects(()=>engine.start(g,'taxi-v1'),'fresh-native-evidence-required');
   const next=f.join(1,g.binding);f.observe(next,1,0);engine.start(next,'taxi-v1');
   engine.invalidate(g);engine.disconnect(g);assert.ok(engine.status(next).active);
+});
+
+// Disposable SQLite files and trusted-adapter fixture coordinates; this is not
+// evidence of actual GTA routes. Reopen the database, not just the JS engine.
+test('route definition is immutable across restart, retirement and exact reintroduction',()=>{
+  const directory=mkdtempSync(join(tmpdir(),'ll-activity-routes-')),database=join(directory,'db.sqlite');
+  const hooks=[],t={after:fn=>hooks.push(fn)},close=()=>{while(hooks.length)hooks.pop()();};
+  try{
+    const old=fixture(t,{database});const g=old.join(1);old.finishTaxi(g);close();
+    const db=new DatabaseSync(database);hooks.push(()=>db.close());db.exec('PRAGMA foreign_keys=ON');
+    const config=catalog=>({enabled:true,routes:catalog,verifyCurrent:()=>{throw Error('startup-only fixture');}});
+    const changes=[{checkpoints:[[55,0,0],[155,0,0]]},{checkpoints:[[150,0,0],[50,0,0]]},
+      {kind:'Cargo'},{points:126},{radiusM:9},{timeLimitMs:31000}];
+    for(const change of changes)rejects(()=>createActivities(db,config([{...routes[0],...change}])),'route-definition-changed');
+    rejects(()=>createActivities(db,config([{...routes[0],id:'uncommitted-new'},{...routes[0],points:999}])),'route-definition-changed');
+    assert.equal(db.prepare('SELECT 1 FROM community_activity_route_versions WHERE route_id=?').get('uncommitted-new'),undefined);
+    const pin=db.prepare('SELECT definition,fingerprint FROM community_activity_route_versions WHERE route_id=?').get('taxi-v1');
+    assert.match(pin.fingerprint,/^[0-9a-f]{64}$/);assert.equal(createHash('sha256').update(pin.definition,'utf8').digest('hex'),pin.fingerprint);
+    assert.equal(db.prepare('SELECT route_fingerprint FROM community_activity_receipts').get().route_fingerprint,pin.fingerprint);
+    assert.equal(db.prepare('SELECT COUNT(*) AS n FROM community_activity_receipts').get().n,1);
+    close();
+    const retired=fixture(t,{database,existing:true,catalog:[routes[1]],clockState:old.clockState});
+    const retiredGrant=retired.join(1);assert.deepEqual(retired.engine.list(retiredGrant).map(r=>r.id),['cargo-v1']);
+    assert.deepEqual(retired.engine.profile(retiredGrant),{points:125,completions:1,best:[{routeId:'taxi-v1',bestMs:3000,completions:1}]});close();
+    const equivalent={points:125,timeLimitMs:30000,radiusM:8,checkpoints:[[50,-0,0],[150,0,0]],kind:'Taxi',id:'taxi-v1'};
+    const revised={...routes[0],id:'taxi-v2',points:175};
+    const back=fixture(t,{database,existing:true,catalog:[equivalent,revised],clockState:old.clockState});
+    const next=back.join(1);assert.deepEqual(back.engine.list(next).map(r=>r.id),['taxi-v1','taxi-v2']);
+    back.advance(6000);back.observe(next,1,0);back.engine.start(next,'taxi-v2');back.observe(next,2,50);back.observe(next,3,100);back.observe(next,4,150);
+    assert.deepEqual(back.engine.profile(next),{points:300,completions:2,best:[{routeId:'taxi-v1',bestMs:3000,completions:1},{routeId:'taxi-v2',bestMs:3000,completions:1}]});
+  }finally{close();rmSync(directory,{recursive:true,force:true});}
+});
+
+test('legacy unknown route definitions are never guessed or reused, receipts survive migration',()=>{
+  const directory=mkdtempSync(join(tmpdir(),'ll-activity-route-legacy-')),database=join(directory,'db.sqlite');
+  const hooks=[],t={after:fn=>hooks.push(fn)},close=()=>{while(hooks.length)hooks.pop()();};
+  try{
+    // Emulate the actual pre-version table and an issued account/profile, not a
+    // fabricated manifest. Receipt geometry was never stored by that schema.
+    const old=fixture(t,{database,enabled:false});const g=old.join(1);
+    old.db.exec(`CREATE TABLE community_activity_receipts (
+      run_id TEXT PRIMARY KEY NOT NULL, account_id TEXT NOT NULL REFERENCES community_profiles(account_id) ON DELETE CASCADE,
+      profile TEXT NOT NULL REFERENCES community_profiles(profile) ON DELETE CASCADE, route_id TEXT NOT NULL,
+      kind TEXT NOT NULL CHECK(kind IN ('Taxi','Cargo','Race','CheckpointSprint')),
+      elapsed_ms INTEGER NOT NULL CHECK(elapsed_ms>=0 AND elapsed_ms<=1800000),
+      points INTEGER NOT NULL CHECK(points>0 AND points<=100000), completed INTEGER NOT NULL CHECK(completed>=0));`);
+    const legacyRun=accountId(921);old.db.prepare('INSERT INTO community_activity_receipts VALUES (?,?,?,?,?,?,?,?)')
+      .run(legacyRun,g.accountId,g.profile,'taxi-v1','Taxi',4321,125,old.clockState.wall);close();
+    const db=new DatabaseSync(database);hooks.push(()=>db.close());db.exec('PRAGMA foreign_keys=ON');
+    const config=catalog=>({enabled:true,routes:catalog,verifyCurrent:()=>{throw Error('startup-only fixture');}});
+    // The legacy id must fail even when the operator supplies a plausible definition.
+    rejects(()=>createActivities(db,config([routes[0]])),'legacy-route-definition-unknown');
+    const row=db.prepare('SELECT run_id,route_id,elapsed_ms,points,route_fingerprint FROM community_activity_receipts').get();
+    assert.deepEqual({...row},{run_id:legacyRun,route_id:'taxi-v1',elapsed_ms:4321,points:125,route_fingerprint:null});
+    const tombstone=db.prepare('SELECT legacy_unknown,definition,fingerprint FROM community_activity_route_versions WHERE route_id=?').get('taxi-v1');
+    assert.deepEqual({...tombstone},{legacy_unknown:1,definition:null,fingerprint:null});close();
+    const revised={...routes[0],id:'taxi-v2'};
+    const migrated=fixture(t,{database,existing:true,catalog:[revised],clockState:old.clockState});
+    const next=migrated.join(1);
+    assert.deepEqual(migrated.engine.profile(next),{points:125,completions:1,best:[{routeId:'taxi-v1',bestMs:4321,completions:1}]});
+    assert.deepEqual(migrated.engine.status(next).lastResult,{status:'completed',runId:legacyRun,routeId:'taxi-v1',kind:'Taxi',elapsedMs:4321,points:125});
+    migrated.db.prepare('DELETE FROM accounts WHERE id=?').run(g.accountId);assert.equal(migrated.db.prepare('SELECT COUNT(*) AS n FROM community_activity_receipts').get().n,0);close();
+    const later=new DatabaseSync(database);hooks.push(()=>later.close());later.exec('PRAGMA foreign_keys=ON');
+    // A later account purge cannot make the historical unknown ID reusable.
+    rejects(()=>createActivities(later,config([routes[0]])),'legacy-route-definition-unknown');
+  }finally{close();rmSync(directory,{recursive:true,force:true});}
+});
+
+test('SQLite rejects changed route pins, downgraded/unpinned receipts and receipt replacement',t=>{
+  const f=fixture(t),g=f.join(1),{db}=f;
+  const pin=db.prepare('SELECT * FROM community_activity_route_versions WHERE route_id=?').get('taxi-v1');
+  assert.throws(()=>db.prepare('UPDATE community_activity_route_versions SET points=1 WHERE route_id=?').run('taxi-v1'),/route version immutable/);
+  assert.throws(()=>db.prepare('DELETE FROM community_activity_route_versions WHERE route_id=?').run('taxi-v1'),/route version immutable/);
+  assert.throws(()=>db.prepare('INSERT OR REPLACE INTO community_activity_route_versions VALUES (?,?,?,?,?,?)')
+    .run(pin.route_id,pin.legacy_unknown,pin.definition,pin.fingerprint,pin.kind,pin.points),/route version immutable/);
+  const legacy=db.prepare('INSERT INTO community_activity_receipts(run_id,account_id,profile,route_id,kind,elapsed_ms,points,completed) VALUES (?,?,?,?,?,?,?,?)');
+  assert.throws(()=>legacy.run(accountId(321),g.accountId,g.profile,'taxi-v1','Taxi',1000,125,0),/route pin required/);
+  const insert=db.prepare('INSERT INTO community_activity_receipts VALUES (?,?,?,?,?,?,?,?,?)');
+  for(const [kind,points,fingerprint] of [['Taxi',125,'a'.repeat(64)],['Cargo',125,pin.fingerprint],['Taxi',126,pin.fingerprint]]){
+    assert.throws(()=>insert.run(accountId(321),g.accountId,g.profile,'taxi-v1',kind,1000,points,0,fingerprint),/route pin required/);
+  }
+  const completed=f.finishTaxi(g).lastResult;
+  assert.throws(()=>db.prepare('UPDATE community_activity_receipts SET elapsed_ms=1 WHERE run_id=?').run(completed.runId),/receipt immutable/);
+  assert.throws(()=>db.prepare('INSERT OR REPLACE INTO community_activity_receipts VALUES (?,?,?,?,?,?,?,?,?)')
+    .run(completed.runId,g.accountId,g.profile,'taxi-v1','Taxi',1,125,f.clockState.wall,pin.fingerprint),/receipt immutable/);
+  assert.equal(f.engine.profile(g).completions,1);assert.equal(f.engine.profile(g).best[0].bestMs,3000);
+});
+
+test('POSIX operator snapshot retains pinned routes and receipts without reinterpreting them',{skip:typeof process.getuid!=='function'},async()=>{
+  const {snapshot}=await import('./deploy/snapshot.mjs');
+  const directory=mkdtempSync(join(tmpdir(),'ll-activity-route-backup-')),source=join(directory,'source.sqlite'),target=join(directory,'backup.sqlite');
+  const hooks=[],t={after:fn=>hooks.push(fn)},close=()=>{while(hooks.length)hooks.pop()();};
+  try{
+    const f=fixture(t,{database:source}),g=f.join(1);const done=f.finishTaxi(g).lastResult;
+    f.db.exec("CREATE TABLE settings(id INTEGER PRIMARY KEY,data TEXT NOT NULL);INSERT INTO settings VALUES (1,'{\"allowRegistration\":true}')");
+    const pin=f.db.prepare('SELECT definition,fingerprint FROM community_activity_route_versions WHERE route_id=?').get('taxi-v1');
+    await snapshot(source,target);close();
+    const restored=new DatabaseSync(target);hooks.push(()=>restored.close());restored.exec('PRAGMA foreign_keys=ON');
+    assert.deepEqual(restored.prepare('SELECT definition,fingerprint FROM community_activity_route_versions WHERE route_id=?').get('taxi-v1'),pin);
+    const r=restored.prepare('SELECT run_id,route_fingerprint,elapsed_ms,points FROM community_activity_receipts').get();
+    assert.deepEqual({...r},{run_id:done.runId,route_fingerprint:pin.fingerprint,elapsed_ms:done.elapsedMs,points:done.points});
+    const config=catalog=>({enabled:true,routes:catalog,verifyCurrent:()=>{throw Error('startup-only fixture');}});
+    rejects(()=>createActivities(restored,config([{...routes[0],points:999}])),'route-definition-changed');
+    assert.doesNotThrow(()=>createActivities(restored,config([routes[0]])));
+  }finally{close();rmSync(directory,{recursive:true,force:true});}
+});
+
+test('startup refuses a restored known route ledger containing an unpinned receipt',t=>{
+  const f=fixture(t),g=f.join(1),{db}=f;f.finishTaxi(g);
+  // Simulate an incompatible externally modified backup, not a public write.
+  // Removing a migration trigger in this disposable fixture emulates a legacy
+  // writer which bypassed the pin; startup must diagnose the inconsistency.
+  db.exec('DROP TRIGGER community_activity_receipt_pin_required');
+  db.prepare('INSERT INTO community_activity_receipts(run_id,account_id,profile,route_id,kind,elapsed_ms,points,completed) VALUES (?,?,?,?,?,?,?,?)')
+    .run(accountId(987),g.accountId,g.profile,'taxi-v1','Taxi',1000,125,f.clockState.wall+10000);
+  rejects(()=>createActivities(db,{enabled:true,routes,verifyCurrent:b=>f.entry.inspect(b)}),'receipt-route-version-invalid');
+  assert.equal(db.prepare('SELECT COUNT(*) AS n FROM community_activity_receipts').get().n,2); // no silent repair/deletion
 });

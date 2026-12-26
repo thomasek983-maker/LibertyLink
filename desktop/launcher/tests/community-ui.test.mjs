@@ -124,7 +124,13 @@ test("integrated dashboard uses only explicit native LAN Play/Install and never 
       case "server_status": return {running:hosting,pid:hosting?123:null};
       case "host_server": hosting=true;return {pid:123,endpoint:"192.168.10.2:27890",rulesEnforced:false};
       case "stop_server": hosting=false;return null;
-      case "discover_servers": return [{ip:"192.168.10.3",port:27890,players:1,cap:4,pingMs:5}];
+      case "discover_servers": return [
+        {ip:"192.168.10.3",port:27890,players:1,cap:4,pingMs:5},
+        {ip:"192.168.10.4",port:27890,players:4,cap:4,pingMs:9},
+        {ip:"8.8.8.8",port:27890,players:1,cap:4,pingMs:4},
+        {ip:"192.168.10.5",port:27890,players:1,cap:4,pingMs:8},
+        {ip:"192.168.10.5",port:27890,players:3,cap:4,pingMs:20}
+      ];
       case "save_settings": return null;
       case "game_status":
         if(deferStatus){deferStatus=false;return new Promise(resolve=>{finishOldStatus=resolve;});}
@@ -143,6 +149,9 @@ test("integrated dashboard uses only explicit native LAN Play/Install and never 
     await import(url);
     await waitFor(()=>w.document.querySelector(".server-browser-layout .server-row") && button("PLAY / JOIN LAN"));
     assert.equal(button("PLAY / JOIN LAN").disabled,true,"unverified/older module cannot launch from the dashboard");
+    assert.equal(w.document.querySelectorAll(".server-row").length,2,"invalid and ambiguous duplicate discovery rows omitted");
+    assert.equal(w.document.querySelector(".server-row-full").disabled,true,"full row cannot be selected");
+    assert.ok(w.document.querySelector(".server-row-full").textContent.includes("FULL"));
     assert.equal(button("COMMUNITY LOCKED").disabled,true);
     assert.ok(calls.some(x=>x.name==="game_status" && x.args.gamePath==="C:\\Games\\GTAIV"),"startup checks the loaded path, not blank defaults");
     assert.ok(calls.some(x=>x.name==="discover_servers" && x.args.target==="192.168.10.3"),"startup discovers the saved target");
@@ -191,9 +200,14 @@ test("integrated dashboard uses only explicit native LAN Play/Install and never 
     assert.deepEqual(calls.find(x=>x.name==="lan_install").args,{gamePath:"C:\\Games\\GTAIV"});
     button("Servers").click();
     (await waitFor(()=>w.document.querySelector(".server-row"))).click();
-    const play=await waitFor(()=>button("PLAY / JOIN LAN"));
+    let play=await waitFor(()=>button("PLAY / JOIN LAN"));
     assert.ok(!calls.some(x=>x.name==="lan_play"),"selection is not a launch");
     assert.equal(play.disabled,false);
+    (await waitFor(()=>button("REFRESH")&&!button("REFRESH").disabled&&button("REFRESH"))).click();
+    await waitFor(()=>button("USE DIRECT ADDRESS"));
+    assert.equal(button("PLAY / JOIN LAN").disabled,true,"old selected scan cannot launch after refresh");
+    (await waitFor(()=>w.document.querySelector(".server-row:not(.server-row-full)"))).click();
+    play=await waitFor(()=>button("PLAY / JOIN LAN")&&!button("PLAY / JOIN LAN").disabled&&button("PLAY / JOIN LAN"));
     play.click();
     await waitFor(()=>calls.some(x=>x.name==="lan_play"));
     assert.deepEqual(calls.find(x=>x.name==="lan_play").args,
