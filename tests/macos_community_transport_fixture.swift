@@ -95,7 +95,10 @@ private func llRunNative(_ path:String,transport:LLFixtureTransport,rendered:Boo
     child.executableURL=URL(fileURLWithPath:path)
     child.arguments=[String(getpid())]+(rendered ? ["rendered"] : [])
     child.environment=["PATH":"/usr/bin:/bin"]
-    child.standardInput=inherited;child.standardOutput=inherited;child.standardError=FileHandle.nullDevice
+    child.standardInput=inherited;child.standardOutput=inherited
+    // The test child has no account/bearer or user data. Its rendered-mode
+    // diagnostics are typed op/status/assertion categories only.
+    child.standardError=rendered ? FileHandle.standardError : FileHandle.nullDevice
     try child.run();try inherited.close()
     defer{channel.close();if child.isRunning{child.terminate()};child.waitUntilExit()}
     try llFixtureServeNative(transport:transport,child:channel)
@@ -108,7 +111,11 @@ private func llRunNative(_ path:String,transport:LLFixtureTransport,rendered:Boo
     static func main(){
         signal(SIGPIPE,SIG_IGN)
         do {try run();print("PASS real Swift account HTTPS + LCT1 TLS B/T + generation-bound CID2 inherited native child; virtual claim/garage transfer and no raw-pose rewards")}
-        catch {fputs("Swift Community fixture refused\n",stderr);exit(2)}
+        catch {
+            if let category=error as? LLFixtureFailure {fputs("Swift Community fixture refused: \(category)\n",stderr)}
+            else {fputs("Swift Community fixture refused (external error)\n",stderr)}
+            exit(2)
+        }
     }
     private static func run()throws{
         let args=CommandLine.arguments
