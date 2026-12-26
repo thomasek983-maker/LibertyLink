@@ -721,7 +721,7 @@ inline bool parse_acl_state(const uint8_t* b,size_t n,ACLState& out){
  if(n!=acl_wire_size||std::memcmp(b,"LLA1DN00",8)||b[8]!=1||b[9]>1||b[40]>4)return false;
  for(size_t i=41;i<64;i++)if(b[i])return false;
  ACLState s{};s.suspended=b[9]!=0;s.supported=get16(b+10);s.default_rights=get16(b+12);s.rights=get16(b+14);s.host=get64(b+16);s.epoch=module_get32(b+24);s.revision=module_get32(b+28);s.recipient=get64(b+32);s.count=b[40];
- if(!s.recipient||(s.supported&~aclAll)||(s.default_rights&~s.supported)||(s.rights&~s.supported)||(s.suspended&&s.rights)||(!s.host&&(!s.suspended||s.default_rights||s.rights)))return false;
+ if(!s.recipient||(s.host&&(!s.epoch||!s.revision))||(s.supported&~aclAll)||(s.default_rights&~s.supported)||(s.rights&~s.supported)||(s.suspended&&s.rights)||(!s.host&&(!s.suspended||s.default_rights||s.rights)))return false;
  uint64_t prior=0;bool matched=false;
  for(size_t i=0;i<4;i++){const auto* a=b+64+i*16;if(i>=s.count){for(size_t j=0;j<16;j++)if(a[j])return false;continue;}
   auto& r=s.rows[i];r={get64(a),get16(a+8),get16(a+10),a[12]!=0};
@@ -732,9 +732,51 @@ inline bool parse_acl_state(const uint8_t* b,size_t n,ACLState& out){
 }
 inline bool accept_acl_state(ACLState& current,ACLState next,HostStoryState host,uint64_t self,Clock::time_point now){
  if(next.recipient!=self||next.host!=host.id||next.epoch!=host.epoch||(host.active&&!next.suspended))return false;
- if(current.host==next.host&&current.epoch==next.epoch&&current.seen!=Clock::time_point{}&&int32_t(next.revision-current.revision)<0)return false;
+ if(current.host==next.host&&current.epoch==next.epoch&&current.seen!=Clock::time_point{}){
+  const auto delta=int32_t(next.revision-current.revision);
+  if(delta<0)return false;
+  if(!delta){
+   // A heartbeat may add/remove a roster member without changing the ACL,
+   // but it must never change permission policy at the same revision.
+   if(current.supported!=next.supported||current.default_rights!=next.default_rights||current.rights!=next.rights||current.suspended!=next.suspended)return false;
+   for(size_t i=0;i<current.count;i++)for(size_t j=0;j<next.count;j++){
+    const auto& a=current.rows[i];const auto& b=next.rows[j];
+    if(a.id==b.id&&(a.configured!=b.configured||a.effective!=b.effective||a.override_set!=b.override_set))return false;
+   }
+  }
+ }
  next.seen=now;current=next;return true;
 }
+
+// Host controls are read-modify-write operations against a relay snapshot.
+// A successful UDP send is not confirmation: wait for authoritative state
+// before composing another full-mask update from it. Polls remain independent.
+enum class ACLWriteStatus:uint8_t {Idle,Pending,Confirmed,Unconfirmed};
+struct ACLWrite {
+ ACLWriteStatus result=ACLWriteStatus::Idle;
+ uint64_t host=0,target=0;uint32_t epoch=0;uint16_t mask=0;
+ ACLCommand command=ACLCommand::Poll;Clock::time_point sent{};
+ ACLWriteStatus status(const HostStoryState& h,uint64_t self,Clock::time_point now)const{
+  if(result==ACLWriteStatus::Idle)return result;
+  if(!self||host!=self||host!=h.id||epoch!=h.epoch)return ACLWriteStatus::Unconfirmed;
+  if(result==ACLWriteStatus::Pending&&(now<sent||now-sent>=std::chrono::seconds(2)))return ACLWriteStatus::Unconfirmed;
+  return result;
+ }
+ void begin(const HostStoryState& h,ACLCommand cmd,uint16_t value,uint64_t id,Clock::time_point now){
+  result=ACLWriteStatus::Pending;host=h.id;epoch=h.epoch;command=cmd;mask=value;target=id;sent=now;
+ }
+ void observe(const ACLState& state,const HostStoryState& h,uint64_t self,Clock::time_point now){
+  if(result!=ACLWriteStatus::Pending)return;
+  if(status(h,self,now)!=ACLWriteStatus::Pending){result=ACLWriteStatus::Unconfirmed;return;}
+  if(state.host!=host||state.epoch!=epoch||state.recipient!=self)return;
+  bool matched=false;
+  if(command==ACLCommand::SetDefault)matched=state.default_rights==mask;
+  else for(size_t i=0;i<state.count;i++)if(state.rows[i].id==target){const auto& row=state.rows[i];
+   matched=command==ACLCommand::ClearPlayer?!row.override_set:(row.override_set&&row.configured==mask);break;
+  }
+  if(matched)result=ACLWriteStatus::Confirmed;
+ }
+};
 
  // LLS8: explicit script-selected objective actors, not ambient scans or script
  // execution. Entity handles stay local; a bounded serial identifies the replica.
@@ -994,7 +1036,7 @@ class Client {
  HostWaypoint host_waypoint{};uint32_t waypoint_seq=0;
  ModuleState modules_{};uint32_t modules_seq=0;Clock::time_point modules_sent{};
  bool kicked_=false;KickPacket kick_pending_{},kick_confirmed_{};Clock::time_point kick_sent_{},kick_confirmed_at_{};uint32_t kick_sequence_=0;
- ACLState acl_{};uint32_t acl_seq=0;Clock::time_point acl_sent{};
+ ACLState acl_{};ACLWrite acl_write_{};uint32_t acl_seq=0;Clock::time_point acl_sent{};
  MissionResult host_result{};Clock::time_point result_sent{};
  MissionActorSnapshot host_actors{};uint32_t actors_seq=0;Clock::time_point actors_sent{};
  MissionHit outgoing_hit{},incoming_hit{};uint64_t hit_host=0;uint32_t hit_epoch=0,hit_seq=0;
@@ -1150,14 +1192,15 @@ class Client {
   const auto h=story(now);const auto a=host_permissions(now);const auto m=modules(now);
   return h.id&&!h.active&&!a.suspended&&!m.race_active?a.rights:0;
  }
+ ACLWriteStatus acl_write_status(Clock::time_point now)const{return acl_write_.status(story(now),own,now);}
  bool send_acl(ACLCommand cmd,Clock::time_point now,uint16_t mask=0,uint64_t target=0){
   const auto h=story(now);const auto a=host_permissions(now);
   if(fd==invalid||!own||!connected(now)||!h.id||(acl_sent!=Clock::time_point{}&&now-acl_sent<std::chrono::milliseconds(100)))return false;
-  if(cmd!=ACLCommand::Poll&&(h.id!=own||!a.supported||(mask&~a.supported)))return false;
+  if(cmd!=ACLCommand::Poll&&(h.id!=own||!a.supported||(mask&~a.supported)||acl_write_status(now)==ACLWriteStatus::Pending))return false;
   ModulePacket b{};uint32_t sequence=acl_seq+1;if(!sequence)sequence=1;
   if(!acl_request(b,own,sequence,h.epoch,cmd,mask,target))return false;
   if(send(fd,reinterpret_cast<const char*>(b.data()),static_cast<int>(b.size()),0)!=static_cast<int>(b.size()))return false;
-  acl_seq=sequence;acl_sent=now;return true;
+  acl_seq=sequence;acl_sent=now;if(cmd!=ACLCommand::Poll)acl_write_.begin(h,cmd,mask,target,now);return true;
  }
  bool chat_ready(Clock::time_point now)const{return fd!=invalid&&own&&connected(now)&&chat_.ready(now);}
  const llmp_social::Session& social()const{return social_;}
@@ -1197,7 +1240,7 @@ class Client {
   }
   chat_.reset();social_.reset();
   kicked_=false;kick_pending_={};kick_confirmed_={};kick_sent_=kick_confirmed_at_={};kick_sequence_=0;
-  own=0;seq=ack_seq=world_seq=story_seq=0;sent=attempt=ack=world_sent=nickname_sent=story_sent=mission_sent=waypoint_sent=environment_sent={};host_environment={};environment_seq=0;environment_published=false;modules_={};modules_seq=0;modules_sent={};acl_={};acl_seq=0;acl_sent={};host_story={};host_mission_candidate={};mission_seq=0;host_mission_cue={};cue_seq=0;cue_sent={};host_waypoint={};waypoint_seq=0;host_route={};route_seq=0;route_sent={};host_result={};result_sent={};host_actors={};actors_sent={};actors_seq=0;reset_hits();host_scene_camera={};scene_camera_seq=0;scene_camera_sent={};peers={};world_map.clear();snapshot_window={};world_entities.clear();local_tracks.clear();local_entity_sequence=1;acknowledged={};acknowledged_at={};history={};rtt=-1;
+  own=0;seq=ack_seq=world_seq=story_seq=0;sent=attempt=ack=world_sent=nickname_sent=story_sent=mission_sent=waypoint_sent=environment_sent={};host_environment={};environment_seq=0;environment_published=false;modules_={};modules_seq=0;modules_sent={};acl_={};acl_write_={};acl_seq=0;acl_sent={};host_story={};host_mission_candidate={};mission_seq=0;host_mission_cue={};cue_seq=0;cue_sent={};host_waypoint={};waypoint_seq=0;host_route={};route_seq=0;route_sent={};host_result={};result_sent={};host_actors={};actors_sent={};actors_seq=0;reset_hits();host_scene_camera={};scene_camera_seq=0;scene_camera_sent={};peers={};world_map.clear();snapshot_window={};world_entities.clear();local_tracks.clear();local_entity_sequence=1;acknowledged={};acknowledged_at={};history={};rtt=-1;
  }
  Client()=default;Client(const Client&)=delete;Client& operator=(const Client&)=delete;
  ~Client(){if(fd!=invalid)close_socket(fd);
@@ -1315,7 +1358,7 @@ class Client {
     }continue;
    }
    if(n==static_cast<decltype(n)>(acl_wire_size)&&!std::memcmp(data.data(),"LLA1DN00",8)){
-    ACLState value{};if(parse_acl_state(data.data(),size_t(n),value))accept_acl_state(acl_,value,story(now),own,now);continue;
+    ACLState value{};const auto h=story(now);if(parse_acl_state(data.data(),size_t(n),value)&&accept_acl_state(acl_,value,h,own,now))acl_write_.observe(acl_,h,own,now);continue;
    }
    if(n==static_cast<decltype(n)>(modules_wire_size)&&!std::memcmp(data.data(),"LLM1DN00",8)){
     ModuleState value{};if(parse_module_state(data.data(),size_t(n),value)&&(!value.trial_active||value.joined==(value.host==own))){bool recipient_ok=true;if(value.zombie_active||value.job_active){bool found=false;for(size_t i=0;i<value.count;++i)if(value.standings[i].id==own)found=true;recipient_ok=found==value.joined;}if(value.cops_active||value.vip_active){bool found=false;for(size_t i=0;i<value.count;++i){const auto& r=value.standings[i];if(r.id==own){found=true;recipient_ok=r.role==value.role;break;}}recipient_ok=recipient_ok&&found==value.joined;}if(recipient_ok)accept_module_state(modules_,value,story(now),now);}continue;

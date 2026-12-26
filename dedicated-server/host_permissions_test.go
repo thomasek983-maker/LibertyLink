@@ -178,8 +178,21 @@ func TestACLActualRelay(t *testing.T) {
 		t.Fatal("guest forged")
 	}
 	send(host, aclSample(1, 1, epoch, aclSetPlayer, aclHeal|aclVehicle, 2))
+	// Permission changes should reach an already-negotiated recipient without
+	// waiting for another poll. UDP may lose a push; the next poll still repairs it.
+	if r := read(guest, "LLA1DN00"); binary.BigEndian.Uint16(r[14:16]) != aclHeal|aclVehicle {
+		t.Fatal("grant update not pushed to guest")
+	}
 	if r := send(guest, aclSample(2, 2, epoch, aclPoll, 0, 0)); binary.BigEndian.Uint16(r[14:16]) != aclHeal|aclVehicle {
 		t.Fatal("missing grant")
+	}
+	send(host, aclSample(1, 2, epoch, aclSetPlayer, 0, 2))
+	if r := read(guest, "LLA1DN00"); binary.BigEndian.Uint16(r[14:16]) != 0 {
+		t.Fatal("revocation update not pushed to guest")
+	}
+	send(host, aclSample(1, 3, epoch, aclSetPlayer, aclHeal|aclVehicle, 2))
+	if r := read(guest, "LLA1DN00"); binary.BigEndian.Uint16(r[14:16]) != aclHeal|aclVehicle {
+		t.Fatal("restored grant not pushed to guest")
 	}
 	story[16] = 1
 	binary.BigEndian.PutUint32(story[17:21], 2)
