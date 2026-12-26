@@ -145,8 +145,8 @@ actually holds and how many records it received for the host's current epoch:
 
 | Message | Fields after magic |
 |---|---|
-| `LLW2AK00` (44 + 8n B, guest to relay, n <= 112) | guest u64, relay incarnation u64, host u64, epoch u32, committed sequence the guest applied u32, n u16, received u16, then the n network IDs of replicas verified in the guest's latest tick |
-| `LLW2RC00` (28 + 18n B, relay to host only, n <= 8) | recipient u64, incarnation u64, epoch u32; per guest: guest u64, relay committed sequence u32, applied u16, received u16, age ms u16 |
+| `LLW2AK00` (48 + 8n B, guest to relay, n <= 112) | guest u64, relay incarnation u64, host u64, epoch u32, receipt sequence u32 (fresh per send), committed sequence the guest applied u32, n u16, received u16, then the n network IDs of replicas verified in the guest's latest tick |
+| `LLW2RC00` (28 + 18n B, relay to host only, n <= 8) | recipient u64, incarnation u64, epoch u32; per guest: guest u64, commit the guest applied u32, applied u16, eligible u16, age ms u16 |
 
 The relay accepts a receipt only from a fresh registered non-host peer for the
 current host, epoch and incarnation while a committed cut exists, stamps it
@@ -184,3 +184,25 @@ receipt is never permission to suppress anything.
 - The radius of a cut is frozen before selection; the next radius is derived
   afterwards. Logs separate attempted counts, sent sequence, relay committed
   sequence and guest-verified receipts.
+
+## Receipt corrections (Domi #8103285126, #8103302581)
+
+- Per-guest receipt sequence: duplicates, byte-identical replays and reorders
+  are refused; a newer sequence naming an older commit than the last accepted
+  is refused too.
+- Recipient membership: the relay counts only IDs of the named commit whose
+  commit-time position was inside the guest's interest (220 m, what the relay
+  sends that guest), and reports `eligible` (that commit's records inside the
+  interest) instead of the guest's own received count.
+- Host view: only receipts at most 1 s old naming one of the last 8 commits of
+  the host's current status; each keeps its own commit sequence.
+- Guest: capacity counts live handles only (failed/pending allocations never
+  starve a farther record; at most 4x cap pending entries). Removals of a newer
+  cut are processed before allocations. A replica is credited only if, in that
+  tick, it passed the identity check and the mover read it back within 3 m of
+  its record (vehicles: the existing witness readback); a no-op or void mover
+  is never credited. Every release goes through the adapters' proving release
+  callbacks (exists, same model, vehicle witness; an occupied car is handed
+  back to the game, not deleted). Same-model recycled ordinary peds remain a
+  source-level hazard that only a live test can rule out. Vehicle-only guests send
+  receipts.

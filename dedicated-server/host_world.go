@@ -92,7 +92,7 @@ type hostWorldAuthority struct {
 	// in O(1) memory and without a lifetime cap (host IDs are monotonic).
 	maxID    uint64
 	receipts map[uint64]hostWorldReceipt
-	history  map[uint32]map[uint64]bool
+	history  map[uint32]map[uint64]WorldEntity
 }
 
 func (s *hostWorldAuthority) retire(world map[uint64]WorldEntity, now time.Time) bool {
