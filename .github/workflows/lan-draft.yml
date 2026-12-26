@@ -1,0 +1,54 @@
+name: Store exact LAN pair as an unpublished draft
+on:
+  push:
+    branches: [validation/lan-draft-4641e2bf]
+permissions:
+  contents: write
+  actions: read
+jobs:
+  draft:
+    if: github.repository == 'thomasek983-maker/LibertyLink' && github.actor == 'mrtnvltrs'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    env:
+      GH_TOKEN: ${{ github.token }}
+      REPO: thomasek983-maker/LibertyLink
+      SOURCE: 4641e2bf2a23090400a30b2a16a461ab3cb84f4a
+      RUN: '52021000101'
+      TAG: v0.5.0-lan-preview.1
+    steps:
+      - name: Verify both packages and keep them as a draft only
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$(gh api "repos/$REPO/actions/runs/$RUN" --jq .conclusion)" = success
+          test "$(gh api "repos/$REPO/git/matching-refs/tags/$TAG" --jq length)" = 0
+          if gh api --paginate "repos/$REPO/releases?per_page=100" --jq '.[].tag_name' | grep -Fxq "$TAG"; then echo 'Already exists'; exit 1; fi
+          gh run download "$RUN" --repo "$REPO" -n LibertyLink-Windows-LAN-4641e2bf -D win
+          gh run download "$RUN" --repo "$REPO" -n LibertyLink-macOS-LAN-4641e2bf -D mac
+          test "$(tr -d '\r\n' < win/QA-SOURCE.txt)" = "$SOURCE"
+          test "$(tr -d '\r\n' < mac/QA-SOURCE.txt)" = "$SOURCE"
+          mkdir out
+          cp win/LibertyLink-Setup.exe win/LibertyLink-Windows-LAN.zip mac/LibertyLink-macOS-arm64.zip out/
+          cd out
+          cat > SHA256SUMS.txt <<'EOF'
+          4529c5ce46095fab3e4f76f880fdced5f78af049b05a897d4c360787a61b3c24  LibertyLink-Setup.exe
+          d192309ee77277f43e5a53b76aaa08d3e83c1fdb73c148179c8aa98c1c49b0bb  LibertyLink-Windows-LAN.zip
+          95a74ce4055009a72ea9f68da5ba051be235335613ca0072c59e853485018571  LibertyLink-macOS-arm64.zip
+          EOF
+          sha256sum -c SHA256SUMS.txt
+          if unzip -l LibertyLink-Windows-LAN.zip | grep -Ei 'GTAIV\.exe|\.rpf|\.img|\.sco|\.pem|\.env'; then exit 1; fi
+          if unzip -l LibertyLink-macOS-arm64.zip | grep -Ei 'GTAIV\.exe|\.rpf|\.img|\.sco|\.pem|\.env'; then exit 1; fi
+          cat > ../notes.md <<'EOF'
+          ## LibertyLink LAN test build (draft, not released)
+
+          Windows and Mac packages from the same commit `4641e2bf2a23090400a30b2a16a461ab3cb84f4a`. Mod only: no game files. You need your own GTA IV (Windows Steam Complete Edition 1.2.0.59, Mac Liberty Pro Max with 1.0.8.0).
+
+          Kept from earlier builds: Mac and Windows launchers, LAN discovery and auto-connect, nickname, host/guest permissions with the LAN cheat switch, trainer, CZ/EN, avatars, F3 minigames, chat, party and statistics, diagnostics.
+
+          New: player markers on the minimap reworked on both platforms; host-owned pedestrians and cars for guests (off by default).
+
+          **Not verified:** no two-player game has run this exact build. Community gameplay stays disabled. Back up your saves before testing. On Mac, rebuild the native game in Game setup.
+          EOF
+          gh release create "$TAG" --repo "$REPO" --target "$SOURCE" --title 'LibertyLink LAN test build (unverified)' --draft --prerelease --latest=false --notes-file ../notes.md LibertyLink-Setup.exe LibertyLink-Windows-LAN.zip LibertyLink-macOS-arm64.zip SHA256SUMS.txt
+          test "$(gh api "repos/$REPO/git/matching-refs/tags/$TAG" --jq length)" = 0
