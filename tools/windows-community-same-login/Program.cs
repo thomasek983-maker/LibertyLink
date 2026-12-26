@@ -34,7 +34,7 @@ internal static class Program
     // Stage names are fixed at compile time. Never log system error messages,
     // paths, Windows user names, SIDs, command lines or environment contents.
     private enum Stage { Preflight, CreateProfile, CreateScratch, FixtureAcl, IntegrityLabel,
-        AttributeSize, AttributeList, SecurityCapabilities, CreateChild, OpenChildToken,
+        TokenEnvironment, AttributeSize, AttributeList, SecurityCapabilities, CreateChild, OpenChildToken,
         ChildIdentity, TokenIsContainer, TokenContainerSid, ResumeChild, WaitChild, ChildExit,
         VerifyCanary, RemoveProfile }
     private static Stage stage=Stage.Preflight;
@@ -115,20 +115,81 @@ internal static class Program
         }
     }
 
+    // Read exactly one path out of a trusted OS-generated, NUL-terminated
+    // Unicode block. Skip other values (including credentials) without
+    // materialising them as strings. Never pass the OS block to the child.
+    private static string SelectLocalAppData(IntPtr block)
+    {
+        const string prefix="LOCALAPPDATA=";
+        int offset=0;string? found=null;
+        while(offset<1048576) {
+            if(Marshal.ReadInt16(block,2*offset)==0)return found??throw new InvalidDataException();
+            int begin=offset;bool matches=true;
+            while(offset<1048576&&Marshal.ReadInt16(block,2*offset)!=0) {
+                int pos=offset-begin;
+                if(pos<prefix.Length&&char.ToUpperInvariant((char)Marshal.ReadInt16(block,2*offset))!=prefix[pos])matches=false;
+                offset++;
+            }
+            if(offset>=1048576)throw new InvalidDataException();
+            if(matches&&offset-begin>=prefix.Length) {
+                int len=offset-begin-prefix.Length;
+                if(found!=null||len<3||len>32767)throw new InvalidDataException();
+                found=Marshal.PtrToStringUni(IntPtr.Add(block,2*(begin+prefix.Length)),len)??throw new InvalidDataException();
+            }
+            offset++;
+        }
+        throw new InvalidDataException();
+    }
+
+    [SupportedOSPlatform("windows")]
+    private static string TokenLocalAppData()
+    {
+        using var impersonated=WindowsIdentity.GetCurrent(ifImpersonating:true);
+        if(impersonated!=null)throw new InvalidOperationException();
+        // Primary process token: TOKEN_QUERY | TOKEN_DUPLICATE, no elevation.
+        if(!OpenProcessToken(GetCurrentProcess(),0x000A,out var token))throw Err();
+        using(token) {
+            if(!CreateEnvironmentBlock(out var block,token,false))throw Err();
+            string local;
+            try {local=SelectLocalAppData(block);}
+            finally {if(!DestroyEnvironmentBlock(block))throw Err();}
+            var folder=new Guid("F1B32785-6FBA-4FCF-9D55-7B8E7F157091");
+            Marshal.ThrowExceptionForHR(SHGetKnownFolderPath(ref folder,0,token,out var ptr));
+            try {
+                string? expected=Marshal.PtrToStringUni(ptr);
+                if(local.Length<3||!char.IsAsciiLetter(local[0])||local[1]!=':'||local[2]!='\\'||
+                   !string.Equals(local,expected,StringComparison.OrdinalIgnoreCase)||
+                   !string.Equals(local,Path.GetFullPath(local),StringComparison.OrdinalIgnoreCase))
+                    throw new InvalidDataException();
+                for(var d=new DirectoryInfo(local);d!=null;d=d.Parent)
+                    if(!d.Exists||(d.Attributes&FileAttributes.ReparsePoint)!=0)throw new IOException();
+                return local;
+            }finally{Marshal.FreeCoTaskMem(ptr);}
+        }
+    }
+
+    // Sorted, double NUL terminated. These are path hints, never ACL grants.
+    private static string ChildEnvironment(string local,string win,string scratch) =>
+        "LOCALAPPDATA="+local+'\0'+"SystemRoot="+win+'\0'+"TEMP="+scratch+'\0'+"TMP="+scratch+'\0'+"windir="+win+'\0'+'\0';
+
     [SupportedOSPlatform("windows")]
     static void LaunchCheck(string exe,string cwd,IntPtr sid,SecurityIdentifier expected)
     {
+        stage=Stage.TokenEnvironment;
+        string local=TokenLocalAppData();
+        string? previous=Environment.GetEnvironmentVariable("LOCALAPPDATA",EnvironmentVariableTarget.Process);
         stage=Stage.AttributeSize;
         nuint bytes=0;InitializeProcThreadAttributeList(IntPtr.Zero,1,0,ref bytes);
         if(bytes==0)throw Err();
         IntPtr list=Marshal.AllocHGlobal(checked((int)bytes)),cap=Marshal.AllocHGlobal(Marshal.SizeOf<Caps>());
         bool initialized=false;
-        // Never inherit the owner’s process environment or handles. Only give
-        // the fixed probe its Windows root and synthetic writable temp folder.
         string win=Path.GetDirectoryName(Environment.SystemDirectory)!;
-        string env="SystemRoot="+win+'\0'+"TEMP="+Path.Combine(cwd,"own")+'\0'+"TMP="+Path.Combine(cwd,"own")+'\0'+"windir="+win+'\0'+'\0';
-        IntPtr envBlock=Marshal.StringToHGlobalUni(env);
+        IntPtr envBlock=Marshal.StringToHGlobalUni(ChildEnvironment(local,win,Path.Combine(cwd,"own")));
         try {
+            // Profile resolution may consult the caller as well. This is a
+            // single-purpose process: change only its local variable and restore
+            // it after the fixed helper exits; never machine/user settings.
+            Environment.SetEnvironmentVariable("LOCALAPPDATA",local,EnvironmentVariableTarget.Process);
             stage=Stage.AttributeList;
             if(!InitializeProcThreadAttributeList(list,1,0,ref bytes))throw Err();initialized=true;
             Marshal.StructureToPtr(new Caps{sid=sid},cap,false);
@@ -167,7 +228,7 @@ internal static class Program
                 if(!done){TerminateProcess(pi.process,2);WaitForSingleObject(pi.process,5000);}
                 CloseHandle(pi.thread);CloseHandle(pi.process);
             }
-        }finally{Marshal.FreeHGlobal(envBlock);if(initialized)DeleteProcThreadAttributeList(list);Marshal.FreeHGlobal(cap);Marshal.FreeHGlobal(list);}
+        }finally{Environment.SetEnvironmentVariable("LOCALAPPDATA",previous,EnvironmentVariableTarget.Process);Marshal.FreeHGlobal(envBlock);if(initialized)DeleteProcThreadAttributeList(list);Marshal.FreeHGlobal(cap);Marshal.FreeHGlobal(list);}
     }
     static Win32Exception Err()=>new(Marshal.GetLastWin32Error());
     [StructLayout(LayoutKind.Sequential)] struct Caps{public IntPtr sid,capabilities;public int count,reserved;}
@@ -178,6 +239,10 @@ internal static class Program
     [StructLayout(LayoutKind.Sequential)] struct Pi{public IntPtr process,thread;public uint pid,tid;}
     [DllImport("userenv",CharSet=CharSet.Unicode,ExactSpelling=true)] static extern int CreateAppContainerProfile(string n,string display,string text,IntPtr caps,int count,out IntPtr sid);
     [DllImport("userenv",CharSet=CharSet.Unicode,ExactSpelling=true)] static extern int DeleteAppContainerProfile(string n);
+    [DllImport("kernel32")]static extern IntPtr GetCurrentProcess();
+    [DllImport("userenv",SetLastError=true)]static extern bool CreateEnvironmentBlock(out IntPtr block,SafeAccessTokenHandle token,bool inherit);
+    [DllImport("userenv",SetLastError=true)]static extern bool DestroyEnvironmentBlock(IntPtr block);
+    [DllImport("shell32",ExactSpelling=true)]static extern int SHGetKnownFolderPath(ref Guid id,uint flags,SafeAccessTokenHandle token,out IntPtr path);
     [DllImport("advapi32")]static extern IntPtr FreeSid(IntPtr p);
     [DllImport("kernel32",SetLastError=true,CharSet=CharSet.Unicode,ExactSpelling=true)] static extern bool CreateDirectoryW(string path,IntPtr attrs);
     [DllImport("kernel32",SetLastError=true)]static extern bool InitializeProcThreadAttributeList(IntPtr list,int count,int flags,ref nuint size);

@@ -29,7 +29,7 @@ jobs:
           $dir = Join-Path $env:RUNNER_TEMP 'll-clean-build'
           New-Item -ItemType Directory -Path $dir -ErrorAction Stop | Out-Null
           $pins = @{
-            'Program.cs' = 'f645f85e31116d0737b9228b72939bde4000eee0640ff96a7e42cf1ef1e0aa8d'
+            'Program.cs' = 'dd43a08a56840fc5cc777e721250f07b5c6121f130330e7f25ef823ed4c6c3d3'
             'Probe.csproj' = 'd5af7eff0f90dc1d8bc5fc08a7bf0359e426610dd18a1dc421c6e99e7c25bbaa'
           }
           foreach ($n in $pins.Keys) {
