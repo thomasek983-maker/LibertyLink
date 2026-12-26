@@ -43,5 +43,18 @@ int main(int argc,char** argv){
  assert(until([&](auto t){both(t,second,good);},[&](auto){return guest.acknowledged_at>denied_at&&guest.acknowledged.seat==0;}));
  assert(until([&](auto t){both(t,second,foot);},[&](auto){return guest.acknowledged.x==foot.x&&guest.acknowledged.seat==0;}));
  assert(until([&](auto t){both(t,second,good);},[&](auto){return guest.acknowledged.seat==2;}));
- std::cout<<"Owner's scripted passenger seat rejection, free seat, vehicle replacement and reboarding passed over real C++/Go UDP\n";
+ // The owner exits, then drives the same model again without seat-map
+ // metadata (legacy/fresh connection gap). Keep sending the stale guest pose.
+ // This must not reboard until the guest genuinely leaves the old owner.
+ const auto previous_driver=driver;
+ driver=foot;
+ assert(until([&](auto t){both(t,{},good);},[&](auto){return host.acknowledged.car==0&&guest.acknowledged.seat==0;}));
+ driver=previous_driver;
+ assert(until([&](auto t){both(t,{},good);},[&](auto){return host.acknowledged.car==2;}));
+ const auto exit_ack=guest.acknowledged_at;
+ assert(until([&](auto t){both(t,{},good);},[&](auto){return guest.acknowledged_at>exit_ack;}));
+ assert(guest.acknowledged.seat==0);
+ assert(until([&](auto t){both(t,{},foot);},[&](auto){return guest.acknowledged.x==foot.x&&guest.acknowledged.seat==0;}));
+ assert(until([&](auto t){both(t,{},good);},[&](auto){return guest.acknowledged.seat==2;}));
+ std::cout<<"Owner's scripted passenger seat rejection, free seat, vehicle replacement, orphan retirement and reboarding passed over real C++/Go UDP\n";
 }

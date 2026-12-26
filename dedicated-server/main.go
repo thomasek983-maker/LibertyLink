@@ -80,8 +80,9 @@ func acceptPassenger(p *nativePeer, peers map[string]nativePeer){
 // Revalidate cached passengers whenever the driver's pose changes or a peer
 // expires. Otherwise a disconnected driver, or an exit/re-entry into the
 // same model, can retain a ghost seat claim in the relay and reject another
-// legitimate passenger. Preserve original pose/sequence; the next real pose
-// carries the updated claim, never fabricate a client sequence.
+// legitimate passenger. Retire the orphaned owner's claim until the passenger
+// actually reports leaving it (the same reset gate used for seat generations).
+// Preserve original pose/sequence; never fabricate a client sequence.
 func clearOrphanPassengerClaims(peers map[string]nativePeer) {
  for key,p:=range peers{
   car,owner,seat:=vehicle(p.data[:])
@@ -93,7 +94,14 @@ func clearOrphanPassengerClaims(peers map[string]nativePeer) {
    if qc==car&&qo==owner&&qs==0{validDriver=true}
    break
   }
-  if !validDriver{clear(p.data[36:52]);peers[key]=p}
+  if !validDriver{
+   // Cached claims were accepted against the former driver's pose. Simply
+   // clearing the advertised seat is insufficient: a subsequent observation
+   // from the guest's stale replica could reclaim a replacement car with the
+   // same owner/model before the guest sees the rejected-seat acknowledgement.
+   p.seatOwner=owner;p.seatResetRequired=true
+   clear(p.data[36:52]);peers[key]=p
+  }
  }
 }
 // LLP1 is optional and backward-compatible with existing LLN3 peers.
