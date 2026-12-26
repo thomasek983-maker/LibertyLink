@@ -59,7 +59,7 @@ static Query receive_query(Socket fd,Browser& browser,sockaddr_in& peer,std::str
   browser.poll(Clock::now());Query q{};AddrLen len=sizeof peer;
   const auto n=recvfrom(fd,reinterpret_cast<char*>(q.data()),int(q.size()),0,reinterpret_cast<sockaddr*>(&peer),&len);
   if(n==int(q.size())&&!std::memcmp(q.data(),magic.data(),8))return q;
-  std::this_thread::sleep_for(std::chrono::milliseconds(2));
+  std::this_thread::yield();
  }
  assert(false&&"discovery query did not arrive");return {};
 }
@@ -69,7 +69,11 @@ static const Endpoint* find(const Browser& browser,unsigned port){
 }
 static void pulse(Browser& browser,unsigned ms){
  const auto end=Clock::now()+std::chrono::milliseconds(ms);
- do{browser.poll(Clock::now());std::this_thread::sleep_for(std::chrono::milliseconds(2));}while(Clock::now()<end);
+ // The isolated Darwin runner coalesces 2ms sleeps into ~100–130ms.
+ // This fixture has many sequential stages within the real 1400ms scan
+ // deadline; yield rather than sleep to test the actual receive path
+ // without extending or simulating the production clock.
+ do{browser.poll(Clock::now());std::this_thread::yield();}while(Clock::now()<end);
 }
 static void pairing(){
  const auto primary=responder(0x7f000001u,27891),wrong_port=responder(0x7f000001u,0);

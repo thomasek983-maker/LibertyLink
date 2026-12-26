@@ -116,3 +116,14 @@ has been verified. An approved isolated Apple ARM64 source and runtime
 compile/link, then real gameplay/focus/Retina/fullscreen/held-click and
 no-fire/no-aim/no-drive regression is still required before any opt-in
 could be considered for a shipped build.
+
+### Isolated Apple caller compilation (2026-12-26)
+
+[Validation run 51971224063](https://github.com/thomasek983-maker/LibertyLink/actions/runs/51971224063)
+compiled the full exact separate generated caller TU into a genuine ARM64
+Mach-O object on Apple Silicon. The actual provider API imports
+`TrainerMouseRequest`, `TrainerMouseRead` and `OnMainThread` were checked;
+the exact mocked-provider safety fixture passed on this runner. The runtime
+provider dylibs separately linked in run 51970195655. Neither run loaded a
+runtime or game, enabled a production input path, or proved actual GTA focus
+and click ownership. Production remains keyboard-only.
