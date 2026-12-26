@@ -1,19 +1,20 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { once } from 'node:events';
-import { mkdtemp, rm } from 'node:fs/promises';
+import { access, chmod, mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { cleanup, trackServer } from './fixture-cleanup.mjs';
 import { createCommunity } from './server.mjs';
 const key='independent-test-secret-not-for-production-12345';
 async function api(t,options={}){
- const s=createCommunity({adminKey:key,...options}); s.listen(0,'127.0.0.1');await once(s,'listening');
- t.after(()=>new Promise(r=>s.close(r)));
+ const s=createCommunity({adminKey:key,...options}); const close=trackServer(t,s); s.listen(0,'127.0.0.1');await once(s,'listening');
  const root=`http://127.0.0.1:${s.address().port}`;
- return async(path,{method='GET',body,bearer}={})=>{
+ const call=async(path,{method='GET',body,bearer}={})=>{
   const res=await fetch(root+path,{method,headers:{...(body===undefined?{}:{'content-type':'application/json'}),...(bearer?{authorization:`Bearer ${bearer}`}:{})},body:body===undefined?undefined:JSON.stringify(body)});
   return [res.status,await res.json()];
  };
+ return Object.assign(call,{close});
 }
 const creds={username:'TestPlayer',password:'some long test password'};
 test('account registration, case-insensitive uniqueness, login, logout and no secret in profile',async t=>{
@@ -35,9 +36,10 @@ test('admin settings are guarded and directory honestly remains offline',async t
  assert.equal((await call('/v1/servers'))[1].servers[0].name,'LibertyLink CZ');assert.equal((await call('/v1/accounts',{method:'POST',body:creds}))[0],403);
 });
 test('session expiry and SQLite persistence',async t=>{
- const dir=await mkdtemp(join(tmpdir(),'ll-community-'));t.after(()=>rm(dir,{recursive:true,force:true}));let time=100000;
+ const dir=await mkdtemp(join(tmpdir(),'ll-community-'));cleanup(t,()=>rm(dir,{recursive:true,force:true}));let time=100000;
  const disk=join(dir,'community.sqlite');let call=await api(t,{database:disk,now:()=>time});
  const [,registered]=await call('/v1/accounts',{method:'POST',body:creds});
+ await call.close();
  call=await api(t,{database:disk,now:()=>time});assert.equal((await call('/v1/me',{bearer:registered.token}))[0],200);
  time+=8*86400000;assert.equal((await call('/v1/me',{bearer:registered.token}))[0],401);
 });
@@ -46,7 +48,7 @@ test('rejects invalid registration data and rate limits authentication',async t=
  assert.equal((await call('/v1/accounts',{method:'POST',body:creds}))[0],429);
 });
 test('serves real portal, disallows arbitrary asset paths, and permits only configured CORS origin',async t=>{
- const s=createCommunity({adminKey:key,publicOrigin:'https://example.test'});s.listen(0,'127.0.0.1');await once(s,'listening');t.after(()=>new Promise(r=>s.close(r)));
+ const s=createCommunity({adminKey:key,publicOrigin:'https://example.test'});trackServer(t,s);s.listen(0,'127.0.0.1');await once(s,'listening');
  const root=`http://127.0.0.1:${s.address().port}`;
  const portal=await fetch(root+'/community.html');assert.equal(portal.status,200);assert.match(await portal.text(),/Create account/);assert.match(portal.headers.get('content-security-policy'),/script-src 'self'/);
  assert.equal((await fetch(root+'/community.js')).status,200);assert.equal((await fetch(root+'/server.mjs')).status,404);
@@ -104,8 +106,7 @@ test('two authenticated players, capacity, replay, identity, movement and expiry
 
 test('proxy mode requires an explicit valid address from the local proxy',async t=>{
   const s=createCommunity({adminKey:key,proxy:true});
-  s.listen(0,'127.0.0.1'); await once(s,'listening');
-  t.after(()=>new Promise(r=>s.close(r)));
+  trackServer(t,s);s.listen(0,'127.0.0.1'); await once(s,'listening');
   const url='http://127.0.0.1:'+s.address().port+'/health';
   assert.equal((await fetch(url)).status,400);
   assert.equal((await fetch(url,{headers:{'X-Real-IP':'192.0.2.1'}})).status,200);
@@ -114,8 +115,7 @@ test('proxy mode requires an explicit valid address from the local proxy',async 
 test('proxy defaults to closed registration and rejects foreign browser writes',async t=>{
   const trusted='https://portal.example';
   const s=createCommunity({adminKey:key,proxy:true,publicOrigin:trusted});
-  s.listen(0,'127.0.0.1'); await once(s,'listening');
-  t.after(()=>new Promise(resolve=>s.close(resolve)));
+  trackServer(t,s);s.listen(0,'127.0.0.1'); await once(s,'listening');
   const root='http://127.0.0.1:'+s.address().port;
   const headers={'content-type':'application/json','x-real-ip':'192.0.2.2'};
   const create=origin=>fetch(root+'/v1/accounts',{method:'POST',headers:{...headers,origin},body:JSON.stringify(creds)});
@@ -160,7 +160,7 @@ test('official world excludes campaign, player privileges and alternate server m
 test('legacy official Story settings migrate while preserving other values',async t=>{
   const {DatabaseSync}=await import('node:sqlite');
   const dir=await mkdtemp(join(tmpdir(),'ll-upgrade-'));
-  t.after(()=>rm(dir,{recursive:true,force:true}));
+  cleanup(t,()=>rm(dir,{recursive:true,force:true}));
   const database=join(dir,'legacy.sqlite');
   const db=new DatabaseSync(database);
   db.exec('CREATE TABLE settings (id INTEGER PRIMARY KEY, data TEXT NOT NULL)');
@@ -200,14 +200,27 @@ test('only one simultaneous password change can commit',async t=>{
   assert.deepEqual(results.map(([status])=>status).sort(),[200,401]);
 });
 
-test('live WAL snapshot restores preferences but no sessions or open registration',async t=>{
+const supportsPosixSnapshot=typeof process.getuid==='function';
+test(supportsPosixSnapshot ? 'live WAL snapshot restores preferences but no sessions or open registration' :
+  'snapshot rejects non-POSIX host without writing an output',async t=>{
   const {snapshot}=await import('./deploy/snapshot.mjs');
   const dir=await mkdtemp(join(tmpdir(),'ll-restore-'));
-  t.after(()=>rm(dir,{recursive:true,force:true}));
+  cleanup(t,()=>rm(dir,{recursive:true,force:true}));
   const database=join(dir,'source.sqlite'),target=join(dir,'restored.sqlite');
   const original=await api(t,{database});
   const [,a]=await original('/v1/accounts',{method:'POST',body:creds});
   assert.equal((await original('/v1/me',{method:'PATCH',bearer:a.token,body:{preferredMode:'Jobs'}}))[0],200);
+  if(!supportsPosixSnapshot) {
+    await assert.rejects(snapshot(database,target),/requires POSIX ownership and permissions/);
+    await assert.rejects(access(target),{code:'ENOENT'});
+    assert.equal((await original('/v1/me',{bearer:a.token}))[0],200);
+    return;
+  }
+  await chmod(dir,0o755);
+  try {
+    await assert.rejects(snapshot(database,target),/private output directory/);
+    await assert.rejects(access(target),{code:'ENOENT'});
+  } finally { await chmod(dir,0o700); }
   await snapshot(database,target);
   await assert.rejects(snapshot(database,target),{code:'EEXIST'});
   const restored=await api(t,{database:target});

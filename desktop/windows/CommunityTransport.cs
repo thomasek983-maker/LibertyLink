@@ -1,0 +1,263 @@
+// SPDX-License-Identifier: GPL-3.0-only
+using System.Buffers.Binary;
+using System.Diagnostics;
+using System.Net;
+using System.Net.Security;
+using System.Net.Sockets;
+using System.Security.Authentication;
+using System.Security.Cryptography;
+using System.Text;
+
+namespace LibertyLink;
+
+// The LCT1 server is a disposable, loopback-only transport. This is deliberately
+// separate from the LAN client and all game/save operations. No bearer crosses it.
+internal sealed class CommunityTransport : IAsyncDisposable
+{
+    internal readonly record struct Pose(float X, float Y, float Z)
+    {
+        internal bool Valid => float.IsFinite(X) && float.IsFinite(Y) && float.IsFinite(Z)
+            && Math.Abs(X) <= 100000 && Math.Abs(Y) <= 100000 && Math.Abs(Z) <= 100000;
+    }
+    internal readonly record struct PeerSample(byte Slot, uint Sequence, Pose Position);
+    internal enum ConnectionState { New, Connected, Interrupted, Closed }
+
+    private readonly Func<string, string?, CancellationToken, Task<string>> issueTicket;
+    private readonly SemaphoreSlim gate = new(1, 1);
+    private TcpClient? tcp;
+    private SslStream? tls;
+    private string? binding; // Memory only. Never return it to game IPC, logs, or callers.
+    private byte slot;
+    private uint sequence;
+    private long lastResponse;
+    private int? port;
+    private ConnectionState state;
+    internal ConnectionState State => state;
+
+    internal CommunityTransport(Func<string, string?, CancellationToken, Task<string>> issueTicket)
+        => this.issueTicket = issueTicket ?? throw new ArgumentNullException(nameof(issueTicket));
+
+    private static bool ValidOpaque(string? value)
+    {
+        if (value is not { Length: 43 } ||
+            value.Any(c => !char.IsAsciiLetterOrDigit(c) && c is not '-' and not '_')) return false;
+        try
+        {
+            var bytes = Convert.FromBase64String(value.Replace('-', '+').Replace('_', '/') + "=");
+            try
+            {
+                return bytes.Length == 32 && Convert.ToBase64String(bytes).TrimEnd('=')
+                    .Replace('+', '-').Replace('/', '_') == value;
+            }
+            finally { CryptographicOperations.ZeroMemory(bytes); }
+        }
+        catch (FormatException) { return false; }
+    }
+
+    private static async Task ReadFull(Stream stream, Memory<byte> data, CancellationToken ct)
+        => await stream.ReadExactlyAsync(data, ct).ConfigureAwait(false);
+
+    private void DropSocket()
+    {
+        // Close the underlying socket immediately rather than await TLS close on hostile peers.
+        tcp?.Dispose();
+        tls?.Dispose();
+        tls = null;
+        tcp = null;
+    }
+
+    private void Interrupted()
+    {
+        DropSocket();
+        state = binding is null ? ConnectionState.Closed : ConnectionState.Interrupted;
+    }
+
+    // Only the fixed, local fixture endpoint is accepted. A future remote Community endpoint
+    // needs a separate reviewed configuration and dedicated native save isolation gate.
+    internal async Task JoinFixtureAsync(int tlsPort, CancellationToken cancellationToken = default)
+    {
+        await gate.WaitAsync(cancellationToken).ConfigureAwait(false);
+        try
+        {
+            if (state != ConnectionState.New) throw new InvalidOperationException("Explicit new Community session required");
+            if (tlsPort is < 1024 or > 65535) throw new ArgumentOutOfRangeException(nameof(tlsPort));
+            port = tlsPort;
+            await OpenAsync(null, cancellationToken).ConfigureAwait(false);
+        }
+        finally { gate.Release(); }
+    }
+
+    // Explicit recovery only; never retry as a new join after a failed reconnect.
+    internal async Task ReconnectFixtureAsync(CancellationToken cancellationToken = default)
+    {
+        await gate.WaitAsync(cancellationToken).ConfigureAwait(false);
+        try
+        {
+            if (state is not (ConnectionState.Connected or ConnectionState.Interrupted) || binding is null)
+                throw new InvalidOperationException("No prior Community binding");
+            var previous = binding;
+            DropSocket();
+            await OpenAsync(previous, cancellationToken).ConfigureAwait(false);
+        }
+        finally { gate.Release(); }
+    }
+
+    private async Task OpenAsync(string? previous, CancellationToken cancellationToken)
+    {
+        byte[] response = new byte[45];
+        byte[] greeting = new byte[47];
+        byte[]? frame = null;
+        using var admission = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+        admission.CancelAfter(TimeSpan.FromSeconds(25));
+        try
+        {
+            tcp = new TcpClient(AddressFamily.InterNetwork) { NoDelay = true };
+            using (var handshake = CancellationTokenSource.CreateLinkedTokenSource(admission.Token))
+            {
+                handshake.CancelAfter(TimeSpan.FromSeconds(5));
+                await tcp.ConnectAsync(IPAddress.Loopback, port!.Value, handshake.Token).ConfigureAwait(false);
+                // No custom validation callback. System trust and exact IP SAN are mandatory.
+                tls = new SslStream(tcp.GetStream(), leaveInnerStreamOpen: false);
+                await tls.AuthenticateAsClientAsync(new SslClientAuthenticationOptions
+                {
+                    TargetHost = IPAddress.Loopback.ToString(),
+                    EnabledSslProtocols = SslProtocols.Tls13,
+                    CertificateRevocationCheckMode = System.Security.Cryptography.X509Certificates.X509RevocationMode.NoCheck
+                }, handshake.Token).ConfigureAwait(false);
+                if (tls.SslProtocol != SslProtocols.Tls13) throw new AuthenticationException("TLS 1.3 required");
+            }
+            await ReadFull(tls, greeting, admission.Token).ConfigureAwait(false);
+            if (!greeting.AsSpan(0, 4).SequenceEqual("LCT1"u8)) throw new InvalidDataException("Unsupported Community transport");
+            var challenge = Encoding.ASCII.GetString(greeting, 4, 43);
+            if (!ValidOpaque(challenge)) throw new InvalidDataException("Invalid Community challenge");
+            var ticket = await issueTicket(challenge, previous, admission.Token).WaitAsync(admission.Token).ConfigureAwait(false);
+            if (!ValidOpaque(ticket)) throw new InvalidDataException("Invalid Community entry");
+            frame = Encoding.ASCII.GetBytes(previous is null ? "J" + ticket : "R" + previous + ticket);
+            await tls.WriteAsync(frame.AsMemory(), admission.Token).ConfigureAwait(false);
+            await ReadFull(tls, response, admission.Token).ConfigureAwait(false);
+            var next = Encoding.ASCII.GetString(response, 2, 43);
+            if (response[0] != (byte)'A' || response[1] > 3 || !ValidOpaque(next) ||
+                (previous != null && (response[1] != slot || next == previous)))
+                throw new InvalidDataException("Invalid Community admission");
+            slot = response[1];
+            binding = next;
+            sequence = 0;
+            lastResponse = 0;
+            state = ConnectionState.Connected;
+        }
+        catch
+        {
+            Interrupted();
+            // The caller must explicitly reconnect with the previous binding, or establish a
+            // fresh session only after old state is revoked/expired. Never downgrade to LAN.
+            throw;
+        }
+        finally
+        {
+            if (frame != null) CryptographicOperations.ZeroMemory(frame);
+            CryptographicOperations.ZeroMemory(greeting);
+            CryptographicOperations.ZeroMemory(response);
+        }
+    }
+
+    internal async Task<IReadOnlyList<PeerSample>> ExchangeFixturePoseAsync(Pose pose,
+        CancellationToken cancellationToken = default)
+    {
+        if (!pose.Valid) throw new ArgumentException("Invalid synthetic position", nameof(pose));
+        await gate.WaitAsync(cancellationToken).ConfigureAwait(false);
+        try
+        {
+            if (state != ConnectionState.Connected || tls == null) throw new InvalidOperationException("Community connection unavailable");
+            if (sequence == uint.MaxValue) throw new InvalidOperationException("Community sequence exhausted");
+            using var timeout = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+            timeout.CancelAfter(TimeSpan.FromSeconds(8));
+            try
+            {
+                if (lastResponse != 0)
+                {
+                    var wait = TimeSpan.FromMilliseconds(110) - Stopwatch.GetElapsedTime(lastResponse);
+                    if (wait > TimeSpan.Zero) await Task.Delay(wait, timeout.Token).ConfigureAwait(false);
+                }
+                var frame = new byte[17];
+                frame[0] = (byte)'P';
+                BinaryPrimitives.WriteUInt32BigEndian(frame.AsSpan(1), ++sequence);
+                BinaryPrimitives.WriteSingleBigEndian(frame.AsSpan(5), pose.X);
+                BinaryPrimitives.WriteSingleBigEndian(frame.AsSpan(9), pose.Y);
+                BinaryPrimitives.WriteSingleBigEndian(frame.AsSpan(13), pose.Z);
+                await tls.WriteAsync(frame.AsMemory(), timeout.Token).ConfigureAwait(false);
+
+                var hdr = new byte[2];
+                await ReadFull(tls, hdr, timeout.Token).ConfigureAwait(false);
+                if (hdr[0] != (byte)'S' || hdr[1] > 3) throw new InvalidDataException("Invalid Community snapshot");
+                var samples = new PeerSample[hdr[1]];
+                var row = new byte[17];
+                var seen = 1 << slot;
+                for (int i = 0; i < samples.Length; i++)
+                {
+                    await ReadFull(tls, row, timeout.Token).ConfigureAwait(false);
+                    var peer = row[0];
+                    uint n = BinaryPrimitives.ReadUInt32BigEndian(row.AsSpan(1));
+                    var p = new Pose(BinaryPrimitives.ReadSingleBigEndian(row.AsSpan(5)),
+                        BinaryPrimitives.ReadSingleBigEndian(row.AsSpan(9)), BinaryPrimitives.ReadSingleBigEndian(row.AsSpan(13)));
+                    if (peer > 3 || (seen & (1 << peer)) != 0 || n == 0 || !p.Valid)
+                        throw new InvalidDataException("Invalid Community peer");
+                    seen |= 1 << peer;
+                    samples[i] = new PeerSample(peer, n, p);
+                }
+                lastResponse = Stopwatch.GetTimestamp();
+                return samples;
+            }
+            catch
+            {
+                Interrupted();
+                throw;
+            }
+        }
+        finally { gate.Release(); }
+    }
+
+    internal async Task LeaveAsync()
+    {
+        await gate.WaitAsync().ConfigureAwait(false);
+        try
+        {
+            if (state == ConnectionState.Connected && tls != null)
+            {
+                using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(2));
+                try { await tls.WriteAsync(new byte[] { (byte)'Q' }.AsMemory(), timeout.Token).ConfigureAwait(false); }
+                catch (Exception ex) when (ex is IOException or SocketException or OperationCanceledException or ObjectDisposedException) { }
+            }
+        }
+        finally
+        {
+            DropSocket();
+            binding = null;
+            state = ConnectionState.Closed;
+            gate.Release();
+        }
+    }
+
+    public async ValueTask DisposeAsync() => await LeaveAsync().ConfigureAwait(false);
+}
+
+internal sealed partial class Launcher
+{
+    // This factory captures the current signed-in identity. Changing user or origin
+    // invalidates all later admissions, including reconnect. No UI/Play() fallback.
+    internal CommunityTransport CreateCommunityTransportFixture()
+    {
+        var session = communitySession;
+        var endpoint = communityEndpoint;
+        if (session == null || endpoint == null || CommunityOrigin() != endpoint)
+            throw new InvalidOperationException("Community sign-in required");
+        return new CommunityTransport(async (challenge, previous, ct) =>
+        {
+            if (session != communitySession || endpoint != communityEndpoint)
+                throw new InvalidOperationException("Community account changed");
+            var ticket = await RequestCommunityEntry(challenge, previous).WaitAsync(ct).ConfigureAwait(false);
+            if (session != communitySession || endpoint != communityEndpoint)
+                throw new InvalidOperationException("Community account changed");
+            return ticket;
+        });
+    }
+}

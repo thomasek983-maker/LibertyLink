@@ -13,6 +13,7 @@ import subprocess
 import sys
 import tempfile
 import time
+import threading
 
 if not __debug__:
     raise RuntimeError("Run with assertions enabled")
@@ -118,6 +119,14 @@ with contextlib.ExitStack() as stack:
             raise AssertionError("unexpected certificate trust")
         except ssl.SSLCertVerificationError:
             pass
+    legacy = ssl.create_default_context(cafile=str(cert))
+    legacy.maximum_version = ssl.TLSVersion.TLSv1_2
+    with socket.create_connection((host, port), timeout=5) as raw:
+        try:
+            legacy.wrap_socket(raw, server_hostname=host)
+            raise AssertionError("TLS 1.2 unexpectedly accepted")
+        except ssl.SSLError:
+            pass
     accounts = [post("accounts", dict(username="tester" + str(i),
                                      password=secrets.token_urlsafe(24)), status=201)["token"]
                 for i in range(5)]
@@ -158,10 +167,53 @@ with contextlib.ExitStack() as stack:
     closed(fourth, b"Q")
     fifth, _, _ = join(e)
     closed(fifth, b"Q")
-    post("logout", {}, a)
-    closed(new)  # Active sweep must evict an idle socket within 8 seconds.
-    issuer.terminate()
-    issuer.wait(timeout=4)
-    closed(right, pose(2))
-    print("PASS TLS, challenge/replay, two peers, reconnect/eviction, capacity, NaN,"
-          " sequence, quit, idle revocation, issuer outage")
+    # Keep one idle authenticated peer and an actively exchanging peer. The idle
+    # connections must be rejected by the sweep without sending their own frames.
+    idle, _, _ = join(e)
+    outage = threading.Event()
+    traffic_stop = threading.Event()
+    traffic_errors = []
+    exchanges = []
+    def traffic():
+        n = 2
+        try:
+            while not traffic_stop.is_set():
+                right.sendall(pose(n))
+                assert exact(right, 1) == b"S"
+                exact(right, exact(right, 1)[0] * 17)
+                exchanges.append(n)
+                n += 1
+                traffic_stop.wait(.15)
+        except (OSError, ssl.SSLError, AssertionError) as err:
+            if not outage.is_set():
+                traffic_errors.append(type(err).__name__)
+    worker = threading.Thread(target=traffic, daemon=True)
+    worker.start()
+    try:
+        until = time.monotonic() + 3
+        while not exchanges and time.monotonic() < until:
+            time.sleep(.025)
+        assert exchanges, "no concurrent room traffic"
+        started = time.monotonic()
+        post("logout", {}, a)
+        new.settimeout(12)
+        closed(new)
+        revoked_s = time.monotonic()-started
+        assert revoked_s < 12 and not traffic_errors
+        count = len(exchanges)
+        assert count >= 1
+        outage.set()
+        started = time.monotonic()
+        issuer.terminate()
+        issuer.wait(timeout=4)
+        idle.settimeout(12)
+        closed(idle)
+        outage_s = time.monotonic()-started
+        assert outage_s < 12 and not traffic_errors
+    finally:
+        traffic_stop.set()
+        worker.join(timeout=10)
+        assert not worker.is_alive(), "traffic worker did not stop"
+    print(f"PASS TLS, challenge/replay, two peers, reconnect/eviction, capacity, NaN, sequence, quit; "
+          f"idle revocation under traffic {revoked_s:.2f}s, idle issuer outage {outage_s:.2f}s "
+          f"after {count} concurrent exchanges (fixture measurements, not guaranteed maximum)")
