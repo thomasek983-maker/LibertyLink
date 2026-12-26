@@ -101,6 +101,7 @@ type onlineModules struct {
 	vipKey          string
 	vipFinished     time.Time
 	vipElapsed      time.Duration
+	vipGateOpened   time.Time
 	vipWon          bool
 	zombieKey       string
 	zombieToken     uint32
@@ -190,6 +191,7 @@ func (m *onlineModules) stop() {
 	m.vipKey = ""
 	m.vipFinished = time.Time{}
 	m.vipElapsed = 0
+	m.vipGateOpened = time.Time{}
 	m.vipWon = false
 	m.raceHost = ""
 	m.raceFinished = time.Time{}
@@ -554,6 +556,7 @@ func (m *onlineModules) apply(h storyHost, peers map[string]nativePeer, key stri
 		}
 		m.vipPlayers = team
 		m.vipKey = key
+		m.vipGateOpened = now
 		m.points = append([]modPoint(nil), r.points...)
 		m.laps = 1
 		m.start = now
@@ -752,7 +755,10 @@ func (m *onlineModules) vipPose(peers map[string]nativePeer, now time.Time) {
 	target := m.points[leader.checkpoint]
 	for k := range m.vipPlayers {
 		p, ok := peers[k]
-		if !ok || now.Sub(p.seen) > modCopsFresh {
+		// Only accepted LLN3 poses update seen. Admission samples and
+		// observations consumed at a previous gate cannot count again.
+		if !ok || p.id != m.clients[k].id || !p.seen.After(m.vipGateOpened) ||
+			p.seen.After(now) || now.Sub(p.seen) > modCopsFresh {
 			return
 		}
 		pos, ok := modDriverPosition(p)
@@ -767,6 +773,7 @@ func (m *onlineModules) vipPose(peers map[string]nativePeer, now time.Time) {
 			return
 		}
 	}
+	m.vipGateOpened = now
 	next := leader.checkpoint + 1
 	done := int(next) == len(m.points)
 	elapsed := now.Sub(m.start)
