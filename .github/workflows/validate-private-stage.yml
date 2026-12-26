@@ -1,0 +1,111 @@
+name: Private Community stage on authorized self-hosted Windows and Mac
+on:
+  push:
+    branches:
+      - validation/community-private-stage-selfhosted-20261226
+permissions:
+  contents: read
+jobs:
+  windows-private-stage:
+    if: github.repository == 'thomasek983-maker/LibertyLink' && github.actor == 'thomasek983-maker' && github.ref == 'refs/heads/validation/community-private-stage-selfhosted-20261226'
+    runs-on: [self-hosted, Windows, X64]
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          ref: 701a0df0fd309b22201c16ec3d5b9f452433f8df
+          persist-credentials: false
+      - uses: actions/setup-dotnet@67a3573c9a986a3f9c594539f4ab511d57bb3ce9
+        env:
+          DOTNET_INSTALL_DIR: ${{ runner.temp }}\ll-major-dotnet
+        with:
+          dotnet-version: '8.0.x'
+      - name: Download verified isolated toolchains
+        shell: powershell
+        run: |
+          $ErrorActionPreference='Stop'; $ProgressPreference='SilentlyContinue'
+          $work=Join-Path $env:RUNNER_TEMP ("ll-stage-tools-"+[Guid]::NewGuid().ToString('N'))
+          New-Item -ItemType Directory -Path $work | Out-Null
+          function Fetch($url,$name,$hash){
+            $file=Join-Path $work $name
+            & curl.exe -fsSL --max-time 240 --output $file $url
+            if ($LASTEXITCODE -ne 0 -or (Get-FileHash $file -Algorithm SHA256).Hash.ToLowerInvariant() -ne $hash){throw "Tool checksum failed: $name"}
+            Expand-Archive -LiteralPath $file -DestinationPath $work
+          }
+          Fetch 'https://go.dev/dl/go1.27.5.windows-amd64.zip' 'go.zip' 'd32fac0b088b92c35df5c230fd5e8a71f3b68c5196c5c53dd349cbcb989e1847'
+          Fetch 'https://nodejs.org/dist/v24.24.0/node-v24.24.0-win-x64.zip' 'node.zip' '97cde0e6f2bfc44422cdb37ea507ca06f257b8bd70852ee532d44684e46561fc'
+          $pythonDir=Join-Path $work 'python';New-Item -ItemType Directory -Path $pythonDir | Out-Null
+          $pythonZip=Join-Path $work 'python.zip'
+          & curl.exe -fsSL --max-time 180 --output $pythonZip 'https://www.python.org/ftp/python/3.12.10/python-3.12.10-embed-amd64.zip'
+          if ($LASTEXITCODE -ne 0 -or (Get-FileHash $pythonZip -Algorithm SHA256).Hash.ToLowerInvariant() -ne '4acbed6dd1c744b0376e3b1cf57ce906f9dc9e95e68824584c8099a63025a3c3'){throw 'Python checksum failed'}
+          Expand-Archive -LiteralPath $pythonZip -DestinationPath $pythonDir
+          Add-Content (Join-Path $pythonDir 'python312._pth') (Join-Path $env:GITHUB_WORKSPACE 'community-server/transport')
+          Add-Content $env:GITHUB_PATH (Join-Path $work 'go/bin')
+          Add-Content $env:GITHUB_PATH (Join-Path $work 'node-v24.24.0-win-x64')
+          Add-Content $env:GITHUB_PATH $pythonDir
+          Add-Content $env:GITHUB_ENV "LL_STAGE_TOOLS=$work"
+      - name: Test real Node/Go and native .NET Windows stage with pinned certificates
+        shell: powershell
+        run: |
+          $ErrorActionPreference='Stop'
+          if ((git rev-parse HEAD) -ne '701a0df0fd309b22201c16ec3d5b9f452433f8df') { throw 'Unexpected source' }
+          if (!(Get-Command openssl.exe -ErrorAction SilentlyContinue)){
+            $gitExe=(Get-Command git.exe).Source
+            $gitRoot=Split-Path (Split-Path $gitExe)
+            $gitOpenSSL=Join-Path $gitRoot 'usr/bin'
+            if (!(Test-Path (Join-Path $gitOpenSSL 'openssl.exe'))){throw 'OpenSSL not available in Git for Windows'}
+            $env:PATH="$gitOpenSSL;$env:PATH"
+          }
+          node --version
+          go version
+          python.exe --version
+          openssl.exe version
+          $env:GOCACHE=Join-Path $env:LL_STAGE_TOOLS 'go-cache'
+          $env:GOPATH=Join-Path $env:LL_STAGE_TOOLS 'go-path'
+          $relay=Join-Path $env:LL_STAGE_TOOLS 'lct1.exe'
+          Push-Location community-server/transport
+          try { go build -trimpath -o $relay .; if ($LASTEXITCODE -ne 0){throw 'Go build failed'}; go test ./...; if ($LASTEXITCODE -ne 0){throw 'Go tests failed'} } finally { Pop-Location }
+          $artifacts=Join-Path $env:LL_STAGE_TOOLS 'managed'
+          dotnet build tests/community_private_stage_client/Fixture.csproj --artifacts-path $artifacts -c Release
+          if ($LASTEXITCODE -ne 0){throw 'Managed build failed'}
+          $dll=(Get-ChildItem (Join-Path $artifacts 'bin') -Recurse -Filter Fixture.dll | Select-Object -First 1).FullName
+          if (!$dll){throw 'Managed fixture missing'}
+          python.exe community-server/transport/verify-private-stage.py $relay --managed $dll
+          if ($LASTEXITCODE -ne 0){throw 'Windows private stage failed'}
+  mac-private-stage:
+    if: github.repository == 'thomasek983-maker/LibertyLink' && github.actor == 'thomasek983-maker' && github.ref == 'refs/heads/validation/community-private-stage-selfhosted-20261226'
+    runs-on: [self-hosted, macOS, ARM64, libertylink-mac-build]
+    timeout-minutes: 30
+    steps:
+      - name: Require authorized isolated nonpersonal Mac account
+        run: |
+          set -euo pipefail
+          test "$RUNNER_ENVIRONMENT" = self-hosted
+          test "$RUNNER_NAME" = LibertyBuild-Mac-persistent
+          test "$(uname -m)" = arm64
+          test "$(id -un)" = libertybuild
+          test "$(id -u)" -ne 0
+          test "$HOME" = /Users/libertybuild
+          if id -Gn | tr ' ' '\n' | grep -qx admin; then exit 1; fi
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          ref: 701a0df0fd309b22201c16ec3d5b9f452433f8df
+          persist-credentials: false
+      - name: Build exact isolated Node/Go and Apple Network/Security stage peer
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = 701a0df0fd309b22201c16ec3d5b9f452433f8df
+          work="$(mktemp -d "$RUNNER_TEMP/ll-stage.XXXXXXXX")"
+          trap 'rm -rf "$work"' EXIT
+          curl -fsSL --max-time 240 https://go.dev/dl/go1.27.5.darwin-arm64.tar.gz -o "$work/go.tar.gz"
+          printf '%s  %s\n' fc3e42ad253316ca380b8c79650e5949a2070035240bcba14020400eef19d2b0 "$work/go.tar.gz" | shasum -a 256 -c -
+          curl -fsSL --max-time 240 https://nodejs.org/dist/v24.24.0/node-v24.24.0-darwin-arm64.tar.gz -o "$work/node.tar.gz"
+          printf '%s  %s\n' a729e07b7a04780eaf657544ab0a6d6c25a64a06f835cbc4caf50d9fe4126e14 "$work/node.tar.gz" | shasum -a 256 -c -
+          tar -xzf "$work/go.tar.gz" -C "$work"
+          tar -xzf "$work/node.tar.gz" -C "$work"
+          export PATH="$work/go/bin:$work/node-v24.24.0-darwin-arm64/bin:$PATH"
+          export GOCACHE="$work/go-cache" GOPATH="$work/go-path" GOTOOLCHAIN=local
+          go version; node --version; python3 --version; openssl version
+          (cd community-server/transport && go build -trimpath -o "$work/lct1" . && go test ./...)
+          xcrun swiftc -swift-version 5 -parse-as-library desktop/macos/CommunityFixtureWire.swift desktop/macos/CommunityFixtureTransport.swift desktop/macos/CommunityFixtureTLS.swift tests/community_cross_runtime_fixture/SwiftPeer.swift -o "$work/swift-peer"
+          python3 community-server/transport/verify-private-stage.py "$work/lct1" --swift "$work/swift-peer"
