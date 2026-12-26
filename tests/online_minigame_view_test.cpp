@@ -4,6 +4,41 @@
 #include <set>
 using namespace llmp_native;
 int main(){
+ // Guard behavior through real rendered labels, not just the standalone model.
+ {
+  MiniGamesMenu guarded;
+  const auto t=Clock::time_point{}+std::chrono::seconds(20);
+  ModuleState old{};old.host=9;old.epoch=3;old.revision=10;old.supported=module_supported;old.seen=t;
+  std::vector<std::string> words;unsigned requests=0;
+  const auto has=[&](std::string_view part){return std::any_of(words.begin(),words.end(),[&](const auto& s){return s.find(part)!=std::string::npos;});};
+  auto draw=[&](Clock::time_point at,std::initializer_list<int> keys={},bool toggled=false){
+   MiniGameKeyFrame input;for(int k:keys)input.hit[k]=true;words.clear();
+   guarded.frame_online(at,MiniAccess::Ready,old,9,true,true,{500,500,20},input,toggled,
+    [&](ModuleCommand cmd,uint16_t,uint8_t,const std::vector<ModulePoint>&){assert(cmd==ModuleCommand::Configure||cmd==ModuleCommand::StopRace);++requests;return true;},
+    [](float,float,float,float,unsigned,unsigned,unsigned,unsigned){},
+    [&](float,float,const std::string& word,float,unsigned,unsigned,unsigned){words.push_back(word);});
+  };
+  guarded.toggle();draw(t,{},true);assert(has("1/30"));
+  // Same frame state change cannot toggle the opposite of the rendered value.
+  old.enabled=module_gps;++old.revision;draw(t,{0x0d});assert(requests==0&&has("Server state changed"));
+  draw(t,{0x0d});assert(requests==1&&has("Configuration pending"));
+  // Neither closure nor mission suspension/missing state can bypass lock.
+  guarded.close_immediate();guarded.reset_online();guarded.toggle();draw(t,{},true);
+  draw(t,{0x28});draw(t,{0x0d});assert(requests==1&&has("Waiting for server confirmation"));
+  old.seen=t+std::chrono::seconds(2);++old.revision; // unrelated newer state
+  draw(old.seen,{0x0d});assert(requests==1&&has("Configuration unconfirmed"));
+  old.enabled=0;++old.revision;draw(old.seen);assert(has("Configuration confirmed"));
+  draw(old.seen,{0x0d});assert(requests==2);
+  // A real new epoch removes old lock, but still requires a presented row.
+  ++old.epoch;++old.revision;draw(old.seen,{0x0d});assert(requests==2&&has("Server state changed"));
+  // No inactive Stop packet; an event arriving exactly on Enter must be reviewed.
+  for(unsigned i=0;i<13;++i)draw(old.seen,{0x28});
+  assert(has("Stop current event"));
+  draw(old.seen,{0x0d});assert(requests==2&&has("No event active"));
+  old.race_active=true;++old.revision;draw(old.seen,{0x0d});assert(requests==2&&has("Server state changed"));
+  draw(old.seen,{0x0d});assert(requests==3);
+  guarded.close_immediate();assert(!minigame_menu_open);
+ }
  const auto now=Clock::time_point{}+std::chrono::seconds(10);
  ModuleState s{};s.host=11;s.epoch=7;s.supported=module_supported;s.seen=now;
  auto& mini=minigames_menu();MiniGameKeyFrame key;
@@ -13,14 +48,15 @@ int main(){
  auto rect=[](float,float,float,float,unsigned,unsigned,unsigned,unsigned){};
  auto text=[&](float,float,const std::string& value,float,unsigned,unsigned,unsigned){displayed.push_back(value);};
  auto frame=[&](uint64_t self,MiniAccess access,bool vehicle,bool driver,int vk=0,ModulePoint pos={500,500,20},Clock::time_point time={}){key.hit.fill(false);if(vk)key.hit[vk]=true;mini.frame_online(time==Clock::time_point{}?now:time,access,s,self,vehicle,driver,pos,key,false,sender,rect,text);};
- auto choose=[&](size_t row,uint64_t self,MiniAccess access,bool vehicle,bool driver,ModulePoint pos={500,500,20},Clock::time_point time={}){mini.close_immediate();mini.toggle();for(size_t i=0;i<row;++i)frame(self,access,vehicle,driver,0x28,pos,time);frame(self,access,vehicle,driver,0x0d,pos,time);};
+ auto choose=[&](size_t row,uint64_t self,MiniAccess access,bool vehicle,bool driver,ModulePoint pos={500,500,20},Clock::time_point time={}){mini.close_immediate();mini.toggle();frame(self,access,vehicle,driver,0,pos,time);for(size_t i=0;i<row;++i)frame(self,access,vehicle,driver,0x28,pos,time);frame(self,access,vehicle,driver,0x0d,pos,time);};
  choose(0,11,MiniAccess::Story,true,true);assert(sent==0);
  choose(0,11,MiniAccess::Ready,true,true);assert(sent==1&&last==ModuleCommand::Configure&&mask==module_gps);
- s.enabled=module_gps;
+ s.enabled=module_gps;++s.revision;
  choose(1,11,MiniAccess::Ready,true,true);assert(sent==2&&last==ModuleCommand::Configure&&mask==(module_gps|module_party|module_race));
- s.enabled=module_gps|module_party|module_race;
+ s.enabled=module_gps|module_party|module_race;++s.revision;
  choose(2,11,MiniAccess::Ready,true,true);assert(sent==3&&last==ModuleCommand::Configure&&mask==(module_supported&~(module_cops|module_vip|module_zombie|module_jobs)));
- s.enabled=module_supported;
+ s.enabled=module_gps|module_party|module_race|module_trial;++s.revision;
+ frame(11,MiniAccess::Ready,true,true);s.enabled=module_supported;++s.revision;
  choose(8,11,MiniAccess::Ready,true,true);assert(sent==4&&last==ModuleCommand::JoinParty);
  s.joined=true;s.count=2;
  choose(9,11,MiniAccess::Ready,false,false);assert(sent==4);
