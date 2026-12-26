@@ -43,31 +43,51 @@ game installation path, Procmon trace, or account details.
    using the legitimate Steam/Rockstar launch path. With the game running,
    enter the exact GTAIV.exe PID shown in Task Manager > Details. The harness
    pins that process using query/synchronization rights only, checks that
-   it appeared after preflight, that its underlying image is the selected
-   version, and that its primary token has the same local nonadmin SID,
+   it appeared after preflight, that its reported image path equals the
+   selected version-checked executable path, and that its primary token has
+   the same local nonadmin SID,
    interactive session and canonical profile. A PID, image name or user
    assertion by itself is not considered proof.
 5. In this disposable account only, create a new local save in game. Do not
    import, load or copy an existing story save. Close GTA normally; the
    observer will stop waiting after 15 minutes or Ctrl+C without killing
-   anything. Stop the trace; filter the display to the exact GTAIV.exe PID
-   from this observed run, retain **all** events for that process including
-   Process Start and Process Exit, and export displayed events as CSV inside
-   the disposable profile (not its real story counterpart).
-6. When prompted, enter the CSV path. The tool checks the observed process
-   start/exit times (in local time), exact PID and image name, successful game
-   save writes inside the disposable profile, protected root accesses
-   (including denied attempts), potentially foreign save paths and unusable
-   path spellings. It rejects missing/out-of-order boundaries, foreign rows,
-   long/oversized/malformed traces, and unlinked-path failures. Exporting a
-   small trace with only successful save operations is invalid.
+   anything. A nonzero exit status or unavailable process exit information
+   refuses the observation. Zero status alone does not prove a clean exit.
+   Stop the trace; filter the display to the exact GTAIV.exe PID from this
+   observed run, retain **all** events for that process including Process
+   Start and Process Exit, and export displayed events as CSV inside the
+   disposable profile (not its real story counterpart). Keep the Time of Day,
+   Process Name, PID, Operation, Path, Result and Detail columns.
+6. When prompted, enter the CSV path. The file must resolve as an ordinary,
+   single-link local file under the disposable profile; symlink, junction
+   and hardlink aliases are refused before contents are read. Its opened
+   handle is checked again after parsing. The tool checks every row's
+   chronology against the ordered trace and bounded observed process lifetime
+   (including midnight), exact PID and image name, protected root accesses
+   (including denied directory queries), and successful slot writes under
+   the direct expected `Rockstar Games\GTA IV` or `GTAIV`
+   `Profiles`/`savegames` tree inside a selected Known Folder. Only a
+   successful row with an explicit positive decimal transfer Length in its
+   Detail field is counted as a save write; zero-length operations do not
+   count and unknown/duplicate lengths require review. Save-like
+   filenames outside the expected paths are suspicious even when they lack
+   Rockstar folder components. Rename/link/reparse or ambiguous file-control
+   effects require manual review of the original complete trace, including
+   their destinations; the automated check will remain inconclusive rather
+   than infer safety from the source path. Missing, out-of-order or malformed
+   rows, foreign rows, oversized traces and unresolved file paths are
+   refused. Exporting a small trace with only successful save operations is
+   invalid.
 
 The printed JSON shares evidence categories/counts and the public game
 executable hash only, not SIDs, save paths, trace content or account tokens.
 Keep the raw CSV local. Exit **3** means the narrow trace review looked
 consistent; **2** means blocked/inconclusive. Neither means the actual game
 is safe to start as Community. The separate `--self-test` command exercises
-portable trace parsing with synthetic rows; it proves no actual profile I/O.
+portable trace parsing with synthetic rows in actual disposable temporary CSV
+files. On Windows it additionally tests the real trace-handle checks with a
+temporary NTFS hardlink, never a game or save file. It proves no actual
+profile I/O.
 
 ## What an actual positive run does and does not establish
 
@@ -77,7 +97,11 @@ export can be incomplete or edited, and a trace covering one image cannot
 certify helper/cloud processes or exclusive engine object ownership. A
 reviewer must inspect the full original capture, cloud configuration,
 other relevant launcher/service processes and actual resulting save path.
-This harness never flips `VerifiedProfileEvidence.CanLaunch`.
+The observed executable path hash before/after the run is useful inventory,
+not cryptographic attestation of the image mapped into the process or a
+reviewed exact allocation-provider build. The tool never flips
+`VerifiedProfileEvidence.CanLaunch`, installs a redirect, binds a production
+worker or touches a normal save.
 
 Next live acceptance still requires (1) a reviewed Community launch
 coordinator started inside the same disposable user, with the exact native

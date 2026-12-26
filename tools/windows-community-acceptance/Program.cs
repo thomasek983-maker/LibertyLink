@@ -15,7 +15,11 @@ internal static class Acceptance
 {
     static int Main(string[] args)
     {
-        if(args.SequenceEqual(new[]{"--self-test"}))return TraceReview.SelfTest();
+        if(args.SequenceEqual(new[]{"--self-test"})){
+            int result=TraceReview.SelfTest();
+            if(result==0&&OperatingSystem.IsWindows())TraceHandleSelfTest();
+            return result;
+        }
         if(args.Length!=4||args[0]!="--observe"){
             Console.Error.WriteLine("Usage: --observe <disposable-local-user-SID> <protected-story-user-SID> <clean-game-folder>");
             return 2;
@@ -70,15 +74,16 @@ internal static class Acceptance
         string? csv=Console.ReadLine();
         if(string.IsNullOrWhiteSpace(csv))return 2;
         string tracePath=WindowsCommunityProfile.CanonicalDrivePath(csv)??throw new IOException("Invalid trace path");
-        if(!TraceReview.Within(pre.ProfileDirectory,tracePath))throw new IOException("Trace must remain in disposable profile");
-        RequireUnlinked(tracePath,false);
-        using var trace=new FileStream(tracePath,FileMode.Open,FileAccess.Read,FileShare.Read);
-        RequireOpenedTracePath(trace.SafeFileHandle,tracePath);
+        if(!TraceReview.Within(pre.ProfileDirectory,tracePath)||
+            !Path.GetExtension(tracePath).Equals(".csv",StringComparison.OrdinalIgnoreCase))
+            throw new IOException("Trace must remain a CSV file in the disposable profile");
+        using var trace=OpenTraceFile(tracePath);
         if(trace.Length==0||trace.Length>TraceReview.MaxBytes)throw new IOException("Trace size out of bounds");
-        using var reader=new StreamReader(trace,new UTF8Encoding(false,true),detectEncodingFromByteOrderMarks:true);
+        using var reader=new StreamReader(trace,new UTF8Encoding(false,true),detectEncodingFromByteOrderMarks:true,bufferSize:4096,leaveOpen:true);
         var result=TraceReview.Read(reader,pid,process.CreatedUtc.ToLocalTime().TimeOfDay,end.ToLocalTime().TimeOfDay,
             pre.DocumentsDirectory,pre.LocalAppDataDirectory,pre.RoamingAppDataDirectory,pre.ProtectedStoryDirectory);
-        Console.WriteLine(JsonSerializer.Serialize(new{actualProcessObserved=true,compatibleGameExeSha256=hash,
+        RequireOpenedTracePath(trace.SafeFileHandle,tracePath); // recheck before any positive report
+        Console.WriteLine(JsonSerializer.Serialize(new{actualProcessObserved=true,observedGamePathExeSha256=hash,
             traceReview=result,gameLaunchAuthorized=false,
             remainingGates=new[]{"complete-uncropped-io-trace-review","cloud-save-isolation-witness","account-local-launcher-owned-child-pid",
                 "actual-native-CIP2-pipe-peer","exact-engine-entity-ownership-and-cleanup","private-two-platform-runtime-gameplay"}}));
@@ -99,8 +104,26 @@ internal static class Acceptance
     }
 
     [SupportedOSPlatform("windows")]
+    static FileStream OpenTraceFile(string path)
+    {
+        if(!Path.GetExtension(path).Equals(".csv",StringComparison.OrdinalIgnoreCase))
+            throw new IOException("Explicit CSV required");
+        RequireUnlinked(path,false);
+        // OPEN_EXISTING, read-only, FILE_SHARE_READ, OPEN_REPARSE_POINT.
+        // Never follow an unverified final symlink; check the exact opened
+        // handle before reading any bytes, including NTFS hardlink aliases.
+        var handle=CreateFile(path,0x80000000,1,IntPtr.Zero,3,0x00200000,IntPtr.Zero);
+        try{
+            RequireOpenedTracePath(handle,path);
+            return new FileStream(handle,FileAccess.Read);
+        }catch{handle.Dispose();throw;}
+    }
+    [SupportedOSPlatform("windows")]
     static void RequireOpenedTracePath(SafeFileHandle handle,string path)
     {
+        if(handle.IsInvalid||GetFileType(handle)!=1||!GetFileInformationByHandle(handle,out var info)||
+            (info.Attributes&(0x10u|0x40u|0x400u))!=0||info.Links!=1)
+            throw new IOException("Trace must be one ordinary, nonlinked local file");
         var actual=new StringBuilder(32768);
         uint count=GetFinalPathNameByHandle(handle,actual,(uint)actual.Capacity,0);
         const string prefix=@"\\?\";
@@ -109,6 +132,38 @@ internal static class Acceptance
                path,StringComparison.OrdinalIgnoreCase))
             throw new IOException("Trace resolved to a different file");
     }
+    [SupportedOSPlatform("windows")]
+    static void TraceHandleSelfTest()
+    {
+        string temp=Directory.CreateTempSubdirectory("ll-trace-handle-").FullName;
+        string file=Path.Combine(temp,"trace.csv"),alias=Path.Combine(temp,"alias.csv");
+        try{
+            File.WriteAllText(file,"synthetic fixture");
+            using(var trace=OpenTraceFile(file)){if(trace.ReadByte()!='s')throw new IOException("Trace fixture read");}
+            if(!CreateHardLink(alias,file,IntPtr.Zero))throw new IOException("Hardlink fixture unavailable");
+            foreach(string path in new[]{file,alias}){
+                bool refused=false;
+                try{using var rejected=OpenTraceFile(path);}
+                catch(IOException){refused=true;}
+                if(!refused)throw new InvalidOperationException("Hardlink trace was accepted");
+            }
+            File.Delete(alias);
+            using(var trace=OpenTraceFile(file)){if(trace.ReadByte()!='s')throw new IOException("Single-link trace fixture read");}
+            Console.WriteLine("Windows disposable trace-handle and NTFS hardlink fixture passed.");
+        }finally{Directory.Delete(temp,true);}
+    }
+    [StructLayout(LayoutKind.Sequential)] struct FileInformation {
+        internal uint Attributes;
+        internal System.Runtime.InteropServices.ComTypes.FILETIME Creation,Access,Write;
+        internal uint VolumeSerial,SizeHigh,SizeLow,Links,IndexHigh,IndexLow;
+    }
+    [DllImport("kernel32.dll",EntryPoint="CreateFileW",CharSet=CharSet.Unicode,SetLastError=true)]
+    static extern SafeFileHandle CreateFile(string path,uint access,uint share,IntPtr security,uint disposition,uint flags,IntPtr template);
+    [DllImport("kernel32.dll",SetLastError=true)] static extern uint GetFileType(SafeFileHandle file);
+    [DllImport("kernel32.dll",SetLastError=true)][return:MarshalAs(UnmanagedType.Bool)]
+    static extern bool GetFileInformationByHandle(SafeFileHandle file,out FileInformation information);
+    [DllImport("kernel32.dll",EntryPoint="CreateHardLinkW",CharSet=CharSet.Unicode,SetLastError=true)][return:MarshalAs(UnmanagedType.Bool)]
+    static extern bool CreateHardLink(string newFile,string existingFile,IntPtr security);
     [DllImport("kernel32.dll",CharSet=CharSet.Unicode,SetLastError=true)]
     static extern uint GetFinalPathNameByHandle(SafeFileHandle file,StringBuilder path,uint chars,uint flags);
 
@@ -150,7 +205,8 @@ internal static class Acceptance
                 uint status=WaitForSingleObject(handle,250);
                 if(status==0){
                     if(!GetProcessTimes(handle,out long created,out long exited,out _,out _)||
-                        DateTime.FromFileTimeUtc(created)!=CreatedUtc||exited<=created)
+                        DateTime.FromFileTimeUtc(created)!=CreatedUtc||exited<=created||
+                        !GetExitCodeProcess(handle,out uint exitCode)||exitCode!=0)
                         throw new IOException("Process identity or exit unavailable");
                     return DateTime.FromFileTimeUtc(exited);
                 }
@@ -162,6 +218,7 @@ internal static class Acceptance
         [DllImport("kernel32.dll",SetLastError=true)] static extern SafeProcessHandle OpenProcess(uint access,bool inherit,uint pid);
         [DllImport("kernel32.dll",SetLastError=true)] static extern uint WaitForSingleObject(SafeProcessHandle process,uint milliseconds);
         [DllImport("kernel32.dll",CharSet=CharSet.Unicode,SetLastError=true)] static extern bool QueryFullProcessImageName(SafeProcessHandle process,uint flags,StringBuilder name,ref uint size);
+        [DllImport("kernel32.dll",SetLastError=true)][return:MarshalAs(UnmanagedType.Bool)] static extern bool GetExitCodeProcess(SafeProcessHandle process,out uint exitCode);
         [DllImport("kernel32.dll",SetLastError=true)] static extern bool GetProcessTimes(SafeProcessHandle process,out long creation,out long exit,out long kernel,out long user);
         [DllImport("advapi32.dll",SetLastError=true)] static extern bool OpenProcessToken(SafeProcessHandle process,uint access,out SafeAccessTokenHandle token);
     }

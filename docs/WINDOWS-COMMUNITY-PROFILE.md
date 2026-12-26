@@ -36,12 +36,23 @@ SID, SYSTEM, Administrators and inherit-only CREATOR OWNER.
 For the other account's registered protected root, only directory metadata
 handles and access probes are opened (`OPEN_EXISTING`), never its directory
 listing or any files. Actual canonical-root metadata must be available and
-the current token must be denied directory-list/add-file/add-subdirectory/
-delete access. If metadata isn't available under the standard token, this
+the current token must be denied directory-list/add-file/add-subdirectory,
+extended-attribute access, child deletion, attribute mutation, deletion,
+DACL changes and owner changes. If metadata isn't available under the standard token, this
 preflight refuses instead of requesting admin privileges. This is not a
 proof of ACLs on every child of that protected account. The selected
-disposable account's known GTA IV directories must not exist or be empty,
-and common game/Steam/Rockstar process names must not be visible.
+disposable account's known `Rockstar Games\GTA IV` and
+`Rockstar Games\GTAIV` directories under all three selected Known
+Folders must each be absent or empty. Both aliases are checked; an empty
+alias cannot hide a populated one. Existing game directories are opened
+without following the final reparse point and checked for actual canonical
+path, directory type and private ACL. Only the same validated directory
+handle is queried for entries using
+[GetFileInformationByHandleEx / FILE_FULL_DIR_INFO](https://learn.microsoft.com/en-us/windows/win32/api/winbase/ns-winbase-file_full_dir_info);
+no child file contents or names are logged. Missing, nonempty, inaccessible
+and malformed observations are distinct; only missing or verified empty
+passes. Common game/Steam/Rockstar process names must not be visible.
+The result is still a snapshot, not a lock across a later actual launch.
 
 Keep returned SIDs and actual paths local; never upload or log the full
 evidence object. The CLI outputs only the three redacted fields
@@ -53,10 +64,12 @@ evidence object. The CLI outputs only the three redacted fields
 dotnet run --project tests/windows_community_profile_fixture/Fixture.csproj -c Release
 ```
 
-Portable fixtures check SID/path rejection, component-boundary containment
-and read-only gate refusal. On a real Windows runtime, additional tests
-exercise actual SDDL evaluation, wrong actual token, directory-handle
-canonicalization, private/nonprivate DACLs and direct/ancestor junctions
+Portable fixtures check SID/path rejection, component-boundary containment,
+both known game aliases using a real temporary directory tree, bounded
+directory-buffer parsing and read-only gate refusal. On a real Windows
+runtime, additional tests exercise actual SDDL evaluation, wrong actual
+token, directory-handle canonicalization and enumeration, private/nonprivate
+DACLs, populated alternate aliases and direct/ancestor/game-alias junctions
 in only a disposable temporary folder. No real profile is modified.
 Running this suite on Linux tests only the portable policy.
 
