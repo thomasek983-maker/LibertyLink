@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-only
 using System.Diagnostics;
+using System.Buffers.Binary;
 using System.Runtime.InteropServices;
 using System.Runtime.Versioning;
 using System.Security.AccessControl;
@@ -110,6 +111,9 @@ internal static class WindowsCommunityProfile
             CanonicalDrivePath(TokenProfile(token)) is string profile&&Equal(profile,preflight.ProfileDirectory);
     }
 
+    // Keep known game-directory aliases in one place for both preflight and
+    // the trace reviewer. Other paths still need real full trace review.
+    internal static IReadOnlyList<string> KnownGameFolderNames { get; }=Array.AsReadOnly(new[]{"GTA IV","GTAIV"});
     private static readonly Regex UserSid=new(@"^S-1-5-21-(?:[0-9]{1,10}-){3}[0-9]{1,10}$",RegexOptions.CultureInvariant);
     internal static bool ValidUserSid(string? value)=>value is not null&&UserSid.IsMatch(value)&&
         value.Split('-').Skip(4).All(part=>uint.TryParse(part,out uint number)&&number!=0&&
@@ -259,23 +263,30 @@ internal static class WindowsCommunityProfile
             bool leaf=i==components.Length;
             using var handle=CreateFile(current,metadataOnly?0:ReadAttributes|(leaf&&privateLeaf?ReadControl:0),7,
                 IntPtr.Zero,OpenExisting,BackupSemantics|OpenReparsePoint,IntPtr.Zero);
-            if(handle.IsInvalid||!GetFileInformationByHandle(handle,out var info))return false;
-            if((info.Attributes&(DirectoryAttr|ReparseAttr))!=DirectoryAttr)return false;
-            var finalPath=new StringBuilder(32768);
-            uint len=GetFinalPathNameByHandle(handle,finalPath,(uint)finalPath.Capacity,0);
-            if(len==0||len>=finalPath.Capacity)return false;
-            string final=finalPath.ToString();
-            if(!final.StartsWith(@"\\?\",StringComparison.Ordinal)||CanonicalDrivePath(final[4..]) is not string canonical||
-                !Equal(canonical,current))return false;
-            if(leaf&&privateLeaf&&!PrivateAcl(handle,sid))return false;
+            if(!MatchesDirectoryHandle(handle,current,sid,leaf&&privateLeaf))return false;
         }
         return true;
+    }
+    [SupportedOSPlatform("windows")]
+    private static bool MatchesDirectoryHandle(SafeFileHandle handle,string expected,string sid,bool requirePrivate)
+    {
+        if(handle.IsInvalid||!GetFileInformationByHandle(handle,out var info))return false;
+        if((info.Attributes&(DirectoryAttr|ReparseAttr))!=DirectoryAttr)return false;
+        var finalPath=new StringBuilder(32768);
+        uint len=GetFinalPathNameByHandle(handle,finalPath,(uint)finalPath.Capacity,0);
+        if(len==0||len>=finalPath.Capacity)return false;
+        string final=finalPath.ToString();
+        if(!final.StartsWith(@"\\?\",StringComparison.Ordinal)||CanonicalDrivePath(final[4..]) is not string canonical||
+            !Equal(canonical,expected))return false;
+        return !requirePrivate||PrivateAcl(handle,sid);
     }
     [SupportedOSPlatform("windows")]
     private static bool ProtectedRootDeniesDataAccess(string path)
     {
         // OPEN_EXISTING: only permission probes, never enumerate/write/read.
-        foreach(uint mask in new uint[]{0x1,0x2,0x4,0x10000}){
+        // Include child deletion and permission/owner changes; denying list
+        // and add-file alone is not a proof that the root cannot be mutated.
+        foreach(uint mask in new uint[]{0x1,0x2,0x4,0x8,0x10,0x40,0x100,0x10000,0x40000,0x80000}){
             using var handle=CreateFile(path,mask,7,IntPtr.Zero,OpenExisting,BackupSemantics|OpenReparsePoint,IntPtr.Zero);
             int error=Marshal.GetLastWin32Error();
             if(!handle.IsInvalid||error!=5)return false; // no path/sharing failure as proof
@@ -319,20 +330,84 @@ internal static class WindowsCommunityProfile
         }
         return userAllow;
     }
-    [SupportedOSPlatform("windows")]
-    private static bool EmptyKnownGameTree(string root,string sid)
+    internal enum DirectoryObservation { Missing, PrivateDirectory, Empty, NonEmpty, Refused }
+    // This predicate is testable using disposable directory fixtures, but
+    // cannot itself construct VerifiedProfileEvidence. Production supplies a
+    // verified, pinned-handle observer; no file contents are opened.
+    internal static bool KnownGameTreesAreFresh(string root,Func<string,bool,DirectoryObservation> observe)
     {
-        string rockstar=root+"\\Rockstar Games",game=rockstar+"\\GTA IV";
-        foreach(string path in new[]{rockstar,game}){
-            try{
-                var attrs=File.GetAttributes(path);
-                if((attrs&(FileAttributes.Directory|FileAttributes.ReparsePoint))!=FileAttributes.Directory||
-                    !CheckDirectoryTree(path,sid,true))return false;
-            }catch(FileNotFoundException){return true;}catch(DirectoryNotFoundException){return true;}
+        string rockstar=Path.Combine(root,"Rockstar Games");
+        var parent=observe(rockstar,false);
+        if(parent==DirectoryObservation.Missing)return true;
+        if(parent!=DirectoryObservation.PrivateDirectory)return false;
+        foreach(string folder in KnownGameFolderNames){
+            var game=observe(Path.Combine(rockstar,folder),true);
+            if(game is not (DirectoryObservation.Missing or DirectoryObservation.Empty))return false;
         }
-        // No contents opened or hashed; any existing entry blocks a fresh baseline.
-        return !Directory.EnumerateFileSystemEntries(game).Any();
+        return true;
     }
+
+    internal enum DirectoryPage { DotEntriesOnly, ContainsEntries, Invalid }
+    // FILE_FULL_DIR_INFO has a 68-byte fixed prefix and a counted UTF-16
+    // filename. Only distinguish "." and ".." from any actual entry; never
+    // expose the names (including save names) to diagnostics.
+    internal static DirectoryPage ReviewDirectoryPage(ReadOnlySpan<byte> page)
+    {
+        const int prefix=68,maxNameBytes=510;
+        int offset=0;
+        while(true){
+            if(offset<0||offset>page.Length-prefix)return DirectoryPage.Invalid;
+            var row=page[offset..];
+            uint next=BinaryPrimitives.ReadUInt32LittleEndian(row);
+            uint bytes=BinaryPrimitives.ReadUInt32LittleEndian(row[60..]);
+            if(bytes==0||bytes>maxNameBytes||(bytes&1)!=0||bytes>row.Length-prefix)return DirectoryPage.Invalid;
+            if(next!=0&&(next%8!=0||next<prefix+bytes||next>row.Length-prefix))return DirectoryPage.Invalid;
+            var name=row.Slice(prefix,(int)bytes);
+            bool dot=name.Length==2&&name[0]==46&&name[1]==0;
+            bool dotdot=name.Length==4&&name[0]==46&&name[1]==0&&name[2]==46&&name[3]==0;
+            if(!dot&&!dotdot)return DirectoryPage.ContainsEntries;
+            if(next==0)return DirectoryPage.DotEntriesOnly;
+            offset+=(int)next;
+        }
+    }
+    [SupportedOSPlatform("windows")]
+    private static DirectoryObservation ObserveKnownDirectory(string raw,string sid,bool requireEmpty)
+    {
+        string? path=CanonicalDrivePath(raw);
+        if(path is null)return DirectoryObservation.Refused;
+        // Open the final directory without following a reparse point, then
+        // validate its actual final path and private ACL on that exact handle.
+        // FILE_LIST_DIRECTORY is requested only for a selected game dir.
+        using var handle=CreateFile(path,ReadAttributes|ReadControl|(requireEmpty?1u:0u),1,
+            IntPtr.Zero,OpenExisting,BackupSemantics|OpenReparsePoint,IntPtr.Zero);
+        if(handle.IsInvalid){
+            int error=Marshal.GetLastWin32Error();
+            return error is 2 or 3?DirectoryObservation.Missing:DirectoryObservation.Refused;
+        }
+        if(!MatchesDirectoryHandle(handle,path,sid,true))return DirectoryObservation.Refused;
+        if(!requireEmpty)return DirectoryObservation.PrivateDirectory;
+        // Query the already checked directory, not an independently reopened
+        // path that might now resolve through a substituted junction.
+        var page=new byte[32768];
+        for(int attempt=0;attempt<4;attempt++){
+            Array.Clear(page);
+            if(!GetFileInformationByHandleEx(handle,14,page,(uint)page.Length))
+                return Marshal.GetLastWin32Error()==18?DirectoryObservation.Empty:DirectoryObservation.Refused;
+            switch(ReviewDirectoryPage(page)){
+                case DirectoryPage.ContainsEntries:return DirectoryObservation.NonEmpty;
+                case DirectoryPage.Invalid:return DirectoryObservation.Refused;
+                case DirectoryPage.DotEntriesOnly:break;
+            }
+        }
+        return DirectoryObservation.Refused;
+    }
+    [SupportedOSPlatform("windows")]
+    private static bool EmptyKnownGameTree(string root,string sid)=>
+        KnownGameTreesAreFresh(root,(path,empty)=>ObserveKnownDirectory(path,sid,empty));
+    [SupportedOSPlatform("windows")]
+    internal static bool VerifyKnownGameTreesForFixture(string root,string sid)=>
+        VerifyDirectoryForFixture(root,sid)&&EmptyKnownGameTree(root,sid);
+
     private static bool GameProcessesClosed()
     {
         foreach(string name in new[]{"GTAIV","PlayGTAIV","Launcher","LauncherPatcher","RockstarGamesLauncher",
@@ -364,6 +439,8 @@ internal static class WindowsCommunityProfile
     private static extern SafeFileHandle CreateFile(string path,uint access,uint sharing,IntPtr security,uint disposition,uint flags,IntPtr template);
     [DllImport("kernel32.dll",SetLastError=true)][return:MarshalAs(UnmanagedType.Bool)]
     private static extern bool GetFileInformationByHandle(SafeFileHandle handle,out FileInformation info);
+    [DllImport("kernel32.dll",SetLastError=true)][return:MarshalAs(UnmanagedType.Bool)]
+    private static extern bool GetFileInformationByHandleEx(SafeFileHandle handle,int informationClass,[Out] byte[] information,uint bytes);
     [DllImport("kernel32.dll",EntryPoint="GetFinalPathNameByHandleW",CharSet=CharSet.Unicode,SetLastError=true)]
     private static extern uint GetFinalPathNameByHandle(SafeFileHandle handle,StringBuilder path,uint size,uint flags);
     [DllImport("advapi32.dll")]private static extern uint GetSecurityInfo(SafeFileHandle handle,uint objectType,uint securityInfo,

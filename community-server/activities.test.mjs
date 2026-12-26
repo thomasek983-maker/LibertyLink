@@ -247,7 +247,38 @@ test('uncertain acknowledgement after commit recovers exact durable receipt with
   observe(1,0);const runId=engine.start(g,'taxi-v1').active.runId;observe(2,50);observe(3,100);failAfterCommit=true;
   assert.throws(()=>observe(4,150),/fixture lost commit acknowledgement/);
   assert.equal(f.db.isTransaction,false);
+  engine.invalidate(g); // routine native scene reset must not discard pending exact receipt recovery
   assert.deepEqual(engine.status(g),{active:null,lastResult:{status:'completed',runId,routeId:'taxi-v1',kind:'Taxi',elapsedMs:3000,points:125}});
   rejects(()=>engine.observe(g,f.sample(4,150)),'stale-sequence');
   assert.equal(observe(5,150).active,null);assert.equal(engine.profile(g).points,125);assert.equal(engine.profile(g).completions,1);
+});
+
+for(const event of ['invalidate','sample-gap','unsafe-evidence'])test(`idle ${event} does not replace the last committed job outcome`,t=>{
+  // File-backed SQLite makes the receipt path identical to persistent service use.
+  // Coordinates and role here are disposable trusted-adapter fixtures only.
+  const directory=mkdtempSync(join(tmpdir(),'ll-activity-idle-'));
+  const hooks=[];t.after(()=>{while(hooks.length)hooks.pop()();rmSync(directory,{recursive:true,force:true});});
+  const f=fixture({after:fn=>hooks.push(fn)},{database:join(directory,'db.sqlite')});
+  const g=f.join(1),{engine}=f,completed=f.finishTaxi(g).lastResult;
+  if(event==='invalidate')engine.invalidate(g);
+  if(event==='sample-gap')assert.deepEqual(f.observe(g,5,150,{},2100).lastResult,completed);
+  if(event==='unsafe-evidence')rejects(()=>f.observe(g,5,150,{freeRoam:false}),'unsafe-evidence');
+  assert.deepEqual(engine.status(g),{active:null,lastResult:completed});
+  if(event!=='sample-gap')rejects(()=>engine.start(g,'taxi-v1'),'fresh-native-evidence-required');
+  else rejects(()=>engine.start(g,'taxi-v1'),'cooldown');
+  rejects(()=>engine.observe(g,f.sample(4,150)),'stale-sequence');
+  assert.equal(engine.profile(g).completions,1);assert.equal(engine.profile(g).points,125);
+  assert.equal(f.db.prepare('SELECT COUNT(*) AS n FROM community_activity_receipts').get().n,1);
+});
+
+test('actual active interruption remains visible, later idle invalidation does not invent a new outcome',t=>{
+  const f=fixture(t),g=f.join(1),{engine}=f;
+  f.observe(g,1,0);engine.invalidate(g);assert.deepEqual(engine.status(g),{active:null,lastResult:null});
+  f.observe(g,2,0);engine.start(g,'taxi-v1');f.observe(g,3,50);engine.abort(g);
+  engine.invalidate(g);assert.deepEqual(engine.status(g),{active:null,lastResult:{status:'aborted'}});
+  f.observe(g,4,0);engine.start(g,'taxi-v1');engine.invalidate(g);
+  assert.deepEqual(engine.status(g),{active:null,lastResult:{status:'adapter-invalidated'}});
+  assert.equal(engine.profile(g).points,0);rejects(()=>engine.start(g,'taxi-v1'),'fresh-native-evidence-required');
+  const next=f.join(1,g.binding);f.observe(next,1,0);engine.start(next,'taxi-v1');
+  engine.invalidate(g);engine.disconnect(g);assert.ok(engine.status(next).active);
 });

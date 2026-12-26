@@ -112,6 +112,18 @@
 .ll-redesign .cinema-slide.slide-2::after{background-position:72% 100%}
 .ll-redesign .cinema-slide.slide-3::before{background-position:96% 100%;background-size:auto 104%}
 .ll-redesign .cinema-slide.slide-3::after{background-position:5% 100%;background-size:auto 52%}
+/* Official store screenshots are decorative; the original skyline stays
+   visible when an external image cannot be loaded. Never fake game footage. */
+.ll-redesign .cinema-slide .cinema-photo{position:absolute;inset:0;width:100%;height:100%;object-fit:cover;object-position:58% center;opacity:0;filter:saturate(.88) contrast(1.05) brightness(.84);transform:scale(1.04);transition:opacity .8s var(--ll-ease)}
+.ll-redesign .cinema-slide.photo-ready .cinema-photo{opacity:1}
+.ll-redesign .cinema-slide.photo-ready::before,.ll-redesign .cinema-slide.photo-ready::after{opacity:0}
+.ll-redesign .cinema-slide.slide-2 .cinema-photo{object-position:64% center}
+.ll-redesign .cinema-slide.slide-3 .cinema-photo{object-position:72% center}
+.ll-redesign .cinema-hero[data-motion-paused="true"] .cinema-slide.is-current,
+.ll-redesign .cinema-hero[data-motion-paused="true"] .cinema-slides{animation-play-state:paused}
+@media(max-width:760px){.ll-redesign .cinema-slide .cinema-photo{object-position:62% center}}
+@media(prefers-reduced-motion:reduce){.ll-redesign .cinema-slide .cinema-photo{transition:none}}
+
 .ll-redesign .cinema-shade{z-index:-2;background:linear-gradient(90deg,rgba(12,13,14,.95) 0%,rgba(12,13,14,.7) 32%,rgba(12,13,14,0) 68%),linear-gradient(0deg,var(--ll-asphalt) 0%,transparent 22%,transparent 72%,rgba(12,13,14,.5) 100%)}
 .ll-redesign .cinema-grain{z-index:-1;opacity:.9;background:var(--ll-art-grain),repeating-linear-gradient(0deg,transparent 0 3px,rgba(0,0,0,.12) 3px 4px);mix-blend-mode:overlay}
 .ll-redesign .cinema-hero::before{content:"";position:absolute;z-index:-2;right:-6%;top:0;width:min(62%,900px);height:74%;background:var(--ll-art-map) 50% 50%/cover no-repeat;opacity:.5;-webkit-mask-image:linear-gradient(200deg,#000 20%,transparent 78%);mask-image:linear-gradient(200deg,#000 20%,transparent 78%);pointer-events:none}
