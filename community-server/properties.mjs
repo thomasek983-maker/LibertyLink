@@ -152,9 +152,11 @@ export function createProperties(db, {
   function command(actor, action, data) {
     const claim = action==='claimApartment' || action==='claimGarage';
     const release = action==='releaseApartment' || action==='releaseGarage';
-    if (!claim && !release) reject(400,'Unknown property command');
-    if (!exact(data,claim?['revision','catalogId']:['revision','ownershipId']) ||
-        (claim?!catalogId(data.catalogId):!recordId(data.ownershipId))) reject(400,'Invalid property command');
+    const transfer = action==='transferGarage';
+    if (!claim && !release && !transfer) reject(400,'Unknown property command');
+    const keys=transfer?['revision','ownershipId','catalogId']:claim?['revision','catalogId']:['revision','ownershipId'];
+    if (!exact(data,keys) || ((claim||transfer)&&!catalogId(data.catalogId)) ||
+        ((release||transfer)&&!recordId(data.ownershipId))) reject(400,'Invalid property command');
     return transaction(actor,({grant,state})=>{
       revision(state,data.revision);
       const accountId=grant.accountId;
@@ -167,6 +169,21 @@ export function createProperties(db, {
         if (!garages.has(data.catalogId)) reject(404,'Unknown garage');
         if (state.garage_id!==null || statements.garageUsed.get(data.catalogId))
           reject(409,'Garage unavailable');
+        update(statements.setGarage,data.catalogId,newId(),accountId,state.revision);
+      } else if (transfer) {
+        // Explicit atomic relocation of a VIRTUAL entitlement collection.
+        // A catalog retirement (or capacity reduction) must not strand a
+        // nonempty garage forever or silently discard its account-owned
+        // vehicles. The caller must present the exact current ownership ID
+        // and revision. Vehicle/award rows stay immutable; no native
+        // movement, spawn, parking or economy operation is authorized.
+        if (state.garage_ownership!==data.ownershipId) reject(403,'Garage ownership required');
+        const next=garages.get(data.catalogId);
+        if (!next) reject(404,'Unknown garage');
+        if (state.garage_id===data.catalogId || statements.garageUsed.get(data.catalogId))
+          reject(409,'Garage unavailable');
+        if (statements.vehicles.all(accountId).length>next.capacity)
+          reject(409,'Replacement garage capacity insufficient');
         update(statements.setGarage,data.catalogId,newId(),accountId,state.revision);
       } else if (action==='releaseApartment') {
         if (state.apartment_ownership!==data.ownershipId) reject(403,'Apartment ownership required');
