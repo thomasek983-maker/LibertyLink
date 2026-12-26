@@ -254,6 +254,43 @@ inline bool accept_host_story(HostStoryState& current, HostStoryState next, Cloc
  current = next;
  return true;
 }
+// Preserve observed active-state edges between ordinary heartbeats. An edge
+// remains queued until the relay acknowledges a newer host epoch in that
+// state, even if the local game has already restarted the mission. Only the
+// relay-confirmed local host uses this queue; guests still poll normally.
+// No new wire fields and no synthetic mission progression.
+class StorySampleQueue {
+ std::array<bool,8> pending_{};size_t count_=0;
+ bool observed_=false,observed_active_=false,awaiting_=false;
+ uint32_t edge_epoch_=0;Clock::time_point sent_{};
+ void pop(){for(size_t i=1;i<count_;++i)pending_[i-1]=pending_[i];if(count_)--count_;awaiting_=false;}
+ void discard(){count_=0;observed_=awaiting_=false;edge_epoch_=0;}
+ public:
+ bool next(uint64_t own,const HostStoryState& h,bool active,Clock::time_point now,bool& sample){
+  using namespace std::chrono;
+  if(!own|| (sent_!=Clock::time_point{}&&now<sent_))return false;
+  if(h.id!=own){
+   discard();
+  }else{
+   if(!observed_){observed_=true;observed_active_=h.active;}
+   if(active!=observed_active_){
+    observed_active_=active;
+    if(count_<pending_.size())pending_[count_++]=active;
+    else --count_; // alternating tail: coalesce only a wholly unsent opposite pair
+   }
+   if(awaiting_&&h.epoch!=edge_epoch_&&h.active==pending_[0])pop();
+   // A preceding authority heartbeat may already have reflected this state.
+   while(count_&&!awaiting_&&h.active==pending_[0])pop();
+   if(count_){
+    if(awaiting_&&sent_!=Clock::time_point{}&&now-sent_<milliseconds(100))return false;
+    if(!awaiting_){awaiting_=true;edge_epoch_=h.epoch;}
+    sample=pending_[0];sent_=now;return true;
+   }
+  }
+  if(sent_!=Clock::time_point{}&&now-sent_<milliseconds(500))return false;
+  sample=active;sent_=now;return true;
+ }
+};
 // Append-only wire catalog. Exact audited base-game story names only.
 inline constexpr std::array<std::string_view,33> mission_script_names{
  "roman1","roman2","roman3","roman4","roman5","roman6","roman7",
@@ -1038,11 +1075,11 @@ class Client {
 #ifdef _WIN32
  bool winsock=false;
 #endif
- uint32_t seq=0,ack_seq=0,world_seq=0,story_seq=0;Clock::time_point sent{},attempt{},ack{},world_sent{},nickname_sent{},story_sent{},mission_sent{},waypoint_sent{},environment_sent{};
+ uint32_t seq=0,ack_seq=0,world_seq=0,story_seq=0;Clock::time_point sent{},attempt{},ack{},world_sent{},nickname_sent{},mission_sent{},waypoint_sent{},environment_sent{};
  std::string nickname_=configured_nickname();
  std::unordered_map<uint64_t,WorldEntity> world_map;
  WorldChunkWindow snapshot_window;
- HostStoryState host_story{};
+ HostStoryState host_story{};StorySampleQueue story_samples_{};
  HostMissionCandidate host_mission_candidate{};uint32_t mission_seq=0;
  HostMissionCue host_mission_cue{};uint32_t cue_seq=0;Clock::time_point cue_sent{};
  HostWaypoint host_waypoint{};uint32_t waypoint_seq=0;
@@ -1077,7 +1114,11 @@ class Client {
  bool terminal_attempt(Clock::time_point now)const{
   const auto h=story(now);return h.active&&h.id&&((host_result.id==h.id&&host_result.epoch==h.epoch&&host_result.status!=0)||(h.id==own&&mission_result_observation().terminal(h)));
  }
- void send_story_sample(bool active,Clock::time_point now){if(fd==invalid||!own||!connected(now)||(story_sent!=Clock::time_point{}&&now-story_sent<std::chrono::milliseconds(500)))return;auto b=story_sample_sequenced(own,active,++story_seq);(void)send(fd,reinterpret_cast<const char*>(b.data()),static_cast<int>(b.size()),0);auto legacy=story_sample(own,active);(void)send(fd,reinterpret_cast<const char*>(legacy.data()),static_cast<int>(legacy.size()),0);story_sent=now;}
+ void send_story_sample(bool active,Clock::time_point now){
+  bool sample=false;if(fd==invalid||!own||!connected(now)||!story_samples_.next(own,story(now),active,now,sample))return;
+  auto b=story_sample_sequenced(own,sample,++story_seq);(void)send(fd,reinterpret_cast<const char*>(b.data()),static_cast<int>(b.size()),0);
+  auto legacy=story_sample(own,sample);(void)send(fd,reinterpret_cast<const char*>(legacy.data()),static_cast<int>(legacy.size()),0);
+ }
  uint8_t observed_host_mission(Clock::time_point now)const {
   const auto current=story(now);const auto& m=host_mission_candidate;
   return current.active&&current.id&&m.id==current.id&&m.epoch==current.epoch&&m.seen!=Clock::time_point{}&&now>=m.seen&&now-m.seen<std::chrono::seconds(3)?m.candidate:0;
@@ -1261,7 +1302,7 @@ class Client {
   }
   chat_.reset();social_.reset();
   kicked_=false;kick_pending_={};kick_confirmed_={};kick_sent_=kick_confirmed_at_={};kick_sequence_=0;
-  own=0;seq=ack_seq=world_seq=story_seq=0;sent=attempt=ack=world_sent=nickname_sent=story_sent=mission_sent=waypoint_sent=environment_sent={};host_environment={};environment_seq=0;environment_published=false;modules_={};modules_seq=0;modules_sent={};acl_={};acl_write_={};acl_seq=0;acl_sent={};host_story={};host_mission_candidate={};mission_seq=0;host_mission_cue={};cue_seq=0;cue_sent={};host_waypoint={};waypoint_seq=0;host_route={};route_seq=0;route_sent={};host_result={};result_sent={};host_actors={};actors_sent={};actors_seq=0;reset_hits();host_scene_camera={};scene_camera_seq=0;scene_camera_sent={};peers={};world_map.clear();snapshot_window={};world_entities.clear();local_tracks.clear();local_entity_sequence=1;acknowledged={};acknowledged_at={};history={};rtt=-1;
+  own=0;seq=ack_seq=world_seq=story_seq=0;sent=attempt=ack=world_sent=nickname_sent=mission_sent=waypoint_sent=environment_sent={};host_environment={};environment_seq=0;environment_published=false;modules_={};modules_seq=0;modules_sent={};acl_={};acl_write_={};acl_seq=0;acl_sent={};host_story={};story_samples_={};host_mission_candidate={};mission_seq=0;host_mission_cue={};cue_seq=0;cue_sent={};host_waypoint={};waypoint_seq=0;host_route={};route_seq=0;route_sent={};host_result={};result_sent={};host_actors={};actors_sent={};actors_seq=0;reset_hits();host_scene_camera={};scene_camera_seq=0;scene_camera_sent={};peers={};world_map.clear();snapshot_window={};world_entities.clear();local_tracks.clear();local_entity_sequence=1;acknowledged={};acknowledged_at={};history={};rtt=-1;
  }
  Client()=default;Client(const Client&)=delete;Client& operator=(const Client&)=delete;
  ~Client(){if(fd!=invalid)close_socket(fd);

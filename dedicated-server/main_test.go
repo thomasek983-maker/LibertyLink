@@ -287,6 +287,7 @@ func TestSequencedStoryUplinkRejectsReorderingAndLegacyDowngrade(t *testing.T) {
  if applyStorySample(&host,local,&p,1,false,0,false,now.Add(time.Second)){t.Fatal("legacy downgrade accepted")}
  if !applyStorySample(&host,local,&p,1,false,11,true,now.Add(time.Second))||host.active||host.epoch!=3{t.Fatal("new mission edge lost")}
  if applyStorySample(&host,local,&p,1,true,12,true,now.Add(time.Second+time.Millisecond)){t.Fatal("rate limit missing")}
+ if applyStorySample(&host,local,&p,1,false,12,true,now.Add(time.Second+30*time.Millisecond)){t.Fatal("ordinary heartbeat rate limit missing")}
  p.seen=now.Add(5*time.Second);peers:=map[string]nativePeer{p.address.String():p}
  expireStoryHost(&host,peers,p.seen)
  if host.id!=0||host.epoch!=4{t.Fatal("expired state not cleared")}
@@ -339,6 +340,10 @@ func TestSequencedStoryRelayRoundTrip(t *testing.T) {
  time.Sleep(260*time.Millisecond)
  transmit("LLS1UP01",8,false,3,false)
  transmit("LLS1UP01",7,true,3,false)
+ // A real transition can occur before the ordinary heartbeat interval.
+ time.Sleep(30*time.Millisecond)
+ transmit("LLS1UP01",9,true,4,true)
+ transmit("LLS1UP01",8,false,4,true)
 }
 
 func TestObservedMissionCandidateAuthorityAndLifetime(t *testing.T) {

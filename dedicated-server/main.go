@@ -200,7 +200,12 @@ func applyStorySample(h *storyHost,local net.IP,p *nativePeer,id uint64,active b
  if id==0||p.id!=id||p.address==nil||!p.address.IP.Equal(local)||now.Sub(p.seen)>nativeTTL{return false}
  if !sequenced{if p.storySeqSeen{return false};return updateStoryHost(h,local,*p,id,active,now)}
  if h.id!=0&&h.id!=id&&now.Sub(h.seen)<=nativeTTL{return false}
- if p.storySeqSeen&&(!nativeNewer(sequence,p.storySeq)||now.Sub(p.storySeqReceived)<250*time.Millisecond){return false}
+ // A registered host's actual mission-active edge must not be rounded down
+ // to the ordinary heartbeat interval. Keep the sequence/endpoint authority
+ // and a short edge rate limit; legacy and identical polls retain 250 ms.
+ spacing:=250*time.Millisecond
+ if h.id==id&&h.endpoint==p.address.String()&&h.active!=active{spacing=25*time.Millisecond}
+ if p.storySeqSeen&&(!nativeNewer(sequence,p.storySeq)||now.Sub(p.storySeqReceived)<spacing){return false}
  // The first sequenced packet may supersede a legacy fallback which raced it.
  if h.id!=id||h.active!=active{h.advanceEpoch()}
  h.id,h.active,h.seen,h.endpoint=id,active,now,p.address.String()

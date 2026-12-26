@@ -7,6 +7,28 @@ using namespace llmp_native;
 int main(int argc,char** argv){
  if(argc!=2)return 2;
  const unsigned port=static_cast<unsigned>(std::strtoul(argv[1],nullptr,10));
+ // Deterministic lost-response coverage: the false edge is retransmitted,
+ // never replaced by the already-observed true edge, until newer authority.
+ using namespace std::chrono;
+ const auto qtime=Clock::now();StorySampleQueue queue;HostStoryState authority{77,10,true,qtime};bool sample=false;
+ assert(queue.next(77,authority,true,qtime,sample)&&sample);
+ assert(queue.next(77,authority,false,qtime+milliseconds(10),sample)&&!sample);
+ assert(!queue.next(77,authority,true,qtime+milliseconds(40),sample));
+ assert(queue.next(77,authority,true,qtime+milliseconds(110),sample)&&!sample);
+ assert(!queue.next(77,authority,true,qtime+milliseconds(150),sample));
+ authority.epoch=11;authority.active=false;
+ assert(queue.next(77,authority,true,qtime+milliseconds(160),sample)&&sample);
+ assert(!queue.next(77,authority,true,qtime+milliseconds(200),sample));
+ assert(queue.next(77,authority,true,qtime+milliseconds(260),sample)&&sample);
+ authority.epoch=12;authority.active=true;
+ assert(!queue.next(77,authority,true,qtime+milliseconds(270),sample));
+ assert(queue.next(77,authority,true,qtime+milliseconds(760),sample)&&sample);
+ // Lost host authority discards outstanding transitions, retaining ordinary
+ // polling rather than granting a former host's queued edge to a guest.
+ assert(queue.next(77,authority,false,qtime+milliseconds(770),sample)&&!sample);
+ authority.id=88;authority.epoch=13;
+ assert(!queue.next(77,authority,true,qtime+milliseconds(800),sample));
+ assert(queue.next(77,authority,true,qtime+milliseconds(1270),sample)&&sample);
  Client host,guest,late;Pose p{10,20,3,0};
  MissionActor actor{17,42,ActorPed,uint8_t(ActorAlive|ActorVisual|ActorCombat),1,100,{12,20,3,0}};
  SceneCamera camera{0,0,0,1,{10,20,3,0,0,0,45},{}};
@@ -35,7 +57,14 @@ int main(int argc,char** argv){
  while(Clock::now()<deadline){auto now=Clock::now();tick_host(now,true);tick_guest(guest,now);assert(guest.terminal_attempt(now));std::this_thread::sleep_for(std::chrono::milliseconds(25));}
  assert(until([&](auto now){tick_host(now,true);tick_guest(guest,now);tick_guest(late,now);},[&](auto now){return late.terminal_attempt(now);}));
  t=Clock::now();assert(!late.mission_result(t).status&&late.mission_actors(t).actors.empty()&&!late.scene_camera(t).candidate&&!late.mission_route(t).present);
- assert(until([&](auto now){tick_host(now,false);tick_guest(guest,now);tick_guest(late,now);},[&](auto now){return !host.story(now).active&&host.story(now).epoch!=first&&!guest.story(now).active&&!late.story(now).active;}));
- assert(until([&](auto now){tick_host(now,true);tick_guest(guest,now);tick_guest(late,now);},[&](auto now){return guest.story(now).active&&guest.story(now).epoch!=first&&!guest.terminal_attempt(now)&&!late.terminal_attempt(now)&&guest.mission_actors(now).actors.size()==1&&guest.mission_route(now).present&&guest.scene_camera(now).candidate==1;}));
+ // Reproduce a short inactive interval (rapid restart) immediately after an
+ // acknowledged active heartbeat. Withhold the host receive frame between
+ // the two observations so an unacknowledged edge cannot be overwritten.
+ const auto prior_heartbeat=host.story(Clock::now()).seen;
+ assert(until([&](auto now){tick_host(now,true);tick_guest(guest,now);tick_guest(late,now);},[&](auto now){return host.story(now).seen>prior_heartbeat;}));
+ host.send_story_sample(false,Clock::now());
+ std::this_thread::sleep_for(std::chrono::milliseconds(30));
+ host.send_story_sample(true,Clock::now());
+ assert(until([&](auto now){tick_host(now,true);tick_guest(guest,now);tick_guest(late,now);},[&](auto now){return guest.story(now).active&&guest.story(now).epoch==next_story_epoch(next_story_epoch(first))&&!guest.terminal_attempt(now)&&!late.terminal_attempt(now)&&guest.mission_actors(now).actors.size()==1&&guest.mission_route(now).present&&guest.scene_camera(now).candidate==1;}));
  std::cout<<"Terminal native closure, stale gameplay retirement, late-join no-result banner and genuine retry recovery passed\n";
 }
