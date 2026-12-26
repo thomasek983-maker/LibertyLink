@@ -1,0 +1,77 @@
+name: Events phone native self-hosted validation
+on:
+  push:
+    branches:
+      - validation/events-phone-selfhosted-20261226
+permissions:
+  contents: read
+jobs:
+  windows-native:
+    if: github.repository == 'thomasek983-maker/LibertyLink' && github.actor == 'thomasek983-maker' && github.ref == 'refs/heads/validation/events-phone-selfhosted-20261226'
+    runs-on: [self-hosted, Windows, X64]
+    timeout-minutes: 18
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          ref: 1fba6baedcb55a7072c4d6c6e514016e1f48c9c9
+          persist-credentials: false
+      - name: Native Windows C++ fixtures (no GTA process)
+        shell: powershell
+        run: |
+          $ErrorActionPreference='Stop'
+          if ((git rev-parse HEAD) -ne '1fba6baedcb55a7072c4d6c6e514016e1f48c9c9') { throw 'Unexpected source.' }
+          $vswhere = Join-Path ${env:ProgramFiles(x86)} 'Microsoft Visual Studio/Installer/vswhere.exe'
+          $install = & $vswhere -latest -products '*' -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath
+          if (!$install) { throw 'MSVC not available on self-hosted Windows runner.' }
+          $vcvars = Join-Path $install 'VC/Auxiliary/Build/vcvars32.bat'
+          $work = Join-Path $env:RUNNER_TEMP ("ll-events-" + [Guid]::NewGuid().ToString('N'))
+          New-Item -ItemType Directory -Path $work | Out-Null
+          try {
+            foreach ($test in @('native_frame_compile','zombie_mode_test','minigame_menu_test','online_minigame_view_test','online_menu_controller_test','zombie_preview_client_test')) {
+              $source = Join-Path $env:GITHUB_WORKSPACE "tests/$test.cpp"
+              $exe = Join-Path $work "$test.exe"
+              Push-Location $work
+              try {
+                $batch=Join-Path $work 'fixture.cmd'
+                @('@echo off', "call `"$vcvars`" >nul", 'if errorlevel 1 exit /b 1', "cl /nologo /std:c++20 /EHsc /utf-8 /DNOMINMAX /DWIN32_LEAN_AND_ME /D_WIN32_WINNT=0x0A00 `"$source`" /Fe:`"$exe`" Ws2_32.lib", 'if errorlevel 1 exit /b 1', "`"$exe`"", 'exit /b %errorlevel%') | Set-Content -Encoding ascii $batch
+                & $batch
+                if ($LASTEXITCODE -ne 0) { throw "Windows fixture failed: $test" }
+                Write-Host "PASS $test"
+              } finally { Pop-Location }
+            }
+          } finally { Remove-Item -LiteralPath $work -Recurse -Force }
+  windows-public-control-plane:
+    if: github.repository == 'thomasek983-maker/LibertyLink' && github.actor == 'thomasek983-maker' && github.ref == 'refs/heads/validation/events-phone-selfhosted-20261226'
+    runs-on: [self-hosted, Windows, X64]
+    timeout-minutes: 4
+    steps:
+      - name: Read-only HTTPS check of owner-provided Community endpoint
+        shell: powershell
+        run: |
+          $ErrorActionPreference='Stop'
+          $health = & curl.exe -fsS --max-time 20 https://144.24.204.196/health | ConvertFrom-Json
+          if ($LASTEXITCODE -ne 0 -or $health.status -ne 'ok' -or $health.service -ne 'libertylink-community' -or $health.version -ne 1 -or $health.registrationOpen -isnot [bool]) { throw 'Community health or certificate verification failed.' }
+          $directory = & curl.exe -fsS --max-time 20 https://144.24.204.196/v1/servers | ConvertFrom-Json
+          if ($LASTEXITCODE -ne 0 -or $directory.servers.Count -ne 1 -or $directory.servers[0].id -ne 'official-community' -or $directory.servers[0].campaign -ne $false -or $directory.servers[0].equalPlayerAccess -ne $true -or $directory.servers[0].playerOperators -ne $false -or $directory.servers[0].privilegedTrainer -ne $false) { throw 'Community directory verification failed.' }
+          Write-Host ("Community verified TLS/account endpoint; registrationOpen={0}; online={1}; joinable={2}" -f $health.registrationOpen,$directory.servers[0].online,$directory.servers[0].joinable)
+  mac-native:
+    if: github.repository == 'thomasek983-maker/LibertyLink' && github.actor == 'thomasek983-maker' && github.ref == 'refs/heads/validation/events-phone-selfhosted-20261226'
+    runs-on: [self-hosted, macOS, ARM64, libertylink-mac-build]
+    timeout-minutes: 18
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          ref: 1fba6baedcb55a7072c4d6c6e514016e1f48c9c9
+          persist-credentials: false
+      - name: Native Apple ARM64 C++ fixtures (no GTA process)
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = 1fba6baedcb55a7072c4d6c6e514016e1f48c9c9
+          test "$(uname -m)" = arm64
+          work="$(mktemp -d "$RUNNER_TEMP/ll-events.XXXXXXXX")"
+          trap 'rm -rf "$work"' EXIT
+          for test in native_frame_compile zombie_mode_test minigame_menu_test online_minigame_view_test online_menu_controller_test zombie_preview_client_test; do
+            clang++ -arch arm64 -std=c++20 -pthread "tests/$test.cpp" -o "$work/$test"
+            "$work/$test"
+            echo "PASS $test"
+          done
