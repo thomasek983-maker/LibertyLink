@@ -56,6 +56,10 @@ sudo python3 /opt/libertylink/community-server/deploy/community-ctl.py close-reg
 
 The operator key is read only from the private root-owned environment file, never passed on the command line or printed. The interface checks actual local health, directory and effective settings, and can change only the listing name, description and capacity. It never grants player administration, enables trainer/story gameplay, opens registration or starts a public listener. Changes are read back; an uncertain result is not retried automatically. Run `python3 community-server/deploy/verify-operator.py` from the checkout for the disposable Node/SQLite regression.
 
+## Source-only operator staging bundle
+
+From a repository with the exact tested commit, `python3 tools/build_control_plane_bundle.py --source-sha <full SHA> --output LibertyLink-Control-Plane-QA.tar.gz` produces a reproducible source archive containing the community service, website and a SHA256 inventory, but no credentials, database or game files. Transfer it only to the approved VPS, validate checksums and run its disposable tests before any reviewed service upgrade. The archive is not a game server or a release.
+
 ## Public HTTPS readiness (read-only)
 
 From a computer that can reach the approved API, run `python3 community-server/deploy/check-public.py https://<approved-api-host> --portal https://thomasek983-maker.github.io`. It checks system-trusted TLS, actual health and the closed official directory, rejects exposed admin/internal/room routes, and checks approved versus foreign CORS without creating an account or sending any private credential. Add `--require-portal` only once the operator has configured the Pages origin. Exit 2 means registration is open or portal verification is not ready; it never changes the server. An unreachable endpoint from one computer is not proof the VPS is down. A green check is still only control-plane readiness, not game online status.
