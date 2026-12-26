@@ -8,17 +8,26 @@ using namespace llct1;
 using namespace std::chrono_literals;
 struct MockOps {
     using Ticket=ReplicaSet::Entity;
+    using AllocationState=ReplicaSet::AllocationState;
     struct Entity{std::uint32_t model;Pose pose;std::uint64_t lifetime;};
     bool reuseDuringMove=false,reuseDuringDelete=false;
+    bool lookupUnavailable=false,deferredDelete=false,malformedCreation=false;
+    unsigned deleteAttempts{};
     std::map<std::uint32_t,Entity> entities;
     std::uint32_t next=100;
     unsigned creates{},moves{},removes{};
+    AllocationState allocation_state(Ticket e){
+        if(lookupUnavailable)return AllocationState::Unavailable;
+        auto it=entities.find(e.handle);
+        return it!=entities.end()&&it->second.lifetime==e.lifetime?AllocationState::Owned:AllocationState::Retired;
+    }
     bool owns(Ticket e,std::uint32_t m,Pose p){
         auto it=entities.find(e.handle);
         return it!=entities.end()&&it->second.lifetime==e.lifetime&&it->second.model==m&&it->second.pose.x==p.x&&it->second.pose.y==p.y&&it->second.pose.z==p.z;
     }
     Ticket create_owned(std::uint32_t m,Pose p){
-        ++creates;entities.emplace(++next,Entity{m,p,creates});return {next,creates};
+        ++creates;entities.emplace(++next,Entity{m,p,creates});
+        return {next,malformedCreation?0u:creates};
     }
     bool move_owned(Ticket e,std::uint32_t m,Pose old,Pose p){
         if(reuseDuringMove)++entities.at(e.handle).lifetime;
@@ -26,8 +35,10 @@ struct MockOps {
         ++moves;entities.at(e.handle).pose=p;return true;
     }
     bool remove_owned(Ticket e,std::uint32_t m,Pose p){
+        ++deleteAttempts;
         if(reuseDuringDelete)++entities.at(e.handle).lifetime;
         if(!owns(e,m,p))return false;
+        if(deferredDelete)return true; // independent destruction delayed
         ++removes;assert(entities.erase(e.handle)==1);return true;
     }
 };
@@ -83,8 +94,8 @@ int main(){
     assert(ops.removes==4);
     assert(frame(nullptr,1650ms)&&ops.removes==5);
     assert(frame(&snapshot,1700ms));
-    // Simulate recycled handle: model/position guard leaves an unrelated ped intact.
-    auto it=ops.entities.begin();it->second.model=456;
+    // A reused handle has the same local bytes except for exact lifetime.
+    auto it=ops.entities.begin();++it->second.lifetime;
     assert(frame(&zero,1800ms)&&ops.removes==5&&ops.entities.size()==1);
     ops.entities.clear();
     assert(frame(&snapshot,1900ms));
@@ -104,8 +115,18 @@ int main(){
     } weak;
     static_assert(!ReplicaSet::exact_backend<Weak>);
     assert(!replicas.frame(&snapshot,time,time,{0,0,0},123,weak)&&!weak.touched);
-    replicas.clear(weak);
+    assert(replicas.clear(weak));
     assert(!weak.touched);
+    // The old exact-looking callback shape (no tri-state retirement proof)
+    // is also rejected before any callback can be invoked.
+    struct Inexact {
+        ReplicaSet::Entity create_owned(unsigned,Pose){assert(false);return {};}
+        bool owns(ReplicaSet::Entity,unsigned,Pose){assert(false);return false;}
+        bool move_owned(ReplicaSet::Entity,unsigned,Pose,Pose){assert(false);return false;}
+        bool remove_owned(ReplicaSet::Entity,unsigned,Pose){assert(false);return false;}
+    } inexact;
+    static_assert(!ReplicaSet::exact_backend<Inexact>);
+    assert(!replicas.frame(&snapshot,time,time,{0,0,0},123,inexact));
     // The same model, handle AND coordinates can now belong to another ped.
     snapshot.count=1;
     assert(frame(&snapshot,2300ms));
@@ -120,6 +141,51 @@ int main(){
     ops.entities.clear();ops.reuseDuringMove=false;
     assert(frame(&snapshot,2700ms));
     ops.reuseDuringDelete=true;
-    replicas.clear(ops);replicas.clear(ops);
+    assert(replicas.clear(ops)&&replicas.clear(ops)&&replicas.cleanup_complete());
     assert(ops.removes==removed&&ops.entities.size()==1);
+    ops.entities.clear();ops.reuseDuringDelete=false;
+
+    // Lookup failure is neither Gone nor a license to re-create. The exact
+    // allocation remains an obligation through stop and a later safe frame.
+    assert(frame(&snapshot,2800ms));
+    assert(!replicas.clear(weak)&&!replicas.cleanup_complete()&&!weak.touched);
+    ops.lookupUnavailable=true;
+    replicas.suspend();
+    const auto attempts=ops.deleteAttempts;
+    assert(!replicas.clear(ops)&&!replicas.cleanup_complete());
+    assert(!frame(&snapshot,2900ms)&&ops.deleteAttempts==attempts);
+    ops.lookupUnavailable=false;
+    assert(replicas.clear(ops)&&replicas.cleanup_complete()&&ops.entities.empty());
+
+    // A mismatched model on a still-owned lifetime must not falsely acknowledge
+    // cleanup (or delete the unexpected entity).
+    assert(frame(&snapshot,3000ms));
+    auto changed=ops.entities.begin();
+    auto oldModel=changed->second.model;changed->second.model=999;
+    assert(!replicas.clear(ops)&&!replicas.cleanup_complete());
+    changed->second.model=oldModel;
+    assert(replicas.clear(ops)&&replicas.cleanup_complete());
+
+    // Delete can be asynchronous even after a successful callback. Do not
+    // issue a second destructive call, nor accept the ACK as retirement.
+    assert(frame(&snapshot,3100ms));
+    ops.deferredDelete=true;
+    const auto before=ops.deleteAttempts;
+    assert(!replicas.clear(ops)&&!replicas.cleanup_complete());
+    assert(!replicas.clear(ops)&&ops.deleteAttempts==before+1);
+    ops.lookupUnavailable=true;
+    assert(!replicas.clear(ops)&&ops.deleteAttempts==before+1);
+    ops.lookupUnavailable=false;
+    assert(!frame(&snapshot,3200ms)&&ops.deleteAttempts==before+1);
+    ops.entities.clear(); // independent mocked engine destruction
+    assert(replicas.clear(ops)&&replicas.cleanup_complete());
+    ops.deferredDelete=false;
+
+    // Partial creation is irrecoverable without an out-of-process teardown
+    // witness; no further create and no dishonest cleanup acknowledgement.
+    ops.malformedCreation=true;
+    assert(!frame(&snapshot,3300ms)&&!replicas.cleanup_complete());
+    const auto total=ops.creates;
+    ops.entities.clear();ops.malformedCreation=false;
+    assert(!replicas.clear(ops)&&!frame(&snapshot,3400ms)&&ops.creates==total);
 }

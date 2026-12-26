@@ -489,8 +489,6 @@ static void LLMPZombieFrame(bool network_active,n::Ped me,llmp_native::Clock::ti
 // creation and no legacy (CIP1) snapshot can create an entity.
 static void llmp_community_tick(){
   static llct1::ReplicaSet replicas;
-  static uint32_t requested_model=0;
-  static llct1::ReplicaSet::Moment last_request{};
   auto* worker=llmp_community_worker.load(std::memory_order_acquire);
   if(!worker){
     static bool logged=false;
@@ -498,82 +496,24 @@ static void llmp_community_tick(){
     replicas.suspend();
     return;
   }
-  llct1::FrameInput frame{};
-  frame.profile_verified=true; // only the trusted profile coordinator may bind a worker
-  frame.main_script=true; // called exclusively from native main-script WAIT hook
-  n::Ped me{};
-  bool natives_ready=n::available();
-  for(uint32_t hash:{0x62E319C6u,0x08274BA4u,0x511454A9u,0x46531797u,0x2B5C06E6u,
-      0x057A3AC7u,0x68FF7165u,0x0A3D60CEu,0x0E2438E5u,0x771C2838u,0x502B5185u,0x4E61480Au,
-      0x00FA0E33u,0x4A673763u,0x0E3B49BFu,0x76247429u,0x20266A86u,0x2A7413EBu,0x2A58578Bu,0x57C758F0u,0x6BA520F0u}){
-      if(natives_ready&&!n::handler(hash))natives_ready=false;
+  // No exact allocation-lifetime provider has been established for the
+  // supported Win32 executable. Even read-only game-frame submission would
+  // give the transport a misleading live game state, so reject before any
+  // game native call. Do not leave latent heuristic mutation callbacks.
+  struct NoVerifiedAllocationProvider {} ops;
+  static_assert(!llct1::ReplicaSet::exact_backend<NoVerifiedAllocationProvider>);
+  (void)ops;
+  replicas.suspend();
+  worker->request_stop();
+  static bool noAllocationLogged=false;
+  if(!noAllocationLogged){
+    noAllocationLogged=true;
+    log::warn("LibertyLink Community: exact native allocation lifetime unavailable; presentation disabled");
   }
-  if(natives_ready){
-    const auto player=n::GetPlayerId();
-    if(n::IsPlayerPlaying(player)){
-      me=n::GetPlayerChar(player);
-      if(me&&n::DoesCharExist(me)){
-        frame.world_ready=true;
-        frame.free_roam=LLMPMiniAccess(false,me)==llmp_native::MiniAccess::Ready;
-        if(frame.free_roam){
-          const auto pos=n::GetCharCoordinates(me);
-          frame.position={pos.x,pos.y,pos.z};
-        }
-      }
-    }
-  }
-  if(!frame.safe()){
-    // Stop IPC immediately; no game mutations while a cutscene, story,
-    // loading screen or unverified world is active.
-    worker->request_stop();replicas.suspend();return;
-  }
-  const auto now=llct1::ReplicaSet::Clock::now();
-  const auto fixed_model=n::GetCharModel(me); // local, never selected by remote wire
-  const auto in_place=[&](uint32_t h,llct1::Pose p){
-    const auto v=n::GetCharCoordinates(static_cast<n::Ped>(h));
-    const llct1::Pose actual{v.x,v.y,v.z};
-    const float x=actual.x-p.x,y=actual.y-p.y,z=actual.z-p.z;
-    return actual.valid()&&x*x+y*y+z*z<64.f;
-  };
-  auto owned_ped=[&](uint32_t h,uint32_t model,llct1::Pose last){
-    const auto ped=static_cast<n::Ped>(h);
-    return h&&ped!=me&&n::DoesCharExist(ped)&&n::GetCharModel(ped)==model&&in_place(h,last);
-  };
-  auto create_ped=[&](uint32_t model,llct1::Pose p)->uint32_t{
-    if(!model||!n::IsModelInCdimage(model)||!n::IsThisModelAPed(model))return 0;
-    if(requested_model&&requested_model!=model){n::MarkModelAsNoLongerNeeded(requested_model);requested_model=0;}
-    if(!requested_model){n::RequestModel(model);requested_model=model;}
-    last_request=now;
-    if(!n::HasModelLoaded(model))return 0;
-    n::Ped ped=0;
-    n::invoke(0x4A673763u,n::kPedTypeCivMale,model,p.x,p.y,p.z,&ped,false); // no GTA network registration
-    n::MarkModelAsNoLongerNeeded(model);requested_model=0;
-    if(!ped||ped==me||!n::DoesCharExist(ped)||n::GetCharModel(ped)!=model||!in_place(static_cast<uint32_t>(ped),p))return 0;
-    n::SetBlockingOfNonTemporaryEvents(ped,true);
-    n::RemoveAllCharWeapons(ped);n::FreezeCharPosition(ped,true);
-    n::SetCharCollision(ped,false);n::SetCharInvincible(ped,true);
-    return static_cast<uint32_t>(ped);
-  };
-  auto move_ped=[](uint32_t h,llct1::Pose p){n::SetCharCoordinatesNoOffset(static_cast<n::Ped>(h),{p.x,p.y,p.z});};
-  auto remove_ped=[](uint32_t h){auto handle=static_cast<n::Ped>(h);n::DeleteChar(handle);};
-  struct Ops { decltype(owned_ped)& owned;decltype(create_ped)& create;decltype(move_ped)& move;decltype(remove_ped)& remove; };
-  Ops ops{owned_ped,create_ped,move_ped,remove_ped};
-  if(worker->state()!=llct1::FrameBridge::State::Live){
-    replicas.clear(ops);
-  }else{
-    worker->offer(frame);
-    llct1::Snapshot snapshot{};
-    llct1::FrameMailbox::Moment captured{};
-    const bool received=worker->try_snapshot(snapshot,&captured);
-    if(!replicas.frame(received?&snapshot:nullptr,captured,llct1::ReplicaSet::Clock::now(),frame.position,fixed_model,ops)){
-      worker->request_stop();
-      log::warn("LibertyLink Community: invalid or legacy generation snapshot; connection disabled");
-    }
-  }
-  if(requested_model&&(worker->state()!=llct1::FrameBridge::State::Live||
-      now<last_request||now-last_request>std::chrono::seconds(1))){
-    n::MarkModelAsNoLongerNeeded(requested_model);requested_model=0;
-  }
+  // A future coordinator must retain the isolated-profile witness until
+  // cleanup_complete() or actual process teardown. Never clear a live owner
+  // pointer merely because the transport is closed.
+
 }
 
 void llmp_native_tick() {
