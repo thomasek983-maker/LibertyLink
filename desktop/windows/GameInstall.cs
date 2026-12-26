@@ -121,7 +121,7 @@ internal static class GameInstall
             return Installed(folder)&&Hash(Path.Combine(folder,"plugins/iv-coop.asi"))==VerifiedPayloadHash(payload);
         } catch { return false; }
     }
-    private static string VerifiedPayloadHash(string payload) {
+    internal static string VerifiedPayloadHash(string payload) {
         string source=Path.Combine(payload,"iv-coop.asi");
         string expected=File.ReadAllText(Path.Combine(payload,"SHA256SUMS.txt")).Split((char[]?)null,StringSplitOptions.RemoveEmptyEntries)[0];
         string actual=Hash(source);

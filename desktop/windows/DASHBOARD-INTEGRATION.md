@@ -49,3 +49,7 @@ directory claims joinability. A real Windows compile, native bridge probe,
 module ownership and save-snapshot tests, and legitimate GTA IV LAN play
 acceptance are still required before shipping this integrated package.
 No production service or public release is changed here.
+
+## Exact read-only game status (bridge v2)
+
+The adjacent hashed native bridge handles the fixed `--tauri-lan-status <local GTA IV folder>` command without starting a UI or touching any game/save files. The v2 marker and exact native executable hash are required before the new command is sent. Status distinguishes unsupported or missing GTA IV, install required, intact older ASI (update), exact current ASI/receipt, damaged or foreign installation, and unavailable bridge/payload. Only exact current status enables the dashboard Play action; the native launch still independently verifies the installation, network and local story-save snapshot. Unverified or stale folder results never enable a new folder. The dashboard does not display raw native errors on status checks.

@@ -16,10 +16,14 @@ internal static class Program {
         // The dashboard may invoke only this fixed LAN bridge. No Community
         // profile, credentials, arbitrary command or URL is admitted here.
         if(args is ["--tauri-lan-probe"]){
-            Console.WriteLine("LibertyLink-LAN-Bridge/1");return 0;
+            Console.WriteLine("LibertyLink-LAN-Bridge/2");return 0;
         }
         try {
             var command=WindowsDashboardBridge.Parse(args);
+            if(command.Action=="status"){
+                string payload=Path.Combine(AppContext.BaseDirectory,"payload");
+                WindowsDashboardBridge.Write(new {state=WindowsDashboardBridge.InspectGame(command.GameFolder,payload)});return 0;
+            }
             if(command.Action=="install"){
                 using var guard=WindowsDashboardBridge.ExclusiveOperation();
                 string payload=Path.Combine(AppContext.BaseDirectory,"payload");

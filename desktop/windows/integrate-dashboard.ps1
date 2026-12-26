@@ -34,7 +34,7 @@ $proc = [System.Diagnostics.Process]::Start($psi)
 try {
     if (!$proc.WaitForExit(10000)) { $proc.Kill(); throw 'Native bridge probe timed out' }
     $probe = $proc.StandardOutput.ReadToEnd()
-    if ($proc.ExitCode -ne 0 -or $probe.Trim() -ne 'LibertyLink-LAN-Bridge/1') {
+    if ($proc.ExitCode -ne 0 -or $probe.Trim() -ne 'LibertyLink-LAN-Bridge/2') {
         throw 'Native launcher has not implemented the expected LAN bridge'
     }
 } finally { $proc.Dispose() }
@@ -44,5 +44,5 @@ Copy-Item -LiteralPath $dashboard -Destination $destination
 if ((Get-FileHash -LiteralPath $destination -Algorithm SHA256).Hash.ToLowerInvariant() -ne $dashboardHash) {
     throw 'Dashboard copy verification failed'
 }
-@('LibertyLink-LAN-Bridge/1',$nativeHash) | Set-Content -LiteralPath $marker -Encoding ascii
+@('LibertyLink-LAN-Bridge/2',$nativeHash) | Set-Content -LiteralPath $marker -Encoding ascii
 Write-Host 'Integrated Windows package prepared: LibertyLink-Dashboard.exe is the primary entry point.'

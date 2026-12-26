@@ -26,7 +26,8 @@ type Settings = {
   gamePath: string; nickname: string; host: string; port: number; bindIp: string; language: string;
   reducedMotion: boolean; keybinds: Record<string, string>; serverRules: ServerRules;
 };
-type GameStatus = { gameDetected: boolean; executableExists: boolean; multiplayerInstalled: boolean; details: string };
+type GameInstallState = "missingGame" | "unsupportedGame" | "installRequired" | "updateRequired" | "current" | "repairRequired" | "bridgeUnavailable";
+type GameStatus = { state: GameInstallState; gameDetected: boolean; executableExists: boolean; multiplayerInstalled: boolean; details: string };
 type RuntimeInfo = { os: string; arch: string; version: string; protocol: string };
 type HostResult = { endpoint: string; pid: number; rulesEnforced: boolean };
 type ServerStatus = { running: boolean; pid: number | null };
@@ -75,7 +76,10 @@ function App() {
   const [runtime, setRuntime] = useState<RuntimeInfo | null>(null);
   const [servers, setServers] = useState<ServerInfo[]>([]);
   const [interfaces, setInterfaces] = useState<InterfaceInfo[]>([]);
-  const [gameStatus, setGameStatus] = useState<GameStatus | null>(null);
+  const [gameCheck, setGameCheck] = useState<{path:string; status:GameStatus} | null>(null);
+  const gameStatus = gameCheck?.path === settings.gamePath ? gameCheck.status : null;
+  const gameGeneration = useRef(0);
+  const gamePathRef = useRef(defaults.gamePath);
   const [serverStatus, setServerStatus] = useState<ServerStatus>({ running: false, pid: null });
   const [diagnosticRun, setDiagnosticRun] = useState<{host:string;port:number;result:Diagnostic} | null>(null);
   const diagnostic = diagnosticRun?.host === settings.host && diagnosticRun.port === settings.port ? diagnosticRun.result : null;
@@ -128,6 +132,7 @@ function App() {
     try {
       const loaded = await invoke<Settings>("load_settings");
       current = { ...defaults, ...loaded, serverRules: { ...defaults.serverRules, ...(loaded.serverRules || {}) }, keybinds: { ...defaults.keybinds, ...(loaded.keybinds || {}) } };
+      gamePathRef.current=current.gamePath;
       setSettings(current);
     } catch (error) { log("Settings: " + String(error)); }
     try { setRuntime(await invoke<RuntimeInfo>("runtime_info")); } catch (error) { log("Runtime: " + String(error)); }
@@ -168,12 +173,21 @@ function App() {
   }
 
   async function refreshGame(path = settings.gamePath) {
-    if (!path) { setGameStatus({ gameDetected: false, executableExists: false, multiplayerInstalled: false, details: "Choose your GTA IV folder." }); return; }
-    try { setGameStatus(await invoke<GameStatus>("game_status", { gamePath: path })); }
-    catch (error) { setGameStatus({ gameDetected: false, executableExists: false, multiplayerInstalled: false, details: String(error) }); }
+    if (path !== gamePathRef.current) return;
+    const generation = ++gameGeneration.current;
+    setGameCheck(null);
+    const unavailable:GameStatus={state:"bridgeUnavailable",gameDetected:false,executableExists:false,multiplayerInstalled:false,details:"The complete verified native launcher package is required."};
+    const states:GameInstallState[]=["missingGame","unsupportedGame","installRequired","updateRequired","current","repairRequired","bridgeUnavailable"];
+    let result:GameStatus;
+    if (!path.trim()) result={state:"missingGame",gameDetected:false,executableExists:false,multiplayerInstalled:false,details:"Choose your GTA IV folder."};
+    else try {
+      const status=await invoke<GameStatus>("game_status", { gamePath: path });
+      result=states.includes(status?.state) && (status.multiplayerInstalled === (status.state==="current")) ? status : unavailable;
+    } catch { result=unavailable; }
+    if (generation === gameGeneration.current && path===gamePathRef.current) setGameCheck({path,status:result});
   }
 
-  useEffect(() => { void load(); void refreshDirectory(); return () => { ++directoryGeneration.current; ++lanGeneration.current; }; }, [refreshDirectory]);
+  useEffect(() => { void load(); void refreshDirectory(); return () => { ++directoryGeneration.current; ++lanGeneration.current; ++gameGeneration.current; }; }, [refreshDirectory]);
   useEffect(() => {
     if (!nativeLanReady || busy === "launch" || busy === "install") return;
     let pending = false, disposed = false;
@@ -219,6 +233,11 @@ function App() {
   }, [capture, settings]);
 
   async function save(next: Settings) {
+    if (next.gamePath !== gamePathRef.current) {
+      gamePathRef.current=next.gamePath;
+      ++gameGeneration.current;
+      setGameCheck(null);
+    }
     setSettings(next);
     try { await invoke("save_settings", { settings: next }); }
     catch (error) { notify("Could not save settings: " + String(error)); }
@@ -255,8 +274,16 @@ function App() {
     notify(tr("LAN server selected", "LAN server vybrán"));
   }
 
+  const moduleReady = gameStatus?.state==="current";
+  const canInstallModule = gameStatus?.state==="installRequired" || gameStatus?.state==="updateRequired";
+  const moduleLabel = !gameStatus ? tr("UNVERIFIED","NEOVĚŘENO") : ({
+    missingGame:tr("GAME REQUIRED","HRA VYŽADOVÁNA"),unsupportedGame:tr("UNSUPPORTED VERSION","NEPODPOROVANÁ VERZE"),
+    installRequired:tr("INSTALL REQUIRED","VYŽADOVÁNA INSTALACE"),updateRequired:tr("UPDATE REQUIRED","VYŽADOVÁNA AKTUALIZACE"),
+    current:tr("CURRENT · VERIFIED","AKTUÁLNÍ · OVĚŘENO"),repairRequired:tr("REPAIR REQUIRED","VYŽADOVÁNA OPRAVA"),
+    bridgeUnavailable:tr("PACKAGE UNAVAILABLE","BALÍČEK NEDOSTUPNÝ")
+  } satisfies Record<GameInstallState,string>)[gameStatus.state];
   const canLaunchLan = nativeLanReady && !nativeGameActive && !busy &&
-    !!settings.gamePath.trim() && trustedLanAddress(settings.host) &&
+    moduleReady && !!settings.gamePath.trim() && trustedLanAddress(settings.host) &&
     Number.isInteger(settings.port) && settings.port >= 1024 && settings.port <= 65535 &&
     interfaces.some(item => trustedLanAddress(item.ip) && (!settings.bindIp || settings.bindIp === item.ip));
   async function launchLan() {
@@ -274,7 +301,7 @@ function App() {
     finally { setBusy(""); }
   }
   async function installNativeModule() {
-    if (!nativeLanReady || nativeGameActive || busy || !settings.gamePath.trim()) return;
+    if (!nativeLanReady || nativeGameActive || busy || !canInstallModule || !settings.gamePath.trim()) return;
     setBusy("install");
     try {
       const result = await invoke<string>("lan_install", { gamePath: settings.gamePath });
@@ -319,8 +346,7 @@ function App() {
       if (path) {
         const next = { ...settings, gamePath: path };
         await save(next);
-        const status = await invoke<GameStatus>("game_status", { gamePath: path });
-        setGameStatus(status);
+        await refreshGame(path);
         notify("Game folder selected");
       }
     } catch (error) { notify("Folder selection failed: " + String(error)); }
@@ -413,12 +439,12 @@ function App() {
                   <Field label={tr("PORT","PORT")}><input value={settings.port || ""} type="number" min={1024} max={65535} onChange={event => patch({port:Number(event.target.value)})} /></Field>
                   <Field label={tr("NICKNAME","PŘEZDÍVKA")}><input value={settings.nickname} onChange={event => patch({nickname:event.target.value})} maxLength={24} /></Field>
                   <button className="button button-primary server-connect-button" disabled={!canLaunchLan} title={tr("Verify module, LAN and local story-save snapshot, then request GTA IV launch.","Ověřit modul, LAN a zálohu příběhového savu, poté spustit GTA IV.")} onClick={() => void launchLan()}>{nativeLanReady ? <Play size={16}/> : <LockKeyhole size={16}/>} {busy === "launch" ? tr("PREPARING GAME","PŘIPRAVUJI HRU") : nativeGameActive ? tr("GAME STARTING / ACTIVE","HRA STARTUJE / BĚŽÍ") : nativeLanReady ? tr("PLAY / JOIN LAN","HRÁT / PŘIPOJIT LAN") : tr("LAUNCH LOCKED","SPUŠTĚNÍ UZAMČENO")}</button>
-                  <div className="server-browser-note" role="status">{!nativeLanReady ? tr("Integrated Windows package required.","Je vyžadován integrovaný Windows balíček.") : !settings.gamePath.trim() ? tr("Choose your GTA IV folder first.","Nejprve vyber složku GTA IV.") : !trustedLanAddress(settings.host) ? tr("Enter a private LAN address.","Zadej privátní LAN adresu.") : !interfaces.some(item => trustedLanAddress(item.ip) && (!settings.bindIp || settings.bindIp === item.ip)) ? tr("Choose an available network interface in Settings.","Vyber dostupný síťový adaptér v Nastavení.") : tr("LAN uses your local story world and verifies a local save snapshot. Not Community.","LAN používá tvůj lokální příběhový svět a ověřuje zálohu savu. Nejde o komunitu.")}</div>
+                  <div className="server-browser-note" role="status">{!nativeLanReady ? tr("Integrated Windows package required.","Je vyžadován integrovaný Windows balíček.") : !settings.gamePath.trim() ? tr("Choose your GTA IV folder first.","Nejprve vyber složku GTA IV.") : !moduleReady ? tr("Verify and install the current module in Game Setup.","Ověř a nainstaluj aktuální modul v Nastavení hry.") : !trustedLanAddress(settings.host) ? tr("Enter a private LAN address.","Zadej privátní LAN adresu.") : !interfaces.some(item => trustedLanAddress(item.ip) && (!settings.bindIp || settings.bindIp === item.ip)) ? tr("Choose an available network interface in Settings.","Vyber dostupný síťový adaptér v Nastavení.") : tr("LAN uses your local story world and verifies a local save snapshot. Not Community.","LAN používá tvůj lokální příběhový svět a ověřuje zálohu savu. Nejde o komunitu.")}</div>
                   <button className="button button-secondary server-connect-button" disabled={!!busy || !trustedLanAddress(settings.host) || settings.port < 1024 || settings.port > 65535 || !Number.isInteger(settings.port)} onClick={() => void runDiagnostics()}><Activity size={15}/>{tr("TEST CONNECTION","OTESTOVAT SPOJENÍ")}</button>
                   {diagnostic && <span className={"server-test-result " + (diagnostic.success ? "good-text":"bad-text")}>{diagnostic.success ? tr("LLN3 preflight passed","LLN3 kontrola prošla") : tr("Preflight failed","Kontrola selhala")}</span>}
                 </Panel>
                 <Panel>
-                  <PanelTitle title={tr("GAME SETUP","NASTAVENÍ HRY")} detail={gameStatus?.executableExists ? tr("GTA IV DETECTED","GTA IV NALEZENO") : tr("GTA IV REQUIRED","GTA IV VYŽADOVÁNO")} />
+                  <PanelTitle title={tr("GAME SETUP","NASTAVENÍ HRY")} detail={moduleLabel} />
                   <button className="button button-secondary server-connect-button" onClick={() => setPage("gameSetup")}><FolderOpen size={16}/>{tr("Game Setup","Nastavení hry")}</button>
                   {serverStatus.running && <button className="button button-secondary server-connect-button" onClick={() => void stopServer()}><Power size={15}/>{tr("STOP LAN SERVER","ZASTAVIT LAN SERVER")}</button>}
                 </Panel>
@@ -437,17 +463,17 @@ function App() {
                 <PanelTitle title="GTA IV INSTALLATION" detail="SELECT THE ORIGINAL GAME FOLDER" />
                 <div className="game-detect-card">
                   <div className="game-icon"><Gamepad2 size={27} /></div>
-                  <div className="game-detect-copy"><strong>Grand Theft Auto IV</strong><span>{gameStatus?.details || "Checking installation…"}</span></div>
-                  <div className={"status-tag " + (gameStatus?.executableExists ? "tag-good" : "tag-warn")}>{gameStatus?.executableExists ? "DETECTED" : "NOT DETECTED"}</div>
+                  <div className="game-detect-copy"><strong>Grand Theft Auto IV</strong><span>{gameStatus?.details || "Choose Verify installation to check this folder."}</span></div>
+                  <div className={"status-tag " + (moduleReady ? "tag-good" : "tag-warn")}>{moduleLabel}</div>
                 </div>
                 <Field label="GAME DIRECTORY"><input value={settings.gamePath} onChange={e => patch({ gamePath: e.target.value })} placeholder="Select your GTA IV folder..." /></Field>
-                <div className="panel-actions"><button className="button button-primary" onClick={() => void chooseGameFolder()} disabled={!!busy}><FolderOpen size={15} /> BROWSE FOLDER</button><button className="button button-secondary" onClick={() => void refreshGame()}><RefreshCw size={15} /> VERIFY INSTALLATION</button>{nativeLanReady && <button className="button button-secondary" disabled={!!busy || nativeGameActive || !settings.gamePath.trim()} onClick={() => void installNativeModule()}><ArrowDownToLine size={15} /> {busy === "install" ? "INSTALLING" : "INSTALL / UPDATE MODULE"}</button>}</div>
+                <div className="panel-actions"><button className="button button-primary" onClick={() => void chooseGameFolder()} disabled={!!busy}><FolderOpen size={15} /> BROWSE FOLDER</button><button className="button button-secondary" onClick={() => void refreshGame()}><RefreshCw size={15} /> VERIFY INSTALLATION</button>{nativeLanReady && <button className="button button-secondary" disabled={!!busy || nativeGameActive || !canInstallModule} onClick={() => void installNativeModule()}><ArrowDownToLine size={15} /> {busy === "install" ? "INSTALLING" : gameStatus?.state==="updateRequired" ? "UPDATE MODULE" : "INSTALL MODULE"}</button>}</div>
                 <div className="notice-box"><ShieldCheck size={17} /><span>LibertyLink only changes files recorded in its installation receipt. Your saves and unrelated mods are preserved.</span></div>
               </Panel>
               <Panel>
                 <PanelTitle title="COMPATIBILITY" detail="CURRENT GAME ADAPTER STATUS" />
-                <Checklist ok={!!gameStatus?.executableExists} title="Game executable" detail={gameStatus?.executableExists ? "GTAIV.exe found" : "Not found"} />
-                <Checklist ok={!!gameStatus?.multiplayerInstalled} title="LibertyLink module" detail={gameStatus?.multiplayerInstalled ? "Receipt present" : "Not installed / not detected"} />
+                <Checklist ok={!!gameStatus?.gameDetected} title="Game executable" detail={gameStatus?.gameDetected ? "Compatible GTA IV 1.2.0.59" : "Compatibility not verified"} />
+                <Checklist ok={moduleReady} title="LibertyLink module" detail={moduleLabel} />
                 <Checklist ok={!!runtime} title="Platform" detail={runtime ? runtime.os + " · " + runtime.arch : "Detecting"} />
                 <div className="muted-copy small">The launcher does not downgrade or replace your original game executable.</div>
               </Panel>
@@ -456,7 +482,7 @@ function App() {
             {page === "mods" && <section className="two-column">
               <Panel className="wide-panel">
                 <PanelTitle title="LIBERTYLINK CORE" detail="INSTALLED COMPONENTS" />
-                <ModuleRow icon={<Gamepad2 size={18} />} title="Game integration" detail="ASI / native Liberty Pro Max adapter" state={gameStatus?.multiplayerInstalled ? "DETECTED" : "NOT DETECTED"} good={!!gameStatus?.multiplayerInstalled} />
+                <ModuleRow icon={<Gamepad2 size={18} />} title="Game integration" detail="ASI / native Liberty Pro Max adapter" state={moduleLabel} good={moduleReady} />
                 <ModuleRow icon={<Network size={18} />} title="LLN3 networking" detail="UDP transport, discovery and relay" state="AVAILABLE" good />
                 <ModuleRow icon={<Server size={18} />} title="Dedicated relay" detail="Bundled LAN server sidecar" state="CHECKING" good={serverStatus.running} />
                 <ModuleRow icon={<Activity size={18} />} title="World synchronization" detail="Player and initial ambient entity replication" state="EXPERIMENTAL" />

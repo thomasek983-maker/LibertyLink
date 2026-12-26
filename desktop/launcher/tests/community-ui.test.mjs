@@ -112,7 +112,7 @@ test("integrated dashboard uses only explicit native LAN Play/Install and never 
     Object.defineProperty(globalThis,name,{value,configurable:true,writable:true});
   }
   w.matchMedia=()=>({matches:true,addListener(){},removeListener(){},addEventListener(){},removeEventListener(){}});
-  let active=false, installComplete=false, hosting=false;
+  let active=false, installComplete=false, hosting=false, repairRequired=false, deferStatus=false, finishOldStatus;
   w.__TAURI_INTERNALS__={invoke:async(name,args)=>{
     calls.push({name,args});
     switch(name){
@@ -126,7 +126,9 @@ test("integrated dashboard uses only explicit native LAN Play/Install and never 
       case "stop_server": hosting=false;return null;
       case "discover_servers": return [{ip:"192.168.10.3",port:27890,players:1,cap:4,pingMs:5}];
       case "save_settings": return null;
-      case "game_status": return {gameDetected:true,executableExists:true,multiplayerInstalled:installComplete,details:"Test fixture"};
+      case "game_status":
+        if(deferStatus){deferStatus=false;return new Promise(resolve=>{finishOldStatus=resolve;});}
+        return {state:repairRequired?"repairRequired":installComplete?"current":"installRequired",gameDetected:!repairRequired,executableExists:true,multiplayerInstalled:installComplete&&!repairRequired,details:"Test fixture"};
       case "lan_install": installComplete=true;return "Current module verified.";
       case "lan_play": active=true;return "GTA IV launch requested after verified module, network and local story-save snapshot.";
       case "community_account_me": return {kind:"signedOut"};
@@ -139,7 +141,8 @@ test("integrated dashboard uses only explicit native LAN Play/Install and never 
     const script=w.document.querySelector('script[type="module"]').getAttribute("src");
     const url=new URL(script.replace(/^\//,""),dist);url.searchParams.set("fixture","native-lan");
     await import(url);
-    await waitFor(()=>w.document.querySelector(".server-browser-layout .server-row") && button("PLAY / JOIN LAN") && !button("PLAY / JOIN LAN").disabled);
+    await waitFor(()=>w.document.querySelector(".server-browser-layout .server-row") && button("PLAY / JOIN LAN"));
+    assert.equal(button("PLAY / JOIN LAN").disabled,true,"unverified/older module cannot launch from the dashboard");
     assert.equal(button("COMMUNITY LOCKED").disabled,true);
     assert.ok(calls.some(x=>x.name==="game_status" && x.args.gamePath==="C:\\Games\\GTAIV"),"startup checks the loaded path, not blank defaults");
     assert.ok(calls.some(x=>x.name==="discover_servers" && x.args.target==="192.168.10.3"),"startup discovers the saved target");
@@ -167,10 +170,25 @@ test("integrated dashboard uses only explicit native LAN Play/Install and never 
     assert.ok(!calls.some(x=>x.name==="lan_play"));
     button("Back to servers").click();
     (await waitFor(()=>button("Game Setup"))).click();
-    const install=await waitFor(()=>button("INSTALL / UPDATE MODULE"));
+    deferStatus=true;
+    (await waitFor(()=>button("VERIFY INSTALLATION"))).click();
+    await waitFor(()=>finishOldStatus);
+    repairRequired=true;
+    button("VERIFY INSTALLATION").click();
+    await waitFor(()=>w.document.body.textContent.includes("REPAIR REQUIRED"));
+    finishOldStatus({state:"current",gameDetected:true,executableExists:true,multiplayerInstalled:true,details:"Obsolete result"});
+    await new Promise(resolve=>setTimeout(resolve,30));
+    assert.ok(w.document.body.textContent.includes("REPAIR REQUIRED"),"out-of-order current result must not overwrite newer damaged status");
+    assert.equal(button("INSTALL MODULE").disabled,true,"damaged receipt must not offer overwrite");
+    button("Servers").click();
+    assert.equal((await waitFor(()=>button("PLAY / JOIN LAN"))).disabled,true,"damaged install cannot request play");
+    (await waitFor(()=>button("Game Setup"))).click();
+    repairRequired=false;
+    (await waitFor(()=>button("VERIFY INSTALLATION"))).click();
+    const install=await waitFor(()=>button("INSTALL MODULE")&&!button("INSTALL MODULE").disabled&&button("INSTALL MODULE"));
     assert.equal(install.disabled,false);
     install.click();
-    await waitFor(()=>calls.some(x=>x.name==="lan_install"));
+    await waitFor(()=>calls.some(x=>x.name==="lan_install")&&w.document.body.textContent.includes("CURRENT · VERIFIED"));
     assert.deepEqual(calls.find(x=>x.name==="lan_install").args,{gamePath:"C:\\Games\\GTAIV"});
     button("Servers").click();
     (await waitFor(()=>w.document.querySelector(".server-row"))).click();

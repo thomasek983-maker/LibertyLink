@@ -69,7 +69,7 @@ try {
         $probe=[System.Diagnostics.Process]::Start($psi)
         try {
             if (!$probe.WaitForExit(10000)) { $probe.Kill(); throw 'Installed LAN bridge probe timed out.' }
-            if ($probe.ExitCode -ne 0 -or $probe.StandardOutput.ReadToEnd().Trim() -ne 'LibertyLink-LAN-Bridge/1') { throw 'Installed bridge probe failed.' }
+            if ($probe.ExitCode -ne 0 -or $probe.StandardOutput.ReadToEnd().Trim() -ne 'LibertyLink-LAN-Bridge/2') { throw 'Installed bridge probe failed.' }
         } finally { $probe.Dispose() }
         Write-Host 'Installer content and installed native bridge verified (no game launch).'
     } finally {

@@ -87,10 +87,35 @@ struct RuntimeInfo { os: String, arch: String, version: String, protocol: String
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
 struct GameStatus {
+    state: GameInstallState,
     game_detected: bool,
     executable_exists: bool,
     multiplayer_installed: bool,
     details: String,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(rename_all = "camelCase")]
+enum GameInstallState { MissingGame, UnsupportedGame, InstallRequired, UpdateRequired, Current, RepairRequired, BridgeUnavailable }
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct NativeGameStatus { state: GameInstallState }
+impl GameStatus {
+    fn new(state: GameInstallState) -> Self {
+        use GameInstallState::*;
+        let details=match state {
+            MissingGame => "GTAIV.exe was not found. Choose the original GTA IV folder.",
+            UnsupportedGame => "This Windows adapter supports GTA IV 1.2.0.59 only.",
+            InstallRequired => "Compatible GTA IV. Install the verified LibertyLink module.",
+            UpdateRequired => "An intact older LibertyLink module needs an update.",
+            Current => "Exact current LibertyLink module and installation receipt verified.",
+            RepairRequired => "Installation cannot be safely verified. Restore the original recorded files before updating.",
+            BridgeUnavailable => "The complete verified native launcher package is required.",
+        };
+        Self { state, game_detected: matches!(state,InstallRequired|UpdateRequired|Current),
+            executable_exists: !matches!(state,MissingGame|BridgeUnavailable),
+            multiplayer_installed: state==Current, details:details.into() }
+    }
 }
 
 #[derive(Serialize)]
@@ -418,21 +443,28 @@ fn server_status(state: State<'_, AppState>) -> Result<ServerStatus, String> {
 }
 
 #[tauri::command]
-fn game_status(game_path: String) -> GameStatus {
-    let folder = normalize_game_folder(&game_path);
-    let executable = folder.join("GTAIV.exe");
-    let exists = executable.is_file();
-    #[cfg(windows)]
-    let installed = folder.join("plugins/libertylink-install.json").is_file() && folder.join("plugins/iv-coop.asi").is_file();
-    #[cfg(target_os = "macos")]
-    let installed = dirs::home_dir().map(|h| h.join("Library/Application Support/LibertyLink/native-app").is_file()).unwrap_or(false);
-    #[cfg(not(any(windows, target_os = "macos")))]
-    let installed = false;
-    GameStatus {
-        game_detected: exists, executable_exists: exists, multiplayer_installed: installed,
-        details: if !exists { "GTAIV.exe was not found in the selected folder.".into() }
-            else if installed { "Game executable found; LibertyLink module marker detected.".into() }
-            else { "Game executable found; install/build the platform game module using the existing setup.".into() },
+async fn game_status(game_path: String) -> GameStatus {
+    if game_path.trim().is_empty() { return GameStatus::new(GameInstallState::MissingGame); }
+    #[cfg(windows)] {
+        tauri::async_runtime::spawn_blocking(move || {
+            // Only a package with the exact v2 bridge marker may receive this
+            // command. Never run any program from the chosen GTA directory.
+            let Ok(path)=native_lan_path() else { return GameStatus::new(GameInstallState::BridgeUnavailable); };
+            let Ok(output)=Command::new(path).args(["--tauri-lan-status",&game_path]).stdin(Stdio::null()).output() else {
+                return GameStatus::new(GameInstallState::BridgeUnavailable);
+            };
+            if !output.status.success() || output.stdout.len()>512 {
+                return GameStatus::new(GameInstallState::BridgeUnavailable);
+            }
+            match serde_json::from_slice::<NativeGameStatus>(&output.stdout) {
+                Ok(result)=>GameStatus::new(result.state),
+                Err(_)=>GameStatus::new(GameInstallState::BridgeUnavailable),
+            }
+        }).await.unwrap_or_else(|_|GameStatus::new(GameInstallState::BridgeUnavailable))
+    }
+    #[cfg(not(windows))] {
+        let _=game_path;
+        GameStatus::new(GameInstallState::BridgeUnavailable)
     }
 }
 
@@ -502,7 +534,7 @@ fn native_lan_path() -> Result<PathBuf,String> {
     // the bridge version and exact native binary hash before first use.
     let metadata=fs::read_to_string(marker).map_err(|_|"Invalid native bridge package marker.")?;
     let mut lines=metadata.lines();
-    if lines.next()!=Some("LibertyLink-LAN-Bridge/1") ||
+    if lines.next()!=Some("LibertyLink-LAN-Bridge/2") ||
         lines.next()!=Some(sha256_file(&bridge)?.as_str()) || lines.next().is_some() {
         return Err("Native LAN engine package verification failed.".into());
     }
@@ -516,7 +548,7 @@ async fn lan_bridge_available() -> bool {
             let Ok(path)=native_lan_path() else { return false; };
             Command::new(path).arg("--tauri-lan-probe").stdin(Stdio::null())
                 .output().ok().is_some_and(|o| o.status.success() &&
-                   String::from_utf8_lossy(&o.stdout).trim()=="LibertyLink-LAN-Bridge/1")
+                   String::from_utf8_lossy(&o.stdout).trim()=="LibertyLink-LAN-Bridge/2")
         }).await.unwrap_or(false)
     }
     #[cfg(not(windows))] { false }

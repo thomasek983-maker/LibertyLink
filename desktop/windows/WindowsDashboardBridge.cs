@@ -6,15 +6,15 @@ using System.Text.Json;
 namespace LibertyLink;
 
 // Strict local process protocol for the packaged Tauri frontend. Only native
-// LAN installation and the existing WinForms launch path can be requested.
+// LAN status, installation and the existing WinForms launch path can be requested.
 internal static class WindowsDashboardBridge
 {
     internal sealed record Command(string Action,string GameFolder,string Host="",int Port=0,
         string Bind="",string Nickname="",string Language="en");
     internal static Command Parse(string[] args)
     {
-        if(args.Length==2&&args[0]=="--tauri-lan-install")
-            return new("install",LocalPath(args[1]));
+        if(args.Length==2&&args[0] is "--tauri-lan-install" or "--tauri-lan-status")
+            return new(args[0]=="--tauri-lan-status"?"status":"install",LocalPath(args[1]));
         if(args.Length!=7||args[0]!="--tauri-lan-play")throw new ArgumentException("Unsupported dashboard request.");
         string folder=LocalPath(args[1]);
         string host=TrustedAddress(args[2]),bind=TrustedAddress(args[4]);
@@ -46,6 +46,38 @@ internal static class WindowsDashboardBridge
         string manifest=Path.Combine(payload,"LibertyLink-Version.txt");
         if(!File.Exists(manifest)||!LauncherRelease.MatchesManifest(File.ReadAllText(manifest)))
             throw new IOException("Launcher payload is missing the current LibertyLink LLN3 protocol manifest. Update the launcher package.");
+    }
+    // Observational only: never create a lock, receipt, config or profile.
+    // The usual install/launch path independently rechecks all preconditions.
+    internal static string InspectGame(string folder,string payload)
+    {
+        try {
+            folder=GameInstall.Normalize(folder);
+            string executable=Path.Combine(folder,"GTAIV.exe");
+            if(!File.Exists(executable))return "missingGame";
+            string plugins=Path.Combine(folder,"plugins");
+            string receipt=Path.Combine(folder,GameInstall.ReceiptPath);
+            string asi=Path.Combine(plugins,"iv-coop.asi");
+            string config=Path.Combine(folder,GameInstall.ConfigPath);
+            // Do not follow redirected game artifacts during a status check.
+            foreach(string item in new[]{folder,executable,plugins,receipt,asi,config,Path.Combine(folder,"dinput8.dll")}) {
+                if(Path.Exists(item)&&(File.GetAttributes(item)&FileAttributes.ReparsePoint)!=0)
+                    return "repairRequired";
+            }
+            try { GameInstall.Check(folder); }
+            catch(InvalidOperationException) { return "unsupportedGame"; }
+            catch { return "repairRequired"; }
+            try { VerifyPayloadManifest(payload); GameInstall.VerifiedPayloadHash(payload); }
+            catch { return "bridgeUnavailable"; }
+            if(Path.Exists(receipt)) {
+                if(!GameInstall.Installed(folder))return "repairRequired";
+                return GameInstall.Current(folder,payload)?"current":"updateRequired";
+            }
+            if(Path.Exists(asi)||Path.Exists(asi+".disabled")||Path.Exists(config)||
+                (Path.Exists(plugins)&&!Directory.Exists(plugins)))
+                return "repairRequired";
+            return "installRequired";
+        } catch { return "repairRequired"; }
     }
     internal static FileStream ExclusiveOperation(){
         // This interprocess exclusion is also used by the original launcher.

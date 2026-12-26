@@ -86,10 +86,10 @@ uses the Apple Network/Security implementation. No system trust-store changes.
 
 Verified on disposable Linux x86_64 with Swift 6.2.3 (official signed release),
 Go 1.26.12 and Node 24. Portable Swift codec/state checks and the real
-Node/Go HTTPS/TLS/Swift/native-child fixture passed. **Apple Network/Security
-and the getpeereid branch have not yet been compiled/run on actual macOS.**
-Run the same dedicated executable on a separately approved isolated Mac ARM64
-runner before accepting the Apple transport. No workflow is added here.
+Node/Go HTTPS/TLS/Swift/native-child fixture passed. **Apple Network/Security and the getpeereid branch also passed on actual macOS ARM64**
+with Apple Swift 6.4.4, using the exact integrated source a1dce8e in the
+[isolated Mac validation run 51955810398](https://github.com/thomasek983-maker/LibertyLink/actions/runs/51955810398).
+This validates the disposable transport fixture only, not a game process.
 
 Real GTA launch/profile/save isolation, actual authenticated game-worker
 lifecycle, cross-platform native replica rendering and independently verified
