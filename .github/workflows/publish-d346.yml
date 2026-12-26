@@ -1,0 +1,52 @@
+name: Publish verified Community prerelease d346
+
+on:
+  push:
+    branches: [validation/release-d346-20261226]
+    paths: ['.github/workflows/publish-d346.yml']
+
+permissions:
+  contents: write
+concurrency:
+  group: release-d346
+  cancel-in-progress: false
+
+jobs:
+  publish:
+    if: github.repository == 'thomasek983-maker/LibertyLink' && github.ref == 'refs/heads/validation/release-d346-20261226'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    env:
+      GH_TOKEN: ${{ github.token }}
+      REPO: thomasek983-maker/LibertyLink
+      SOURCE: d346ea4cc9e376df3c7b32be60c29cb88677959f
+      TAG: v0.5.0-community-preview.3
+      RID: '498735193'
+    steps:
+      - name: Confirm exact staged assets and publish experimental prerelease
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$(gh api "repos/$REPO" --jq .private)" = false
+          gh api "repos/$REPO/releases/$RID" > draft.json
+          python3 - <<'PY'
+          import json,os,hashlib,pathlib
+          r=json.load(open('draft.json'))
+          assert r['draft'] and r['prerelease'] and r['target_commitish']==os.environ['SOURCE'] and r['tag_name']==os.environ['TAG']
+          expected={'LibertyLink-Setup.exe':'df001d257820ee6ae95079a4cd06dcf726e146f43bc510ae5c95608bb6b8ff5d','LibertyLink-Windows-Community-QA.zip':'96881e50ad8f191ae3c548ec08962b6602766b9b9efd84374fd2b06507a29d7a','LibertyLink-macOS-arm64-d346.zip':'15b8987795c0b79d5ec48e5e7292c0649986bd648382d73ec58676dffc6f13c8'}
+          sums=''.join(f'{v}  {k}\n' for k,v in expected.items()).encode()
+          expected['SHA256SUMS.txt']=hashlib.sha256(sums).hexdigest()
+          assert len(r['assets'])==len(expected)
+          assert {a['name'] for a in r['assets']}==set(expected)
+          for a in r['assets']:
+              assert a['state']=='uploaded' and a['digest']=='sha256:'+expected[a['name']]
+          notes=r['body'].replace('Account registration availability: check the official server health/launcher. Public registration must be explicitly enabled by the operator.','Account service has been verified with a real operator account; unrestricted public registration is not yet independently confirmed and may be closed. Web signup is not yet connected. The experimental release is published with these limitations.')
+          assert 'unrestricted public registration is not yet independently confirmed' in notes and 'Community gameplay remains disabled' in notes
+          pathlib.Path('notes.md').write_text(notes)
+          PY
+          test "$(gh api "repos/$REPO/git/matching-refs/tags/$TAG" --jq 'length')" = 0
+          gh api --method PATCH "repos/$REPO/releases/$RID" -F draft=false -F prerelease=true -f make_latest=false -f "body=$(cat notes.md)" > published.json
+          jq -e --arg tag "$TAG" '.draft == false and .prerelease == true and .tag_name == $tag' published.json
+          gh api "repos/$REPO/git/ref/tags/$TAG" > tag.json
+          jq -e --arg sha "$SOURCE" '.object.type == "commit" and .object.sha == $sha' tag.json
+          jq -r '.html_url, (.assets[] | [.name,.size,.digest,.browser_download_url] | @tsv)' published.json
