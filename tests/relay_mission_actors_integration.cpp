@@ -19,6 +19,15 @@ int main(int argc,char** argv){
  observation.observe("roman1",ActorPed,10,20);observation.frame(2,active,true,true);assert(observation.snapshot(1,read).empty());
 
  MissionActorSnapshot state{1,2,1,published,t};
+ // An actor-only relay without a real LLS3 publication retains compatibility.
+ auto filtered=state;
+ HostMissionCandidate unnegotiated{1,2,0,0,t};
+ reconcile_mission_actor_candidate(filtered,unnegotiated,t);assert(filtered.actors.size()==1);
+ HostMissionCandidate mismatching{1,2,7,2,t};
+ reconcile_mission_actor_candidate(filtered,mismatching,t);assert(filtered.actors.empty()&&filtered.revision==state.revision);
+ assert(!accept_mission_actors(filtered,state,active,t)); // pruned but same revision cannot return
+ auto stale_candidate=mismatching;stale_candidate.candidate=1;filtered=state;
+ reconcile_mission_actor_candidate(filtered,stale_candidate,t+std::chrono::seconds(3));assert(filtered.actors.empty()&&filtered.revision==state.revision);
  MissionActorReplicas replicas;int creates=0,moves=0,releases=0,model_releases=0;
  auto create=[&](const MissionActor&,bool& pending){pending=true;++creates;return uint32_t(88);};
  auto usable=[](uint8_t kind,uint32_t h,uint32_t model){return kind==ActorPed&&h==88&&model==42;};
@@ -43,6 +52,35 @@ int main(int argc,char** argv){
  assert(until([&](auto now){both(now,true);host.send_mission_actors(records,now);},[&](auto now){auto v=guest.mission_actors(now);return v.actors.size()==2&&v.actors[0].flags==0&&v.actors[1].pose.x==55;}));
  assert(until([&](auto now){both(now,true);host.send_mission_actors({},now);},[&](auto now){auto v=guest.mission_actors(now);return v.id==host.identity()&&v.revision>0&&v.actors.empty();}));
  assert(until([&](auto now){both(now,true);host.send_mission_actors(records,now);},[&](auto now){return guest.mission_actors(now).actors.size()==2;}));
+ // A current script candidate and objective snapshot travel independently.
+ // Keep the same active epoch; change the candidate while withholding the
+ // next actor publication, as can happen with UDP loss or script transition.
+ records[0].flags=ActorAlive|ActorVisual;records[0].health=100;
+ auto candidate_frame=[&](auto now,uint8_t candidate,bool actors){
+  both(now,true);host.send_mission_candidate(candidate,now);guest.send_mission_candidate(0,now);
+  if(actors)host.send_mission_actors(records,now);
+ };
+ assert(until([&](auto now){candidate_frame(now,1,true);},[&](auto now){return guest.observed_host_mission(now)==1&&guest.mission_actors(now).actors.size()==2;}));
+ const auto epoch=guest.story(Clock::now()).epoch;
+ assert(until([&](auto now){candidate_frame(now,2,false);},[&](auto now){return guest.observed_host_mission(now)==2;}));
+ auto now=Clock::now();assert(guest.story(now).active&&guest.story(now).epoch==epoch);
+ assert(guest.mission_actors(now).actors.empty()&&"previous script actors survived current candidate change");
+ for(auto& actor:records)actor.candidate=2;
+ assert(until([&](auto t){candidate_frame(t,2,true);},[&](auto t){auto v=guest.mission_actors(t);return v.actors.size()==2&&v.actors[0].candidate==2;}));
+ // A delayed previous-script publication with a newer actor revision is
+ // still irrelevant to the currently observed candidate.
+ const auto rev=guest.mission_actors(Clock::now()).revision;
+ for(auto& actor:records)actor.candidate=1;
+ assert(until([&](auto t){candidate_frame(t,2,true);},[&](auto t){auto v=guest.mission_actors(t);return int32_t(v.revision-rev)>0&&v.actors.empty();}));
+ for(auto& actor:records)actor.candidate=2;
+ assert(until([&](auto t){candidate_frame(t,2,true);},[&](auto t){return guest.mission_actors(t).actors.size()==2;}));
+ // A known explicit unknown candidate also retires old objective visuals.
+ assert(until([&](auto t){candidate_frame(t,0,false);},[&](auto t){return guest.observed_host_mission(t)==0;}));
+ assert(guest.story(Clock::now()).epoch==epoch&&guest.mission_actors(Clock::now()).actors.empty());
+ assert(until([&](auto t){candidate_frame(t,2,false);},[&](auto t){return guest.observed_host_mission(t)==2;}));
+ // A later matching candidate does not resurrect the retired old revision.
+ assert(guest.mission_actors(Clock::now()).actors.empty());
+ assert(until([&](auto t){candidate_frame(t,2,true);},[&](auto t){return guest.mission_actors(t).actors.size()==2;}));
  assert(until([&](auto now){both(now,false);},[&](auto now){return !guest.story(now).active&&guest.mission_actors(now).actors.empty();}));
- std::cout<<"Explicit objective actor capture, replica lifecycle and real C++/Go UDP snapshot/update/clear/epoch teardown passed\n";
+ std::cout<<"Explicit objective actor capture, replica lifecycle and real C++/Go UDP snapshot/update/clear/candidate transition/epoch teardown passed\n";
 }

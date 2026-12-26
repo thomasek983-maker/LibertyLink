@@ -52,7 +52,14 @@ See the full [final acceptance checklist](FINAL-ACCEPTANCE-CHECKLIST.md).
 
 ## Additional development evidence (not part of the 5fe3d9f package)
 
+[Run 51968688181](https://github.com/thomasek983-maker/LibertyLink/actions/runs/51968688181) exact source `d57cdb8ab531ab65f7426eef47bab949a903260b` passed the actual Apple ARM64 trainer/CRT object compilation, generated Mac trainer fixture, Mac app package, Windows Tauri and Chromium source build, 84 Node tests including recovery, 48/48 real portable Go/C++ and 17/17 native MSVC fixtures. Windows classic launcher compilation found a static-context regression in the new display-name row; the correction passes a local Windows-x64 C# target build. The complete new Windows native adapter/installer pair must be revalidated at the newer exact source. No game was run.
+
+
 - Optional named LAN discovery: real old/new CLI compatibility and unchanged legacy preflight; desktop labels are bounded and non-authoritative.
 - F4 shared trainer redesign and focus/held-key safeguards: actual generated Windows/Mac dispatch and portable EN/CZ draw and mouse-hit tests pass. No safe exclusive native mouse provider has been proven; both production adapters still use keyboard.
 - Default-off recovery code: 84/84 Node tests, actual disposable Go TLS revocation test, actual Node/JSDOM portal recovery. No CLI/env/Caddy/public activation. Sanitized snapshots remove codes; older passwords may return when restoring a historical snapshot.
 - Operator-only closed-source staging: disposable exact archive simulation, atomic source swap/rollback, verified no private/live service mutations.
+
+The optional [Mac mouse source experiment](../experiments/mac-trainer-mouse/README.md) is not in the production trainer/build. Instrumented exact source reproduces RawInput/key/window-message leakage and verifies a separately gated scoped capture, focus and release barriers. An actual Apple SDK build and real game input proof are separate gates; keyboard-only remains the production policy.
+
+For the shortest supervised tester handoff in Czech, see [QA-CS](QA-CS.md).

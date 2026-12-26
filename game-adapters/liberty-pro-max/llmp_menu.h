@@ -244,9 +244,9 @@ struct F10Layout {
   const float x=left,y=.055f+(1-e)*.014f,w=width,h=height;
   const auto alpha=[&](float a){return unsigned(std::clamp(a*e,0.f,255.f));};
   size_t strings=0;
-  auto text=[&](float px,float py,const std::string& value,float scale,float allowed,unsigned r=229,unsigned g=234,unsigned b=232){
+  auto text=[&](float px,float py,const std::string& value,float scale,float allowed,unsigned r=229,unsigned g=234,unsigned b=232,bool literal=false){
    if(strings>=text_budget)return;
-   auto clipped=fit(ui_text(value),scale,allowed);
+   auto clipped=fit(literal?value:ui_text(value),scale,allowed);
    if(!clipped.value.empty()){render(px,py,clipped.value,clipped.scale,r,g,b);++strings;}
   };
   rect(x-.008f,y-.008f,w+.016f,h+.016f,0,0,0,alpha(158));
@@ -286,7 +286,10 @@ struct F10Layout {
    }
    const float state_width=state.empty()?0.f:tone==F10RowTone::Locked?.133f:tone==F10RowTone::Full?.060f:.095f;
    const float title_width=rw-.026f-state_width;
-   text(rx+.013f,ry+.007f,row.title,badge?.335f:.315f,title_width,actionable?242u:182u,actionable?246u:192u,actionable?241u:191u);
+   // A server may be named like a translated menu label. Preserve the
+   // exact validated ASCII title (or IP) rather than translating metadata.
+   const bool literal_title=badge&&tone!=F10RowTone::Plain&&tone!=F10RowTone::Empty;
+   text(rx+.013f,ry+.007f,row.title,badge?.335f:.315f,title_width,actionable?242u:182u,actionable?246u:192u,actionable?241u:191u,literal_title);
    text(rx+.013f,ry+(rh>.07f?.043f:.030f),row.detail,.242f,rw-.025f,selected?231u:163u,selected?227u:177u,selected?200u:180u);
    if(!state.empty()){
     const bool good=tone==F10RowTone::Current||tone==F10RowTone::Available;
@@ -387,30 +390,98 @@ struct TrainerKeyFrame {
 inline bool multiplayer_menu_open=false;
 struct Endpoint {
  std::string ip; unsigned port=27890; unsigned count=0; int ping=-1;
+ // Optional untrusted display metadata. Endpoint identity is IP:game port.
+ std::string name{};
  std::string label()const{return ip+":"+std::to_string(port);}
  bool same(const Endpoint& b)const{return ip==b.ip&&port==b.port;}
  bool trusted()const{
   sockaddr_in a{};return inet_pton(AF_INET,ip.c_str(),&a.sin_addr)==1&&local(ntohl(a.sin_addr.s_addr))&&port>=1024&&port<=65535;
  }
 };
-inline bool parse_discovery(const uint8_t* b,size_t n,const std::array<uint8_t,24>& q,uint32_t source,int ms,Endpoint& e){
- if(n!=32||std::memcmp(b,"LLN3HERE",8)||std::memcmp(b+8,q.data()+8,16)||!local(source))return false;
- uint32_t a=uint32_t(b[24])<<24|uint32_t(b[25])<<16|uint32_t(b[26])<<8|uint32_t(b[27]);
- unsigned port=unsigned(b[28])<<8|unsigned(b[29]);
+inline bool valid_lan_name(std::string_view s){
+ if(s.empty()||s.size()>32)return false;
+ const auto alnum=[](unsigned char c){return (c>='A'&&c<='Z')||(c>='a'&&c<='z')||(c>='0'&&c<='9');};
+ if(!alnum(static_cast<unsigned char>(s.front()))||!alnum(static_cast<unsigned char>(s.back())))return false;
+ for(unsigned char c:s)if(!alnum(c)&&c!=' '&&c!='-'&&c!='_')return false;
+ return true;
+}
+inline bool parse_discovery_endpoint(const uint8_t* b,size_t n,uint32_t source,int ms,Endpoint& e){
+ if(!b||n<32||!local(source)||ms<0)return false;
+ const uint32_t a=uint32_t(b[24])<<24|uint32_t(b[25])<<16|uint32_t(b[26])<<8|uint32_t(b[27]);
+ const unsigned port=unsigned(b[28])<<8|unsigned(b[29]);
  if(!local(a)||(a>>24==127&&source>>24!=127)||port<1024||b[31]!=4||b[30]>4)return false;
  char ip[16]{};std::snprintf(ip,sizeof ip,"%u.%u.%u.%u",unsigned(b[24]),unsigned(b[25]),unsigned(b[26]),unsigned(b[27]));
- e={ip,port,b[30],ms};return true;
+ e={ip,port,b[30],ms,{}};return true;
+}
+inline bool parse_discovery(const uint8_t* b,size_t n,const std::array<uint8_t,24>& q,uint32_t source,int ms,Endpoint& e){
+ if(!b||n!=32||std::memcmp(q.data(),"LLN3FIND",8)||std::memcmp(b,"LLN3HERE",8)||std::memcmp(b+8,q.data()+8,16))return false;
+ return parse_discovery_endpoint(b,n,source,ms,e);
+}
+inline bool parse_named_discovery(const uint8_t* b,size_t n,const std::array<uint8_t,24>& q,uint32_t source,int ms,Endpoint& e){
+ if(!b||n<34||n>65||std::memcmp(q.data(),"LLN3NAME",8)||std::memcmp(b,"LLN3NAMR",8)||
+    std::memcmp(b+8,q.data()+8,16)||size_t(b[32])!=n-33)return false;
+ const std::string_view name(reinterpret_cast<const char*>(b+33),n-33);
+ if(!valid_lan_name(name))return false;
+ Endpoint candidate;
+ if(!parse_discovery_endpoint(b,n,source,ms,candidate))return false;
+ candidate.name=std::string(name);e=std::move(candidate);return true;
 }
 // Real game discovery is private LAN, while portable test fixtures select
 // LoopbackOnly explicitly and never emit a broadcast or configured-IP packet.
 enum class DiscoveryScope {Lan,LoopbackOnly};
 class Browser {
+ static constexpr size_t max_rows=24,max_pending_names=24;
+ static constexpr unsigned discovery_port=27891;
  Socket fd=invalid;
 #ifdef _WIN32
  bool winsock=false;
 #endif
- std::array<uint8_t,24> query{};
- Clock::time_point started{};
+ struct Responder{uint32_t ip=0;unsigned port=0;bool operator==(const Responder&)const=default;};
+ struct NameReply{Endpoint endpoint;Responder responder;};
+ std::array<uint8_t,24> query{},named_query{};
+ std::array<Responder,max_rows> responders{};
+ std::vector<NameReply> pending_names;
+ Clock::time_point started{},name_due{};
+ Endpoint probe_target{};
+ DiscoveryScope scope_=DiscoveryScope::Lan;
+ bool named_ready=false,named_sent=false;
+ void send_queries(const std::array<uint8_t,24>& q){
+  auto send_query=[&](const char* ip){
+   sockaddr_in a{};a.sin_family=AF_INET;a.sin_port=htons(discovery_port);
+   if(inet_pton(AF_INET,ip,&a.sin_addr)==1)
+    (void)sendto(fd,reinterpret_cast<const char*>(q.data()),int(q.size()),0,reinterpret_cast<sockaddr*>(&a),sizeof a);
+  };
+  if(scope_==DiscoveryScope::Lan)send_query("255.255.255.255");
+  send_query("127.0.0.1");
+  if(scope_==DiscoveryScope::Lan&&probe_target.ip!="127.0.0.1"&&probe_target.trusted())send_query(probe_target.ip.c_str());
+ }
+ bool permitted_endpoint(const Endpoint& e)const{
+  // Loopback fixtures must not discover or select a real LAN endpoint even
+  // if a synthetic response were to advertise one.
+  if(scope_!=DiscoveryScope::LoopbackOnly)return true;
+  sockaddr_in address{};return inet_pton(AF_INET,e.ip.c_str(),&address.sin_addr)==1&&(ntohl(address.sin_addr.s_addr)>>24)==127;
+ }
+ void accept_legacy(Endpoint e,Responder responder){
+  if(!permitted_endpoint(e)||results.size()>=max_rows)return;
+  if(std::any_of(results.begin(),results.end(),[&](const Endpoint& a){return a.same(e);}))return;
+  // Only this legacy reply establishes the row, all connection metadata
+  // and the responder. A name received first may annotate it, never replace it.
+  for(const auto& pending:pending_names)if(pending.responder==responder&&pending.endpoint.same(e)){
+   e.name=pending.endpoint.name;break;
+  }
+  responders[results.size()]=responder;
+  results.push_back(std::move(e));
+ }
+ void accept_name(Endpoint e,Responder responder){
+  if(!permitted_endpoint(e))return;
+  for(size_t i=0;i<results.size()&&i<responders.size();++i)if(results[i].same(e)){
+   if(responders[i]==responder&&results[i].name.empty())results[i].name=std::move(e.name);
+   return; // never replace legacy count, address, ping or responder
+  }
+  if(pending_names.size()>=max_pending_names)return;
+  if(std::none_of(pending_names.begin(),pending_names.end(),[&](const NameReply& n){return n.responder==responder&&n.endpoint.same(e);}))
+   pending_names.push_back({std::move(e),responder});
+ }
  public:
  std::vector<Endpoint> results;
  Browser()=default;Browser(const Browser&)=delete;Browser& operator=(const Browser&)=delete;
@@ -424,7 +495,8 @@ class Browser {
  // Discovery is a snapshot, not an assurance of current availability.
  bool fresh(Clock::time_point now)const{return started!=Clock::time_point{}&&now>=started&&now-started<std::chrono::seconds(15);}
  void start(const Endpoint& target,DiscoveryScope scope=DiscoveryScope::Lan){
-  stop();results.clear();started={};
+  stop();results.clear();pending_names.clear();responders={};started={};name_due={};named_ready=named_sent=false;
+  scope_=scope;probe_target=target;
 #ifdef _WIN32
   if(!winsock){WSADATA w{};if(WSAStartup(MAKEWORD(2,2),&w))return;winsock=true;}
 #endif
@@ -433,19 +505,23 @@ class Browser {
   if(!nonblocking(fd)||(scope==DiscoveryScope::Lan&&setsockopt(fd,SOL_SOCKET,SO_BROADCAST,reinterpret_cast<const char*>(&yes),sizeof yes)!=0)){stop();return;}
   std::memcpy(query.data(),"LLN3FIND",8);
   try{std::random_device r;for(size_t i=8;i<query.size();++i)query[i]=uint8_t(r());}catch(...){stop();return;}
-  started=Clock::now();
-  auto send_query=[&](const char* ip){
-   sockaddr_in a{};a.sin_family=AF_INET;a.sin_port=htons(27891);
-   if(inet_pton(AF_INET,ip,&a.sin_addr)==1)
-    (void)sendto(fd,reinterpret_cast<const char*>(query.data()),int(query.size()),0,reinterpret_cast<sockaddr*>(&a),sizeof a);
-  };
-  if(scope==DiscoveryScope::Lan)send_query("255.255.255.255");
-  send_query("127.0.0.1");
-  if(scope==DiscoveryScope::Lan&&target.ip!="127.0.0.1"&&target.trusted())send_query(target.ip.c_str());
+  // The additive probe uses independent entropy. If unavailable or equal
+  // to the legacy nonce, retain a usable legacy-only scan.
+  std::memcpy(named_query.data(),"LLN3NAME",8);
+  try{
+   std::random_device r;for(size_t i=8;i<named_query.size();++i)named_query[i]=uint8_t(r());
+   named_ready=std::memcmp(query.data()+8,named_query.data()+8,16)!=0;
+  }catch(...){named_ready=false;}
+  started=Clock::now();send_queries(query);
+  name_due=Clock::now()+std::chrono::milliseconds(40);
  }
  void poll(Clock::time_point now){
-  if(fd==invalid)return;
+  if(fd==invalid||now<started)return;
+  if(now-started>=std::chrono::milliseconds(1400)){stop();return;}
   for(int i=0;i<16;++i){
+   const auto received=std::max(now,Clock::now());
+   if(received-started>=std::chrono::milliseconds(1400)){stop();return;}
+   const int elapsed=int(std::chrono::duration_cast<std::chrono::milliseconds>(received-started).count());
    std::array<uint8_t,128> b{};sockaddr_in source{};
 #ifdef _WIN32
    int len=sizeof source;
@@ -454,14 +530,22 @@ class Browser {
 #endif
    auto n=recvfrom(fd,reinterpret_cast<char*>(b.data()),int(b.size()),0,reinterpret_cast<sockaddr*>(&source),&len);
    if(n<0)break;
+   if(static_cast<size_t>(len)<sizeof source||source.sin_family!=AF_INET||ntohs(source.sin_port)!=discovery_port)continue;
+   const Responder responder{ntohl(source.sin_addr.s_addr),ntohs(source.sin_port)};
+   if(scope_==DiscoveryScope::LoopbackOnly&&responder.ip>>24!=127)continue;
    Endpoint e;
-   if(!parse_discovery(b.data(),size_t(n),query,ntohl(source.sin_addr.s_addr),int(std::chrono::duration_cast<std::chrono::milliseconds>(now-started).count()),e))continue;
-   if(results.size()>=24)continue;
-   if(std::none_of(results.begin(),results.end(),[&](const Endpoint& a){return a.same(e);}))results.push_back(e);
+   if(parse_discovery(b.data(),size_t(n),query,responder.ip,elapsed,e))accept_legacy(std::move(e),responder);
+   else if(named_sent&&parse_named_discovery(b.data(),size_t(n),named_query,responder.ip,elapsed,e))
+    accept_name(std::move(e),responder);
   }
-  if(now-started>=std::chrono::milliseconds(1400))stop();
+  // No timer wait or blocking read in the game frame. The next eligible
+  // frame sends names after at least 40 ms; the same deadline bounds both.
+  const auto phase_now=Clock::now();
+  if(phase_now-started>=std::chrono::milliseconds(1400)){stop();return;}
+  if(named_ready&&!named_sent&&now>=name_due&&phase_now>=name_due){named_sent=true;send_queries(named_query);}
  }
 };
+
 inline constexpr bool menu_toggle_key(int vk) { return vk==0x79; } // F10; F4 belongs to the trainer
 class Menu {
  enum Page {Home,Session,Settings,Players,Friends,HostSettings,PlayerPermissions,Chat,Social,KickConfirm};
@@ -660,8 +744,10 @@ class Menu {
     for(size_t i=0;i<browser.results.size();++i){
      const auto& endpoint=browser.results[i];
      const bool full=endpoint.count>=4, current=session_held&&endpoint.same(target_);
-     rows.push_back({endpoint.label(),std::to_string(endpoint.count)+"/4   "+std::to_string(endpoint.ping)+
-       label(" ms discovery"," ms odezva hledani"),current?SessionOpen:session_held||full?0:Choose+int(i)});
+     const bool named=valid_lan_name(endpoint.name);
+     const std::string detail=(named?endpoint.label()+"   /   ":"")+std::to_string(endpoint.count)+"/4   "+std::to_string(endpoint.ping)+
+       label(" ms discovery"," ms odezva hledani");
+     rows.push_back({named?endpoint.name:endpoint.label(),detail,current?SessionOpen:session_held||full?0:Choose+int(i)});
      rows.back().tone=current?F10RowTone::Current:session_held?F10RowTone::Locked:full?F10RowTone::Full:F10RowTone::Available;
     }
    }

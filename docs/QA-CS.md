@@ -1,0 +1,48 @@
+# LibertyLink: první skutečný test ve dvou (interní QA)
+
+**Toto je interní ověřovací sestavení, nikoli vydání 1.0.** Windows a Mac musí
+mít stejný přesný zdroj uvedený v `QA-SOURCE.txt`. Zelené buildy a síťové testy
+ještě neznamenají, že jsou ověřené herní mise nebo veřejný Community server.
+
+## Před spuštěním
+
+- Použij vlastní legálně nainstalované GTA IV: ověřený Windows adaptér je pro
+  Complete Edition 1.2.0.59, Mac adaptér pro 1.0.8.0 na Apple Silicon.
+- Zvol oddělený dočasný herní profil a zkontroluj, že netestuješ na svém
+  příběhovém savu ani na synchronizovaném cloudu. Windows místní snímek je
+  **záloha, ne izolace**. Neměň běžný účet nebo cloud bez přezkoumání.
+- Windows: otevři `LibertyLink-Dashboard.exe` nebo instalátor z ověřeného
+  balíčku. Mac: rozbal aplikaci a připrav přesný nativní build z vlastní hry.
+  V `Nastavení hry` ověř herní soubory a modul. Pokud kontrola neprojde,
+  zastav se; neobcházej ověření ani zabezpečení systému.
+
+## Nejkratší společný test
+
+1. Jeden tester otevře `Hostovat LAN`, zvolí dostupný soukromý adaptér a
+   spustí místní server. Chvíli počká na ověřenou pozvánku.
+2. Druhý vybere skutečný nalezený server nebo zadá přesnou privátní adresu.
+   Kliknutí na JOIN musí opravdu spustit hru a připojit oba hráče. Nezveřejňuj
+   UDP porty 27890/27891 do internetu.
+3. V původním světě ověřte, že se vidíte navzájem, můžete chodit, běhat,
+   nastoupit do vozidla, vyměnit sedadla, vystoupit a opět se připojit.
+4. F10: nastav jedno oprávnění hosta, ověř jeho skutečný efekt a zase ho odeber.
+   Během mise/závodu musí být příslušné možnosti pozastavené. F3: ověř
+   skutečný průběh dostupné aktivity, nejen popisek.
+5. F4: nový vzhled, šipky, Enter, Backspace. Myš zatím není aktivní; její
+   bezpečné propojení se skutečným GTA vstupem se ještě testuje.
+6. Ukončete hru i relay, znovu se připojte a zopakujte s opačným hostitelem.
+   Kontrolujte, že původní běžné savy nezměnil žádný testovací host.
+
+Community je jiný režim: oddělený účet/profil, žádný story save, žádné herní
+admin pravomoci ani trainer. Aktuálně je veřejný vstup uzavřený, i když účty,
+virtuální vlastnictví a autentizovaný přenos mají laboratorní ověření.
+
+## Výsledek stačí poslat stručně
+
+- Přesný zdroj z QA balíčku a verze hry na obou systémech.
+- Windows host: kroky 1–6 ano/ne a první problém.
+- Mac host: kroky 1–6 ano/ne a první problém.
+- Skutečné mise a Community: co přesně proběhlo, nebo „netestováno“.
+
+Neposílej soukromé cesty, přístupové údaje, IP, GTA soubory ani obsah savu.
+Další požadavky jsou v [úplném checklistu](FINAL-ACCEPTANCE-CHECKLIST.md).

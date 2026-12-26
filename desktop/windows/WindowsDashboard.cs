@@ -142,7 +142,7 @@ internal sealed partial class Launcher
         servers.BorderStyle = BorderStyle.None;
         servers.Font = new Font("Segoe UI", 10);
         servers.IntegralHeight = false;
-        StyleServerList(servers);
+        StyleServerList(servers,cz);
         servers.SelectedIndexChanged += (_, _) =>
         {
             RefreshControls();
@@ -527,7 +527,7 @@ internal sealed partial class Launcher
         var joinListHost = new Panel { Dock = DockStyle.Fill, BackColor = DashboardTheme.Panel };
         jumpInServers = new ListBox { Dock = DockStyle.Fill, BackColor = DashboardTheme.Panel, ForeColor = DashboardTheme.Text,
             BorderStyle = BorderStyle.None, IntegralHeight = false, Visible = false, AccessibleName = cz ? "Dostupné LAN relace" : "Available LAN sessions" };
-        StyleServerList(jumpInServers);
+        StyleServerList(jumpInServers,cz);
         jumpInServers.SelectedIndexChanged += (_, _) => RefreshControls();
         jumpInServers.MouseDoubleClick += (_, e) =>
         {
@@ -974,7 +974,7 @@ internal sealed partial class Launcher
             Math.Clamp(Top,area.Top,Math.Max(area.Top,area.Bottom-Height)));
     }
 
-    private static void StyleServerList(ListBox list)
+    private static void StyleServerList(ListBox list,bool czech)
     {
         list.DrawMode = DrawMode.OwnerDrawFixed;
         list.ItemHeight = 62;
@@ -998,7 +998,7 @@ internal sealed partial class Launcher
             using var smallFont = new Font("Cascadia Mono", 8, FontStyle.Regular);
             var left = card.X + 60;
             var infoWidth = Math.Max(1, card.Width - 210);
-            TextRenderer.DrawText(e.Graphics, item.AdvertisedName??(dashboardCzech?"LAN relace":"LAN session"), titleFont, new Rectangle(left, card.Y+5, infoWidth, 20), DashboardTheme.Text, TextFormatFlags.EndEllipsis | TextFormatFlags.SingleLine);
+            TextRenderer.DrawText(e.Graphics, item.AdvertisedName??(czech?"LAN relace":"LAN session"), titleFont, new Rectangle(left, card.Y+5, infoWidth, 20), DashboardTheme.Text, TextFormatFlags.EndEllipsis | TextFormatFlags.SingleLine);
             TextRenderer.DrawText(e.Graphics, $"{item.Ip}:{item.Port}", smallFont, new Rectangle(left, card.Y+28, infoWidth, 17), DashboardTheme.Muted, TextFormatFlags.EndEllipsis | TextFormatFlags.SingleLine);
             TextRenderer.DrawText(e.Graphics, $"{item.Players}/{item.Cap}   ·   {item.PingMs} ms", smallFont, new Rectangle(card.Right-150, card.Y+4, 140, card.Height-8), DashboardTheme.Green, TextFormatFlags.Right | TextFormatFlags.VerticalCenter | TextFormatFlags.EndEllipsis | TextFormatFlags.SingleLine);
             if (selected && (e.State & DrawItemState.Focus) != 0) e.DrawFocusRectangle();

@@ -21,7 +21,7 @@ import time
 ROOT=Path(__file__).resolve().parents[1]
 PURE=(
     'native_frame_compile','zombie_mode_test','minigame_menu_test',
-    'online_minigame_view_test','local_driver_capture_test','native_menu_test',
+    'online_minigame_view_test','local_driver_capture_test','native_menu_test','native_named_discovery_test',
     'native_menu_layout_test','native_menu_layout_test_cs','trainer_ui_layout_test','trainer_ui_layout_test_cs','online_menu_controller_test','mac_draw_copy_guard_test',
     'trainer_permission_policy_test','moving_traffic_test','community_frame_bridge_test',
     'community_generation_replicas_test','community_pipe_codec_test','community_native_domain_test',
@@ -112,6 +112,10 @@ def test_fixture(name,compiler,relay,root):
                 env['LLMP_UI_LANGUAGE']='cs' if name.endswith('_cs') else 'en'
             subprocess.run(args,cwd=folder,stdout=log,stderr=subprocess.STDOUT,check=True,env=env,
                 timeout=120 if name in NETWORK+RESTART else 40)
+            if name=='native_named_discovery_test':
+                env['LL_NATIVE_F10_DISCOVERY_PROBE']=str(exe)
+                subprocess.run(['go','test','-count=1','-run','^TestNativeF10DiscoveryFixture$','-v'],cwd=ROOT/'dedicated-server',
+                    stdout=log,stderr=subprocess.STDOUT,env=env,check=True,timeout=60)
         return {'name':name,'passed':True,'seconds':round(time.monotonic()-started,2)}
     except (OSError,RuntimeError,subprocess.SubprocessError) as error:
         return {'name':name,'passed':False,'seconds':round(time.monotonic()-started,2),
@@ -141,11 +145,17 @@ def main():
             subprocess.run(['go','build','-trimpath','-o',str(relay),'.'],cwd=ROOT/'dedicated-server',check=True,timeout=180)
         results=[]
         with concurrent.futures.ThreadPoolExecutor(max_workers=args.jobs) as pool:
-            futures=[pool.submit(test_fixture,case,compiler,relay,work) for case in cases]
+            futures=[pool.submit(test_fixture,case,compiler,relay,work) for case in cases if case!='native_named_discovery_test']
             for future in concurrent.futures.as_completed(futures):
                 result=future.result();results.append(result)
                 print(('PASS' if result['passed'] else 'FAIL'),result['name'],flush=True)
                 if not result['passed']:print(result['error'],result['log'],flush=True)
+        # The named Browser cross-language test uses the real discovery port.
+        # Run it after the parallel native fixtures to avoid cross-test UDP traffic.
+        if 'native_named_discovery_test' in cases:
+            result=test_fixture('native_named_discovery_test',compiler,relay,work);results.append(result)
+            print(('PASS' if result['passed'] else 'FAIL'),result['name'],flush=True)
+            if not result['passed']:print(result['error'],result['log'],flush=True)
         results.sort(key=lambda result:cases.index(result['name']))
         report={'suite':'portableNativeLoopback','total':len(results),'passed':sum(r['passed'] for r in results),'cases':results,
                 'actualGameplayVerified':False}

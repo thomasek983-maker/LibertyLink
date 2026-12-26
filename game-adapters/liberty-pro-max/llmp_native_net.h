@@ -911,6 +911,16 @@ struct ACLWrite {
   !(a.flags&~(ActorAlive|ActorVisual|ActorCombat))&&(!(a.flags&ActorVisual)||(a.flags&ActorAlive))&&
  (!(a.flags&ActorCombat)||(a.kind==ActorPed&&(a.flags&(ActorAlive|ActorVisual))==(ActorAlive|ActorVisual)))&&valid(a.pose)&&!a.pose.car;}
  struct MissionActorSnapshot {uint64_t id=0;uint32_t epoch=0,revision=0;std::vector<MissionActor> actors;Clock::time_point seen{};};
+ // LLS3 and LLS8 are independent snapshots. Once a host has actually
+ // published a candidate (nonzero relay revision), do not expose actors
+ // from a different/unknown/expired candidate in the same story epoch.
+ // Preserve the LLS8 revision watermark when retiring visual records.
+ inline void reconcile_mission_actor_candidate(MissionActorSnapshot& actors,const HostMissionCandidate& candidate,Clock::time_point now){
+  if(!candidate.seq||candidate.id!=actors.id||candidate.epoch!=actors.epoch)return;
+  const bool fresh=candidate.seen!=Clock::time_point{}&&now>=candidate.seen&&now-candidate.seen<std::chrono::seconds(3);
+  auto& records=actors.actors;
+  records.erase(std::remove_if(records.begin(),records.end(),[&](const MissionActor& actor){return !fresh||!candidate.candidate||actor.candidate!=candidate.candidate;}),records.end());
+ }
  inline void actor_put32(uint8_t* b,uint32_t v){for(int i=0;i<4;i++)b[i]=uint8_t(v>>(24-8*i));}
  inline uint32_t actor_get32(const uint8_t* b){uint32_t v=0;for(int i=0;i<4;i++)v=(v<<8)|b[i];return v;}
  inline std::vector<uint8_t> mission_actor_packet(uint64_t id,uint32_t epoch,uint32_t seq,const std::vector<MissionActor>& actors){
@@ -1240,7 +1250,9 @@ class Client {
   }
  }
  MissionActorSnapshot mission_actors(Clock::time_point now)const{
-  const auto h=story(now);return !terminal_attempt(now)&&(h.id==own||!guest_mission_gate().independent_story_conflict())&&h.active&&h.id&&host_actors.id==h.id&&host_actors.epoch==h.epoch&&host_actors.seen!=Clock::time_point{}&&now>=host_actors.seen&&now-host_actors.seen<std::chrono::seconds(2)?host_actors:MissionActorSnapshot{};
+  const auto h=story(now);
+  if(terminal_attempt(now)||(h.id!=own&&guest_mission_gate().independent_story_conflict())||!h.active||!h.id||host_actors.id!=h.id||host_actors.epoch!=h.epoch||host_actors.seen==Clock::time_point{}||now<host_actors.seen||now-host_actors.seen>=std::chrono::seconds(2))return {};
+  auto snapshot=host_actors;reconcile_mission_actor_candidate(snapshot,host_mission_candidate,now);return snapshot;
  }
  bool actors_due(Clock::time_point now)const{return actors_sent==Clock::time_point{}||now-actors_sent>=std::chrono::milliseconds(250);}
  void send_mission_actors(const std::vector<MissionActor>& actors,Clock::time_point now){
@@ -1443,6 +1455,7 @@ class Client {
   using namespace std::chrono;
   if(kicked_)return;
   chat_.expire(now);social_.expire(now);
+  reconcile_mission_actor_candidate(host_actors,host_mission_candidate,now);
   for(auto& q:peers)if(q.id&&now-q.seen>seconds(3))q={};
   for(auto it=world_map.begin();it!=world_map.end();){if(now-it->second.seen>seconds(3))it=world_map.erase(it);else ++it;}
   world_entities.clear();world_entities.reserve(world_map.size());for(const auto& kv:world_map)world_entities.push_back(kv.second);
@@ -1477,7 +1490,7 @@ class Client {
     ModuleState value{};if(parse_module_state(data.data(),size_t(n),value)&&(!value.trial_active||value.joined==(value.host==own))){bool recipient_ok=true;if(value.zombie_active||value.job_active){bool found=false;for(size_t i=0;i<value.count;++i)if(value.standings[i].id==own)found=true;recipient_ok=found==value.joined;}if(value.cops_active||value.vip_active){bool found=false;for(size_t i=0;i<value.count;++i){const auto& r=value.standings[i];if(r.id==own){found=true;recipient_ok=r.role==value.role;break;}}recipient_ok=recipient_ok&&found==value.joined;}if(recipient_ok)accept_module_state(modules_,value,story(now),now);}continue;
    }
    if(n==static_cast<decltype(n)>(mission_candidate_size)&&std::memcmp(data.data(),"LLS3DN00",8)==0){
-    HostMissionCandidate candidate{};if(parse_host_mission_candidate(data.data(),size_t(n),candidate))accept_host_mission_candidate(host_mission_candidate,candidate,story(now),now);
+    HostMissionCandidate candidate{};if(parse_host_mission_candidate(data.data(),size_t(n),candidate)&&accept_host_mission_candidate(host_mission_candidate,candidate,story(now),now))reconcile_mission_actor_candidate(host_actors,host_mission_candidate,now);
     continue;
    }
    if(n==static_cast<decltype(n)>(mission_cue_size)&&std::memcmp(data.data(),"LLS5DN00",8)==0){
@@ -1501,7 +1514,7 @@ class Client {
     MissionHit v{};if(parse_mission_hit(data.data(),size_t(n),"LLS9RCPT",v)&&same_mission_hit(v,outgoing_hit))outgoing_hit={};continue;
    }
    if(n>=static_cast<decltype(n)>(mission_actor_header)&&!std::memcmp(data.data(),"LLS8DN00",8)){
-    MissionActorSnapshot v{};if(parse_mission_actor_snapshot(data.data(),size_t(n),v))accept_mission_actors(host_actors,std::move(v),story(now),now);continue;
+    MissionActorSnapshot v{};if(parse_mission_actor_snapshot(data.data(),size_t(n),v)&&accept_mission_actors(host_actors,std::move(v),story(now),now))reconcile_mission_actor_candidate(host_actors,host_mission_candidate,now);continue;
    }
    if(n==static_cast<decltype(n)>(mission_result_size)&&(!std::memcmp(data.data(),"LLS7DN00",8)||!std::memcmp(data.data(),"LLS7DN01",8))){
     MissionResult v{};if(parse_mission_result(data.data(),size_t(n),v))accept_mission_result(host_result,v,story(now),now);continue;
