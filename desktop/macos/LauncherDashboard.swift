@@ -136,7 +136,7 @@ private struct DashboardStaticFieldReadout: View {
 
 @MainActor struct LibertyLinkDashboard: View {
     @StateObject private var model: Installer
-    @AppStorage("LLMP_UI_LANGUAGE") private var language = Locale.current.language.languageCode?.identifier == "cs" ? "cs" : "en"
+    @AppStorage("LLMP_UI_LANGUAGE") private var language = MacLanguagePreference.code(stored:nil, systemLanguage:Locale.current.language.languageCode?.identifier)
     @AppStorage("LLMP_REDUCED_MOTION") private var reducedMotion = false
     @StateObject private var community: CommunityAccount
     @State private var activePage: DashboardPage = .servers
@@ -144,9 +144,17 @@ private struct DashboardStaticFieldReadout: View {
     @Environment(\.accessibilityReduceMotion) private var systemReduceMotion
     private let previewLanguage: String?
     private let isPreview: Bool
-    private var cz: Bool { (previewLanguage ?? language) == "cs" }
+    private var resolvedLanguage: String {
+        MacLanguagePreference.code(stored:previewLanguage ?? language, systemLanguage:Locale.current.language.languageCode?.identifier)
+    }
+    private var cz: Bool { resolvedLanguage == "cs" }
     private var simpleMotion: Bool { reducedMotion || systemReduceMotion || isPreview }
-    private var languageSelection: Binding<String> { previewLanguage.map { .constant($0) } ?? $language }
+    private var languageSelection: Binding<String> {
+        if previewLanguage != nil { return .constant(resolvedLanguage) }
+        return Binding(get: { resolvedLanguage }, set: {
+            language = MacLanguagePreference.code(stored:$0, systemLanguage:Locale.current.language.languageCode?.identifier)
+        })
+    }
     init() {
         _model = StateObject(wrappedValue: Installer()); _community = StateObject(wrappedValue: CommunityAccount())
         previewLanguage = nil; isPreview = false
@@ -800,7 +808,7 @@ private struct DashboardStaticFieldReadout: View {
                         Text("Čeština").tag("cs")
                         Text("English").tag("en")
                     }.pickerStyle(.segmented)
-                    Text(cz ? "Jazyk se použije v launcheru a předá se hernímu adaptéru." : "The language is used by the launcher and passed to the game adapter.")
+                    Text(cz ? "Jazyk launcheru se automaticky předá hernímu menu F3/F4/F10 při příštím spuštění hry. Čeština v herním menu je bez diakritiky." : "Launcher language is automatically passed to the F3/F4/F10 in-game menus on the next game launch. Czech in-game labels use ASCII transliteration.")
                         .font(.system(size: 10)).foregroundStyle(Color.llMuted)
                 }
                 LibertyCard(title: cz ? "PŘÍBĚH A ULOŽENÉ POZICE" : "STORY & SAVES") {

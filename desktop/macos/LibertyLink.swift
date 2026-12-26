@@ -39,6 +39,27 @@ final class MacRelayLifetime {
 }
 // END MacRelayLifetime
 
+// BEGIN MacLanguagePreference (Foundation-only, compiled by source fixture)
+enum MacLanguagePreference {
+    static let key = "LLMP_UI_LANGUAGE"
+    static func code(stored: String?, systemLanguage: String?) -> String {
+        if let stored, stored == "cs" || stored == "en" { return stored }
+        return systemLanguage == "cs" ? "cs" : "en"
+    }
+    static func current(defaults: UserDefaults = .standard,
+                        systemLanguage: String? = Locale.current.language.languageCode?.identifier) -> String {
+        code(stored: defaults.string(forKey: key), systemLanguage: systemLanguage)
+    }
+    // The pinned native UI picks this once per game process. Do not depend on
+    // inherited env, unrecognized defaults or a later UI change during preflight.
+    static func gameEnvironment(_ base: [String:String], language: String) -> [String:String] {
+        var result = base
+        result[key] = code(stored: language, systemLanguage: nil)
+        return result
+    }
+}
+// END MacLanguagePreference
+
 // BEGIN MacNativeManifest (Foundation-only, compiled by source fixture)
 enum MacNativeManifest {
     struct FileIdentity: Equatable {
@@ -459,7 +480,7 @@ struct NetworkDiagnostic: Decodable {
             picker.canChooseFiles = false
             picker.canCreateDirectories = true
             picker.allowsMultipleSelection = false
-            let cz = (UserDefaults.standard.string(forKey:"LLMP_UI_LANGUAGE") ?? Locale.current.language.languageCode?.identifier) == "cs"
+            let cz = MacLanguagePreference.current() == "cs"
             picker.message = cz ? "Vyber vlastní vyhrazenou složku na externím disku APFS, mimo složku hry. Potřebuješ nejméně 10 GiB volného místa." : "Choose your own dedicated folder on an external APFS disk, separate from the game. At least 10 GiB free is required."
             guard picker.runModal() == .OK, let url = picker.url else { return }
             selectedRoot = url.path
@@ -712,6 +733,7 @@ struct NetworkDiagnostic: Decodable {
         if !offline && (!endpoint() || joinBlock != nil) { networkMessage = "LAN join prerequisites not met"; return }
         guard nicknameValid else { networkMessage = "Nickname: use up to 24 ASCII letters, digits, spaces, - or _."; return }
         let launchGame = game, launchHost = host, launchPort = port, launchNickname = nickname
+        let launchLanguage = MacLanguagePreference.current()
         let launchBind = bind, launchAutoResume = autoResumeStory
         let externalNative = app.path.hasPrefix("/Volumes/")
         let intendedEndpoint = "\(launchHost):\(launchPort)"
@@ -777,7 +799,7 @@ struct NetworkDiagnostic: Decodable {
                 env["GTAIV_TRAINER"] = "1"
                 // --no-launcher skips Liberty Pro Max's renderer selection.
                 // Its native Metal path preserves destination alpha for the round radar.
-                env["LLMP_UI_LANGUAGE"] = UserDefaults.standard.string(forKey:"LLMP_UI_LANGUAGE") ?? (Locale.current.language.languageCode?.identifier == "cs" ? "cs" : "en")
+                env = MacLanguagePreference.gameEnvironment(env, language: launchLanguage)
                 if env["GTAIV_GFX"] == nil { env["GTAIV_GFX"] = "metal" }
                 if offline {
                     for key in ["LLMP_NATIVE_HOST","LLMP_NATIVE_PORT","LLMP_NATIVE_VEHICLES","LLMP_AUTO_JOIN","LLMP_LOCAL_BIND","LLMP_MENU_REQUEST","LLMP_MENU_TOKEN"] { env.removeValue(forKey: key) }

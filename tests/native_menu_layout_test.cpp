@@ -83,13 +83,13 @@ static void audit_minigame_draw_bounds(){
     const float end=item.x+F10Layout::estimate(item.value,item.scale);
     assert(std::ceil(end*width)<=std::floor((right-.004f)*width)+1);
     if(item.value.find("F3 / BACKSPACE")==0&&item.value.find("ENTER")!=std::string::npos)footer=&item;
-    if(item.value.ends_with("/35"))position=&item;
+    if(item.value.ends_with("/37"))position=&item;
    }
    if(footer&&position)assert(std::ceil((footer->x+F10Layout::estimate(footer->value,footer->scale))*width)<std::floor(position->x*width));
   }
  };
  MiniGamesMenu local;local.toggle();
- for(unsigned i=0;i<4;++i){
+ for(unsigned i=0;i<6;++i){
   DrawFixture frame;MiniGameKeyFrame keys;if(i)keys.hit[0x28]=true;
   local.frame(now,MiniAccess::Ready,true,keys,false,[&](auto... args){frame.rect(args...);},[&](auto... args){frame.text(args...);});
   check(frame,.94f);
@@ -100,10 +100,10 @@ static void audit_minigame_draw_bounds(){
  const auto no_send=[](ModuleCommand,uint16_t,uint8_t,const std::vector<ModulePoint>&){assert(false&&"layout audit must not send a command");return false;};
  for(const auto self:std::array<uint64_t,2>{11,22}){
   online.close_immediate();online.toggle();
-  for(unsigned i=0;i<35;++i){
+  for(unsigned i=0;i<37;++i){
    DrawFixture frame;MiniGameKeyFrame keys;if(i)keys.hit[0x28]=true;
    online.frame_online(now,MiniAccess::Ready,state,self,true,true,{0,0,0},keys,false,no_send,[&](auto... args){frame.rect(args...);},[&](auto... args){frame.text(args...);});
-   assert(frame.has(std::to_string(i+1)+"/35"));check(frame,.94f);
+   assert(frame.has(std::to_string(i+1)+"/37"));check(frame,.94f);
   }
  }
  // Category-jump selection is presentation only, including simultaneous Enter.
@@ -111,7 +111,7 @@ static void audit_minigame_draw_bounds(){
  for(size_t group=0;group<EventsPhone::tabs;++group){
   DrawFixture phone;MiniGameKeyFrame keys;if(group){keys.hit[0x27]=true;keys.hit[0x0d]=true;}
   online.frame_online(now,MiniAccess::Ready,state,11,true,true,{0,0,0},keys,false,no_send,[&](auto... args){phone.rect(args...);},[&](auto... args){phone.text(args...);});
-  assert(phone.has(std::to_string(EventsPhone::starts[group]+1)+"/35"));check(phone,.94f);
+  assert(phone.has(std::to_string(EventsPhone::starts[group]+1)+"/37"));check(phone,.94f);
  }
  online.close_immediate();online.toggle();
  DrawFixture restricted;MiniGameKeyFrame keys;

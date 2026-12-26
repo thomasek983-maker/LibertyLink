@@ -225,12 +225,15 @@ void f_00625750(Ctx& c) {''')
     s=once(s,'void QuickKeys() {\n  if (Pressed(VK_F5)) {','void QuickKeys(bool allow) {\n  const bool f5=Pressed(VK_F5),f6=Pressed(VK_F6),f7=Pressed(VK_F7),f8=Pressed(VK_F8),f9=Pressed(VK_F9);\n  if (!allow) return;\n  if (f5) {')
     for key in ['F6','F7','F8','F9']:
         s=once(s,'if (Pressed(VK_'+key+'))','if ('+key.lower()+')')
-    s=once(s,'if (!g.ped) return;\n  MenuFrame();\n  if (!g.menu) QuickKeys();','if (!g.ped) { LLMPEnvironmentSuspend(); llmp_native::suspend_minigames(); return; }\n  const bool trainer_toggle=Pressed(VK_F4);\n  bool multiplayer_open=false;\n  if (llmp_native::enabled()) { LLMPNativeFrame(trainer_toggle); multiplayer_open=llmp_native::multiplayer_menu_open; } else { llmp_native::trainer_network_active=false; LLMPMiniGamesOfflineFrame(trainer_toggle); }\n  multiplayer_open=multiplayer_open||llmp_native::minigame_menu_open||llmp_native::minigame_input_owned;\n  MenuFrame(trainer_toggle,!multiplayer_open);\n  QuickKeys(!g.menu&&!multiplayer_open&&!trainer_toggle);\n  if (multiplayer_open) return;')
+    s=once(s,'if (!g.ped) return;\n  MenuFrame();\n  if (!g.menu) QuickKeys();','if (!g.ped) { LLMPEnvironmentSuspend(); llmp_native::suspend_minigames(); return; }\n  const bool trainer_toggle=Pressed(VK_F4);\n  bool multiplayer_open=false;\n  if (llmp_native::enabled()) { LLMPNativeFrame(trainer_toggle,phone_network); multiplayer_open=llmp_native::multiplayer_menu_open; } else { llmp_native::trainer_network_active=false; LLMPMiniGamesOfflineFrame(trainer_toggle); }\n  multiplayer_open=multiplayer_open||llmp_native::minigame_menu_open||llmp_native::minigame_input_owned;\n  MenuFrame(trainer_toggle,!multiplayer_open);\n  QuickKeys(!g.menu&&!multiplayer_open&&!trainer_toggle);\n  if (multiplayer_open) return;')
     s=once(s,'if (!CallGuest(c, kFindPlayerPed, {})) return;','if (!CallGuest(c, kFindPlayerPed, {})) { LLMPEnvironmentSuspend(); llmp_native::suspend_minigames(); return; }')
     s=once(s,'if (CallGuest(c, natives::kCutsceneRunning, {}) & 0xFF) return;','if (CallGuest(c, natives::kCutsceneRunning, {}) & 0xFF) { LLMPEnvironmentSuspend(); llmp_native::suspend_minigames(); return; }')
     s=once(s,'if (!Strings()) return;','if (!Strings()) { LLMPEnvironmentSuspend(); return; }')
     s=once(s,'if (!B(IS_PAUSE_MENU_ACTIVE, {})) Frame();','if (!B(IS_PAUSE_MENU_ACTIVE, {})) Frame(); else LLMPEnvironmentSuspend();')
     s=once(s,'PutString(at, s, kLineSize);','PutString(at, llmp_native::ui_text(s), kLineSize);')
+    # Mac action notices use the same LibertyLink translator as menu/HUD text.
+    # Keep English diagnostic logging unchanged; only the displayed toast differs.
+    s=once(s,'const uint32_t msg = PutString(g_strings + 16, text, kMessageSize);','const uint32_t msg = PutString(g_strings + 16, llmp_native::ui_text(text), kMessageSize);')
     # Avatar choice is cosmetic on other peers; never replace the actual story ped.
     s=once(s,'kVehicleGroup0 = 100','kAvatar, kVehicleGroup0 = 100')
     s=once(s,'case kMain: return "TRAINER";','case kMain: return "TRAINER";\n    case kAvatar: return "Avatar";')
@@ -337,7 +340,11 @@ void Frame() {
     s=once(s,'if (!g.ped) { LLMPEnvironmentSuspend();','if (!g.ped) { SuspendTrainerUI(); LLMPEnvironmentSuspend();')
     s=once(s,'  const bool trainer_toggle=Pressed(VK_F4);','''  const bool trainer_draw_ready=TrainerDrawReady();
   if(!trainer_draw_ready)SuspendTrainerUI();
-  const bool trainer_toggle=Pressed(VK_F4)&&trainer_draw_ready;''')
+  const bool physical_trainer_toggle=Pressed(VK_F4);
+  const auto phone_shortcut=llmp_native::minigames_menu().take_shortcut(trainer_draw_ready);
+  const bool network_key_down=llmp_native::enabled()&&recomp::g_key_down[0x79].load(std::memory_order_relaxed)!=0;
+  const bool trainer_toggle=(physical_trainer_toggle||(!network_key_down&&phone_shortcut==llmp_native::PhoneMenuShortcut::Trainer))&&trainer_draw_ready;
+  const bool phone_network=phone_shortcut==llmp_native::PhoneMenuShortcut::Multiplayer&&!physical_trainer_toggle;''')
     s=once(s,'  MenuFrame(trainer_toggle,!multiplayer_open);','  MenuFrame(trainer_toggle,!multiplayer_open&&trainer_draw_ready);')
     s=once(s,'  QuickKeys(!g.menu&&!multiplayer_open&&!trainer_toggle);','  QuickKeys(!g.menu&&!multiplayer_open&&!trainer_toggle&&trainer_draw_ready);')
     for condition in ['if (!CallGuest(c, kFindPlayerPed, {})) {','if (CallGuest(c, natives::kCutsceneRunning, {}) & 0xFF) {','if (!Strings()) {']:

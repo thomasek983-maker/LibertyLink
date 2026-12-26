@@ -260,12 +260,12 @@ struct MiniGameKeyFrame {
 // phone script hooks, extra assets, input injection, or server commands.
 struct EventsPhone {
  static constexpr float width=.39f,height=.88f;
- static constexpr std::array<size_t,8> starts{0,3,8,15,19,22,34,35};
+ static constexpr std::array<size_t,8> starts{0,3,8,15,19,22,34,37};
  static constexpr size_t tabs=7;
  static size_t tab(size_t row){size_t i=0;while(i+1<tabs&&row>=starts[i+1])++i;return i;}
  static size_t jump(size_t row,bool right){return starts[(tab(row)+(right?1:tabs-1))%tabs];}
  static std::string title(size_t i){
-  switch(i){case 0:return mini_label("Session setup","Nastaveni relace");case 1:return mini_label("Cops & Robbers","Policajti a lupici");case 2:return mini_label("Racing & party","Zavody a party");case 3:return mini_label("VIP convoy","VIP konvoj");case 4:return mini_label("Zombie survival","Zombie rezim");case 5:return mini_label("Taxi & cargo jobs","Taxi a nakladni zakazky");default:return mini_label("Exit Events","Zavrit Events");}
+  switch(i){case 0:return mini_label("Session setup","Nastaveni relace");case 1:return mini_label("Cops & Robbers","Policajti a lupici");case 2:return mini_label("Racing & party","Zavody a party");case 3:return mini_label("VIP convoy","VIP konvoj");case 4:return mini_label("Zombie survival","Zombie rezim");case 5:return mini_label("Taxi & cargo jobs","Taxi a nakladni zakazky");default:return mini_label("LibertyLink apps","Aplikace LibertyLink");}
  }
  template<class Rect> static void shell(Rect rect,float x,float y,float a){
   auto alpha=[&](float v){return unsigned(std::clamp(v*a,0.f,255.f));};
@@ -287,8 +287,10 @@ struct EventsPhone {
   if(selected)rect(x,y,.005f,h,92,213,147,a);
  }
 };
+enum class PhoneMenuShortcut:uint8_t {None,Multiplayer,Trainer};
 class MiniGamesMenu {
  bool shown=false;
+ PhoneMenuShortcut shortcut_=PhoneMenuShortcut::None;
  size_t cursor=0;
  float animation=0;
  Clock::time_point last_frame{};
@@ -301,20 +303,29 @@ class MiniGamesMenu {
  public:
  bool open()const{return shown;}
  bool needs_draw()const{return shown||animation>.004f;}
- void close_immediate(){shown=false;animation=0;minigame_menu_open=false;presented={};}
- void reset_online(){online.sync({},false);online_view=false;cursor=0;notice.clear();presented={};}
- void toggle(){shown=!shown;cursor=0;notice.clear();presented={};minigame_menu_open=shown;}
- template<class Rect,class Text> void frame(Clock::time_point now,MiniAccess access,bool on_foot,const MiniGameKeyFrame& input,bool toggled,Rect rect,Text text){
+ void close_immediate(){shown=false;animation=0;minigame_menu_open=false;presented={};shortcut_=PhoneMenuShortcut::None;}
+ PhoneMenuShortcut take_shortcut(bool allowed=true){const auto next=shortcut_;shortcut_=PhoneMenuShortcut::None;return allowed?next:PhoneMenuShortcut::None;}
+ void open_shortcut(PhoneMenuShortcut next,MiniAccess access){
+  if(!shown||next==PhoneMenuShortcut::None)return;
+  if(access==MiniAccess::Unavailable){notice=mini_access_label(access);return;}
+  close_immediate();shortcut_=next;
+ }
+ void reset_online(){online.sync({},false);online_view=false;cursor=0;notice.clear();presented={};shortcut_=PhoneMenuShortcut::None;}
+ void toggle(){shown=!shown;cursor=0;notice.clear();presented={};shortcut_=PhoneMenuShortcut::None;minigame_menu_open=shown;}
+ template<class Rect,class Text> void frame(Clock::time_point now,MiniAccess access,bool on_foot,const MiniGameKeyFrame& input,bool toggled,Rect rect,Text text,bool network_shortcut=false){
   select_view(false);online.sync({},false);
   const float dt=last_frame==Clock::time_point{}?.016f:std::clamp(std::chrono::duration<float>(now-last_frame).count(),0.f,.10f);
   last_frame=now;animation+=((shown?1.f:0.f)-animation)*(1.f-std::exp(-dt*14.f));
   if(!shown&&animation<.004f){animation=0;return;}
   if(shown&&!toggled){
    const bool up=input.pressed(0x26),down=input.pressed(0x28),left=input.pressed(0x25),right=input.pressed(0x27),move=up||down||left||right;
-   if(!left&&!right&&up!=down)cursor=(cursor+(down?1:3))%4;
+   if(!up&&!down&&left!=right)cursor=4;
+   else if(!left&&!right&&up!=down)cursor=(cursor+(down?1:5))%6;
    if(input.pressed(0x08)){shown=false;minigame_menu_open=false;}
    else if(input.pressed(0x0d)&&!move){
     if(cursor==3){shown=false;minigame_menu_open=false;}
+    else if(cursor==4){if(network_shortcut)open_shortcut(PhoneMenuShortcut::Multiplayer,access);else notice=mini_label("Open LibertyLink to use multiplayer","Pro multiplayer otevri LibertyLink");}
+    else if(cursor==5)open_shortcut(PhoneMenuShortcut::Trainer,access);
     else if(cursor==2){stop_minigames();notice=mini_label("Minigame stopped","Minihra ukoncena");}
     else if(access!=MiniAccess::Ready)notice=mini_access_label(access);
     else if((cursor==0||cursor==1)&&!on_foot)notice=mini_label("Leave your vehicle first","Nejdrive vystup z vozidla");
@@ -334,16 +345,16 @@ class MiniGamesMenu {
   text(x+.034f,y+.028f,"LIBERTYLINK   /   F3",.24f,154,193,177);
   text(x+.034f,y+.061f,"Events",.46f,245,249,245);
   EventsPhone::line(text,x+.034f,y+.158f,mini_access_label(access),.25f,w-.068f,access==MiniAccess::Ready?104u:240u,access==MiniAccess::Ready?216u:178u,access==MiniAccess::Ready?162u:102u);
-  const std::string titles[]={mini_label("Zombie survival","Zombie rezim"),mini_label("Checkpoint rush","Utek pres checkpointy"),mini_label("Stop minigame","Ukoncit minihru"),mini_label("Close menu","Zavrit menu")};
-  const std::string details[]={zombie_mode_on()?mini_label("Active / NPCs down: ","Aktivni / NPC vyrazena: ")+std::to_string(zombie_kill_count())+"/18":mini_label("3 waves / 180 seconds / short breaks","3 vlny / 180 sekund / prestavky"),checkpoint_rush().running()?mini_label("Active / checkpoints: ","Aktivni / checkpointy: ")+std::to_string(checkpoint_rush().reached)+"/5":mini_label("5 checkpoints / 90 seconds / on foot","5 checkpointu / 90 sekund / pesky"),mini_label("Return to ordinary free roam","Zpet do volne hry"),mini_label("Keep the current mode running","Ponechat aktualni rezim")};
-  for(size_t i=0;i<4;++i){
-   const float ry=y+.223f+float(i)*.126f;
-   EventsPhone::card(rect,x+.023f,ry,w-.046f,.113f,i==cursor,e);
-   EventsPhone::line(text,x+.038f,ry+.016f,titles[i],.32f,w-.076f,246,249,253);
-   EventsPhone::line(text,x+.038f,ry+.065f,details[i],.23f,w-.076f,177,200,190);
+  const std::string titles[]={mini_label("Zombie survival","Zombie rezim"),mini_label("Checkpoint rush","Utek pres checkpointy"),mini_label("Stop minigame","Ukoncit minihru"),mini_label("Close menu","Zavrit menu"),mini_label("Multiplayer","Multiplayer"),mini_label("Trainer","Trainer")};
+  const std::string details[]={zombie_mode_on()?mini_label("Active / NPCs down: ","Aktivni / NPC vyrazena: ")+std::to_string(zombie_kill_count())+"/18":mini_label("3 waves / 180 seconds / short breaks","3 vlny / 180 sekund / prestavky"),checkpoint_rush().running()?mini_label("Active / checkpoints: ","Aktivni / checkpointy: ")+std::to_string(checkpoint_rush().reached)+"/5":mini_label("5 checkpoints / 90 seconds / on foot","5 checkpointu / 90 sekund / pesky"),mini_label("Return to ordinary free roam","Zpet do volne hry"),mini_label("Keep the current mode running","Ponechat aktualni rezim"),network_shortcut?mini_label("Open existing network menu","Otevrit sitove menu"):mini_label("Requires LibertyLink LAN","Vyzaduje LibertyLink LAN"),mini_label("Open existing trainer menu","Otevrit menu traineru")};
+  for(size_t i=0;i<6;++i){
+   const float ry=y+.223f+float(i)*.078f;
+   EventsPhone::card(rect,x+.023f,ry,w-.046f,.071f,i==cursor,e);
+   EventsPhone::line(text,x+.038f,ry+.008f,titles[i],.29f,w-.076f,246,249,253);
+   EventsPhone::line(text,x+.038f,ry+.038f,details[i],.22f,w-.076f,177,200,190);
   }
   if(!notice.empty())EventsPhone::line(text,x+.032f,y+.735f,notice,.22f,w-.064f,244,190,106);
-  EventsPhone::line(text,x+.032f,y+.786f,mini_label("UP/DOWN SELECT  |  ENTER START","NAHORU/DOLU VYBER | ENTER START"),.21f,w-.064f,195,208,204);
+  EventsPhone::line(text,x+.032f,y+.786f,mini_label("LEFT/RIGHT APPS | UP/DOWN SELECT","VLEVO/VPRAVO APLIKACE | NAHORU/DOLU"),.21f,w-.064f,195,208,204);
   EventsPhone::line(text,x+.032f,y+.821f,mini_label("F3 / BACKSPACE CLOSE","F3 / BACKSPACE ZAVRIT"),.21f,w-.064f,92,213,147);
  }
  // Online view never calls local cheats or survival. Explicit host actions,
@@ -360,7 +371,7 @@ class MiniGamesMenu {
   const float dt=last_frame==Clock::time_point{}?.016f:std::clamp(std::chrono::duration<float>(now-last_frame).count(),0.f,.10f);
   last_frame=now;animation+=((shown?1.f:0.f)-animation)*(1.f-std::exp(-dt*14.f));
   if(!shown&&animation<.004f){animation=0;return;}
-  enum {Gps,Party,TrialToggle,CopsToggle,Police,Runner,LeaveRole,StartCops,JoinParty,AddCheckpoint,ClearCheckpoints,LapCount,StartRace,StartTrial,StopRace,VIPToggle,VIPDriver,Escort,StartVIP,ZombieToggle,StartZombie,ObserveZombie,JobToggle,JobPoint,JobClear,StartJob,AcceptJob,CompleteJob,AbortJob,CargoToggle,StartCargo,StartVerifiedTaxi,StartHumanTaxi,JoinHumanTaxi,Close,Rows};
+  enum {Gps,Party,TrialToggle,CopsToggle,Police,Runner,LeaveRole,StartCops,JoinParty,AddCheckpoint,ClearCheckpoints,LapCount,StartRace,StartTrial,StopRace,VIPToggle,VIPDriver,Escort,StartVIP,ZombieToggle,StartZombie,ObserveZombie,JobToggle,JobPoint,JobClear,StartJob,AcceptJob,CompleteJob,AbortJob,CargoToggle,StartCargo,StartVerifiedTaxi,StartHumanTaxi,JoinHumanTaxi,Close,OpenNetwork,OpenTrainer,Rows};
   static_assert(EventsPhone::starts.back()==Rows&&EventsPhone::starts[5]==JobToggle&&EventsPhone::starts[6]==Close);
   const auto config_mask=[&](size_t row)->uint16_t{
    switch(row){case Gps:return module_gps;case Party:return module_party|module_race;case TrialToggle:return module_trial;
@@ -371,9 +382,11 @@ class MiniGamesMenu {
    if(!up&&!down&&left!=right){cursor=EventsPhone::jump(cursor,right);presented={};notice.clear();}
    else if(!left&&!right&&up!=down)cursor=(cursor+(down?1:Rows-1))%Rows;
    if(input.pressed(0x08)||(!move&&input.pressed(0x0d)&&cursor==Close)){shown=false;minigame_menu_open=false;presented={};}
-   else if(!move&&input.pressed(0x0d)){
+   else if(!move&&input.pressed(0x0d)&&(cursor==OpenNetwork||cursor==OpenTrainer)){
+    open_shortcut(cursor==OpenNetwork?PhoneMenuShortcut::Multiplayer:PhoneMenuShortcut::Trainer,access);
+   }else if(!move&&input.pressed(0x0d)){
     static constexpr OnlineMiniAction actions[]={OnlineMiniAction::GToggle,OnlineMiniAction::PartyToggle,OnlineMiniAction::TrialToggle,OnlineMiniAction::CopsToggle,OnlineMiniAction::Police,OnlineMiniAction::Runner,OnlineMiniAction::LeaveRole,OnlineMiniAction::StartCops,OnlineMiniAction::Join,OnlineMiniAction::AddPoint,OnlineMiniAction::ClearCourse,OnlineMiniAction::Laps,OnlineMiniAction::Start,OnlineMiniAction::StartTrial,OnlineMiniAction::Stop,OnlineMiniAction::VIPToggle,OnlineMiniAction::VIPDriver,OnlineMiniAction::Escort,OnlineMiniAction::StartVIP,OnlineMiniAction::ZombieToggle,OnlineMiniAction::StartZombie,OnlineMiniAction::ObserveZombie,OnlineMiniAction::JobToggle,OnlineMiniAction::JobPoint,OnlineMiniAction::JobClear,OnlineMiniAction::StartJob,OnlineMiniAction::AcceptJob,OnlineMiniAction::CompleteJob,OnlineMiniAction::AbortJob,OnlineMiniAction::CargoToggle,OnlineMiniAction::StartCargo,OnlineMiniAction::StartVerifiedTaxi,OnlineMiniAction::StartHumanTaxi,OnlineMiniAction::JoinHumanTaxi};
-    static_assert(std::size(actions)==Rows-1);
+    static_assert(std::size(actions)==Close);
     const bool requires_driver=cursor==AddCheckpoint||cursor==StartRace||cursor==StartTrial||cursor==StartVIP;
     const auto option=config_mask(cursor);
     const bool same_presented=presented.valid&&presented.row==cursor&&presented.self==self&&presented.host==state.host&&presented.epoch==state.epoch;
@@ -391,7 +404,7 @@ class MiniGamesMenu {
      notice=mini_label("Server state changed; review and press Enter again","Stav serveru zmenen; zkontroluj a stiskni Enter znovu");
     else if(local_free&&compatible&&state.host==self&&requires_driver&&(!vehicle_supported||!driver_pose))
      notice=mini_label("Use a supported driver vehicle","Pouzij podporovane vozidlo jako ridic");
-    else if(cursor<Rows-1){
+    else if(cursor<Close){
      auto guarded_send=[&](ModuleCommand cmd,uint16_t mask,uint8_t laps,const std::vector<ModulePoint>& points){
       if(config_write.locked(now)||!send(cmd,mask,laps,points))return false;
       if(cmd==ModuleCommand::Configure)config_write.begin(state,self,mask,option,now);
@@ -418,14 +431,14 @@ class MiniGamesMenu {
   const auto host_detail=[&](std::string value){return !local_free?mini_access_label(access):!compatible?mini_label("Waiting for relay","Cekam na server"):state.host==self?value:mini_label("Host only","Pouze hostitel");};
   const auto config_detail=[&](uint16_t flags){return host_detail((state.supported&flags)!=flags?mini_label("Unavailable on relay","Server nepodporuje"):state.race_active?mini_label("Locked during event","Zamceno behem minihry"):onoff(flags));};
   const auto vehicle_detail=vehicle_supported?driver_pose?mini_label("Driver pose ready","Ridic pripraven"):mini_label("Enter supported car as driver","Nastup do podporovaneho vozu jako ridic"):mini_label("Vehicle replication unavailable","Synchronizace vozidel nedostupna");
-  const std::string titles[]={mini_label("Shared GPS","Sdilena GPS"),mini_label("Party and racing","Party a zavody"),mini_label("Solo Time Trial","Solo casovka"),mini_label("Cops & Robbers","Policajti a lupici"),mini_label("Join police team","Hrat za policisty"),mini_label("Join runner team","Hrat za lupice"),mini_label("Leave team","Opustit tym"),mini_label("Start Cops & Robbers","Spustit policajty a lupice"),mini_label("Join party","Pripojit do party"),mini_label("Add checkpoint here","Pridat checkpoint zde"),mini_label("Clear course","Smazat trasu"),mini_label("Number of laps","Pocet kol"),mini_label("Start race","Spustit zavod"),mini_label("Start Time Trial","Spustit casovku"),mini_label("Stop current event","Ukoncit minihru"),mini_label("VIP Convoy","VIP konvoj"),mini_label("Select VIP driver","Hrat jako VIP ridic"),mini_label("Join escort","Hrat jako doprovod"),mini_label("Start VIP Convoy","Spustit VIP konvoj"),mini_label("Zombie waves (host preview)","Zombie vlny (hostitelsky test)"),mini_label("Start host waves","Spustit vlny hostitele"),mini_label("Observe host score","Sledovat skore hostitele"),mini_label("Checkpoint jobs","Checkpoint zakazky"),mini_label("Capture job route point","Zaznamenat bod trasy"),mini_label("Clear job route","Smazat trasu"),mini_label("Legacy taxi checkpoints","Starsi taxi checkpointy"),mini_label("Accept job","Prijmout zakazku"),mini_label("Complete job","Dokoncit zakazku"),mini_label("Abort job","Zrusit zakazku"),mini_label("Cargo checkpoint jobs","Nakladni checkpoint zakazky"),mini_label("Offer cargo job","Nabidnout nakladni zakazku"),mini_label("Verified taxi checkpoints","Overene taxi checkpointy"),mini_label("Co-op human passenger taxi","Co-op taxi s hracem"),mini_label("Join as taxi passenger","Pripojit se jako pasazer taxi"),mini_label("Close menu","Zavrit menu")};
+  const std::string titles[]={mini_label("Shared GPS","Sdilena GPS"),mini_label("Party and racing","Party a zavody"),mini_label("Solo Time Trial","Solo casovka"),mini_label("Cops & Robbers","Policajti a lupici"),mini_label("Join police team","Hrat za policisty"),mini_label("Join runner team","Hrat za lupice"),mini_label("Leave team","Opustit tym"),mini_label("Start Cops & Robbers","Spustit policajty a lupice"),mini_label("Join party","Pripojit do party"),mini_label("Add checkpoint here","Pridat checkpoint zde"),mini_label("Clear course","Smazat trasu"),mini_label("Number of laps","Pocet kol"),mini_label("Start race","Spustit zavod"),mini_label("Start Time Trial","Spustit casovku"),mini_label("Stop current event","Ukoncit minihru"),mini_label("VIP Convoy","VIP konvoj"),mini_label("Select VIP driver","Hrat jako VIP ridic"),mini_label("Join escort","Hrat jako doprovod"),mini_label("Start VIP Convoy","Spustit VIP konvoj"),mini_label("Zombie waves (host preview)","Zombie vlny (hostitelsky test)"),mini_label("Start host waves","Spustit vlny hostitele"),mini_label("Observe host score","Sledovat skore hostitele"),mini_label("Checkpoint jobs","Checkpoint zakazky"),mini_label("Capture job route point","Zaznamenat bod trasy"),mini_label("Clear job route","Smazat trasu"),mini_label("Legacy taxi checkpoints","Starsi taxi checkpointy"),mini_label("Accept job","Prijmout zakazku"),mini_label("Complete job","Dokoncit zakazku"),mini_label("Abort job","Zrusit zakazku"),mini_label("Cargo checkpoint jobs","Nakladni checkpoint zakazky"),mini_label("Offer cargo job","Nabidnout nakladni zakazku"),mini_label("Verified taxi checkpoints","Overene taxi checkpointy"),mini_label("Co-op human passenger taxi","Co-op taxi s hracem"),mini_label("Join as taxi passenger","Pripojit se jako pasazer taxi"),mini_label("Close menu","Zavrit menu"),mini_label("Multiplayer","Multiplayer"),mini_label("Trainer","Trainer")};
   const auto event_status=state.job_active?state.job_kind==2?mini_label("Cargo job in progress","Nakladni zakazka probiha"):mini_label("Taxi job in progress","Taxi zakazka probiha"):state.zombie_active?mini_label("Host zombie preview","Test zombie u hostitele"):state.vip_active?mini_label("VIP Convoy in progress","VIP konvoj probiha"):state.cops_active?mini_label("Cops & Robbers in progress","Policajti a lupici probihaji"):state.trial_active?mini_label("Time Trial in progress","Casovka probiha"):mini_label("Race in progress","Zavod probiha");
   const std::string details[]={config_detail(module_gps),config_detail(module_party|module_race),config_detail(module_trial),config_detail(module_cops),state.role==1?mini_label("Selected","Vybrano"):mini_label("Select role","Vybrat roli"),state.role==2?mini_label("Selected","Vybrano"):mini_label("Select role","Vybrat roli"),mini_label("Spectate","Divak"),host_detail(state.race_active?event_status:mini_label("Both teams; 90 second round","Oba tymy; kolo 90 sekund")),
    (state.trial_active?mini_label("Solo event; party locked","Solo minihra; party uzamcena"):((state.joined?mini_label("Joined / players: ","Pripojeno / hraci: "):mini_label("Players: ","Hraci: "))+std::to_string(state.count)+"/4")),
    host_detail(vehicle_detail),host_detail(std::to_string(online.course.size())+"/8  "+mini_label("checkpoints","checkpointu")),host_detail(std::to_string(online.laps)+"/3"),
    host_detail(state.race_active?event_status:mini_label("2+ joined players / 2+ points","2+ hraci / 2+ checkpointy")),
    host_detail(state.race_active?event_status:mini_label("Host only / 2+ points","Pouze hostitel / 2+ checkpointy")),
-   host_detail(state.race_active?event_status:mini_label("No event active","Minihra neprobiha")),config_detail(module_vip),host_detail(state.role==3?mini_label("Selected","Vybrano"):mini_label("Select role","Vybrat roli")),state.role==4?mini_label("Selected","Vybrano"):mini_label("Select role","Vybrat roli"),host_detail(state.race_active?event_status:mini_label("VIP + escort / 2+ points","VIP + doprovod / 2+ checkpointy")),config_detail(module_zombie),host_detail(state.race_active?event_status:mini_label("On foot / host only","Pesky / jen hostitel")),state.zombie_active&&state.joined&&state.host!=self?mini_label("Stop observing","Ukoncit sledovani"):mini_label("Score only; not shared NPCs","Jen skore; bez sdilenych NPC"),config_detail(module_jobs),host_detail(std::to_string(state.job_draft)+"/2 "+mini_label("captured server points","body ze serveru")),host_detail(mini_label("Clear draft","Smazat navrh")),host_detail(state.job_active?event_status:mini_label("Legacy: checkpoints; no passenger","Starsi: checkpointy; bez pasazera")),state.job_kind==2?mini_label("Supported cargo driver required","Podporovany nakladni ridic nutny"):(state.job_kind==3||state.job_kind==4)?mini_label("Generation-verified taxi required","Nutne overene taxi"):mini_label("Actual taxi driver required","Ridic skutecneho taxi nutny"),mini_label("At destination","V cili"),mini_label("Driver only","Jen ridic"),config_detail(module_cargo),host_detail(state.job_active?event_status:mini_label("2 points / Mule, Yankee, Boxville","2 body / Mule, Yankee, Boxville")),host_detail((state.supported&module_taxi_proof)?mini_label("Same taxi verified; no NPC passenger","Stejne taxi overeno; bez NPC pasazera"):mini_label("Waiting for taxi proof capability","Cekam na podporu overeni taxi")),host_detail((state.supported&module_human_taxi_proof)?mini_label("Requires a real second player","Vyzaduje druheho skutecneho hrace"):mini_label("Seat proof unavailable","Overeni sedadla nedostupne")),mini_label("Explicit passenger opt-in","Vyslovne prihlaseni pasazera"),mini_label("Return to game","Zpet do hry")};
+   host_detail(state.race_active?event_status:mini_label("No event active","Minihra neprobiha")),config_detail(module_vip),host_detail(state.role==3?mini_label("Selected","Vybrano"):mini_label("Select role","Vybrat roli")),state.role==4?mini_label("Selected","Vybrano"):mini_label("Select role","Vybrat roli"),host_detail(state.race_active?event_status:mini_label("VIP + escort / 2+ points","VIP + doprovod / 2+ checkpointy")),config_detail(module_zombie),host_detail(state.race_active?event_status:mini_label("On foot / host only","Pesky / jen hostitel")),state.zombie_active&&state.joined&&state.host!=self?mini_label("Stop observing","Ukoncit sledovani"):mini_label("Score only; not shared NPCs","Jen skore; bez sdilenych NPC"),config_detail(module_jobs),host_detail(std::to_string(state.job_draft)+"/2 "+mini_label("captured server points","body ze serveru")),host_detail(mini_label("Clear draft","Smazat navrh")),host_detail(state.job_active?event_status:mini_label("Legacy: checkpoints; no passenger","Starsi: checkpointy; bez pasazera")),state.job_kind==2?mini_label("Supported cargo driver required","Podporovany nakladni ridic nutny"):(state.job_kind==3||state.job_kind==4)?mini_label("Generation-verified taxi required","Nutne overene taxi"):mini_label("Actual taxi driver required","Ridic skutecneho taxi nutny"),mini_label("At destination","V cili"),mini_label("Driver only","Jen ridic"),config_detail(module_cargo),host_detail(state.job_active?event_status:mini_label("2 points / Mule, Yankee, Boxville","2 body / Mule, Yankee, Boxville")),host_detail((state.supported&module_taxi_proof)?mini_label("Same taxi verified; no NPC passenger","Stejne taxi overeno; bez NPC pasazera"):mini_label("Waiting for taxi proof capability","Cekam na podporu overeni taxi")),host_detail((state.supported&module_human_taxi_proof)?mini_label("Requires a real second player","Vyzaduje druheho skutecneho hrace"):mini_label("Seat proof unavailable","Overeni sedadla nedostupne")),mini_label("Explicit passenger opt-in","Vyslovne prihlaseni pasazera"),mini_label("Return to game","Zpet do hry"),mini_label("Open existing network menu","Otevrit sitove menu"),mini_label("Open existing trainer menu","Otevrit menu traineru")};
   static_assert(std::size(titles)==Rows&&std::size(details)==Rows);
   constexpr size_t visible=6;
   const size_t first=std::max(EventsPhone::starts[group],cursor>=visible?cursor-visible+1:0);
@@ -434,7 +447,7 @@ class MiniGamesMenu {
    EventsPhone::card(rect,x+.023f,ry,w-.046f,.071f,i==cursor,e);
    const auto option=config_mask(i);
    const bool retry=compatible&&local_free&&config_write.retry_allowed(state,self,option,now);
-   const bool config_locked=config_write.locked(now)&&i!=Close&&!retry;
+   const bool config_locked=config_write.locked(now)&&i<Close&&!retry;
    const bool unavailable_config=config_mask(i)&&(!compatible||!local_free||state.host!=self||state.race_active||(state.supported&config_mask(i))!=config_mask(i));
    const bool disabled=config_locked||unavailable_config||(i==StopRace&&(!compatible||!local_free||state.host!=self||!state.race_active));
    EventsPhone::line(text,x+.037f,ry+.008f,titles[i],.29f,w-.074f,disabled?171u:246u,disabled?180u:249u,disabled?179u:253u);

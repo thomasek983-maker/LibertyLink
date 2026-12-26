@@ -124,3 +124,14 @@ assert 'picker.canCreateDirectories = true' in installer and 'picker.runModal() 
 assert 'selectedRoot.map { ["--build-root", $0] }' in installer
 assert 'if !offline || externalNative {' in play and play.count('if !offline || externalNative {') == 2
 assert 'MacNativeManifest.resolvePointer(raw, internalRoot:' in installer and 'rootVolume.volumeUUIDString?.uppercased() == uuid' in installer
+
+# Both Mac selectors persist one normalized cs/en choice; capture that choice
+# before asynchronous launch preflight and explicitly override child env.
+assert '@AppStorage("LLMP_UI_LANGUAGE")' in ui
+assert ui.count('selection: languageSelection') == 2
+assert 'return Binding(get: { resolvedLanguage }, set:' in ui
+assert 'language = MacLanguagePreference.code(stored:$0' in ui
+assert 'on the next game launch' in ui and 'ASCII transliteration' in ui
+assert play.index('let launchLanguage = MacLanguagePreference.current()') < play.index('playTask = Task')
+assert play.index('env = MacLanguagePreference.gameEnvironment(env, language: launchLanguage)') < play.index('p.environment = env') < play.index('try p.run()')
+assert 'env["LLMP_UI_LANGUAGE"] = UserDefaults.standard.string' not in installer

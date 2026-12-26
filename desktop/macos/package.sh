@@ -25,6 +25,7 @@ mkdir "$test_stage"
 python3 tests/macos_native_manifest_test.py
 python3 tests/macos_coremath_cache_test.py
 python3 tests/macos_dashboard_contract.py
+python3 tests/macos_game_language_test.py
 # The self-hosted Mac runner is already sandboxed; disable Swift's nested macro sandbox.
 xcrun swiftc -disable-sandbox -parse-as-library desktop/macos/MacSaveProtection.swift tests/macos_save_protection_test.swift -o "$test_stage/save-protection-test"
 "$test_stage/save-protection-test"

@@ -19,10 +19,13 @@ int main(){
     [](float,float,float,float,unsigned,unsigned,unsigned,unsigned){},
     [&](float,float,const std::string& word,float,unsigned,unsigned,unsigned){words.push_back(word);});
   };
-  guarded.toggle();draw(t,{},true);assert(has("1/35"));
+  guarded.toggle();draw(t,{},true);assert(has("1/37"));
   // Same frame state change cannot toggle the opposite of the rendered value.
   old.enabled=module_gps;++old.revision;draw(t,{0x0d});assert(requests==0&&has("Server state changed"));
   draw(t,{0x0d});assert(requests==1&&has("Configuration pending"));
+  // Opening another app is navigation only and retains the unresolved server write.
+  draw(t,{0x25});draw(t,{0x28});draw(t,{0x0d});
+  assert(requests==1&&!guarded.open()&&guarded.take_shortcut()==PhoneMenuShortcut::Multiplayer);
   // Neither closure nor mission suspension/missing state can bypass lock.
   guarded.close_immediate();guarded.reset_online();guarded.toggle();draw(t,{},true);
   draw(t,{0x28});draw(t,{0x0d});assert(requests==1&&has("Waiting for server confirmation"));
@@ -58,9 +61,15 @@ int main(){
   draw({0x27,0x0d});assert(calls==0&&has("Cops & Robbers"));
   draw({0x27});assert(has("Racing & party"));draw({0x27});assert(has("VIP convoy"));
   draw({0x27});assert(has("Zombie survival")&&has("Start host waves"));
-  draw({0x27});assert(has("Taxi & cargo jobs"));draw({0x27});assert(has("Exit Events"));
-  draw({0x27});assert(has("Session setup"));draw({0x25});assert(has("Exit Events"));
+  draw({0x27});assert(has("Taxi & cargo jobs"));draw({0x27});assert(has("LibertyLink apps"));
+  draw({0x27});assert(has("Session setup"));draw({0x25});assert(has("LibertyLink apps"));
   draw({0x08});assert(!phone.open()&&calls==0);
+  phone.toggle();draw({});draw({0x25});assert(has("LibertyLink apps")&&has("Multiplayer")&&has("Trainer"));
+  draw({0x28,0x0d});assert(phone.open()&&calls==0&&phone.take_shortcut()==PhoneMenuShortcut::None);
+  draw({0x0d});assert(!phone.open()&&calls==0&&phone.take_shortcut()==PhoneMenuShortcut::Multiplayer&&phone.take_shortcut()==PhoneMenuShortcut::None);
+  phone.toggle();draw({});draw({0x25});draw({0x28});draw({0x28});draw({0x0d});
+  assert(!phone.open()&&calls==0&&phone.take_shortcut()==PhoneMenuShortcut::Trainer);
+
  }
  const auto now=Clock::time_point{}+std::chrono::seconds(10);
  ModuleState s{};s.host=11;s.epoch=7;s.revision=1;s.supported=module_supported;s.seen=now;

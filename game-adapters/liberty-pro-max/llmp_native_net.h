@@ -1140,8 +1140,8 @@ public:
     uint64_t victim=0;
     if(held()>=cap){
      if(!focus_known_||probed)continue;
-     const auto far=farthest();if(far.first==replicas.end()||far.second<=distance(e)+focus_hysteresis)continue;
-     victim=far.first->first;probed=true;
+     const auto worst=farthest();if(worst.first==replicas.end()||worst.second<=distance(e)+focus_hysteresis)continue;
+     victim=worst.first->first;probed=true;
     }
     replica.attempt=now;
     if constexpr(Kind==WorldVehicle&&std::is_same_v<std::invoke_result_t<Create,const WorldEntity&>,AmbientVehicleAllocation>){
