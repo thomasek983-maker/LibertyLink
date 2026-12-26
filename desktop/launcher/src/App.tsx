@@ -29,6 +29,7 @@ type GameStatus = { gameDetected: boolean; executableExists: boolean; multiplaye
 type RuntimeInfo = { os: string; arch: string; version: string; protocol: string };
 type HostResult = { endpoint: string; pid: number; rulesEnforced: boolean };
 type ServerStatus = { running: boolean; pid: number | null };
+type NativeLanStatus = { active: boolean; messages: string[]; server: ServerStatus };
 
 const defaults: Settings = {
   gamePath: "", nickname: "Player", host: "127.0.0.1", port: 27890, bindIp: "", language: "cs",
@@ -80,6 +81,8 @@ function App() {
   const [gameStatus, setGameStatus] = useState<GameStatus | null>(null);
   const [serverStatus, setServerStatus] = useState<ServerStatus>({ running: false, pid: null });
   const [diagnostic, setDiagnostic] = useState<Diagnostic | null>(null);
+  const [nativeLanReady, setNativeLanReady] = useState(false);
+  const [nativeGameActive, setNativeGameActive] = useState(false);
   const [busy, setBusy] = useState("");
   const [toast, setToast] = useState("");
   const [logs, setLogs] = useState<string[]>([]);
@@ -106,6 +109,8 @@ function App() {
       setSettings({ ...defaults, ...loaded, serverRules: { ...defaults.serverRules, ...(loaded.serverRules || {}) }, keybinds: { ...defaults.keybinds, ...(loaded.keybinds || {}) } });
     } catch (error) { log("Settings: " + String(error)); }
     try { setRuntime(await invoke<RuntimeInfo>("runtime_info")); } catch (error) { log("Runtime: " + String(error)); }
+    try { setNativeLanReady(await invoke<boolean>("lan_bridge_available") === true); }
+    catch { setNativeLanReady(false); }
     await refreshNetwork();
     await refreshGame();
   }
@@ -130,6 +135,25 @@ function App() {
   }
 
   useEffect(() => { void load(); }, []);
+  useEffect(() => {
+    if (!nativeLanReady || busy === "launch" || busy === "install") return;
+    let pending = false, disposed = false;
+    const poll = async () => {
+      if (pending) return;
+      pending = true;
+      try {
+        const status = await invoke<NativeLanStatus>("poll_lan_bridge");
+        if (disposed) return;
+        setNativeGameActive(status.active);
+        setServerStatus(status.server);
+        for (const message of status.messages) log(message);
+      } catch (error) { if (!disposed) log("Native LAN status: " + String(error)); }
+      finally { pending = false; }
+    };
+    void poll();
+    const timer = window.setInterval(() => void poll(), 1000);
+    return () => { disposed = true; window.clearInterval(timer); };
+  }, [nativeLanReady, busy]);
 
   useEffect(() => {
     if (!capture) return;
@@ -165,6 +189,7 @@ function App() {
   function patchRules(partial: Partial<ServerRules>) { patch({ serverRules: { ...settings.serverRules, ...partial } }); }
 
   async function scan() {
+    if (busy) return;
     setBusy("scan");
     try {
       const values = await invoke<ServerInfo[]>("discover_servers", { target: settings.host || "" });
@@ -176,6 +201,7 @@ function App() {
   }
 
   async function runDiagnostics(host = settings.host, port = settings.port) {
+    if (busy) return null;
     setBusy("diagnostics");
     try {
       const result = await invoke<Diagnostic>("diagnose_server", { host, port });
@@ -187,15 +213,42 @@ function App() {
     finally { setBusy(""); }
   }
 
-  // The Tauri development preview does not have verified platform save protection.
-  // Choosing a LAN server only selects it for diagnostics; never starts the game.
+  // Server selection never starts GTA IV. Only the explicit LAN Play action
+  // can call the packaged native engine, which owns all save protection.
   function selectLanServer(host: string, port: number) {
     patch({ host, port });
     setPage("multiplayer");
-    notify("LAN server selected for diagnostics");
+    notify("LAN server selected");
+  }
+
+  const canLaunchLan = nativeLanReady && !nativeGameActive && !busy &&
+    !!settings.gamePath.trim() && !!settings.host.trim() && settings.port >= 1024 && settings.port <= 65535;
+  async function launchLan() {
+    if (!canLaunchLan) return;
+    setBusy("launch");
+    try {
+      const result = await invoke<string>("lan_play", {
+        gamePath: settings.gamePath, host: settings.host, port: settings.port,
+        nickname: settings.nickname, bindIp: settings.bindIp, language: settings.language
+      });
+      setNativeGameActive(true);
+      log(result); notify(result);
+      await refreshGame();
+    } catch (error) { log("LAN launch refused: " + String(error)); notify(String(error)); }
+    finally { setBusy(""); }
+  }
+  async function installNativeModule() {
+    if (!nativeLanReady || nativeGameActive || busy || !settings.gamePath.trim()) return;
+    setBusy("install");
+    try {
+      const result = await invoke<string>("lan_install", { gamePath: settings.gamePath });
+      log(result); notify(result); await refreshGame();
+    } catch (error) { log("Install refused: " + String(error)); notify(String(error)); }
+    finally { setBusy(""); }
   }
 
   async function hostServer() {
+    if (busy) return;
     setBusy("host");
     try {
       const result = await invoke<HostResult>("host_server", {
@@ -338,8 +391,8 @@ function App() {
                   <Field label="NICKNAME"><input value={settings.nickname} onChange={e => patch({ nickname: e.target.value })} maxLength={24} /></Field>
                   <Field label="NETWORK INTERFACE"><select value={settings.bindIp} onChange={e => patch({ bindIp: e.target.value })}><option value="">Automatic</option>{interfaces.map(item => <option value={item.ip} key={item.ip}>{item.ip} — {item.name}</option>)}</select></Field>
                 </div>
-                <div className="panel-actions"><button className="button button-primary" disabled title="Verified save-protection integration is required"><LockKeyhole size={15} /> LAUNCH LOCKED</button><button className="button button-secondary" onClick={() => void runDiagnostics()}><Activity size={15} /> TEST CONNECTION</button></div>
-                <div className="notice-box"><LockKeyhole size={17} /> Native save-protection parity is not verified for this preview. Game launch is disabled; use a verified platform launcher.</div>
+                <div className="panel-actions"><button className="button button-primary" disabled={!canLaunchLan} title={nativeLanReady ? "Verify the module, LAN and local story-save snapshot, then request GTA IV launch" : "Integrated Windows native LAN engine required"} onClick={() => void launchLan()}>{nativeLanReady ? <Play size={15} /> : <LockKeyhole size={15} />} {busy === "launch" ? "PREPARING GAME" : nativeGameActive ? "GAME STARTING / ACTIVE" : nativeLanReady ? "PLAY / JOIN LAN" : "LAUNCH LOCKED"}</button><button className="button button-secondary" onClick={() => void runDiagnostics()}><Activity size={15} /> TEST CONNECTION</button></div>
+                <div className="notice-box">{nativeLanReady ? <ShieldCheck size={17} /> : <LockKeyhole size={17} />} {nativeLanReady ? "LAN uses your current local story world. The native engine verifies the module, network and local story-save snapshot before requesting game launch. This is not Community mode." : "Integrated Windows LAN engine not present. Game launch is disabled; use the complete Windows package."}</div>
               </Panel>
               <Panel>
                 <PanelTitle title="SESSION CHECKLIST" detail="BEFORE ENTERING LIBERTY CITY" />
@@ -349,7 +402,7 @@ function App() {
                 <Checklist ok={!!diagnostic?.success} title="Server preflight" detail={diagnostic?.success ? "LLN3 handshake successful" : "Run diagnostics before connecting"} />
               </Panel>
               <Panel className="wide-panel">
-                <PanelTitle title="DISCOVERED SERVERS" detail="SELECT A SERVER FOR DIAGNOSTICS" action={<button className="text-button" onClick={() => void scan()}><RefreshCw size={14} /> REFRESH</button>} />
+                <PanelTitle title="DISCOVERED SERVERS" detail="SELECT A LAN SERVER" action={<button className="text-button" onClick={() => void scan()}><RefreshCw size={14} /> REFRESH</button>} />
                 {servers.length ? <div className="server-list">{servers.map(server => <ServerRow key={server.ip + ":" + server.port} server={server} onSelect={() => selectLanServer(server.ip, server.port)} />)}</div> : <EmptyState icon={<Network size={20} />} title="No reachable servers" detail="Check that your friend is hosting on UDP 27890 and discovery on UDP 27891." action={<button className="button button-secondary" onClick={() => void scan()}>SCAN LAN</button>} />}
               </Panel>
             </section>}
@@ -376,7 +429,7 @@ function App() {
                   <div className={"status-tag " + (gameStatus?.executableExists ? "tag-good" : "tag-warn")}>{gameStatus?.executableExists ? "DETECTED" : "NOT DETECTED"}</div>
                 </div>
                 <Field label="GAME DIRECTORY"><input value={settings.gamePath} onChange={e => patch({ gamePath: e.target.value })} placeholder="Select your GTA IV folder..." /></Field>
-                <div className="panel-actions"><button className="button button-primary" onClick={() => void chooseGameFolder()}><FolderOpen size={15} /> BROWSE FOLDER</button><button className="button button-secondary" onClick={() => void refreshGame()}><RefreshCw size={15} /> VERIFY INSTALLATION</button></div>
+                <div className="panel-actions"><button className="button button-primary" onClick={() => void chooseGameFolder()} disabled={!!busy}><FolderOpen size={15} /> BROWSE FOLDER</button><button className="button button-secondary" onClick={() => void refreshGame()}><RefreshCw size={15} /> VERIFY INSTALLATION</button>{nativeLanReady && <button className="button button-secondary" disabled={!!busy || nativeGameActive || !settings.gamePath.trim()} onClick={() => void installNativeModule()}><ArrowDownToLine size={15} /> {busy === "install" ? "INSTALLING" : "INSTALL / UPDATE MODULE"}</button>}</div>
                 <div className="notice-box"><ShieldCheck size={17} /><span>LibertyLink only changes files recorded in its installation receipt. Your saves and unrelated mods are preserved.</span></div>
               </Panel>
               <Panel>

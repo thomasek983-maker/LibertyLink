@@ -11,9 +11,31 @@ using System.Windows.Forms;
 
 namespace LibertyLink;
 internal static class Program {
-    [STAThread] static void Main() {
-        ApplicationConfiguration.Initialize();
-        Application.Run(new Launcher());
+    [STAThread] static int Main(string[] args) {
+        if(args.Length==0){ApplicationConfiguration.Initialize();Application.Run(new Launcher());return 0;}
+        // The dashboard may invoke only this fixed LAN bridge. No Community
+        // profile, credentials, arbitrary command or URL is admitted here.
+        if(args is ["--tauri-lan-probe"]){
+            Console.WriteLine("LibertyLink-LAN-Bridge/1");return 0;
+        }
+        try {
+            var command=WindowsDashboardBridge.Parse(args);
+            if(command.Action=="install"){
+                using var guard=WindowsDashboardBridge.ExclusiveOperation();
+                string payload=Path.Combine(AppContext.BaseDirectory,"payload");
+                WindowsDashboardBridge.VerifyPayloadManifest(payload);
+                GameInstall.EnsureClosed();
+                GameInstall.Install(command.GameFolder,payload);
+                if(!GameInstall.Current(command.GameFolder,payload))throw new IOException("Module verification failed.");
+                WindowsDashboardBridge.Write(new {ok=true,message="Current module verified."});return 0;
+            }
+            // Keep the original launcher message pump, game-request handling,
+            // diagnostics and exact Play() implementation. Never show a second UI.
+            ApplicationConfiguration.Initialize();
+            using var launcher=new Launcher(command);
+            Application.Run(launcher);
+            return launcher.DashboardBridgeExitCode;
+        }catch(Exception e){WindowsDashboardBridge.Write(new {ok=false,message=e.Message});return 1;}
     }
 }
 internal sealed partial class Launcher:Form {
@@ -24,6 +46,7 @@ internal sealed partial class Launcher:Form {
     readonly ComboBox bind=new(){DropDownStyle=ComboBoxStyle.DropDownList};
     Button install=null!, remove=null!, play=null!, browse=null!, detect=null!, scan=null!, start=null!, stop=null!, diag=null!, cancel=null!;
     CancellationTokenSource? launchCts;
+    FileStream? gameLaunchLease;
     Process? server;
     string serverEndpoint="", requestPath="", requestToken="", requestBind="";
     int requestPort;
@@ -43,7 +66,10 @@ internal sealed partial class Launcher:Form {
     record NetworkDiagnostic(string Protocol,PortDiagnostic GamePort,PortDiagnostic DiscoveryPort,bool Success,string[]? Recommendations);
     static readonly JsonSerializerOptions JsonOptions=new(){PropertyNameCaseInsensitive=true};
     static readonly Color Bg=Color.FromArgb(22,23,25), Surface=Color.FromArgb(36,38,41), Ink=Color.FromArgb(245,245,240), Accent=Color.FromArgb(250,189,64);
-    public Launcher() {
+    private readonly WindowsDashboardBridge.Command? dashboardBridge;
+    internal int DashboardBridgeExitCode {get;private set;}=1;
+    public Launcher(WindowsDashboardBridge.Command? dashboardBridge=null) {
+        this.dashboardBridge=dashboardBridge;
         Text="LibertyLink";
         Width=1360; Height=900; MinimumSize=new Size(1120,720);
         StartPosition=FormStartPosition.CenterScreen;
@@ -67,8 +93,18 @@ internal sealed partial class Launcher:Form {
             closing=true;requestTimer.Stop();gamePathTimer.Stop();structuredDiagnosticTimer.Stop();
             structuredDiagnostics?.Dispose();ClearGameRequest();StopServer();
         };
-        FormClosed+=(_,_)=>{requestTimer.Dispose();gamePathTimer.Dispose();structuredDiagnosticTimer.Dispose();};
-        Shown+=async (_,_)=>{FitInitialWindow();requestTimer.Start();structuredDiagnosticTimer.Start();UpdateGameRunning();await DetectGameAsync();await Discover();};
+        FormClosed+=(_,_)=>{gameLaunchLease?.Dispose();requestTimer.Dispose();gamePathTimer.Dispose();structuredDiagnosticTimer.Dispose();};
+        if(dashboardBridge is null) {
+            Shown+=async (_,_)=>{FitInitialWindow();requestTimer.Start();structuredDiagnosticTimer.Start();UpdateGameRunning();await DetectGameAsync();await Discover();};
+        }else{
+            // The Tauri dashboard is the sole visible window. The existing
+            // WinForms engine runs privately to service the native game's menu.
+            ShowInTaskbar=false;Opacity=0;
+            Shown+=async (_,_)=>await RunDashboardBridge(dashboardBridge);
+            requestTimer.Tick+=(_,_)=>{
+                if(DashboardBridgeExitCode==0&&!GameActive&&!working)Close();
+            };
+        }
     }
     TableLayoutPanel Row(params Control[] controls)=>LauncherLayout.Row(controls);
     bool ValidPort => int.TryParse(port.Text,out int n)&&n>=1024&&n<=65535;
@@ -109,6 +145,7 @@ internal sealed partial class Launcher:Form {
             foreach(var process in processes)process.Dispose();
         }catch{ /* EnsureClosed remains the final launch/maintenance gate. */ }
         if(gameProcessRunning||now>=launchPendingUntil)launchPendingUntil=0;
+        if(!GameActive&&gameLaunchLease is not null){gameLaunchLease.Dispose();gameLaunchLease=null;}
         if(wasRunning&&!gameProcessRunning)ClearGameRequest();
         if(activeBefore!=GameActive)RefreshControls();
     }
@@ -186,7 +223,7 @@ internal sealed partial class Launcher:Form {
     async void Run(Action operation) {
         if(working||closing)return;
         SetWorking(true);
-        try {await Task.Run(operation);Append("Operation completed.");}
+        try {await Task.Run(()=>{using var exclusive=WindowsDashboardBridge.ExclusiveOperation();operation();});Append("Operation completed.");}
         catch(Exception e){structuredDiagnostics?.ReportFailure(ReportPhase.ModuleMaintenance);Append(e.Message);}
         finally {SetWorking(false);if(!closing)RefreshState();}
     }
@@ -313,14 +350,17 @@ internal sealed partial class Launcher:Form {
 
     bool IsLocalHost(string ip,int port) => ServerRunning && !serverStopping && serverEndpoint==$"{ip}:{port}";
 
-    async void Play() {
-        if(!Availability.Play)return;
+    async void Play()=>await PlayCore();
+    private async Task<(bool Ok,string Message)> PlayCore() {
+        if(!Availability.Play)return(false,"Game, LAN address and network interface must all be ready.");
         SetWorking(true,true);
         launchCts?.Dispose();launchCts=new CancellationTokenSource();
         var cancellationToken=launchCts.Token;
         ReportPhase reportPhase = ReportPhase.Preflight;
         bool requestReplaced=false;
+        FileStream? exclusive=null;
         try {
+            exclusive=WindowsDashboardBridge.ExclusiveOperation();
             string playerName=nickname.Text;
             if(!GameInstall.ValidNickname(playerName))throw new IOException("Nickname: up to 24 ASCII letters, digits, interior spaces, - or _.");
             var(ip,n)=Endpoint();
@@ -337,9 +377,7 @@ internal sealed partial class Launcher:Form {
             },cancellationToken);
             reportPhase = ReportPhase.Preflight;
             cancellationToken.ThrowIfCancellationRequested();
-            string manifest=Path.Combine(payload,"LibertyLink-Version.txt");
-            if(!File.Exists(manifest)||!LauncherRelease.MatchesManifest(File.ReadAllText(manifest)))
-                throw new IOException("Launcher payload is missing the current LibertyLink LLN3 protocol manifest. Update the launcher package.");
+            WindowsDashboardBridge.VerifyPayloadManifest(payload);
             Append("Verified GTA IV Steam 1.2.0.59 and current ASI payload.");
             var report=await Diagnose(ip,n,1200,cancellationToken);
             cancellationToken.ThrowIfCancellationRequested();
@@ -365,11 +403,37 @@ internal sealed partial class Launcher:Form {
             if(!File.Exists(launcher)) launcher=Path.Combine(folder,"GTAIV.exe");
             structuredDiagnostics?.ArmNativeLog(folder);
             using var launchedProcess=Process.Start(new ProcessStartInfo(launcher){UseShellExecute=true,WorkingDirectory=folder});
+            if(launchedProcess is null)throw new IOException("GTA IV launch did not return a process.");
             launchPendingUntil=Environment.TickCount64+30000;
+            // Keep the cross-process lock through the launch handoff and
+            // while GTA IV runs. This also covers Steam's delayed game start.
+            gameLaunchLease=exclusive;exclusive=null;
             Append("Game launched. LibertyLink will auto-join once the playable story world is stable. F10 opens multiplayer; F11 is the manual join shortcut.");
-        } catch(OperationCanceledException){if(requestReplaced)ClearGameRequest();Append("Join attempt cancelled before GTA IV was started.");}
-        catch(Exception e){if(requestReplaced)ClearGameRequest();structuredDiagnostics?.ReportFailure(reportPhase);Append("PLAY cancelled: "+e.Message);}
-        finally {launchCts?.Dispose();launchCts=null;SetWorking(false);RefreshState();}
+            return(true,"GTA IV launch requested after verified module, network and local story-save snapshot.");
+        } catch(OperationCanceledException){if(requestReplaced)ClearGameRequest();Append("Join attempt cancelled before GTA IV was started.");return(false,"Join cancelled.");}
+        catch(Exception e){if(requestReplaced)ClearGameRequest();structuredDiagnostics?.ReportFailure(reportPhase);Append("PLAY cancelled: "+e.Message);return(false,e.Message);}
+        finally {exclusive?.Dispose();launchCts?.Dispose();launchCts=null;SetWorking(false);RefreshState();}
+    }
+    async Task RunDashboardBridge(WindowsDashboardBridge.Command command){
+        try {
+            // Validate packaged resources before touching the requested game.
+            WindowsDashboardBridge.VerifyPayloadManifest(payload);
+            game.Text=command.GameFolder;host.Text=command.Host;port.Text=command.Port.ToString();
+            nickname.Text=command.Nickname;
+            gamePathTimer.Stop();
+            Environment.SetEnvironmentVariable("LLMP_UI_LANGUAGE",command.Language);
+            UpdateGameRunning();
+            await LoadInterfaces();
+            var selected=bind.Items.Cast<InterfaceAddress>().FirstOrDefault(x=>x.Ip==command.Bind);
+            if(selected is null)throw new IOException("Selected LAN interface is no longer available.");
+            bind.SelectedItem=selected;
+            // Do not start a relay automatically or switch to another interface.
+            var result=await PlayCore();
+            DashboardBridgeExitCode=result.Ok?0:1;
+            WindowsDashboardBridge.Write(new {ok=result.Ok,message=result.Message});
+            if(result.Ok)requestTimer.Start();
+            else Close();
+        }catch(Exception e){WindowsDashboardBridge.Write(new {ok=false,message=e.Message});Close();}
     }
     void ClearGameRequest(){
         if(!string.IsNullOrEmpty(requestPath)){try{if(File.Exists(requestPath))File.Delete(requestPath);}catch(Exception e){Append(e.Message);}}
@@ -382,6 +446,12 @@ internal sealed partial class Launcher:Form {
             string[] lines=File.ReadAllLines(requestPath);
             File.Delete(requestPath);
             if(lines.Length<2||lines[0]!=requestToken)return;
+            if(dashboardBridge is not null && (lines[1] is "host" or "stop")){
+                // Only authenticated LAN menu messages from the existing
+                // request token are relayed to the dashboard's single relay owner.
+                WindowsDashboardBridge.Write(new {menu=lines[1],bind=requestBind,port=requestPort});
+                return;
+            }
             if(lines[1]=="host"){StartServerAt(requestBind,requestPort);Append("Game menu requested local hosting on "+requestBind+":"+requestPort);}
             else if(lines[1]=="stop"){StopServer();Append("Game menu requested stopping the local server.");}
             else if(lines[1]=="copy"&&lines.Length>=3){

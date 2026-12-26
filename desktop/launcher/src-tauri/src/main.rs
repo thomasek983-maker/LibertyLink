@@ -5,11 +5,11 @@ use sha2::{Digest, Sha256};
 use std::{
     collections::BTreeMap,
     fs,
-    io::Write,
+    io::{BufRead, BufReader, Write},
     net::Ipv4Addr,
     path::{Path, PathBuf},
     process::{Child, Command, Stdio},
-    sync::Mutex,
+    sync::{mpsc, Mutex},
 };
 use tauri::{AppHandle, Manager, State};
 use tempfile::NamedTempFile;
@@ -76,6 +76,7 @@ impl Default for Settings {
 struct AppState {
     server: Mutex<Option<Child>>,
     game: Mutex<Option<Child>>,
+    native_lan: Mutex<Option<NativeLanSession>>,
     settings: Mutex<Settings>,
 }
 
@@ -103,6 +104,24 @@ struct ServerStatus { running: bool, pid: Option<u32> }
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
 struct ConnectionResult { endpoint: String, pid: u32, platform: String, message: String }
+
+#[derive(Deserialize)]
+struct NativeLanResult { ok: bool, message: String }
+
+#[derive(Deserialize)]
+struct NativeMenuEvent { menu: String, bind: String, port: u16 }
+
+struct NativeLanSession {
+    child: Child,
+    events: mpsc::Receiver<NativeMenuEvent>,
+    bind: String,
+    port: u16,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct NativeLanStatus { active: bool, messages: Vec<String>, server: ServerStatus }
+
 
 #[derive(Deserialize, Serialize)]
 #[serde(rename_all = "PascalCase")]
@@ -464,6 +483,159 @@ fn connect_server(app: AppHandle, state: State<'_, AppState>, game_path: String,
     }
 }
 
+
+// Only the adjacent native payload shipped with this exact Windows package.
+// Never search PATH, registry, the game folder, or take an executable path
+// from the webview. A standalone UI-only ZIP stays locked.
+#[cfg(windows)]
+fn native_lan_path() -> Result<PathBuf,String> {
+    let exe=std::env::current_exe().map_err(|e| e.to_string())?;
+    let root=exe.parent().ok_or("Launcher package directory missing")?;
+    let bridge=root.join("LibertyLink.exe");
+    let marker=root.join("LibertyLink-LAN-Bridge.txt");
+    if bridge==exe || !bridge.is_file() || !marker.is_file() || !root.join("payload/LibertyLink-Version.txt").is_file()
+        || !root.join("LibertyLink-Server.exe").is_file() {
+        return Err("The integrated Windows LAN engine is missing; install the complete package.".into());
+    }
+    // Older UI-only distributions must not execute a legacy launcher which
+    // treats unknown arguments as normal startup. The packaging script records
+    // the bridge version and exact native binary hash before first use.
+    let metadata=fs::read_to_string(marker).map_err(|_|"Invalid native bridge package marker.")?;
+    let mut lines=metadata.lines();
+    if lines.next()!=Some("LibertyLink-LAN-Bridge/1") ||
+        lines.next()!=Some(sha256_file(&bridge)?.as_str()) || lines.next().is_some() {
+        return Err("Native LAN engine package verification failed.".into());
+    }
+    Ok(bridge)
+}
+
+#[tauri::command]
+async fn lan_bridge_available() -> bool {
+    #[cfg(windows)] {
+        tauri::async_runtime::spawn_blocking(|| {
+            let Ok(path)=native_lan_path() else { return false; };
+            Command::new(path).arg("--tauri-lan-probe").stdin(Stdio::null())
+                .output().ok().is_some_and(|o| o.status.success() &&
+                   String::from_utf8_lossy(&o.stdout).trim()=="LibertyLink-LAN-Bridge/1")
+        }).await.unwrap_or(false)
+    }
+    #[cfg(not(windows))] { false }
+}
+
+#[tauri::command]
+async fn lan_install(app: AppHandle, game_path: String) -> Result<String,String> {
+    #[cfg(windows)] {
+        tauri::async_runtime::spawn_blocking(move || {
+            let state=app.state::<AppState>();
+            let mut slot=state.native_lan.lock().map_err(|e|e.to_string())?;
+            if native_lan_active(&mut slot)? { return Err("GTA IV is active or starting.".into()); }
+            let path=native_lan_path()?;
+            let output=Command::new(path).args(["--tauri-lan-install",&game_path])
+                .stdin(Stdio::null()).output().map_err(|e|e.to_string())?;
+            let result:NativeLanResult=serde_json::from_slice(&output.stdout)
+                .map_err(|_|"Native module engine returned no verified result.".to_string())?;
+            if !output.status.success() || !result.ok { return Err(result.message); }
+            Ok(result.message)
+        }).await.map_err(|_|"Native module engine task failed.".to_string())?
+    }
+    #[cfg(not(windows))] { let _=(app,game_path); Err("Only the integrated Windows engine supports this action.".into()) }
+}
+
+fn native_lan_active(slot:&mut Option<NativeLanSession>) -> Result<bool,String> {
+    if let Some(session)=slot.as_mut() {
+        if session.child.try_wait().map_err(|e|e.to_string())?.is_none(){ return Ok(true); }
+        *slot=None;
+    }
+    Ok(false)
+}
+
+// Calls the original Windows launcher with a narrow, validated LAN-only
+// protocol. The native process still owns module installation, local bind
+// verification, LLN3 diagnostics, verified save snapshot and game launch.
+#[tauri::command]
+async fn lan_play(app:AppHandle, game_path:String, host:String, port:u16,
+    nickname:String, bind_ip:String, language:String) -> Result<String,String> {
+    #[cfg(windows)] {
+        tauri::async_runtime::spawn_blocking(move || {
+            let ip=valid_local_ip(&host)?;
+            if port<1024 || !valid_nickname(&nickname) || !["cs","en"].contains(&language.as_str()) {
+                return Err("Invalid LAN port, nickname or language.".into());
+            }
+            let bind=local_bind(&app,&bind_ip)?;
+            let state=app.state::<AppState>();
+            let mut slot=state.native_lan.lock().map_err(|e|e.to_string())?;
+            if native_lan_active(&mut slot)? { return Err("GTA IV is active or starting.".into()); }
+            let path=native_lan_path()?;
+            let mut child=Command::new(path)
+                .args(["--tauri-lan-play",&game_path,&ip.to_string(),&port.to_string(),&bind,&nickname,&language])
+                .stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::null())
+                .spawn().map_err(|e|e.to_string())?;
+            let stdout=child.stdout.take().ok_or("Native launcher result pipe missing")?;
+            let mut reader=BufReader::new(stdout);
+            let mut first=String::new();
+            if reader.read_line(&mut first).map_err(|e|e.to_string())?==0 {
+                let _=child.wait();
+                return Err("Native launcher exited without a verified launch result.".into());
+            }
+            let result:NativeLanResult=serde_json::from_str(&first)
+                .map_err(|_|"Native launcher returned an invalid result.".to_string())?;
+            if !result.ok {
+                let _=child.wait();
+                return Err(result.message);
+            }
+            // Native menu requests remain under the same token-checked
+            // WinForms request parser. Drain them without blocking the game.
+            let (sender,events)=mpsc::sync_channel(16);
+            std::thread::spawn(move || {
+                for line in reader.lines().map_while(Result::ok) {
+                    if line.len()>4096 {continue;}
+                    if let Ok(event)=serde_json::from_str::<NativeMenuEvent>(&line) {
+                        let _=sender.try_send(event);
+                    }
+                }
+            });
+            *slot=Some(NativeLanSession{child,events,bind,port});
+            Ok(result.message)
+        }).await.map_err(|_|"Native LAN engine task failed.".to_string())?
+    }
+    #[cfg(not(windows))] { let _=(app,game_path,host,port,nickname,bind_ip,language); Err("Only the integrated Windows engine supports this action.".into()) }
+}
+
+#[tauri::command]
+async fn poll_lan_bridge(app:AppHandle) -> Result<NativeLanStatus,String> {
+    tauri::async_runtime::spawn_blocking(move || {
+    let state=app.state::<AppState>();
+    let (active,events)={
+        let mut slot=state.native_lan.lock().map_err(|e|e.to_string())?;
+        let active=native_lan_active(&mut slot)?;
+        let events=slot.as_ref().map(|session|session.events.try_iter()
+            .filter(|e|e.bind==session.bind && e.port==session.port)
+            .take(16).collect::<Vec<_>>()).unwrap_or_default();
+        (active,events)
+    };
+    let mut messages:Vec<String>=Vec::new();
+    #[cfg(windows)]
+    for event in events {
+        if event.menu=="host" {
+            let mut rules=state.settings.lock().map_err(|e|e.to_string())?.server_rules.clone();
+            rules.public=false;
+            let name=rules.server_name.clone();
+            match host_server(app.clone(),app.state(),name,event.bind,event.port,rules) {
+                Ok(result)=>messages.push(format!("In-game menu started LAN relay at {}",result.endpoint)),
+                Err(error)=>messages.push(error)
+            }
+        } else if event.menu=="stop" {
+            match stop_server(app.state()) {
+                Ok(_)=>messages.push("In-game menu stopped the local relay.".into()),
+                Err(error)=>messages.push(error)
+            }
+        }
+    }
+    #[cfg(not(windows))] { let _=events; }
+    Ok(NativeLanStatus{active,messages,server:server_status(state)?})
+    }).await.map_err(|_|"Native LAN status task failed.".to_string())?
+}
+
 // Read-only directory, configured by the operator. No URL/credentials
 // come from the webview and no game launch or relay action is called here.
 #[tauri::command]
@@ -479,7 +651,8 @@ fn main() {
         .invoke_handler(tauri::generate_handler![
             runtime_info, load_settings, save_settings, choose_game_folder,
             list_interfaces, discover_servers, diagnose_server, host_server,
-            stop_server, server_status, game_status, community_directory
+            stop_server, server_status, game_status, community_directory,
+            lan_bridge_available, lan_install, lan_play, poll_lan_bridge
         ])
         .run(tauri::generate_context!())
         .expect("error while running LibertyLink");

@@ -1,3 +1,6 @@
+#if FileExists(SourcePath + "..\..\dist-windows\portable\LibertyLink-LAN-Bridge.txt") && FileExists(SourcePath + "..\..\dist-windows\portable\LibertyLink-Dashboard.exe")
+  #define IntegratedDashboard
+#endif
 [Setup]
 AppId=LibertyLinkDevelopment
 AppName=LibertyLink
@@ -14,6 +17,15 @@ UninstallDisplayIcon={app}\LibertyLink.exe
 [Files]
 Source: "..\..\dist-windows\portable\*"; DestDir: "{app}"; Flags: ignoreversion recursesubdirs createallsubdirs
 [Icons]
+#ifdef IntegratedDashboard
+Name: "{autoprograms}\LibertyLink"; Filename: "{app}\LibertyLink-Dashboard.exe"
+Name: "{autoprograms}\LibertyLink (Classic)"; Filename: "{app}\LibertyLink.exe"
+#else
 Name: "{autoprograms}\LibertyLink"; Filename: "{app}\LibertyLink.exe"
+#endif
 [Run]
+#ifdef IntegratedDashboard
+Filename: "{app}\LibertyLink-Dashboard.exe"; Description: "Open LibertyLink"; Flags: nowait postinstall skipifsilent
+#else
 Filename: "{app}\LibertyLink.exe"; Description: "Open LibertyLink"; Flags: nowait postinstall skipifsilent
+#endif

@@ -1,0 +1,29 @@
+// SPDX-License-Identifier: GPL-3.0-only
+using LibertyLink;
+static void Check(bool success,string label){if(!success)throw new Exception(label);}
+static void Reject(Action action,string label){try{action();}catch(ArgumentException){return;}throw new Exception("Expected refusal: "+label);}
+string folder=Path.GetFullPath(Path.Combine(Path.GetTempPath(),"ll-dashboard-fixture"));
+string[] good={"--tauri-lan-play",folder,"192.168.10.3","27890","192.168.10.2","Player","cs"};
+var parsed=WindowsDashboardBridge.Parse(good);
+Check(parsed.Action=="play"&&parsed.GameFolder==folder&&parsed.Host=="192.168.10.3"&&
+      parsed.Bind=="192.168.10.2"&&parsed.Port==27890&&parsed.Language=="cs","exact LAN command");
+Check(WindowsDashboardBridge.Parse(new[]{"--tauri-lan-install",folder}).Action=="install","install parser");
+foreach(string address in new[]{"10.1.2.3","172.16.0.1","172.31.255.254","192.168.0.1","100.64.10.1","100.127.0.1"})
+    Check(WindowsDashboardBridge.TrustedAddress(address)==address,"accepted private address");
+foreach(string address in new[]{"8.8.8.8","127.0.0.1","169.254.1.5","172.15.0.1","172.32.0.1","100.63.0.1","100.128.0.1","::1","localhost","192.168.01.1","192.168.1.1:27890"})
+    Reject(()=>WindowsDashboardBridge.TrustedAddress(address),"non-private/noncanonical host");
+foreach(var change in new (int Index,string Value)[]{(0,"--community"),(1,"relative"),(1,@"\\server\share"),(2,"144.24.0.1"),(3,"1023"),(3,"65536"),(3,"+27890"),(4,"8.8.8.8"),(5,"a; arbitrary command"),(6,"de")}){
+    var invalid=(string[])good.Clone();invalid[change.Index]=change.Value;
+    Reject(()=>WindowsDashboardBridge.Parse(invalid),"invalid field "+change.Index);
+}
+Reject(()=>WindowsDashboardBridge.Parse(good.Concat(new[]{"secret"}).ToArray()),"extra argument");
+Reject(()=>WindowsDashboardBridge.Parse(new[]{"--tauri-lan-install",folder,"--community"}),"extra install mode");
+string temp=Directory.CreateTempSubdirectory("ll-dashboard-manifest-").FullName;
+try{
+    File.WriteAllText(Path.Combine(temp,"LibertyLink-Version.txt"),"LibertyLink=0.4.0\nProtocol=LLN3\n");
+    WindowsDashboardBridge.VerifyPayloadManifest(temp);
+    File.WriteAllText(Path.Combine(temp,"LibertyLink-Version.txt"),"LibertyLink=0.4.0\nProtocol=LLN2\n");
+    bool refused=false;try{WindowsDashboardBridge.VerifyPayloadManifest(temp);}catch(IOException){refused=true;}
+    Check(refused,"old protocol refused");
+}finally{Directory.Delete(temp,true);}
+Console.WriteLine("Fixed native dashboard LAN parser and manifest policy passed (no game or save access).");
