@@ -14,6 +14,7 @@ use std::{
 use tauri::{AppHandle, Manager, State};
 use tempfile::NamedTempFile;
 use uuid::Uuid;
+mod lan_process;
 
 const PROTOCOL: &str = "LLN3";
 const MAC_GAME_SHA256: &str = "3d90e7c516fa450ca002e5031e62c0f66b404590f33e6cc9793b0da4fffbfd0f";
@@ -193,7 +194,12 @@ fn resource_server_path(app: &AppHandle) -> Result<PathBuf, String> {
 
 fn run_server_tool(app: &AppHandle, args: &[String]) -> Result<String, String> {
     let binary = resource_server_path(app)?;
-    let output = Command::new(binary).args(args).output().map_err(|e| e.to_string())?;
+    let mut command=Command::new(binary);
+    #[cfg(windows)] {
+        use std::os::windows::process::CommandExt;
+        command.creation_flags(0x08000000);
+    }
+    let output = command.args(args).output().map_err(|e| e.to_string())?;
     if !output.status.success() {
         return Err(String::from_utf8_lossy(&output.stderr).trim().to_string());
     }
@@ -397,27 +403,37 @@ fn diagnose_server(app: AppHandle, host: String, port: u16) -> Result<serde_json
     diagnose_value(&app, &host, port)
 }
 
-#[tauri::command]
-fn host_server(app: AppHandle, state: State<'_, AppState>, name: String, bind_ip: String, port: u16, rules: ServerRules) -> Result<HostResult, String> {
-    let ip = valid_local_ip(&bind_ip)?;
-    if port < 1024 { return Err("Port must be between 1024 and 65535".into()); }
-    let path = app.path().app_config_dir().map_err(|e| e.to_string())?.join("server-rules.json");
-    let mut saved_rules = rules;
-    saved_rules.server_name = name;
-    write_atomic(&path, &serde_json::to_vec_pretty(&saved_rules).map_err(|e| e.to_string())?)?;
+fn host_server_impl(app: &AppHandle, state: State<'_, AppState>, name: String, bind_ip: String, port: u16, rules: ServerRules) -> Result<HostResult, String> {
+    let bind=local_bind(app,&bind_ip)?;
+    let ip=valid_local_ip(&bind)?;
+    if port < 1024 || port==27891 { return Err("Choose a game port between 1024 and 65535 distinct from discovery port 27891.".into()); }
     let mut slot = state.server.lock().map_err(|e| e.to_string())?;
     if let Some(child) = slot.as_mut() {
         if child.try_wait().map_err(|e| e.to_string())?.is_none() {
             return Err("A local server is already running.".into());
         }
     }
-    let child = Command::new(resource_server_path(&app)?)
-        .args(["--bind", &ip.to_string(), "--port", &port.to_string()])
-        .stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null())
-        .spawn().map_err(|e| format!("Could not start the LAN relay: {e}"))?;
-    let pid = child.id();
-    *slot = Some(child);
-    Ok(HostResult { endpoint: format!("{}:{}", ip, port), pid, rules_enforced: false })
+    *slot=None;
+    let mut child=lan_process::start(&resource_server_path(app)?,ip,port,27891).map_err(str::to_string)?;
+    // Save local preferences only after binding succeeded. They are NOT
+    // authoritative gameplay rules; the in-game host ACL owns permissions.
+    let saved=(|| -> Result<(),String> {
+        let path=app.path().app_config_dir().map_err(|e|e.to_string())?.join("server-rules.json");
+        let mut saved_rules=rules;
+        saved_rules.server_name=name;
+        saved_rules.public=false;
+        write_atomic(&path,&serde_json::to_vec_pretty(&saved_rules).map_err(|e|e.to_string())?)
+    })();
+    if let Err(error)=saved {lan_process::stop(&mut child);return Err(error);}
+    let pid=child.id();
+    *slot=Some(child);
+    Ok(HostResult { endpoint: format!("{}:{}",ip,port),pid,rules_enforced:false })
+}
+
+#[tauri::command]
+async fn host_server(app: AppHandle,name: String,bind_ip: String,port: u16,rules: ServerRules) -> Result<HostResult,String> {
+    tauri::async_runtime::spawn_blocking(move || host_server_impl(&app,app.state(),name,bind_ip,port,rules))
+        .await.map_err(|_|"LAN hosting task failed.".to_string())?
 }
 
 #[tauri::command]
@@ -652,7 +668,7 @@ async fn poll_lan_bridge(app:AppHandle) -> Result<NativeLanStatus,String> {
             let mut rules=state.settings.lock().map_err(|e|e.to_string())?.server_rules.clone();
             rules.public=false;
             let name=rules.server_name.clone();
-            match host_server(app.clone(),app.state(),name,event.bind,event.port,rules) {
+            match host_server_impl(&app,app.state(),name,event.bind,event.port,rules) {
                 Ok(result)=>messages.push(format!("In-game menu started LAN relay at {}",result.endpoint)),
                 Err(error)=>messages.push(error)
             }

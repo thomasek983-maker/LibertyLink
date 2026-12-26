@@ -1,0 +1,148 @@
+#!/usr/bin/env python3
+# SPDX-License-Identifier: GPL-3.0-only
+"""Run the real portable C++ and loopback Go LAN regression suite.
+
+No GTA binaries, account server, personal saves, public network, or release
+are involved. Build exactly the local checkout's relay and native fixtures.
+"""
+import argparse
+import concurrent.futures
+import json
+import os
+from pathlib import Path
+import shutil
+import socket
+import subprocess
+import tempfile
+import threading
+import time
+
+ROOT=Path(__file__).resolve().parents[1]
+PURE=(
+    'native_frame_compile','zombie_mode_test','minigame_menu_test',
+    'online_minigame_view_test','local_driver_capture_test','native_menu_test',
+    'native_menu_layout_test','online_menu_controller_test','mac_draw_copy_guard_test',
+    'trainer_permission_policy_test','moving_traffic_test','community_frame_bridge_test',
+    'community_generation_replicas_test','community_pipe_codec_test','community_native_domain_test',
+    'community_menu_test','mac_community_frame_test',
+)
+NETWORK=(
+    'relay_mission_cue_integration','relay_host_visual_ped_integration','relay_mission_route_integration',
+    'relay_mission_result_integration','relay_mission_actors_integration','relay_mission_vehicle_seats_integration',
+    'relay_mission_hits_integration','online_modules_client_test','host_permissions_client_test',
+    'cops_robbers_client_test','relay_scene_camera_integration','vip_convoy_client_test',
+    'lan_chat_client_test','lan_social_client_test','relay_terminal_lifecycle_integration',
+    'zombie_preview_client_test','session_admin_client_test','relay_expanded_mission_coverage_integration',
+    'taxi_job_client_test','f3_party_race_lifecycle','lan_menu_connection_test','online_minigame_config_relay_test',
+)
+TESTS=PURE+NETWORK
+PORT_LOCK=threading.Lock()
+USED_PORTS=set()
+
+def reserve_port():
+    with PORT_LOCK:
+        for _ in range(32):
+            with socket.socket(socket.AF_INET,socket.SOCK_DGRAM) as sock:
+                sock.bind(('127.0.0.1',0))
+                port=sock.getsockname()[1]
+            if port>=1024 and port not in USED_PORTS:
+                USED_PORTS.add(port)
+                return port
+    raise RuntimeError('Could not reserve unique loopback UDP port.')
+
+def stop(child):
+    if child.poll() is None:
+        child.terminate()
+        try:child.wait(timeout=5)
+        except subprocess.TimeoutExpired:child.kill();child.wait(timeout=5)
+
+def start_relay(relay,folder):
+    # Startup is proven by the actual listening message, never arbitrary sleeps.
+    # Retry only a pre-test address collision, not a failed regression.
+    for attempt in range(2):
+        port=reserve_port()
+        log=folder/f'relay-{attempt}.log'
+        with log.open('wb') as stream:
+            child=subprocess.Popen([str(relay),'--bind','127.0.0.1','--port',str(port),'--discovery-port','0'],
+                cwd=folder,stdout=stream,stderr=subprocess.STDOUT)
+        deadline=time.monotonic()+8
+        ready=f'native server listening 127.0.0.1:{port} '.encode()
+        while time.monotonic()<deadline and child.poll() is None:
+            if ready in log.read_bytes():
+                return child,port
+            time.sleep(.025)
+        stop(child)
+        error=log.read_text(errors='replace')
+        if not any(s in error.lower() for s in ('address already in use','only one usage of each socket address')):
+            raise RuntimeError('Relay startup failed: '+error[:500])
+    raise RuntimeError('Relay could not obtain a unique port.')
+
+def compile_fixture(compiler,source,exe,folder,log):
+    is_cl=Path(compiler).stem.lower() in ('cl','clang-cl')
+    if is_cl:
+        args=[compiler,'/nologo','/std:c++20','/EHsc','/utf-8','/DNOMINMAX','/DWIN32_LEAN_AND_ME',
+              '/D_WIN32_WINNT=0x0A00',str(source),'/Fe:'+str(exe)]
+    else:
+        args=[compiler,'-std=c++20','-pthread',str(source),'-o',str(exe)]
+        if os.name=='nt':args+=['-lws2_32']
+    subprocess.run(args,cwd=folder,stdout=log,stderr=subprocess.STDOUT,check=True,timeout=180)
+
+def test_fixture(name,compiler,relay,root):
+    folder=root/name;folder.mkdir()
+    exe=folder/(name+('.exe' if os.name=='nt' else ''))
+    logpath=folder/'test.log'
+    child=None
+    started=time.monotonic()
+    try:
+        with logpath.open('wb') as log:
+            compile_fixture(compiler,ROOT/'tests'/f'{name}.cpp',exe,folder,log)
+            args=[str(exe)]
+            if name in NETWORK:
+                child,port=start_relay(relay,folder);args.append(str(port))
+                if name=='lan_menu_connection_test': args.append(str(folder/'menu-request.txt'))
+            subprocess.run(args,cwd=folder,stdout=log,stderr=subprocess.STDOUT,check=True,
+                timeout=120 if name in NETWORK else 40)
+        return {'name':name,'passed':True,'seconds':round(time.monotonic()-started,2)}
+    except (OSError,RuntimeError,subprocess.SubprocessError) as error:
+        return {'name':name,'passed':False,'seconds':round(time.monotonic()-started,2),
+                'error':str(error),'log':logpath.read_text(errors='replace')[-6000:] if logpath.exists() else ''}
+    finally:
+        if child:stop(child)
+
+def main():
+    parser=argparse.ArgumentParser(description=__doc__)
+    parser.add_argument('--list',action='store_true',help='List portable cases without running them.')
+    parser.add_argument('--case',action='append',choices=TESTS,help='Run selected case(s), otherwise all.')
+    parser.add_argument('--jobs',type=int,default=3,choices=range(1,5),help='Bounded parallel fixtures (1-4).')
+    parser.add_argument('--compiler',default='cl' if os.name=='nt' else 'c++',help='C++20 compiler; Windows requires VS Developer PowerShell.')
+    parser.add_argument('--report',type=Path,help='Save JSON report (no game or personal data).')
+    args=parser.parse_args()
+    if args.list:
+        for case in TESTS:print(case)
+        return 0
+    cases=list(dict.fromkeys(args.case or TESTS))
+    compiler=shutil.which(args.compiler)
+    if compiler is None:parser.error('C++20 compiler not available; on Windows use a VS Developer PowerShell.')
+    if shutil.which('go') is None:parser.error('Go toolchain required.')
+    with tempfile.TemporaryDirectory(prefix='ll-native-regressions-') as name:
+        work=Path(name)
+        relay=work/('relay.exe' if os.name=='nt' else 'relay')
+        if any(c in NETWORK for c in cases):
+            subprocess.run(['go','build','-trimpath','-o',str(relay),'.'],cwd=ROOT/'dedicated-server',check=True,timeout=180)
+        results=[]
+        with concurrent.futures.ThreadPoolExecutor(max_workers=args.jobs) as pool:
+            futures=[pool.submit(test_fixture,case,compiler,relay,work) for case in cases]
+            for future in concurrent.futures.as_completed(futures):
+                result=future.result();results.append(result)
+                print(('PASS' if result['passed'] else 'FAIL'),result['name'],flush=True)
+                if not result['passed']:print(result['error'],result['log'],flush=True)
+        results.sort(key=lambda result:cases.index(result['name']))
+        report={'suite':'portableNativeLoopback','total':len(results),'passed':sum(r['passed'] for r in results),'cases':results,
+                'actualGameplayVerified':False}
+        if args.report:
+            args.report.write_text(json.dumps(report,indent=2)+'\n',encoding='utf-8')
+        print(f"{report['passed']}/{report['total']} portable fixtures passed; actual GTA gameplay not verified.")
+        return 0 if report['passed']==report['total'] else 1
+
+if __name__=='__main__':
+    raise SystemExit(main())

@@ -18,3 +18,7 @@ The next GitHub release is 1.0.0 only, not an RC or a patch release. This is the
 | Packaging | Internal CI only throughout development, verified version/payload manifest and hashes, tested installers on both platforms, final exact commit tagged after full acceptance. |
 
 Use the same original game assets from each owner's lawful installed game. The proprietary engine/game files are not included. Development should avoid copying source portions unless compatible license, copyright and notices have been verified.
+
+## One-command portable regression suite
+
+Run `python3 tests/run_native_regressions.py --jobs 3` from the checkout with Go and a C++20 compiler. A Windows VS Developer PowerShell can select `--compiler cl`. The harness compiles the exact local Go relay and portable C++ cases, binds only 127.0.0.1 with discovery disabled, waits for actual readiness, and reaps each temporary child. Use `--list` or repeated `--case <name>` for targeted reruns; `--report <path>` saves a test-only JSON report. A green report is a no-game regression result, never approval for a GTA release.

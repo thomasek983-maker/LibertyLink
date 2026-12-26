@@ -244,7 +244,6 @@ function App() {
   }
 
   function patch(partial: Partial<Settings>) { void save({ ...settings, ...partial }); }
-  function patchRules(partial: Partial<ServerRules>) { patch({ serverRules: { ...settings.serverRules, ...partial } }); }
 
   async function scan() {
     if (busy) return;
@@ -311,14 +310,14 @@ function App() {
   }
 
   async function hostServer() {
-    if (busy || serverStatus.running || !trustedLanAddress(settings.bindIp) || !interfaces.some(item=>item.ip===settings.bindIp) || !Number.isInteger(settings.port) || settings.port < 1024 || settings.port > 65535) return;
+    if (busy || serverStatus.running || !trustedLanAddress(settings.bindIp) || !interfaces.some(item=>item.ip===settings.bindIp) || !Number.isInteger(settings.port) || settings.port < 1024 || settings.port > 65535 || settings.port === 27891) return;
     setBusy("host");
     try {
       const result = await invoke<HostResult>("host_server", {
-        name: settings.serverRules.serverName,
+        name: defaults.serverRules.serverName,
         bindIp: settings.bindIp,
         port: settings.port,
-        rules: { ...settings.serverRules, public:false }
+        rules: { ...defaults.serverRules, public:false }
       });
       setServerStatus({ running: true, pid: result.pid });
       setSettings(current => ({ ...current, host: settings.bindIp }));
@@ -326,7 +325,7 @@ function App() {
       notify("LAN server started");
       setHostOpen(false);
       await discoverLan(settings.bindIp);
-      if (!result.rulesEnforced) log("Note: gameplay rule enforcement is not available in the current LLN3 relay.");
+      if (!result.rulesEnforced) log("LAN started. Host gameplay permissions are managed in F10.");
     } catch (error) { log("Host failed: " + String(error)); notify("Could not host: " + String(error)); }
     finally { setBusy(""); }
   }
@@ -501,7 +500,7 @@ function App() {
                 <Field label="GAME PORT"><input type="number" value={settings.port} onChange={e => patch({ port: Number(e.target.value) || 27890 })} /></Field>
                 {diagnostic ? <div className="diagnostic-stack">
                   <div className="diagnostic-head"><div className={"diagnostic-icon " + (diagnostic.success ? "good" : "bad")}>{diagnostic.success ? <CheckCircle2 size={20} /> : <XCircle size={20} />}</div><div><strong>{diagnostic.success ? "Preflight passed" : "Preflight failed"}</strong><span>Protocol: {diagnostic.protocol}</span></div></div>
-                  <DiagnosticRow title="UDP 27890 · GAME" item={diagnostic.gamePort} />
+                  <DiagnosticRow title={`UDP ${diagnosticRun?.port ?? settings.port} · GAME`} item={diagnostic.gamePort} />
                   <DiagnosticRow title="UDP 27891 · DISCOVERY" item={diagnostic.discoveryPort} />
                   {(diagnostic.recommendations || []).map((item, i) => <div className="recommendation" key={i}><AlertTriangle size={14} />{item}</div>)}
                 </div> : <EmptyState icon={<Activity size={20} />} title="No diagnostic report" detail="Run a test to check the LLN3 handshake and discovery port." />}
@@ -546,7 +545,7 @@ function App() {
       </main>
 
       <AnimatePresence>{toast && <motion.div className="toast" initial={{ opacity: 0, y: 12 }} animate={{ opacity: 1, y: 0 }} exit={{ opacity: 0, y: 8 }}><CheckCircle2 size={16} />{toast}</motion.div>}</AnimatePresence>
-      <AnimatePresence>{hostOpen && <HostWizard settings={settings} interfaces={interfaces} patch={patch} patchRules={patchRules} onClose={() => setHostOpen(false)} onHost={() => void hostServer()} busy={busy === "host"} />}</AnimatePresence>
+      <AnimatePresence>{hostOpen && <HostWizard settings={settings} interfaces={interfaces} patch={patch} onClose={() => setHostOpen(false)} onHost={() => void hostServer()} busy={busy === "host"} />}</AnimatePresence>
     </div>
   );
 }
@@ -594,11 +593,9 @@ function ToggleRow({ title, detail, value, onChange }: { title: string; detail: 
 function AboutItem({ icon, label, value }: { icon: React.ReactNode; label: string; value: string }) {
   return <div className="about-item"><span>{icon}</span><small>{label}</small><strong>{value}</strong></div>;
 }
-function HostWizard({ settings, interfaces, patch, patchRules, onClose, onHost, busy }: { settings: Settings; interfaces: InterfaceInfo[]; patch: (partial:Partial<Settings>)=>void; patchRules: (partial: Partial<ServerRules>) => void; onClose: () => void; onHost: () => void; busy: boolean }) {
-  const rules = settings.serverRules;
-  const [advanced,setAdvanced]=useState(false);
+function HostWizard({ settings, interfaces, patch, onClose, onHost, busy }: { settings: Settings; interfaces: InterfaceInfo[]; patch: (partial:Partial<Settings>)=>void; onClose: () => void; onHost: () => void; busy: boolean }) {
   const tr = (en:string,cs:string)=>settings.language==="cs"?cs:en;
-  const ready=trustedLanAddress(settings.bindIp) && interfaces.some(item=>item.ip===settings.bindIp) && Number.isInteger(settings.port) && settings.port>=1024 && settings.port<=65535;
+  const ready=trustedLanAddress(settings.bindIp) && interfaces.some(item=>item.ip===settings.bindIp) && Number.isInteger(settings.port) && settings.port>=1024 && settings.port<=65535 && settings.port!==27891;
   return <motion.div className="modal-backdrop" initial={{ opacity: 0 }} animate={{ opacity: 1 }} exit={{ opacity: 0 }} onMouseDown={event => { if (!busy && event.target === event.currentTarget) onClose(); }}>
     <motion.div className="host-modal" role="dialog" aria-modal="true" aria-label={tr("Host LAN","Hostovat LAN")} initial={{ opacity: 0, y: 18, scale: .98 }} animate={{ opacity: 1, y: 0, scale: 1 }} exit={{ opacity: 0, y: 12, scale: .98 }}>
       <div className="modal-head"><div><div className="eyebrow">{tr("PRIVATE LAN ONLY","POUZE PRIVÁTNÍ LAN")}</div><h2>{tr("Host LAN server","Hostovat LAN server")}</h2><p>{tr("Start a local relay for friends. This is not a public Community server.","Spusť lokální server pro kamarády. Nejde o veřejný komunitní server.")}</p></div><button className="icon-button" disabled={busy} aria-label={tr("Close","Zavřít")} onClick={onClose}><X size={18}/></button></div>
@@ -606,17 +603,12 @@ function HostWizard({ settings, interfaces, patch, patchRules, onClose, onHost, 
         <Field label={tr("PRIVATE NETWORK INTERFACE","PRIVÁTNÍ SÍŤOVÝ ADAPTÉR")}><select disabled={busy} value={settings.bindIp} onChange={event=>patch({bindIp:event.target.value})}><option value="">{tr("Choose interface","Vyber adaptér")}</option>{interfaces.filter(item=>trustedLanAddress(item.ip)).map(item=><option key={item.ip} value={item.ip}>{item.ip} — {item.name}</option>)}</select></Field>
         <Field label="PORT"><input disabled={busy} value={settings.port || ""} type="number" min={1024} max={65535} onChange={event=>patch({port:Number(event.target.value)})}/></Field>
         {ready && <div className="notice-box"><Network size={16}/><span>{tr("Give friends this private address after starting:","Po spuštění pošli kamarádům tuto privátní adresu:")} <strong>{settings.bindIp}:{settings.port}</strong></span></div>}
-        <button className="button button-secondary server-connect-button" aria-expanded={advanced} onClick={()=>setAdvanced(value=>!value)} disabled={busy}><SlidersHorizontal size={15}/>{tr("Advanced profile presets (not enforced)","Pokročilé předvolby (nevynucují se)")}</button>
-        {advanced && <div className="rule-block">
-          <Field label={tr("LOCAL PRESET NAME","NÁZEV LOKÁLNÍ PŘEDVOLBY")}><input disabled={busy} value={rules.serverName} onChange={e => patchRules({ serverName: e.target.value })} maxLength={40} /></Field>
-          <Field label={tr("MAX PLAYERS PRESET","PŘEDVOLBA MAX. HRÁČŮ")}><select disabled={busy} value={rules.maxPlayers} onChange={e=>patchRules({maxPlayers:Number(e.target.value)})}><option value={2}>2</option><option value={3}>3</option><option value={4}>4</option></select></Field>
-          <ToggleRow title="Allow cheats" detail="Saved preference only." value={rules.allowCheats} onChange={value => !busy && patchRules({ allowCheats: value })} />
-          <Field label="CHEAT PERMISSIONS"><select disabled={busy} value={rules.cheatPermission} onChange={e => patchRules({ cheatPermission: e.target.value })}><option>Host only</option><option>Administrators only</option><option>Everyone</option><option>Disabled</option></select></Field>
-          <ToggleRow title="PvP enabled" detail="Saved preference only." value={rules.pvp} onChange={value => !busy && patchRules({ pvp: value })} />
-          <ToggleRow title="Friendly fire" detail="Saved preference only." value={rules.friendlyFire} onChange={value => !busy && patchRules({ friendlyFire: value })} />
-          <ToggleRow title="Shared wanted level" detail="Saved preference only." value={rules.sharedWantedLevel} onChange={value => !busy && patchRules({ sharedWantedLevel: value })} />
-          <div className="notice-box"><AlertTriangle size={17}/><span>{tr("The LLN3 relay does not yet enforce these presets. Do not treat them as active gameplay rules.","LLN3 server zatím tyto předvolby nevynucuje. Nejde o aktivní herní pravidla.")}</span></div>
-        </div>}
+        {settings.port===27891 && <div className="notice-box" role="alert"><AlertTriangle size={17}/><span>{tr("Port 27891 is reserved for LAN discovery. Choose another game port.","Port 27891 slouží k vyhledávání LAN. Zvol jiný herní port.")}</span></div>}
+        <div className="host-session-summary">
+          <div><Users size={18}/><span><strong>{tr("4 player slots","4 místa pro hráče")}</strong><small>{tr("Current LLN3 capacity","Aktuální kapacita LLN3")}</small></span></div>
+          <div><ShieldCheck size={18}/><span><strong>{tr("Host permissions · F10","Oprávnění hostitele · F10")}</strong><small>{tr("Grant/revoke individual rights in the game","Práva jednotlivým hráčům nastavíš přímo ve hře")}</small></span></div>
+          <div><Gamepad2 size={18}/><span><strong>{tr("Activities · F3","Aktivity · F3")}</strong><small>{tr("Choose supported private LAN modes in game","Podporované privátní LAN režimy vybereš ve hře")}</small></span></div>
+        </div>
       </div>
       <div className="modal-footer"><button className="button button-secondary" disabled={busy} onClick={onClose}>{tr("CANCEL","ZRUŠIT")}</button><button className="button button-primary" disabled={busy || !ready} onClick={onHost}>{busy ? tr("STARTING…","SPOUŠTÍM…") : tr("START LAN SERVER","SPUSTIT LAN SERVER")} <ArrowRight size={15}/></button></div>
     </motion.div>

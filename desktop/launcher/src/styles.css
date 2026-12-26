@@ -73,3 +73,6 @@
 .community-account-preference label{flex:1}
 .community-stats{grid-template-columns:repeat(2,minmax(0,1fr))}
 @media(max-width:1180px){.community-account-fields.password-fields{grid-template-columns:1fr}}
+
+/* Show only active capabilities in the LAN host dialog; no inert presets. */
+.host-session-summary{display:grid;gap:8px;margin-top:12px}.host-session-summary>div{display:flex;align-items:center;gap:12px;padding:12px 14px;border:1px solid var(--border,#30383b);background:rgba(255,255,255,.025);border-radius:8px}.host-session-summary>div>svg{color:var(--accent,#2dd4a4);flex:none}.host-session-summary>div>span{display:flex;flex-direction:column;gap:4px;min-width:0}.host-session-summary strong{font-size:13px;font-weight:650}.host-session-summary small{font-size:11px;color:var(--muted,#a1a1aa);line-height:1.35}

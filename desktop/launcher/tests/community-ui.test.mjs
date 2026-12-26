@@ -148,13 +148,12 @@ test("integrated dashboard uses only explicit native LAN Play/Install and never 
     assert.ok(calls.some(x=>x.name==="discover_servers" && x.args.target==="192.168.10.3"),"startup discovers the saved target");
     button("Host LAN").click();
     const modal=await waitFor(()=>w.document.querySelector('[role="dialog"]'));
-    assert.equal(modal.querySelector(".rule-block"),null,"advanced host presets collapsed by default");
     assert.ok(modal.textContent.includes("PRIVATE LAN ONLY"));
+    assert.ok(modal.textContent.includes("4 player slots"));
+    assert.ok(modal.textContent.includes("Host permissions · F10"));
+    assert.ok(modal.textContent.includes("Activities · F3"));
+    assert.equal(modal.querySelector(".rule-block"),null,"no saved-only gameplay toggles masquerade as real rules");
     assert.ok(!calls.some(x=>x.name==="host_server"),"opening host settings never starts a relay");
-    button("Advanced profile presets (not enforced)").click();
-    await waitFor(()=>modal.querySelector(".rule-block"));
-    assert.equal(modal.querySelector('option[value="public"]'),null,"no unsupported public option");
-    button("Advanced profile presets (not enforced)").click();
     button("START LAN SERVER").click();
     await waitFor(()=>calls.some(x=>x.name==="host_server"));
     const hostCall=calls.find(x=>x.name==="host_server");
