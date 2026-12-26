@@ -752,29 +752,41 @@ inline bool accept_acl_state(ACLState& current,ACLState next,HostStoryState host
 // A successful UDP send is not confirmation: wait for authoritative state
 // before composing another full-mask update from it. Polls remain independent.
 enum class ACLWriteStatus:uint8_t {Idle,Pending,Confirmed,Unconfirmed};
+inline bool acl_matches_write(const ACLState& state,ACLCommand command,uint16_t mask,uint64_t target){
+ if(command==ACLCommand::SetDefault)return state.default_rights==mask;
+ for(size_t i=0;i<state.count;i++)if(state.rows[i].id==target){const auto& row=state.rows[i];
+  return command==ACLCommand::ClearPlayer?!row.override_set:(row.override_set&&row.configured==mask);
+ }
+ return false;
+}
 struct ACLWrite {
  ACLWriteStatus result=ACLWriteStatus::Idle;
- uint64_t host=0,target=0;uint32_t epoch=0;uint16_t mask=0;
+ uint64_t host=0,target=0;uint32_t epoch=0,base_revision=0;uint16_t mask=0;
  ACLCommand command=ACLCommand::Poll;Clock::time_point sent{};
  ACLWriteStatus status(const HostStoryState& h,uint64_t self,Clock::time_point now)const{
   if(result==ACLWriteStatus::Idle)return result;
-  if(!self||host!=self||host!=h.id||epoch!=h.epoch)return ACLWriteStatus::Unconfirmed;
+  if(!self||host!=self||host!=h.id||epoch!=h.epoch)
+   return result==ACLWriteStatus::Confirmed?ACLWriteStatus::Idle:ACLWriteStatus::Unconfirmed;
   if(result==ACLWriteStatus::Pending&&(now<sent||now-sent>=std::chrono::seconds(2)))return ACLWriteStatus::Unconfirmed;
   return result;
  }
- void begin(const HostStoryState& h,ACLCommand cmd,uint16_t value,uint64_t id,Clock::time_point now){
-  result=ACLWriteStatus::Pending;host=h.id;epoch=h.epoch;command=cmd;mask=value;target=id;sent=now;
+ bool allows_edits(const HostStoryState& h,uint64_t self,Clock::time_point now)const{
+  const auto current=status(h,self,now);
+  return current==ACLWriteStatus::Idle||current==ACLWriteStatus::Confirmed;
+ }
+ void begin(const HostStoryState& h,uint32_t revision,ACLCommand cmd,uint16_t value,uint64_t id,Clock::time_point now){
+  result=ACLWriteStatus::Pending;host=h.id;epoch=h.epoch;base_revision=revision;command=cmd;mask=value;target=id;sent=now;
  }
  void observe(const ACLState& state,const HostStoryState& h,uint64_t self,Clock::time_point now){
-  if(result!=ACLWriteStatus::Pending)return;
-  if(status(h,self,now)!=ACLWriteStatus::Pending){result=ACLWriteStatus::Unconfirmed;return;}
+  if(result!=ACLWriteStatus::Pending&&result!=ACLWriteStatus::Unconfirmed)return;
+  if(!self||host!=self||host!=h.id||epoch!=h.epoch||now<sent){result=ACLWriteStatus::Unconfirmed;return;}
+  if(status(h,self,now)==ACLWriteStatus::Unconfirmed)result=ACLWriteStatus::Unconfirmed;
   if(state.host!=host||state.epoch!=epoch||state.recipient!=self)return;
-  bool matched=false;
-  if(command==ACLCommand::SetDefault)matched=state.default_rights==mask;
-  else for(size_t i=0;i<state.count;i++)if(state.rows[i].id==target){const auto& row=state.rows[i];
-   matched=command==ACLCommand::ClearPlayer?!row.override_set:(row.override_set&&row.configured==mask);break;
-  }
-  if(matched)result=ACLWriteStatus::Confirmed;
+  // A queued heartbeat can arrive much later and refresh seen without
+  // witnessing a mutation. Require a newer authoritative revision and the
+  // requested result before unlocking. A timeout is not write permission.
+  if(int32_t(state.revision-base_revision)>0&&acl_matches_write(state,command,mask,target))
+   result=ACLWriteStatus::Confirmed;
  }
 };
 
@@ -1196,11 +1208,20 @@ class Client {
  bool send_acl(ACLCommand cmd,Clock::time_point now,uint16_t mask=0,uint64_t target=0){
   const auto h=story(now);const auto a=host_permissions(now);
   if(fd==invalid||!own||!connected(now)||!h.id||(acl_sent!=Clock::time_point{}&&now-acl_sent<std::chrono::milliseconds(100)))return false;
-  if(cmd!=ACLCommand::Poll&&(h.id!=own||!a.supported||(mask&~a.supported)||acl_write_status(now)==ACLWriteStatus::Pending))return false;
+  if(cmd!=ACLCommand::Poll){
+   if(h.id!=own||!a.supported||(mask&~a.supported)||!acl_write_.allows_edits(h,own,now))return false;
+   // No-op edits cannot advance the server revision and would unnecessarily
+   // lock the editor. Target edits also require an authoritative roster row.
+   if(acl_matches_write(a,cmd,mask,target))return false;
+   if(cmd==ACLCommand::SetPlayer||cmd==ACLCommand::ClearPlayer){
+    bool found=false;for(size_t i=0;i<a.count;i++)if(a.rows[i].id==target){found=true;break;}
+    if(!found)return false;
+   }
+  }
   ModulePacket b{};uint32_t sequence=acl_seq+1;if(!sequence)sequence=1;
   if(!acl_request(b,own,sequence,h.epoch,cmd,mask,target))return false;
   if(send(fd,reinterpret_cast<const char*>(b.data()),static_cast<int>(b.size()),0)!=static_cast<int>(b.size()))return false;
-  acl_seq=sequence;acl_sent=now;if(cmd!=ACLCommand::Poll)acl_write_.begin(h,cmd,mask,target,now);return true;
+  acl_seq=sequence;acl_sent=now;if(cmd!=ACLCommand::Poll)acl_write_.begin(h,a.revision,cmd,mask,target,now);return true;
  }
  bool chat_ready(Clock::time_point now)const{return fd!=invalid&&own&&connected(now)&&chat_.ready(now);}
  const llmp_social::Session& social()const{return social_;}

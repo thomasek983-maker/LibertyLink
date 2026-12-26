@@ -376,7 +376,7 @@ class Menu {
   const auto acl=client.host_permissions(now);
   const bool own_acl=connected&&acl.host&&acl.host==client.identity()&&acl.supported;
   const auto write_view=permission_write_view(client,now);
-  const bool permission_pending=write_view==WriteView::Pending;
+  const bool permission_locked=write_view==WriteView::Pending||write_view==WriteView::Unconfirmed;
   if(own_acl&&kick_target_&&client.kick_confirmed(kick_target_,now)){notice_=czech_ui()?"Server odebral hrace":"Player removed by server";kick_target_=0;}
   if(own_acl&&kick_target_&&client.kick_unconfirmed(kick_target_,now)){notice_=czech_ui()?"Odebrani nepotvrzeno; vysledek neznamy":"No removal confirmation; outcome unknown";kick_target_=0;}
   const auto label=[](const char* en,const char* cs){return czech_ui()?std::string(cs):std::string(en);};
@@ -481,9 +481,9 @@ class Menu {
    subtitle=own_acl?label("HOST / LAN PERMISSIONS","HOSTITEL / OPRAVNENI LAN"):label("YOUR TRAINER PERMISSIONS","TVA OPRAVNENI TRAINERU");
    if(!acl.supported)rows.push_back({label("Waiting for compatible server","Cekam na kompatibilni server"),label("Trainer locked until permission arrives","Trainer zamcen do potvrzeni"),0});
    else if(own_acl){
-    rows.push_back({label("Default: heal + armour","Vychozi: zivot a vesta"),state_label(acl.default_rights,aclHeal),permission_pending?0:ACLDefaultHeal});
-    rows.push_back({label("Default: repair own car","Vychozi: oprava vlastniho auta"),state_label(acl.default_rights,aclVehicle),permission_pending?0:ACLDefaultVehicle});
-    rows.push_back({label("Default: equip unarmed","Vychozi: schovat zbran"),state_label(acl.default_rights,aclUnarmed),permission_pending?0:ACLDefaultUnarmed});
+    rows.push_back({label("Default: heal + armour","Vychozi: zivot a vesta"),state_label(acl.default_rights,aclHeal),permission_locked?0:ACLDefaultHeal});
+    rows.push_back({label("Default: repair own car","Vychozi: oprava vlastniho auta"),state_label(acl.default_rights,aclVehicle),permission_locked?0:ACLDefaultVehicle});
+    rows.push_back({label("Default: equip unarmed","Vychozi: schovat zbran"),state_label(acl.default_rights,aclUnarmed),permission_locked?0:ACLDefaultUnarmed});
     for(size_t i=0;i<acl.count;++i){const auto& r=acl.rows[i];rows.push_back({acl_name(r.id),r.override_set?label("Individual permissions","Vlastni opravneni"):label("Inherits default","Dedi vychozi"),ACLChoose+int(i)});}
    }else{
     rows.push_back({label("Heal + armour","Zivot a vesta"),state_label(acl.rights,aclHeal),0});
@@ -495,7 +495,7 @@ class Menu {
   }else if(page==PlayerPermissions){
    subtitle=selected_acl?acl_name(selected_acl->id):label("Player left","Hrac se odpojil");
    if(own_acl&&selected_acl){
-    rows={{label("Heal + armour","Zivot a vesta"),state_label(selected_acl->configured,aclHeal),permission_pending?0:ACLPlayerHeal},{label("Repair own car","Oprava vlastniho auta"),state_label(selected_acl->configured,aclVehicle),permission_pending?0:ACLPlayerVehicle},{label("Equip unarmed","Schovat zbran"),state_label(selected_acl->configured,aclUnarmed),permission_pending?0:ACLPlayerUnarmed},{label("Inherit server default","Dedit vychozi server"),selected_acl->override_set?label("Individual override","Vlastni nastaveni"):label("Already inherited","Jiz dedi"),permission_pending?0:ACLPlayerInherit}};
+    rows={{label("Heal + armour","Zivot a vesta"),state_label(selected_acl->configured,aclHeal),permission_locked?0:ACLPlayerHeal},{label("Repair own car","Oprava vlastniho auta"),state_label(selected_acl->configured,aclVehicle),permission_locked?0:ACLPlayerVehicle},{label("Equip unarmed","Schovat zbran"),state_label(selected_acl->configured,aclUnarmed),permission_locked?0:ACLPlayerUnarmed},{label("Inherit server default","Dedit vychozi server"),selected_acl->override_set?label("Individual override","Vlastni nastaveni"):label("Already inherited","Jiz dedi"),(permission_locked||!selected_acl->override_set)?0:ACLPlayerInherit}};
    }
    if(own_acl&&selected_acl&&selected_acl->id!=client.identity())rows.push_back({label("Remove player from LAN session","Odebrat hrace z LAN relace"),label("Requires confirmation; not a ban","Vyzaduje potvrzeni; nejde o ban"),KickOpen});
    rows.push_back({"Back",label("Host settings","Nastaveni serveru"),Back});
@@ -633,10 +633,10 @@ class Menu {
   if(presented_page==HostSettings||presented_page==PlayerPermissions){
    if(write_view==WriteView::Pending)shown_notice=label("Permission request sent","Zmena opravneni odeslana");
    else if(write_view==WriteView::Confirmed)shown_notice=label("Permission confirmed by server","Opravneni potvrzeno serverem");
-   else if(write_view==WriteView::Unconfirmed)shown_notice=label("Permission not confirmed; refresh or retry","Opravneni nepotvrzeno; obnov nebo zkus znovu");
+   else if(write_view==WriteView::Unconfirmed)shown_notice=label("Permission unconfirmed; reconnect to edit","Opravneni nepotvrzeno; pripoj se znovu");
   }
   if(!shown_notice.empty())text(x+.030f,y+.720f,shown_notice,.23f,244,190,106);
-  if(permission_pending&&(presented_page==HostSettings||presented_page==PlayerPermissions))
+  if(write_view==WriteView::Pending&&(presented_page==HostSettings||presented_page==PlayerPermissions))
    text(x+.410f,y+.720f,label("Awaiting server confirmation","Cekam na potvrzeni serveru"),.23f,181,187,191);
   rect(x+.028f,y+.758f,w-.056f,.002f,73,75,77,alpha(200));
   text(x+.030f,y+.773f,top_level(presented_page)?label("LEFT/RIGHT  TABS   UP/DOWN  SELECT   ENTER  OPEN","VLEVO/VPRAVO ZALOZKY   NAHORU/DOLU VYBER   ENTER OTEVRIT"):label("UP/DOWN  SELECT   ENTER  OPEN   BACKSPACE  BACK","NAHORU/DOLU VYBER   ENTER OTEVRIT   BACKSPACE ZPET"),.21f,185,190,195);
