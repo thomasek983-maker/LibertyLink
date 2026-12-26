@@ -76,7 +76,7 @@ private final class LLFixtureOpenSSLChannel: LLFixtureChannel {
 }
 #endif
 
-private func llRunNative(_ path:String,transport:LLFixtureTransport)throws{
+private func llRunNative(_ path:String,transport:LLFixtureTransport,rendered:Bool)throws{
     var fd:[Int32]=[-1,-1]
 #if os(Linux)
     let stream=Int32(SOCK_STREAM.rawValue)
@@ -93,7 +93,7 @@ private func llRunNative(_ path:String,transport:LLFixtureTransport)throws{
     guard flags>=0,fcntl(fd[1],F_SETFL,flags & ~O_NONBLOCK)==0 else {throw LLFixtureFailure.unavailable}
     let child=Process()
     child.executableURL=URL(fileURLWithPath:path)
-    child.arguments=[String(getpid())]
+    child.arguments=[String(getpid())]+(rendered ? ["rendered"] : [])
     child.environment=["PATH":"/usr/bin:/bin"]
     child.standardInput=inherited;child.standardOutput=inherited;child.standardError=FileHandle.nullDevice
     try child.run();try inherited.close()
@@ -112,7 +112,8 @@ private func llRunNative(_ path:String,transport:LLFixtureTransport)throws{
     }
     private static func run()throws{
         let args=CommandLine.arguments
-        guard args.count==6,let api=UInt16(args[1]),let relay=UInt16(args[2]),api>=1024,relay>=1024,api != relay,
+        let rendered=args.count==7&&args[6]=="--rendered"
+        guard (args.count==6||rendered),let api=UInt16(args[1]),let relay=UInt16(args[2]),api>=1024,relay>=1024,api != relay,
               let account=readLine(),let bearer=readLine(),llFixtureOpaque(bearer),llFixtureID(account,.ownership) else {throw LLFixtureFailure.invalid}
 #if os(macOS)
         let der=try Data(contentsOf:URL(fileURLWithPath:args[3]),options:.mappedIfSafe)
@@ -137,6 +138,6 @@ private func llRunNative(_ path:String,transport:LLFixtureTransport)throws{
         let next=try transport.reconnect()
         guard next.epoch==first.epoch,next.generation>first.generation else {throw LLFixtureFailure.stale}
         Thread.sleep(forTimeInterval:0.32)
-        try llRunNative(args[5],transport:transport)
+        try llRunNative(args[5],transport:transport,rendered:rendered)
     }
 }

@@ -101,12 +101,12 @@ def main():
         stack.callback(stop_proxy)
         created=post(api,'/v1/accounts',{'username':'swift-fixture','password':secrets.token_urlsafe(24)},status=201)
         account,token=created['account']['id'],created['token']
-        def run(account_id,cert_der,pem,expect):
+        def run(account_id,cert_der,pem,expect,bearer=token,rendered=False):
             # Only stdin contains the short-lived fixture account or bearer.
-            result=subprocess.run([swift,str(https),str(relay),str(cert_der),str(pem),child],
-                                  input=account_id+'\n'+token+'\n',text=True,env={'PATH':os.environ['PATH']},
+            result=subprocess.run([swift,str(https),str(relay),str(cert_der),str(pem),child]+(['--rendered'] if rendered else []),
+                                  input=account_id+'\n'+bearer+'\n',text=True,env={'PATH':os.environ['PATH']},
                                   stdout=subprocess.PIPE,stderr=subprocess.PIPE,timeout=55)
-            assert token not in result.stdout and token not in result.stderr
+            assert bearer not in result.stdout and bearer not in result.stderr
             if expect:
                 assert result.returncode==0,(result.returncode,result.stderr)
                 print(result.stdout.strip())
@@ -114,6 +114,10 @@ def main():
                 assert result.returncode!=0,'unexpected admission'
         run(account,wrong_der,wrong,False)
         run('f'*32 if account!='f'*32 else 'e'*32,der,cert,False)
+        # Rendered fixture uses an independent account before the normal
+        # fixture retains garage-b. Every rendered virtual claim is released.
+        rendered=post(api,'/v1/accounts',{'username':'swift-rendered','password':secrets.token_urlsafe(24)},status=201)
+        run(rendered['account']['id'],der,cert,True,bearer=rendered['token'],rendered=True)
         run(account,der,cert,True)
         # A separate real TLS peer independently confirms exactly three durable
         # virtual mutations (claim apartment, claim and transfer garage) and that no raw position became reward evidence.
@@ -124,5 +128,11 @@ def main():
         assert stored['revision']==3 and stored['apartment']['id']=='unit-a' and stored['garage']['id']=='garage-b' and stored['nativeEffects'] is False
         assert command(s,9)=={'points':0,'completions':0,'best':[]}
         closed(s,b'Q')
+        observed,_,_=join(stack,ctx,api,relay,rendered['token'])
+        latest=command(observed,1)
+        assert latest['revision']==5 and latest['apartment'] is None and latest['garage'] is None
+        assert command(observed,9)=={'points':0,'completions':0,'best':[]}
+        closed(observed,b'Q')
+        print('PASS actual Swift/C++ rendered Community menu: virtual claim, garage transfer/release, no raw-pose rewards')
         print('PASS wrong cert/account refusal, exact virtual mutation and garage transfer persistence, unchanged zero reward ledger')
 if __name__=='__main__':main()

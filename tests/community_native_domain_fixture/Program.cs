@@ -64,15 +64,16 @@ internal static class NativeDomainFixture
         string c=(await Post(http,"/v1/accounts",null,new{username="NativeC",password},ct)).GetProperty("token").GetString()!;
         if(windowsPipe)
         {
-            async Task RunPipe(bool wrongPid)
+            async Task RunPipe(bool wrongPid,string token,bool rendered=false)
             {
                 await using var transport=new CommunityTransport(async (challenge,previous,t)=>
-                    (await Post(http,"/v1/entry",a,new{version=1,context="Community",server="official-community",mode="Freeroam",challenge,previous},t)).GetProperty("ticket").GetString()!,
+                    (await Post(http,"/v1/entry",token,new{version=1,context="Community",server="official-community",mode="Freeroam",challenge,previous},t)).GetProperty("ticket").GetString()!,
                     ()=>true,generationWire:true,sharedGeneration:true);
                 await transport.JoinFixtureAsync(port,ct);
                 await using var bridge=new CommunityNativePipe(transport,domainFixture:true);
                 var start=new ProcessStartInfo(cpp){UseShellExecute=false};
                 start.ArgumentList.Add(bridge.Name);start.ArgumentList.Add(Environment.ProcessId.ToString());
+                if(rendered)start.ArgumentList.Add("rendered");
                 start.Environment.Clear();
                 if(Environment.GetEnvironmentVariable("SystemRoot") is { } systemRoot)start.Environment["SystemRoot"]=systemRoot;
                 using var child=Process.Start(start)??throw new Exception("Child did not start");
@@ -92,8 +93,10 @@ internal static class NativeDomainFixture
                     if(!child.HasExited){child.Kill(entireProcessTree:true);await child.WaitForExitAsync();}
                 }
             }
-            await RunPipe(false);await RunPipe(true);
-            Console.WriteLine("PASS actual Windows CID2 named pipe and exact launcher/child PID guards");
+            await RunPipe(false,a);await RunPipe(true,a);
+            string rendered=(await Post(http,"/v1/accounts",null,new{username="RenderedD",password},ct)).GetProperty("token").GetString()!;
+            await RunPipe(false,rendered,true);
+            Console.WriteLine("PASS actual Windows CID2 named pipe and exact launcher/child PID guards; rendered Community confirmation, virtual properties and untrusted job denial");
             return;
         }
         async Task<CommunityTransport.PeerKey> Session(string token,string mode,CommunityTransport.PeerKey prior=default)
@@ -165,6 +168,11 @@ internal static class NativeDomainFixture
             return key;
         }
         var first=await Session(a,"normal");
+        // Independent disposable account: actual rendered F10 fixture sends
+        // only typed commands through the same PID-bound IPC/TLS owner.
+        string d=(await Post(http,"/v1/accounts",null,new{username="RenderedD",password},ct)).GetProperty("token").GetString()!;
+        await Session(d,"rendered");
+        Console.WriteLine("PASS actual C++ Community menu draw/confirm -> IPC/TLS: apartment, garage transfer/release, real job denial, no rewards");
         await Session(b,"other");
         await Session(a,"restored",first);
         var uncertain=await Session(c,"uncertain");

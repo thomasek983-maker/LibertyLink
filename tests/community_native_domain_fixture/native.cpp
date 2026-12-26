@@ -1,5 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-only
-#include "../../game-client/community_native_domain.h"
+#define LLCT1_NATIVE_DOMAIN_FIXTURE
+#include "rendered_menu_fixture.h"
+#include <cassert>
 #include "../../game-client/community_pipe_client.h"
 #include <sys/socket.h>
 #include <sys/un.h>
@@ -40,7 +42,8 @@ struct Client {
         auto n=40*std::size_t(t[1]);if(n&&!exact(fd,t.data()+2,n))return false;
         return decode_generation_snapshot(std::span<const std::uint8_t>(t.data(),n+2),{key.epoch,key.generation},result);
     }
-    bool exchange(const Command& c,MenuState* menu,Status& status,Reply* result=nullptr,bool fresh_pose=true){
+    bool exchange(const Command& c,MenuState* menu,Status& status,Reply* result=nullptr,bool fresh_pose=true,
+                  std::vector<std::uint8_t>* renderedFrame=nullptr){
         if(fresh_pose&&!pose())return false;
         WireCommand w{};if(!encode(c,w)||(menu&&(!menu->matches(key)||!menu->begin(c))))return false;
         auto failed=[&](){if(menu)menu->close();return false;};
@@ -52,8 +55,10 @@ struct Client {
         auto frame=std::span<const std::uint8_t>(r.data(),HeaderSize+n);
         if(menu&&!menu->accept(frame,status))return failed();
         if(result&&!decode(frame,key,c,*result))return failed();
+        if(renderedFrame)renderedFrame->assign(frame.begin(),frame.end());
         return true;
     }
+    bool domain(const Command& c,Status& status,Reply& reply,std::vector<std::uint8_t>& frame){return exchange(c,nullptr,status,&reply,true,&frame);}
     bool quit(){std::uint8_t q='Q';return exact(fd,&q,1,true);}
 };
 Command command(Op op,std::uint64_t revision=0,std::string_view id={},std::string_view ownership={}){
@@ -64,6 +69,7 @@ Command command(Op op,std::uint64_t revision=0,std::string_view id={},std::strin
 bool check_result(Client& c,MenuState& menu,Command op,Status expect=Status::Ok){
     Status status{};return c.exchange(op,&menu,status)&&status==expect;
 }
+
 }
 int main(int argc,char**argv){
     if(argc!=4)return 1;
@@ -87,6 +93,7 @@ int main(int argc,char**argv){
     Client client(s.fd);if(!client.hello())return 7;
     MenuState menu(client.key);
     std::string_view mode=argv[3];
+    if(mode=="rendered")return rendered_fixture::rendered_flow(client)?0:43;
     if(mode=="revoked"||mode=="identity"){
         if(!client.pose())return 8;
         Status status{};

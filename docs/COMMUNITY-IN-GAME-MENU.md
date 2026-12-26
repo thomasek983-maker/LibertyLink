@@ -89,3 +89,19 @@ save isolation/permissions tests, real visual QA and platform builds. Do not
 enable Community gameplay or advertise these virtual ledger controls as a
 production game feature based solely on this fixture.
 
+
+## Real disposable control-plane round trip (still not GTA)
+
+The shared test-only `tests/community_native_domain_fixture/rendered_menu_fixture.h`
+now drives the exact C++ `Menu::frame`/draw/confirmation code from real
+server-provided CID2 replies through the existing transport owner. It does
+not supply arbitrary user credentials, commands outside the rendered rows,
+physical activity witnesses or synthetic success replies. A separate fresh
+fixture account claims and releases a virtual apartment, claims/transfers/
+releases a virtual garage, receives actual server conflict for a taxi start
+without trusted native evidence, explicitly refreshes, and retains zero
+points/completions. Ownership IDs are never rendered. The Linux explicit
+loopback TCP test against the actual C#/Go TLS/Node/SQLite stack passed; its
+hosted Unix PID, actual Windows named-pipe and Apple inherited-socket/Network
+variants have separate acceptance checks. The production menu and native game
+remain unchanged and Community stays disabled.

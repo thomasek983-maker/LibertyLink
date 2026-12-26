@@ -2,17 +2,34 @@
 // Compile only for the explicit disposable CID2 fixture, never upstream.
 #define LLCT1_NATIVE_DOMAIN_FIXTURE
 #include "../../game-client/community_pipe_client.h"
+#include "rendered_menu_fixture.h"
 #include <cwchar>
 #ifdef _WIN32
 int wmain(int argc,wchar_t** argv){
     using namespace llct1;
     using namespace llct1::domain;
-    if(argc!=3)return 1;
+    if(argc!=3&&(argc!=4||std::wcscmp(argv[3],L"rendered")!=0))return 1;
     wchar_t* end=nullptr;auto launcher=wcstoul(argv[2],&end,10);if(!launcher||!end||*end)return 2;
     PipeClient pipe;
     if(!pipe.connect(argv[1],launcher,true,true))return 3;
     Snapshot p{};if(!pipe.exchange({0,0,0},p)||!p.self.valid())return 4;
     MenuState menu({p.self.epoch,p.self.generation});
+    if(argc==4){
+        struct Transport {
+            PipeClient& pipe; Key key; MenuState shadow;
+            explicit Transport(PipeClient& p,Key k):pipe(p),key(k),shadow(k){}
+            bool domain(const Command& c,Status& status,Reply& reply,std::vector<std::uint8_t>& frame){
+                Snapshot pose{};
+                std::array<std::uint8_t,HeaderSize+MaxBody> raw{};std::size_t size=0;
+                if(!pipe.exchange({0,0,0},pose)||!pipe.domain_exchange(c,shadow,status,raw,&size)||!size)return false;
+                const auto bytes=std::span<const std::uint8_t>(raw.data(),size);
+                if(!decode(bytes,key,c,reply))return false;
+                frame.assign(bytes.begin(),bytes.end());return true;
+            }
+            bool quit(){pipe.leave();shadow.close();return true;}
+        } rendered(pipe,{p.self.epoch,p.self.generation});
+        return rendered_fixture::rendered_flow(rendered)?0:16;
+    }
     auto exchange=[&](Command c){
         Status status{};return pipe.exchange({0,0,0},p)&&pipe.domain_exchange(c,menu,status)&&status==Status::Ok;
     };

@@ -7,6 +7,7 @@
 #include <span>
 #include <string_view>
 #ifdef LLCT1_NATIVE_DOMAIN_FIXTURE
+#include <algorithm>
 #include "community_native_domain.h"
 #endif
 
@@ -227,12 +228,19 @@ public:
 #ifdef LLCT1_NATIVE_DOMAIN_FIXTURE
     // Dedicated CID2 worker fixture only. A generation-pinned stream has
     // one response at a time; never replay a failed or uncertain command.
-    bool domain_exchange(const domain::Command& command,domain::MenuState& menu,domain::Status& status) noexcept {
+    bool domain_exchange(const domain::Command& command,domain::MenuState& menu,domain::Status& status,
+                         std::span<std::uint8_t> fixture_reply={},std::size_t* fixture_reply_size=nullptr) noexcept {
         domain::WireCommand wire{};
         const domain::Key key{self_.epoch,self_.generation};
         if(pipe_==INVALID_HANDLE_VALUE||!generation_wire_||!domain_fixture_||!menu.matches(key)){
             menu.close();return false;
         }
+        // Optional capture is fixture-only, bounded and copies the exact
+        // response already accepted by the existing MenuState guard.
+        if(fixture_reply_size){
+            *fixture_reply_size=0;
+            if(fixture_reply.size()<domain::HeaderSize+domain::MaxBody)return false;
+        }else if(!fixture_reply.empty())return false;
         if(!domain::encode(command,wire)||!menu.begin(command))return false;
         const auto until=GetTickCount64()+3000;
         std::array<std::uint8_t,domain::HeaderSize+domain::MaxBody> response{};
@@ -247,6 +255,10 @@ public:
             i+=chunk;
         }
         if(!menu.accept(std::span<const std::uint8_t>(response.data(),domain::HeaderSize+n),status))return failed();
+        if(fixture_reply_size){
+            *fixture_reply_size=domain::HeaderSize+n;
+            std::copy_n(response.data(),*fixture_reply_size,fixture_reply.data());
+        }
         return true;
     }
 #endif

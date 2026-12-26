@@ -1,7 +1,8 @@
 // SPDX-License-Identifier: GPL-3.0-only
 // No game: Foundation launcher owns a one-use inherited socketpair. This
 // child exercises the existing CID2 typed native codec, not a new protocol.
-#include "../game-client/community_native_domain.h"
+#define LLCT1_NATIVE_DOMAIN_FIXTURE
+#include "community_native_domain_fixture/rendered_menu_fixture.h"
 #include "../game-client/community_pipe_client.h"
 #include <sys/socket.h>
 #include <sys/un.h>
@@ -70,6 +71,19 @@ struct Client{
         auto n=40*std::size_t(t[1]);if(n&&!exact(t.data()+2,n))return false;
         return decode_generation_snapshot(std::span<const std::uint8_t>(t.data(),n+2),{key.epoch,key.generation},result);
     }
+    bool domain(const Command& c,Status& status,Reply& reply,std::vector<std::uint8_t>& frame){
+        std::this_thread::sleep_for(310ms); // same bounded worker cadence, not a game thread
+        if(!pose())return false;
+        WireCommand w{};if(!encode(c,w))return false;
+        std::array<std::uint8_t,HeaderSize+MaxBody> r{};std::size_t n=0;
+        if(!exact(w.bytes.data(),w.size,true)||!exact(r.data(),HeaderSize)||
+           !header(std::span<const std::uint8_t>(r.data(),HeaderSize),key,c.op,n,status)||
+           (n&&!exact(r.data()+HeaderSize,n)))return false;
+        const auto bytes=std::span<const std::uint8_t>(r.data(),HeaderSize+n);
+        if(!decode(bytes,key,c,reply))return false;
+        frame.assign(bytes.begin(),bytes.end());return true;
+    }
+    bool quit(){std::uint8_t q='Q';return exact(&q,1,true);}
     bool exchange(MenuState& menu,const Command& c,Status expected){
         std::this_thread::sleep_for(310ms); // bounded sender cadence, never game thread
         if(!pose())return false;
@@ -83,10 +97,12 @@ struct Client{
 };
 }
 int main(int argc,char**argv){
-    if(argc!=2)return 1;
+    if(argc!=2&&(argc!=3||std::strcmp(argv[2],"rendered")!=0))return 1;
     char* end=nullptr;const auto pid=std::strtol(argv[1],&end,10);
     if(!end||*end||pid<=1||pid>0x7fffffff||!inherited(pid_t(pid)))return 2;
-    Client client;if(!client.hello())return 3;MenuState menu(client.key);
+    Client client;if(!client.hello())return 3;
+    if(argc==3)return rendered_fixture::rendered_flow(client)?0:21;
+    MenuState menu(client.key);
     if(menu.begin(command(Op::ClaimApartment,0,"unit-a")))return 4;
     if(!client.exchange(menu,command(Op::Properties),Status::Ok)||!menu.properties()||
        menu.properties()->apartment.present)return 5;
