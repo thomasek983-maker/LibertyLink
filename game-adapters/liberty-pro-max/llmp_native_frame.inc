@@ -185,6 +185,11 @@ void LLMPNativeFrame(bool trainer_toggle,bool phone_network=false) {
     auto& client=LLMPNativeClient();
     if(peer_radar_reset_pending)LLMPPeerRadarClear();
     static Menu menu;
+    static GuestPopulation guest_population;
+    GuestPopulationFrame population_frame{guest_population,[](float density){
+      for(uint32_t h:{0x540F2DF7u,0x0AA73A12u,0x073505E0u,0x010C7044u})if(!natives::Find(*g_c,h))return false;
+      for(uint32_t h:{0x540F2DF7u,0x0AA73A12u,0x073505E0u,0x010C7044u})N(h,{Bits(density)});
+      return true;}};
     const char* host=std::getenv("LLMP_NATIVE_HOST");
     unsigned port=27890;
     if(const char* v=std::getenv("LLMP_NATIVE_PORT");v&&*v){char* end=nullptr;auto p=std::strtoul(v,&end,10);if(!*end&&p>=1024&&p<=65535)port=unsigned(p);}
@@ -1294,6 +1299,12 @@ void LLMPNativeFrame(bool trainer_toggle,bool phone_network=false) {
     if(!menu.active()&&std::none_of(avatars.begin(),avatars.end(),[](const Avatar& a){return a.ped||a.car||a.ped_retire.active||a.car_retire.active;}))ever_joined=false;
     // After both replica ticks: only what this frame created, moved and read back.
     if(ambient_ped_guest||ambient_vehicle_guest_allowed(parked_allowed&&connected,client.identity(),parked_story)){auto applied=ambient_peds.verified_records();const auto cars=parked_visuals.verified_records();applied.insert(applied.end(),cars.begin(),cars.end());client.send_host_world_receipt(applied,now);}
+    if(guest_population_enabled()){const auto host_state=client.story(now);GuestPopulationProof proof{};proof.own=own;
+      proof.guest=ambient_ped_guest&&ambient_vehicle_guest_allowed(parked_allowed&&connected,client.identity(),parked_story);
+      proof.members=client.host_world_members(now).has_value();proof.live=ambient_peds.stats().live+parked_visuals.stats().live;
+      for(const auto& r:client.peers)if(host_state.id&&r.id==host_state.id){proof.host=r.goal;proof.host_fresh=remote_pose_fresh(r.seen,now);}
+      if(natives::Find(*g_c,0x62E319C6u)&&natives::Find(*g_c,0x12AA6D71u)){const uint32_t local_player=N(0x62E319C6u,{});Wr32(Out(0),0xffffffffu);N(0x12AA6D71u,{local_player,Out(0)});proof.wanted_clear=OutVal(0)==0;}
+      population_frame.want=guest_population.wanted(proof);}
     // Grant scope is evaluated from current relay state at the end of the
     // gameplay frame, after replica creation/removal and any seat transfer.
     const auto trainer_now=Clock::now();

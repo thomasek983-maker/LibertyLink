@@ -1,0 +1,33 @@
+# Third-party source used by LibertyLink
+
+LibertyLink is GPL-3.0. Adapted source keeps its own notice.
+
+| Project | Pinned revision | Licence | Used in LibertyLink |
+|---|---|---|---|
+| DanOSG/iv-coop | `c81bc1e01d70d6a92242d4b91237d253c4058317` | MIT | Windows game client base (patched at build); guest population thinning in `llmp_host_world.h`, method and constants from `src/sync/ambient_sync.cpp` |
+| Awis13/liberty-pro-max | `9bc800e54577fe1d6b11d122e1e016a362473b6e` | GPL-3.0 | Mac engine boundary (patched locally by the user) |
+| crmntt/gta-iv-coop | `74fae3e8d5fb8bbd0a9d6b71e586588307c3ab86` | GPL-3.0 | Reviewed only; no source copied so far |
+
+## iv-coop licence
+
+MIT License
+
+Copyright (c) 2026 DanOSG and contributors
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all
+copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+SOFTWARE.

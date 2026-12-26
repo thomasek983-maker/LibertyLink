@@ -143,4 +143,44 @@ inline const char* host_cut_name(HostCut c){
  switch(c){case HostCut::Idle:return "idle";case HostCut::Sent:return "sent";case HostCut::PoolRefused:return "pool refused";
  case HostCut::EntityUnreadable:return "entity unreadable";case HostCut::PoolChanged:return "pool changed";case HostCut::NotSent:return "not sent";case HostCut::NoStatus:return "no relay status";}return "unknown";
 }
+// Guest population thinning. Without it a guest sees the host's people and cars
+// on top of its own. Only the engine's density multipliers change: nothing is
+// deleted, and every frame that does not prove the need restores 1.0.
+// Method, 0.3 density, 100/130 m hysteresis and 3 s reassert adapted from
+// DanOSG/iv-coop src/sync/ambient_sync.cpp @ c81bc1e (MIT, (c) 2026 DanOSG and
+// contributors). Its off-screen deletion of local entities is not adopted.
+inline bool guest_population_enabled(){const char* v=std::getenv("LLMP_SYNC_THIN_GUEST_POPULATION");return v&&std::strcmp(v,"1")==0;}
+struct GuestPopulationProof {
+ bool guest=false;        // connected guest, host in free roam, ped and vehicle replicas allowed
+ bool members=false;      // exact membership of a complete current host cut
+ size_t live=0;           // replicas verified in this tick
+ bool wanted_clear=false; // read this frame and zero: local police stay untouched
+ Pose own{},host{};bool host_fresh=false;
+};
+class GuestPopulation {
+ bool thinned_=false;Clock::time_point asserted_{};
+public:
+ static constexpr float density=.3f,on_m=100.f,off_m=130.f;
+ bool thinned()const{return thinned_;}
+ bool wanted(const GuestPopulationProof& p)const{
+  if(!p.guest||!p.members||!p.live||!p.wanted_clear||!p.host_fresh||!valid(p.own)||!valid(p.host))return false;
+  return std::hypot(p.own.x-p.host.x,p.own.y-p.host.y,p.own.z-p.host.z)<(thinned_?off_m:on_m);
+ }
+ // set(multiplier) returns whether every density native was called. A failed
+ // restore keeps the obligation and is retried on the next frame.
+ template<class Set> void finish(bool want,Clock::time_point now,Set&& set){
+  if(want){
+   // The obligation exists before the call, also if only part of it succeeds.
+   if(!thinned_||now<asserted_||now-asserted_>=std::chrono::seconds(3)){thinned_=true;asserted_=now;(void)set(density);}
+  }else if(thinned_&&set(1.f)){thinned_=false;asserted_={};}
+ }
+};
+// Runs on every exit of the frame function, so an early return restores too.
+template<class Set> struct GuestPopulationFrame {
+ GuestPopulation& state;Set set;bool want=false;
+ GuestPopulationFrame(GuestPopulation& s,Set f):state(s),set(f){}
+ GuestPopulationFrame(const GuestPopulationFrame&)=delete;
+ GuestPopulationFrame& operator=(const GuestPopulationFrame&)=delete;
+ ~GuestPopulationFrame(){state.finish(want,Clock::now(),set);}
+};
 }

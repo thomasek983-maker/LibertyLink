@@ -246,6 +246,7 @@ save, network or Community setting:
     LLMP_SYNC_AMBIENT_PEDS=1
     LLMP_SYNC_AMBIENT_VEHICLES=1
     LLMP_WINDOWS_REPLICA_MODE=full
+    LLMP_SYNC_THIN_GUEST_POPULATION=1
 
 Mac, launcher closed first:
 
@@ -253,3 +254,12 @@ Mac, launcher closed first:
       --env LLMP_SYNC_AMBIENT_PEDS=1 --env LLMP_SYNC_AMBIENT_VEHICLES=1
 
 This is a source contract. No game run has confirmed it yet.
+
+## Guest population thinning (`LLMP_SYNC_THIN_GUEST_POPULATION=1`)
+
+Adapted from iv-coop's joiner thinning. While a guest has a proven complete host
+cut, at least one verified replica, no wanted level and the host within 100 m
+(130 m to leave), its own ped/car density multipliers are 0.3. Nothing local is
+deleted. Any frame without that proof, including early returns, sets 1.0 again;
+if the natives are unavailable the restore is retried. The effect of the
+multipliers on both game versions has not been seen in the game yet.
