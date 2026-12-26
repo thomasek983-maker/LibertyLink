@@ -26,11 +26,26 @@ Race requires both Party and Racing enabled; at least two fresh explicitly joine
 
 128 bytes, LLM1DN00 at offset 0, version 2 at 8 and event at 9 (0 idle, 1 multiplayer race, 2 solo trial). Supported module mask u16 at 10, enabled mask u16 at 12, host u64 at 16, story epoch u32 at 24, module revision u32 at 28. Recipient participating at 32 (party membership outside a trial; host only during a trial), next checkpoint index at 33, finished laps at 34, lap limit at 35, finish elapsed milliseconds u32 at 36 (0 means unfinished), race elapsed ms at 40. Coordinate kind at 44 (0 none, 1 next race checkpoint, 2 fresh host GPS); active participant count at 45 (party count outside a trial; one host during a trial). Coordinates at 48/52/56 as float32. Four bounded 16-byte party rows from offset 64, sorted by numeric peer ID: u64 id, u8 completed laps, u8 checkpoint, two reserved bytes, u32 finish elapsed milliseconds; clients may sort by finish time then progress for the display. Unused bytes are zero.
 
-The server checks newer accepted driver poses against checkpoints in order; no guest-reported scores. Trusted LAN clients can still fabricate poses, so this is not competitive anti-cheat. Race/trial state is ephemeral, times out after ten minutes, and clears on story epoch/host loss. Solo trial also clears on stale host module polling and holds its finished result for eight seconds before cleaning up. LLA1 trainer permissions remain suspended for the entire active event and result hold; overtaking the checkpoint requires a valid driver pose, not a passenger or walker. Old clients neither receive LLM1 responses nor participate. GPS uses the existing host sample and TTL, not new arbitrary client coordinates. The dependent F3 view exposes explicit host configuration, race and solo trial starts/stops, recipient-specific markers and authoritative results. It requires a verified supported driver pose for capture/start and stops local minigames while connected. Actual Mac/Windows control and visuals still require live testing before claiming final support.
+The server checks newer accepted driver poses against checkpoints in order; no guest-reported scores. Trusted LAN clients can still fabricate poses, so this is not competitive anti-cheat. Race/trial state is ephemeral, times out after ten minutes, and clears on story epoch/host loss. A party race ends without awarding progress when the original host leaves or stops polling, or fewer than two enrolled racers remain. A lost spectator does not interrupt play. With a valid host and at least two racers, the relay waits for every remaining racer to finish. The elapsed clock then freezes at the last finish. Both party races and solo trials hold results for eight seconds within the overall timeout, unless explicitly stopped or interrupted. Cleanup retains current party membership for a rematch. A solo trial also clears on stale host module polling. LLA1 trainer permissions remain suspended for the entire active event and result hold; overtaking the checkpoint requires a valid driver pose, not a passenger or walker. Old clients neither receive LLM1 responses nor participate. GPS uses the existing host sample and TTL, not new arbitrary client coordinates. The dependent F3 view exposes explicit host configuration, race and solo trial starts/stops, recipient-specific markers and authoritative results. It requires a verified supported driver pose for capture/start and stops local minigames while connected. Actual Mac/Windows control and visuals still require live testing before claiming final support.
 
 ## Validation
 
 Go tests cover strict packet parser, incompatible version, reserved fields, authority, replay, epoch reset, explicit party enrollment, driver-only ordered checkpoint progression, elapsed times, GPS, exact-host solo trial authority, spectator isolation, bounded result cleanup, trainer permission suspension and actual UDP relay start/finish/reset. Run `go test -race ./...` in dedicated-server. No game files or persistent saves are included.
+
+The two-client C++ regression uses the shared F3 menu keyboard handlers, poses acknowledged by a disposable relay, and a per-guest LAN grant. It checks completion, result timing, effective permissions, a rematch and guest loss. Run from the repository root on Linux or macOS using a free loopback port.
+
+```sh
+set -eu
+tmp=$(mktemp -d)
+(cd dedicated-server && go build -o "$tmp/relay" .)
+c++ -std=c++20 tests/f3_party_race_lifecycle.cpp -o "$tmp/f3"
+port=$(python3 -c 'import socket; s=socket.socket(socket.AF_INET,socket.SOCK_DGRAM); s.bind(("127.0.0.1",0)); print(s.getsockname()[1])')
+"$tmp/relay" --bind 127.0.0.1 --port "$port" --discovery-port 0 &
+pid=$!
+trap 'kill "$pid" 2>/dev/null || true' EXIT
+sleep 0.3
+"$tmp/f3" "$port"
+```
 
 ### Internal LLM1 v3: Cops & Robbers
 

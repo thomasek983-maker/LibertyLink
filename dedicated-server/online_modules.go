@@ -88,6 +88,9 @@ type onlineModules struct {
 	points          []modPoint
 	laps            byte
 	start           time.Time
+	raceHost        string // exact host endpoint of an active party race only
+	raceFinished    time.Time
+	raceElapsed     time.Duration
 	trialKey        string // exact host endpoint; empty for multiplayer races
 	trialFinished   time.Time
 	cops            bool
@@ -188,6 +191,9 @@ func (m *onlineModules) stop() {
 	m.vipFinished = time.Time{}
 	m.vipElapsed = 0
 	m.vipWon = false
+	m.raceHost = ""
+	m.raceFinished = time.Time{}
+	m.raceElapsed = 0
 	m.trialKey = ""
 	m.trialFinished = time.Time{}
 	m.points = nil
@@ -202,6 +208,41 @@ func (m *onlineModules) stop() {
 		m.clients[k] = c
 	}
 }
+
+// No new party enrollment is allowed during a race. Count only the
+// surviving joined racers, never role-only clients or spectators.
+func (m *onlineModules) syncPartyRace(now time.Time) {
+	if m.raceHost == "" {
+		return
+	}
+	host := m.clients[m.raceHost]
+	racers, unfinished := 0, 0
+	var latest time.Duration
+	for _, c := range m.clients {
+		if !c.joined {
+			continue
+		}
+		racers++
+		if c.finish == 0 {
+			unfinished++
+		}
+		if c.finish > latest {
+			latest = c.finish
+		}
+	}
+	if host.id != m.host || !host.joined || racers < 2 {
+		m.stop()
+		return
+	}
+	if unfinished == 0 && m.raceFinished.IsZero() {
+		m.raceFinished = now
+		m.raceElapsed = latest
+	}
+	if !m.raceFinished.IsZero() && now.Sub(m.raceFinished) >= modTrialResultHold {
+		m.stop()
+	}
+}
+
 func (m *onlineModules) sync(h storyHost, peers map[string]nativePeer, now time.Time) {
 	if m.clients == nil {
 		m.clients = map[string]modClient{}
@@ -242,6 +283,10 @@ func (m *onlineModules) sync(h storyHost, peers map[string]nativePeer, now time.
 	if h.id == 0 || h.active || now.Sub(h.seen) > nativeTTL || !m.start.IsZero() && now.Sub(m.start) > modTimeout {
 		m.stop()
 	}
+	if m.raceHost != "" && m.raceHost != h.endpoint {
+		m.stop()
+	}
+	m.syncPartyRace(now)
 	if m.job != nil {
 		changed, remove := m.job.sync(peers, now)
 		if changed {
@@ -444,6 +489,7 @@ func (m *onlineModules) apply(h storyHost, peers map[string]nativePeer, key stri
 		}
 		m.points = append([]modPoint(nil), r.points...)
 		m.laps = r.laps
+		m.raceHost = key
 		m.start = now
 		m.bump()
 	case modStartTrial:
@@ -616,6 +662,9 @@ func (m *onlineModules) pose(key string, p nativePeer, now time.Time) {
 	}
 	m.clients[key] = c
 	m.bump()
+	if c.finish > 0 {
+		m.syncPartyRace(now)
+	}
 }
 
 // Cops & Robbers uses accepted fresh poses only; no client-supplied scores.
@@ -804,6 +853,12 @@ func (m *onlineModules) packet(key string, now time.Time, waypoint hostWaypoint)
 	}
 	if !m.start.IsZero() {
 		elapsed := now.Sub(m.start)
+		if !m.raceFinished.IsZero() {
+			elapsed = m.raceElapsed
+		}
+		if !m.trialFinished.IsZero() {
+			elapsed = m.clients[m.trialKey].finish
+		}
 		if m.zombieKey != "" && !m.zombieFinished.IsZero() {
 			elapsed = m.zombieElapsed
 		}
