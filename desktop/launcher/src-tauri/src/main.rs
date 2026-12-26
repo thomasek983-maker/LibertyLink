@@ -5,7 +5,7 @@ use sha2::{Digest, Sha256};
 use std::{
     collections::BTreeMap,
     fs,
-    io::{BufRead, BufReader, Write},
+    io::{BufRead, BufReader, Read, Write},
     net::Ipv4Addr,
     path::{Path, PathBuf},
     process::{Child, Command, Stdio},
@@ -15,6 +15,8 @@ use tauri::{AppHandle, Manager, State};
 use tempfile::NamedTempFile;
 use uuid::Uuid;
 mod lan_process;
+
+mod native_lan_marker;
 
 const PROTOCOL: &str = "LLN3";
 const MAC_GAME_SHA256: &str = "3d90e7c516fa450ca002e5031e62c0f66b404590f33e6cc9793b0da4fffbfd0f";
@@ -173,6 +175,23 @@ fn write_atomic(path: &Path, bytes: &[u8]) -> Result<(), String> {
 }
 
 fn resource_server_path(app: &AppHandle) -> Result<PathBuf, String> {
+    #[cfg(windows)] {
+        let exe=std::env::current_exe().map_err(|e|e.to_string())?;
+        let root=exe.parent().ok_or("Launcher package directory missing")?;
+        let marker=root.join("LibertyLink-LAN-Bridge.txt");
+        let packaged=exe.file_name().and_then(|n|n.to_str()).is_some_and(|n|n.eq_ignore_ascii_case("LibertyLink-Dashboard.exe"));
+        if packaged || match fs::symlink_metadata(&marker){Ok(_)=>true,Err(e) if e.kind()==std::io::ErrorKind::NotFound=>false,Err(_)=>return Err("Native LAN package marker could not be inspected.".into())}{
+            // Every integrated operation, including relay host/tools, requires the complete matching package.
+            native_lan_path()?;
+            // An integrated package must use its adjacent verified relay, not
+            // a development/preview sidecar from another build.
+            let text=read_native_lan_marker(root)?;
+            let expected=native_lan_marker::parse(&text).ok_or("Native LAN package marker invalid")?;
+            let relay=root.join("LibertyLink-Server.exe");
+            if !fs::symlink_metadata(&relay).map_err(|_|"Native LAN relay package file missing.")?.file_type().is_file()||sha256_file(&relay)?!=expected.relay{return Err("Native LAN relay package verification failed.".into());}
+            return Ok(relay);
+        }
+    }
     let name = if cfg!(windows) { "LibertyLink-Server.exe" } else { "LibertyLink-Server" };
     let mut candidates = Vec::new();
     if let Ok(resource) = app.path().resource_dir() {
@@ -180,9 +199,11 @@ fn resource_server_path(app: &AppHandle) -> Result<PathBuf, String> {
         candidates.push(resource.join("resources").join(name));
         candidates.push(resource.join("bin").join(name));
     }
-    let manifest = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
-    candidates.push(manifest.join("resources").join(name));
-    candidates.push(manifest.join("resources").join("bin").join(name));
+    #[cfg(not(windows))] {
+        let manifest = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
+        candidates.push(manifest.join("resources").join(name));
+        candidates.push(manifest.join("resources").join("bin").join(name));
+    }
     if let Ok(exe) = std::env::current_exe() {
         if let Some(parent) = exe.parent() {
             candidates.push(parent.join(name));
@@ -244,8 +265,10 @@ fn local_bind(app: &AppHandle, requested: &str) -> Result<String, String> {
 
 fn sha256_bytes(bytes: &[u8]) -> String { format!("{:x}", Sha256::digest(bytes)) }
 fn sha256_file(path: &Path) -> Result<String, String> {
-    let bytes = fs::read(path).map_err(|e| e.to_string())?;
-    Ok(sha256_bytes(&bytes))
+    let mut file=fs::File::open(path).map_err(|e|e.to_string())?;
+    let mut digest=Sha256::new();let mut buffer=[0u8;65536];
+    loop{let n=file.read(&mut buffer).map_err(|e|e.to_string())?;if n==0{break;}digest.update(&buffer[..n]);}
+    Ok(format!("{:x}",digest.finalize()))
 }
 
 fn normalize_game_folder(path: &str) -> PathBuf {
@@ -538,23 +561,27 @@ fn connect_server(app: AppHandle, state: State<'_, AppState>, game_path: String,
 // Never search PATH, registry, the game folder, or take an executable path
 // from the webview. A standalone UI-only ZIP stays locked.
 #[cfg(windows)]
-fn native_lan_path() -> Result<PathBuf,String> {
-    let exe=std::env::current_exe().map_err(|e| e.to_string())?;
+fn read_native_lan_marker(root:&Path)->Result<String,String>{
+    let file=root.join("LibertyLink-LAN-Bridge.txt");
+    let metadata=fs::symlink_metadata(&file).map_err(|_|"Integrated Windows LAN package marker missing.")?;
+    if !metadata.file_type().is_file()||metadata.file_type().is_symlink()||metadata.len()>1024{return Err("Invalid native bridge package marker.".into());}
+    let text=fs::read_to_string(file).map_err(|_|"Invalid native bridge package marker.")?;
+    if native_lan_marker::parse(&text).is_none(){return Err("Native LAN package version/hash marker invalid.".into());}
+    Ok(text)
+}
+
+#[cfg(windows)]
+fn native_lan_path()->Result<PathBuf,String>{
+    let exe=std::env::current_exe().map_err(|e|e.to_string())?;
     let root=exe.parent().ok_or("Launcher package directory missing")?;
-    let bridge=root.join("LibertyLink.exe");
-    let marker=root.join("LibertyLink-LAN-Bridge.txt");
-    if bridge==exe || !bridge.is_file() || !marker.is_file() || !root.join("payload/LibertyLink-Version.txt").is_file()
-        || !root.join("LibertyLink-Server.exe").is_file() {
-        return Err("The integrated Windows LAN engine is missing; install the complete package.".into());
+    if !exe.file_name().and_then(|n|n.to_str()).is_some_and(|n|n.eq_ignore_ascii_case("LibertyLink-Dashboard.exe")){
+        return Err("The integrated Windows LAN engine requires the packaged dashboard executable.".into());
     }
-    // Older UI-only distributions must not execute a legacy launcher which
-    // treats unknown arguments as normal startup. The packaging script records
-    // the bridge version and exact native binary hash before first use.
-    let metadata=fs::read_to_string(marker).map_err(|_|"Invalid native bridge package marker.")?;
-    let mut lines=metadata.lines();
-    if lines.next()!=Some("LibertyLink-LAN-Bridge/2") ||
-        lines.next()!=Some(sha256_file(&bridge)?.as_str()) || lines.next().is_some() {
-        return Err("Native LAN engine package verification failed.".into());
+    let text=read_native_lan_marker(root)?;let marker=native_lan_marker::parse(&text).ok_or("Native LAN package marker invalid")?;
+    let bridge=root.join("LibertyLink.exe");let payload=root.join("payload");
+    if !payload.join("iv-coop.asi").is_file()||!payload.join("dinput8.dll").is_file(){return Err("Integrated Windows LAN payload missing.".into());}
+    for (file,expected) in [(bridge.clone(),marker.native),(root.join("LibertyLink-Server.exe"),marker.relay),(exe.clone(),marker.dashboard),(payload.join("LibertyLink-Version.txt"),marker.payload_version),(payload.join("SHA256SUMS.txt"),marker.payload_checksums),(payload.join("LOADER-SHA256.txt"),marker.loader_checksum)]{
+        if !fs::symlink_metadata(&file).map_err(|_|"Native LAN package file missing.")?.file_type().is_file()||sha256_file(&file)?!=expected{return Err("Native LAN engine package verification failed.".into());}
     }
     Ok(bridge)
 }
@@ -566,7 +593,7 @@ async fn lan_bridge_available() -> bool {
             let Ok(path)=native_lan_path() else { return false; };
             Command::new(path).arg("--tauri-lan-probe").stdin(Stdio::null())
                 .output().ok().is_some_and(|o| o.status.success() &&
-                   String::from_utf8_lossy(&o.stdout).trim()=="LibertyLink-LAN-Bridge/2")
+                   String::from_utf8_lossy(&o.stdout).trim()==native_lan_marker::VERSION)
         }).await.unwrap_or(false)
     }
     #[cfg(not(windows))] { false }

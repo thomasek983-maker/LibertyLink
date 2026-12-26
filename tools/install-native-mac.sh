@@ -6,10 +6,13 @@ export PATH="/opt/homebrew/bin:/opt/homebrew/sbin:/usr/bin:/bin:/usr/sbin:/sbin:
 ROOT=$(cd "$(dirname "$0")/.." && pwd)
 [[ $(uname -s) == Darwin && $(uname -m) == arm64 ]] || { echo "Apple Silicon macOS required"; exit 1; }
 [[ $# == 1 ]] || { echo "Select the folder containing GTAIV.exe."; exit 2; }
-game=$(cd "$1" && pwd)
+game=$(cd "$1" && pwd -P)
 [[ -f "$game/GTAIV.exe" && -d "$game/pc" && -d "$game/common" ]] || { echo "Incomplete game directory."; exit 1; }
 actual=$(shasum -a 256 "$game/GTAIV.exe" | cut -d' ' -f1)
 [[ "$actual" == 3d90e7c516fa450ca002e5031e62c0f66b404590f33e6cc9793b0da4fffbfd0f ]] || { echo "This build requires the original GTA IV 1.0.8.0 executable (upstream Liberty Pro Max requirement)."; exit 1; }
+base="$HOME/Library/Application Support/LibertyLink"
+python3 "$ROOT/tools/macos-coremath-cache.py" check-space "$(cd "$HOME" && pwd -P)"
+mkdir -p "$base/builds"
 if ! xcode-select -p >/dev/null 2>&1; then
   xcode-select --install || true
   echo "Finish Apple's Command Line Tools installation and click Install again."
@@ -22,8 +25,6 @@ fi
 # Explicitly invoked by the install button. Homebrew is run as the user, never sudo.
 brew install cmake ninja sdl3 ffmpeg llvm@22 glslang spirv-cross python
 python3 "$ROOT/tools/verify_upstream.py" game "$game/GTAIV.exe"
-base="$HOME/Library/Application Support/LibertyLink"
-mkdir -p "$base/builds"
 lock="$base/install.lock"
 mkdir "$lock" || { echo "Another install is active, or previous install was interrupted. Check $lock."; exit 1; }
 manifest_before=""
@@ -46,11 +47,17 @@ app="$repo/out/build/release/Liberty Pro Max.app"
 test -x "$app/Contents/MacOS/gtaiv"
 mkdir -p "$app/Contents/Resources"
 python3 "$ROOT/tools/macos-native-manifest.py" "$ROOT" > "$manifest_after"
-cmp -s "$manifest_before" "$manifest_after" || { echo "Adapter sources changed during build; old build retained."; exit 1; }
+cmp -s "$manifest_before" "$manifest_after" || { echo "Adapter source changed during build; old build retained."; exit 1; }
 cp "$manifest_before" "$app/Contents/Resources/LibertyLink-Version.txt"
 codesign --force --sign - "$app"
 codesign --verify --strict "$app"
 file "$app/Contents/MacOS/gtaiv" | grep -i arm64
+# Record the final signed executable digest outside the sealed app bundle.
+# Local consistency witness only; no authenticity claim against a local writer.
+binary_sha=$(shasum -a 256 "$app/Contents/MacOS/gtaiv" | cut -d' ' -f1)
+receipt="$(dirname "$app")/LibertyLink-Native-Receipt.txt"
+{ cat "$manifest_before"; printf 'MacBinarySHA256=%s\n' "$binary_sha"; } > "$receipt"
+# Pointer publication occurs only after both source and signed binary witnesses exist.
 # Transactional pointer update: retain older build and never overwrite original LPM app.
 tmp=$(mktemp "$base/native-app.XXXXXXXX")
 printf '%s\n' "$app" > "$tmp"

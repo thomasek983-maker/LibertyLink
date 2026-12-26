@@ -7,7 +7,7 @@ int main(int argc,char** argv){
  ModulePacket p{};
  assert(acl_request(p,42,1,1,ACLCommand::SetPlayer,aclAll,55));
  assert(!acl_request(p,42,1,1,ACLCommand::SetPlayer,aclAll,0));
- assert(!acl_request(p,42,1,1,ACLCommand::SetDefault,8,0));
+ assert(!acl_request(p,42,1,1,ACLCommand::SetDefault,16,0));
  // Same-revision snapshots cannot contradict authority policy; roster-only
  // additions are legitimate and may retain the revision.
  const auto t=Clock::now();HostStoryState authority{42,3,false,t};
@@ -23,18 +23,18 @@ int main(int argc,char** argv){
  contradictory.revision++;
  assert(accept_acl_state(accepted,contradictory,authority,42,t+std::chrono::milliseconds(3)));
  assert(!accept_acl_state(accepted,first,authority,42,t+std::chrono::milliseconds(4)));
- ACLWrite write;write.begin(authority,roster.revision,ACLCommand::SetPlayer,aclVehicle,55,t);
+ ACLWrite write;write.begin(authority,first.revision,ACLCommand::SetPlayer,aclVehicle,55,t);
  assert(write.status(authority,42,t)==ACLWriteStatus::Pending);
  write.observe(roster,authority,42,t+std::chrono::milliseconds(1));
  assert(write.status(authority,42,t)==ACLWriteStatus::Pending);
  auto expected=roster;expected.revision++;expected.rows[1]={55,aclVehicle,aclVehicle,true};
  write.observe(expected,authority,42,t+std::chrono::milliseconds(2));
  assert(write.status(authority,42,t+std::chrono::milliseconds(2))==ACLWriteStatus::Confirmed);
- write.begin(authority,expected.revision,ACLCommand::ClearPlayer,0,55,t);
+ write.begin(authority,first.revision,ACLCommand::ClearPlayer,0,55,t);
  assert(write.status(authority,42,t+std::chrono::seconds(2))==ACLWriteStatus::Unconfirmed);
  write.observe(roster,authority,42,t+std::chrono::seconds(3));
  assert(write.status(authority,42,t+std::chrono::seconds(3))==ACLWriteStatus::Unconfirmed);
- write.begin(authority,roster.revision,ACLCommand::SetDefault,aclVehicle,0,t);
+ write.begin(authority,first.revision,ACLCommand::SetDefault,aclVehicle,0,t);
  auto migrated=authority;migrated.epoch++;migrated.id=55;
  assert(write.status(migrated,42,t)==ACLWriteStatus::Unconfirmed);
  // Delayed heartbeat at 1.8 s keeps the old confirmed policy fresh even
@@ -46,48 +46,49 @@ int main(int argc,char** argv){
  const auto after=t+std::chrono::milliseconds(2100);
  assert(after-old.seen<std::chrono::seconds(2));
  assert(delayed.status(authority,42,after)==ACLWriteStatus::Unconfirmed);
- assert(!delayed.allows_edits(authority,42,after));
+ assert(delayed.blocks(authority,42));
  // Even a newer unrelated revision is not confirmation (e.g. race lock).
  auto unrelated=first;unrelated.revision++;
  delayed.observe(unrelated,authority,42,after);
- assert(!delayed.allows_edits(authority,42,after));
+ assert(delayed.blocks(authority,42));
  // A matching old/reordered revision is also insufficient.
  auto matching=first;matching.default_rights=matching.rights=aclVehicle;
  matching.rows[0]={42,aclVehicle,aclVehicle,false};
  delayed.observe(matching,authority,42,after);
- assert(!delayed.allows_edits(authority,42,after));
+ assert(delayed.blocks(authority,42));
  // An actual matching later revision can resolve even after the timeout.
  matching.revision=unrelated.revision+1;
  delayed.observe(matching,authority,42,after);
  assert(delayed.status(authority,42,after)==ACLWriteStatus::Confirmed);
- assert(delayed.allows_edits(authority,42,after));
+ assert(!delayed.blocks(authority,42));
  // Rejected or lost requests stay locked in their epoch unless a later
  // matching revision confirms them. A verified newer epoch may retire the
  // obsolete request only after fresh matching authority is observed.
  delayed.begin(authority,matching.revision,ACLCommand::SetDefault,aclHeal,0,after);
  delayed.observe(matching,authority,42,after+std::chrono::seconds(3));
- assert(!delayed.allows_edits(authority,42,after+std::chrono::seconds(3)));
+ assert(delayed.blocks(authority,42));
  // Missing authority, a story-only edge, a wrong recipient, and an
  // unrelated old revision cannot relinquish an unconfirmed write.
  auto next=authority;next.epoch++;
  auto fresh=matching;fresh.epoch=next.epoch;fresh.revision++;
- assert(!delayed.allows_edits(next,42,after+std::chrono::seconds(3)));
+ assert(delayed.status(next,42,after+std::chrono::seconds(3))==ACLWriteStatus::Unconfirmed);
  delayed.observe(matching,next,42,after+std::chrono::seconds(3));
- assert(!delayed.allows_edits(next,42,after+std::chrono::seconds(3)));
+ assert(delayed.status(next,42,after+std::chrono::seconds(3))==ACLWriteStatus::Unconfirmed);
  auto wrong_recipient=fresh;wrong_recipient.recipient=55;
  delayed.observe(wrong_recipient,next,42,after+std::chrono::seconds(3));
- assert(!delayed.allows_edits(next,42,after+std::chrono::seconds(3)));
+ assert(delayed.status(next,42,after+std::chrono::seconds(3))==ACLWriteStatus::Unconfirmed);
  auto wrong_revision=fresh;wrong_revision.revision=matching.revision;
  delayed.observe(wrong_revision,next,42,after+std::chrono::seconds(3));
- assert(!delayed.allows_edits(next,42,after+std::chrono::seconds(3)));
+ assert(delayed.status(next,42,after+std::chrono::seconds(3))==ACLWriteStatus::Unconfirmed);
  delayed.observe(fresh,next,42,after+std::chrono::seconds(3));
  assert(delayed.status(next,42,after+std::chrono::seconds(3))==ACLWriteStatus::Idle);
- assert(delayed.allows_edits(next,42,after+std::chrono::seconds(3)));
- delayed={};assert(delayed.allows_edits(authority,42,after));
+ assert(!delayed.blocks(next,42));
+ delayed={};assert(!delayed.blocks(authority,42));
  if(argc!=2&&argc!=3)return 0;
  const bool delayed_proxy=argc==3;
- Client host,guest;Menu menu;menu.init("127.0.0.1",27890,true,DiscoveryScope::LoopbackOnly);menu.join_configured(host);Pose h{},g{};
- const unsigned port=std::strtoul(argv[1],nullptr,10);const unsigned host_port=delayed_proxy?std::strtoul(argv[2],nullptr,10):port;bool mission=false;
+ const unsigned port=std::strtoul(argv[1],nullptr,10),host_port=delayed_proxy?std::strtoul(argv[2],nullptr,10):port;
+ assert(port>=1024&&port<=65535&&port!=27890&&port!=27891&&host_port>=1024&&host_port<=65535&&host_port!=27890&&host_port!=27891);
+ Client host,guest;Menu menu;menu.init("127.0.0.1",host_port,true,DiscoveryScope::LoopbackOnly);menu.join_configured(host);Pose h{},g{};bool mission=false;
  auto pump=[&](){auto now=Clock::now();host.tick(h,now,"127.0.0.1",host_port);guest.tick(g,now,"127.0.0.1",port);host.send_story_sample(mission,now);if(host.story(now).id==host.identity())guest.send_story_sample(false,now);std::this_thread::sleep_for(std::chrono::milliseconds(25));};
  auto until=[&](auto condition){auto end=Clock::now()+std::chrono::seconds(4);while(Clock::now()<end){pump();if(condition())return;}assert(false&&"timed out");};
  until([&](){return host.host_permissions(Clock::now()).supported==aclAll&&guest.host_permissions(Clock::now()).supported==aclAll;});
@@ -96,7 +97,8 @@ int main(int argc,char** argv){
  // Drive actual F10 menu navigation against a real relay, not just direct API.
  std::vector<std::string> labels;int key=0;
  auto step=[&](int k){key=k;labels.clear();menu.frame(host,Clock::now(),[&](int v){return key==v;},[](float,float,float,float,unsigned,unsigned,unsigned,unsigned){},[&](float,float,const std::string& value,float,unsigned,unsigned,unsigned){labels.push_back(value);});};
- step(0x79);step(0x27);step(0x28);step(0x0d);step(0);
+ // Programmatic menu open deliberately avoids the regular fixed-port F10 discovery query.
+ menu.toggle(false);step(0x27);step(0x28);step(0x0d);step(0);
  assert(std::find(labels.begin(),labels.end(),"Default: heal + armour")!=labels.end());
  until([&](){step(0x0d);return std::find(labels.begin(),labels.end(),"Permission request sent")!=labels.end();});
  until([&](){return guest.trainer_rights(Clock::now())==aclHeal;});
@@ -107,7 +109,8 @@ int main(int argc,char** argv){
   until([&](){auto now=Clock::now();auto a=host.host_permissions(now);
    return host.acl_write_status(now)==ACLWriteStatus::Unconfirmed&&a.supported==aclAll&&a.default_rights==0;});
   assert(!host.send_acl(ACLCommand::SetDefault,Clock::now(),aclVehicle));
-  step(0);assert(std::find(labels.begin(),labels.end(),"Permission unconfirmed; reconnect to edit")!=labels.end());
+  step(0);assert(std::any_of(labels.begin(),labels.end(),[](const auto& text){return text.find("Unconfirmed")!=std::string::npos||text.find("unconfirmed")!=std::string::npos;}));
+  assert(host.acl_edit_blocked(Clock::now()));
   step(0x0d);step(0);
   assert(guest.trainer_rights(Clock::now())==aclHeal);
   until([&](){auto now=Clock::now();return host.acl_write_status(now)==ACLWriteStatus::Confirmed&&host.host_permissions(now).default_rights==aclHeal;});

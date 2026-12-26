@@ -8,6 +8,8 @@
   <ItemGroup>
     <Compile Include="../../desktop/windows/WindowsGuestSession.cs" Link="WindowsGuestSession.cs" />
     <Compile Include="../../desktop/windows/GuestSavePathPolicy.cs" Link="GuestSavePathPolicy.cs" />
+    <Compile Include="../../desktop/windows/WindowsSaveFileEvidence.cs" Link="WindowsSaveFileEvidence.cs" />
+    <Compile Include="../../desktop/windows/WindowsSaveBackup.cs" Link="WindowsSaveBackup.cs" />
   </ItemGroup>
 </Project>
 

@@ -9,6 +9,7 @@ namespace LibertyLink;
 // LAN status, installation and the existing WinForms launch path can be requested.
 internal static class WindowsDashboardBridge
 {
+    internal const string Protocol="LibertyLink-LAN-Bridge/2";
     internal sealed record Command(string Action,string GameFolder,string Host="",int Port=0,
         string Bind="",string Nickname="",string Language="en");
     internal static Command Parse(string[] args)

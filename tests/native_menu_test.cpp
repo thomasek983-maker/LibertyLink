@@ -41,6 +41,20 @@ void test_environment_sync(){
  assert(clocks==2&&weathers==1&&releases==1); // stale target never applied
 
 }
+void test_host_wanted_observation(){
+ using namespace std::chrono;const auto now=Clock::now();HostStoryState host{7,3,false,now};
+ auto b=wanted_sample(7,3,1,true,0);assert(b[24]==1&&b[25]==0);std::memcpy(b.data(),"LLPWDN00",8);put16(b.data()+26,300);
+ HostWantedObservation v{},current{};assert(parse_host_wanted(b.data(),b.size(),v)&&v.present&&v.level==0&&v.age_ms==300);
+ assert(accept_host_wanted(current,v,host,now)&&fresh_host_wanted(current,host,now+milliseconds(1100)));
+ assert(!fresh_host_wanted(current,host,now+milliseconds(1200)));assert(!accept_host_wanted(current,v,host,now+milliseconds(1300)));
+ auto bad=v;bad.epoch++;assert(!accept_host_wanted(current,bad,host,now));bad=v;bad.level=7;assert(!accept_host_wanted(current,bad,host,now));
+ int rects=0,texts=0;std::string value;auto rect=[&](float,float,float,float,unsigned,unsigned,unsigned,unsigned){++rects;};auto text=[&](float,float,const std::string& line,float,unsigned,unsigned,unsigned){value=line;++texts;};
+ assert(wanted_observation_detail(current,false)=="Observed: 0 / 6");draw_host_wanted_hud(current,false,rect,text);assert(rects==2&&texts==2&&value=="Observed: 0 / 6");
+ auto clear=v;clear.present=false;clear.level=0;clear.age_ms=0;assert(accept_host_wanted(current,clear,host,now+milliseconds(100)));assert(!fresh_host_wanted(current,host,now+milliseconds(100)));
+ assert(wanted_observation_detail(current,true)=="Nedostupne / neaktualni");draw_host_wanted_hud(current,true,rect,text);assert(rects==2&&texts==2);
+ b[25]=7;assert(!parse_host_wanted(b.data(),b.size(),v));b[25]=6;put16(b.data()+26,1500);assert(!parse_host_wanted(b.data(),b.size(),v));
+ b[24]=0;put16(b.data()+26,0);assert(!parse_host_wanted(b.data(),b.size(),v));b[25]=0;assert(parse_host_wanted(b.data(),b.size(),v));
+}
 void test_vehicle_replica_retirement() {
  Pose driver{0,0,0,0,3,7,0};
  assert(!retire_vehicle_replica(true,driver,3,true));
@@ -149,18 +163,45 @@ void test_host_pedestrian_visuals(){
  peds.tick(false,99,{},ped.seen,create,usable,move,release);assert(released==11);
 }
 void test_remote_motion_plan(){
- const auto now=Clock::now();Pose g{1,2,3,10};WorldEntity e{};e.kind=WorldPlayer;e.op=WorldSpawn;e.seen=now;
- assert(remote_motion_plan(g,e,now,true).mode==RemoteMotion::Idle);
- e.vx=1.5f;e.vz=40.f;auto p=remote_motion_plan(g,e,now,true);assert(p.mode==RemoteMotion::Walk&&p.target.x>g.x&&p.target.z==g.z);
- e.vx=3.f;assert(remote_motion_plan(g,e,now,true).mode==RemoteMotion::Run);
- e.vx=40.f;p=remote_motion_plan(g,e,now,true);assert(p.mode==RemoteMotion::Sprint&&p.target.x<=g.x+2.01f);
- e.state=32;assert(remote_motion_plan(g,e,now,true).mode==RemoteMotion::Aim);assert(remote_motion_plan(g,e,now,false).mode==RemoteMotion::Sprint);
- e.state=16;assert(remote_motion_plan(g,e,now,true).mode==RemoteMotion::Idle);
- e.state=0;assert(remote_motion_plan(g,e,now+std::chrono::seconds(1),true).mode==RemoteMotion::Idle);
- RemoteTaskCadence c;assert(c.due(RemoteMotion::Walk,now));assert(!c.due(RemoteMotion::Walk,now+std::chrono::milliseconds(50)));
- assert(c.due(RemoteMotion::Sprint,now+std::chrono::milliseconds(60)));assert(c.due(RemoteMotion::Idle,now+std::chrono::milliseconds(70)));
- assert(!c.due(RemoteMotion::Idle,now+std::chrono::seconds(2)));c.reset();assert(c.due(RemoteMotion::Idle,now+std::chrono::seconds(3)));
+ using namespace std::chrono;
+ const auto now=Clock::now();Pose g{1,2,3,10};WorldEntity e{};e.id=e.owner=7;e.kind=WorldPlayer;e.op=WorldSpawn;e.seen=now;e.x=g.x;e.y=g.y;e.z=g.z;
+ auto plan=[&](bool aim=true){return remote_motion_plan(g,e,now,now,aim);};
+ assert(plan().mode==RemoteMotion::Idle);
+ e.vx=1.5f;auto p=plan();assert(p.mode==RemoteMotion::Walk&&p.target.x>g.x&&p.target.z==g.z);
+ e.vx=3.f;assert(plan().mode==RemoteMotion::Run);e.vx=8.f;p=plan();assert(p.mode==RemoteMotion::Sprint&&p.target.x<=g.x+2.01f);
+ e.state=32;assert(plan().mode==RemoteMotion::Sprint);e.vx=0;assert(plan().mode==RemoteMotion::Aim&&plan(false).mode==RemoteMotion::Idle);
+ e.vx=6.f;e.state=16;assert(!plan().follow_pose);e.state=64;assert(!plan().follow_pose);e.state=128;assert(!plan().follow_pose);
+ e.state=world_player_motion_stale;assert(plan().mode==RemoteMotion::Idle&&plan().follow_pose);
+ e.state=0;e.vz=4.f;assert(!plan().follow_pose);e.vz=0;e.vx=13.f;assert(!plan().follow_pose);
+ e.vx=3.f;e.x+=7;assert(plan().mode==RemoteMotion::Idle);e.x=g.x;e.seen=now-seconds(1);assert(plan().mode==RemoteMotion::Idle);
+ e.seen=now;assert(!remote_motion_plan(g,e,now-seconds(1),now,true).follow_pose);
+ RemoteTaskCadence c;assert(c.due(RemoteMotion::Walk,now));assert(!c.due(RemoteMotion::Walk,now+milliseconds(50)));
+ assert(!c.due(RemoteMotion::Sprint,now+milliseconds(60)));assert(c.due(RemoteMotion::Sprint,now+milliseconds(200)));assert(c.due(RemoteMotion::Idle,now+milliseconds(210)));
+ assert(!c.due(RemoteMotion::Run,now+milliseconds(220)));assert(!c.due(RemoteMotion::Idle,now+seconds(2)));c.reset();assert(c.due(RemoteMotion::Idle,now+seconds(3)));
 }
+void test_remote_motion_native_dispatch(){
+ using namespace std::chrono;
+ const auto now=Clock::now();Pose goal{10,20,3,90},here=goal;WorldEntity e{};e.id=e.owner=7;e.kind=WorldPlayer;e.op=WorldSpawn;e.x=goal.x;e.y=goal.y;e.z=goal.z;
+ RemoteTaskCadence c;Clock::time_point last_visual{};std::vector<uint32_t> motions;int clears=0,aims=0,headings=0,corrections=0,reads=0;
+ auto dispatch=[&](Clock::time_point at,Clock::time_point pose_seen){
+  const auto plan=remote_motion_plan(goal,e,pose_seen,at,true);
+  dispatch_remote_foot(plan,goal,at,c,last_visual,
+    [&](Pose dest,uint32_t mode,uint32_t timeout){assert(timeout==700&&dest.z==goal.z);motions.push_back(mode);},
+    [&](Pose dest,uint32_t timeout){assert(timeout==600&&std::abs(dest.x-2)<.01f);++aims;},
+    [&](){++clears;},[&](){++reads;return here;},[&](float h){assert(h==90);++headings;},[&](Pose dest){assert(dest.x==goal.x&&dest.y==goal.y);++corrections;});
+ };
+ e.seen=now;e.vx=1.2f;dispatch(now,now);assert(motions==std::vector<uint32_t>{2});
+ e.vx=3.f;dispatch(now+milliseconds(50),now);assert(motions.size()==1&&reads==1);
+ e.seen=now+milliseconds(200);dispatch(e.seen,e.seen);assert((motions==std::vector<uint32_t>{2,3}));
+ e.vx=6.f;e.seen=now+milliseconds(400);dispatch(e.seen,e.seen);assert((motions==std::vector<uint32_t>{2,3,4}));
+ // A new receive timestamp cannot turn an authoritative stale marker into a task.
+ e.state=world_player_motion_stale;e.seen=now+milliseconds(410);here.x=8.5f;dispatch(e.seen,e.seen);assert(clears==1&&motions.size()==3);
+ dispatch(now+milliseconds(510),now+milliseconds(510));assert(clears==1&&corrections==1&&headings==1);
+ e.state=32;e.vx=0;e.seen=now+milliseconds(700);here=goal;dispatch(e.seen,e.seen);assert(aims==1);
+ // No new task, heading or transform after LLN3 pose expiration.
+ const auto nreads=reads;dispatch(now+seconds(2),now);assert(clears==2&&aims==1&&reads==nreads);
+}
+
 void test_trainer_frame_keys(){
  MenuKeyEdges edges;TrainerKeyFrame frame;std::array<bool,256> physical{};
  auto sample=[&](){frame.sample([&](int vk){return edges.pressed(vk,physical[vk]);});};
@@ -308,9 +349,11 @@ int main(){
  test_ambient_parked_vehicle_visuals();
  test_host_pedestrian_visuals();
  test_remote_motion_plan();
+ test_remote_motion_native_dispatch();
  test_remote_passenger_hold();
  test_vehicle_replica_retirement();
  test_environment_sync();
+ test_host_wanted_observation();
  assert(menu_toggle_key(0x79));
  assert(!menu_toggle_key(0x73)); // F4 belongs to the trainer, not the multiplayer menu
  Menu m;Client c;m.init("192.168.0.10",27890,true,DiscoveryScope::LoopbackOnly);
@@ -422,7 +465,7 @@ int main(){
  assert(observer.candidate(true,storyNow+std::chrono::milliseconds(1700))==3);
  assert(observer.candidate(false,storyNow+std::chrono::milliseconds(1700))==0);
  assert(observer.candidate(true,storyNow+std::chrono::milliseconds(1800))==0);
- assert(mission_script_label(8)=="roman8m"&&mission_script_label(0).empty()&&mission_script_label(15)=="vlad1"&&mission_script_label(33)=="michelle1"&&mission_script_label(34).empty());
+ assert(mission_script_label(8)=="roman8m"&&mission_script_label(0).empty()&&mission_script_label(15)=="vlad1"&&mission_script_label(33)=="michelle1"&&mission_script_label(34)=="manny1"&&mission_script_label(85)=="finale2"&&mission_script_label(86).empty());
  auto missionWire=mission_candidate_packet(123,4,0x10203040,2);
  assert(std::memcmp(missionWire.data(),"LLS3UP00",8)==0&&missionWire[19]==4&&missionWire[20]==0x10&&missionWire[23]==0x40&&missionWire[24]==2);
  std::memcpy(missionWire.data(),"LLS3DN00",8);HostMissionCandidate observed{},decodedMission{};

@@ -9,15 +9,12 @@ int main(int argc,char** argv){
  assert(!module_request(p,42,1,1,ModuleCommand::RoleRunner,1,0,{}));
  assert(!module_request(p,42,1,1,ModuleCommand::StartCops,0,1,{}));
  if(argc!=2)return 0;
- Client host,guest;Pose h{},g{};g.x=100;bool mission=false,pauseRunner=false;auto port=unsigned(std::strtoul(argv[1],nullptr,10));
- auto pump=[&](){
-    auto now=Clock::now();
-    host.tick(h,now,"127.0.0.1",port);
-    if(!pauseRunner)guest.tick(g,now,"127.0.0.1",port);
-    host.send_story_sample(mission,now);
-    if(!pauseRunner&&host.story(now).id==host.identity())guest.send_story_sample(false,now);
-    std::this_thread::sleep_for(std::chrono::milliseconds(25));
- };
+ Client host,guest;Pose h{},g{};g.x=100;bool mission=false,pauseRunner=false;auto port=unsigned(std::strtoul(argv[1],nullptr,10));assert(port>=1024&&port<=65535&&port!=27890&&port!=27891);
+ bool body=false,omit_guest=false;uint16_t guest_health=100,guest_body_state=0;
+ auto pump=[&](){auto now=Clock::now();host.tick(h,now,"127.0.0.1",port);if(!pauseRunner)guest.tick(g,now,"127.0.0.1",port);host.send_story_sample(mission,now);if(!pauseRunner&&host.story(now).id==host.identity())guest.send_story_sample(false,now);
+  auto report=[&](Client& c,Pose pose,uint16_t health,uint16_t state){WorldEntity e{};e.id=e.owner=c.identity();e.kind=WorldPlayer;e.op=WorldSpawn;e.model=100;e.x=pose.x;e.y=pose.y;e.z=pose.z;e.health=health;e.state=state;c.send_world({e},now);};
+  if(body){report(host,h,100,0);if(!omit_guest&&!pauseRunner)report(guest,g,guest_health,guest_body_state);}
+  std::this_thread::sleep_for(std::chrono::milliseconds(25));};
  auto until=[&](auto condition){auto end=Clock::now()+std::chrono::seconds(5);while(Clock::now()<end){pump();if(condition())return;}assert(false&&"timed out");};
  until([&]{return host.modules(Clock::now()).supported==module_supported&&guest.modules(Clock::now()).supported==module_supported;});
  assert(host.story(Clock::now()).id==host.identity());
@@ -68,6 +65,18 @@ int main(int argc,char** argv){
  auto s=host.modules(Clock::now());assert(s.count==2&&s.joined);unsigned caught=0;for(auto r:s.standings){if(r.role==2) caught+=r.captured;}
  assert(caught==1);selectRow(host,14);until([&]{return !guest.modules(Clock::now()).race_active;});
  assert(guest.modules(Clock::now()).role==2);selectRow(host,7);until([&]{return guest.modules(Clock::now()).cops_active;});
+ // Legacy pose-only round above passed. Modern exact body witnesses latch:
+ // actual invalid/stale owner metadata interrupts the hold even with fresh poses.
+ body=true;g.x=100;wait(400);g.x=4;wait(1100);assert(!host.modules(Clock::now()).cops_finished);
+ guest_health=0;guest_body_state=128;wait(2300);assert(!host.modules(Clock::now()).cops_finished);
+ guest_health=100;guest_body_state=0;wait(700);assert(!host.modules(Clock::now()).cops_finished);
+ guest_body_state=world_participation_unavailable;wait(2300);assert(!host.modules(Clock::now()).cops_finished);
+ guest_body_state=0;wait(700);assert(!host.modules(Clock::now()).cops_finished);
+ omit_guest=true;wait(2400);assert(!host.modules(Clock::now()).cops_finished);
+ omit_guest=false;wait(700);assert(!host.modules(Clock::now()).cops_finished);
+ until([&]{return host.modules(Clock::now()).cops_finished&&guest.modules(Clock::now()).cops_finished;});
+ selectRow(host,14);until([&]{return !guest.modules(Clock::now()).race_active;});
+ selectRow(host,7);until([&]{return guest.modules(Clock::now()).cops_active;});
  mission=true;until([&]{return guest.story(Clock::now()).active&&!guest.modules(Clock::now()).cops_active;});
- std::puts("F3 Cops & Robbers roles, one-sided outage, hold reset, capture, stop, restart and mission isolation passed");
+ std::puts("F3 Cops roles, one-sided outage, body readiness/death/control/stale, fresh paired hold, capture, stop, restart and mission isolation passed");
 }

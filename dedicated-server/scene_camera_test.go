@@ -33,6 +33,7 @@ func TestSceneCameraAuthorityAndExpiry(t *testing.T) {
 	if applySceneCamera(&s, h, mission, host, sample, now) {
 		t.Fatal("wrong script accepted")
 	}
+	sample.seq++ // the mismatched sequence was consumed
 	sample.candidate = 0
 	sample.pose = [7]float32{}
 	if !applySceneCamera(&s, h, mission, host, sample, now) {

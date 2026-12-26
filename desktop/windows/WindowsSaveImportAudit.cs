@@ -7,14 +7,20 @@ namespace LibertyLink;
 // startup order, changes the EXE, or enables guest launch. The output contains
 // only allowlisted Win32 API names and capability flags, never binary contents.
 internal sealed record WindowsSaveImportAssessment(string[] KnownFolderCalls, bool OtherFolderCalls,
-    bool DirectFileCalls,bool DynamicResolution,bool DelayImports,bool OrdinalImports)
+    bool DirectFileCalls,bool DynamicResolution,bool DelayImports,bool OrdinalImports,bool MissingNamedThunks)
 {
     internal string Describe(bool cz){
         string known=KnownFolderCalls.Length==0?(cz?"nenalezen":"not found"):string.Join(", ",KnownFolderCalls);
+        var risks=new List<string>();
+        if(OtherFolderCalls)risks.Add(cz?"nepodporované volání nebo alias složky":"unsupported folder call or alias");
+        if(DirectFileCalls)risks.Add(cz?"přímé souborové API":"direct file APIs");
+        if(DynamicResolution)risks.Add(cz?"dynamické vyhledávání cest/API":"dynamic path/API resolution");
+        if(DelayImports)risks.Add(cz?"odložené importy":"delay imports");
+        if(OrdinalImports)risks.Add(cz?"importy číslem":"ordinal imports");
+        if(MissingNamedThunks)risks.Add(cz?"chybějící tabulka názvů importů":"missing named import table");
         return (cz?"Statický audit známých složek: ":"Static known-folder import audit: ")+known+
             (cz?"\nDalší cesty mimo kandidátní hook: ":"\nPotential paths outside a candidate hook: ")+
-            (OtherFolderCalls||DirectFileCalls||DynamicResolution||DelayImports||OrdinalImports?
-                (cz?"ano":"yes"):(cz?"nezjištěny statickým auditem":"none observed statically"))+
+            (risks.Count>0?string.Join(", ",risks):(cz?"nezjištěny statickým auditem":"none observed statically"))+
             (cz?"\nAudit není certifikát izolace; běžné JOIN se nezměnilo.":"\nThis audit is not isolation certification; ordinary JOIN remains unchanged.");
     }
 }
@@ -23,15 +29,19 @@ internal static class WindowsSaveImportAudit
     private static readonly HashSet<string> Known=new(StringComparer.Ordinal){
         "SHGetFolderPathA","SHGetFolderPathW","SHGetSpecialFolderPathA","SHGetSpecialFolderPathW","SHGetKnownFolderPath"};
     private static readonly HashSet<string> Other=new(StringComparer.Ordinal){
-        "SHGetFolderLocation","SHGetSpecialFolderLocation","SHGetKnownFolderIDList","SHGetPathFromIDListA",
-        "SHGetPathFromIDListW","SHGetPathFromIDListEx","SHGetFolderPathEx","SHGetFolderPathAndSubDirA","SHGetFolderPathAndSubDirW"};
+        "SHGetFolderLocation","SHGetSpecialFolderLocation","SHGetKnownFolderIDList","SHGetKnownFolderItem","SHGetPathFromIDListA",
+        "SHGetPathFromIDListW","SHGetPathFromIDListEx","SHGetFolderPathEx","SHGetFolderPathAndSubDirA","SHGetFolderPathAndSubDirW",
+        "GetUserProfileDirectoryA","GetUserProfileDirectoryW","GetProfilesDirectoryA","GetProfilesDirectoryW","SHGetSpecialFolderPath"};
     private static readonly HashSet<string> Direct=new(StringComparer.Ordinal){
         "CreateFileA","CreateFileW","CreateFile2","NtCreateFile","NtOpenFile","OpenFile","fopen","_wfopen",
         "FindFirstFileA","FindFirstFileW","FindFirstFileExA","FindFirstFileExW","GetFileAttributesA","GetFileAttributesW",
-        "DeleteFileA","DeleteFileW","MoveFileExA","MoveFileExW","ReplaceFileA","ReplaceFileW","CreateDirectoryA","CreateDirectoryW"};
+        "DeleteFileA","DeleteFileW","MoveFileExA","MoveFileExW","ReplaceFileA","ReplaceFileW","CreateDirectoryA","CreateDirectoryW",
+        "NtSetInformationFile","ReadFile","WriteFile","SetFileInformationByHandle","GetFinalPathNameByHandleA","GetFinalPathNameByHandleW",
+        "CopyFileA","CopyFileW","CopyFileExA","CopyFileExW","MoveFileA","MoveFileW","fopen_s","_wfopen_s","_open","_wopen","_fsopen","_wfsopen"};
     private static readonly HashSet<string> Dynamic=new(StringComparer.Ordinal){
         "GetProcAddress","LdrGetProcedureAddress","LoadLibraryA","LoadLibraryW","LoadLibraryExA","LoadLibraryExW",
-        "LdrLoadDll","GetEnvironmentVariableA","GetEnvironmentVariableW","RegQueryValueExA","RegQueryValueExW"};
+        "LdrLoadDll","GetEnvironmentVariableA","GetEnvironmentVariableW","RegQueryValueExA","RegQueryValueExW",
+        "GetEnvironmentStringsA","GetEnvironmentStringsW","ExpandEnvironmentStringsA","ExpandEnvironmentStringsW","GetCurrentDirectoryA","GetCurrentDirectoryW","GetModuleHandleA","GetModuleHandleW"};
     private record Section(uint Rva,uint RawSize,uint FileOffset);
     private static IOException Invalid()=>new("Unsupported or malformed PE32 import table.");
     private static byte[] Read(Stream file,long offset,int count){
@@ -80,10 +90,10 @@ internal static class WindowsSaveImportAudit
             if(end<=0||data.Take(end).Any(c=>c<33||c>126))throw Invalid();
             return Encoding.ASCII.GetString(data,0,end);
         }
-        if(importRva==0&&importSize==0)return new([],false,false,false,hasDelay,false);
+        if(importRva==0&&importSize==0)return new([],false,false,false,hasDelay,false,false);
         if(importRva==0||importSize<20||importSize>1024*1024)throw Invalid();
         var found=new SortedSet<string>(StringComparer.Ordinal);
-        bool other=false,direct=false,dynamic=false,ordinal=false,terminated=false;
+        bool other=false,direct=false,dynamic=false,ordinal=false,missing=false,terminated=false;
         int totalThunks=0;
         for(uint i=0;i<Math.Min(512u,importSize/20);i++){
             byte[] descriptor=Read(file,Offset(Add(importRva,i*20),20),20);
@@ -91,8 +101,11 @@ internal static class WindowsSaveImportAudit
             uint names=U32(descriptor,0),nameRva=U32(descriptor,12),firstThunk=U32(descriptor,16);
             if(nameRva==0||firstThunk==0)throw Invalid();
             string module=Ascii(nameRva).ToLowerInvariant();
-            bool shell=module=="shell32.dll"||module=="shfolder.dll"||module.StartsWith("api-ms-win-shell-shellfolders-",StringComparison.Ordinal);
-            if(names==0)names=firstThunk;
+            // The test IAT implementation patches only direct named imports
+            // from shell32/shfolder, not API-set aliases or bound thunks.
+            bool shell=module=="shell32.dll"||module=="shfolder.dll";
+            if(module.StartsWith("api-ms-win-shell-",StringComparison.Ordinal)||module.StartsWith("ext-ms-win-shell-",StringComparison.Ordinal))other=true;
+            if(names==0){missing=true;other=true;continue;}
             bool thunkEnd=false;
             for(uint j=0;j<4096;j++){
                 if(++totalThunks>32768)throw Invalid();
@@ -110,6 +123,6 @@ internal static class WindowsSaveImportAudit
             if(!thunkEnd)throw Invalid();
         }
         if(!terminated)throw Invalid();
-        return new(found.ToArray(),other,direct,dynamic,hasDelay,ordinal);
+        return new(found.ToArray(),other,direct,dynamic,hasDelay,ordinal,missing);
     }
 }

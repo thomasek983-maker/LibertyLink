@@ -3,59 +3,67 @@ package main
 
 import (
 	"encoding/binary"
+	"libertylink/dedicated-server/jobs"
 	"math"
 	"time"
 )
 
-// LLM1 v6 is a closed, typed module API; it never loads arbitrary guest code.
+// LLM1 v7 is a closed, typed module API; it never loads arbitrary guest code.
 // Legacy clients keep LLN3/LLS2 unchanged. Module clients explicitly poll.
 const (
-	modPacket                  = 128
-	modVersion                 = 6
-	modGPS              uint16 = 1
-	modParty            uint16 = 2
-	modRace             uint16 = 4
-	modTrial            uint16 = 8
-	modCops             uint16 = 16
-	modVIP              uint16 = 32
-	modZombie           uint16 = 64
-	modJobs             uint16 = 128
-	modSupported               = modGPS | modParty | modRace | modTrial | modCops | modVIP | modZombie | modJobs
-	modPoll             byte   = 0
-	modConfigure        byte   = 1
-	modStart            byte   = 2
-	modStop             byte   = 3
-	modJoin             byte   = 4
-	modStartTrial       byte   = 5
-	modRolePolice       byte   = 6
-	modRoleRunner       byte   = 7
-	modRoleLeave        byte   = 8
-	modStartCops        byte   = 9
-	modRoleVIP          byte   = 10
-	modRoleEscort       byte   = 11
-	modStartVIP         byte   = 12
-	modStartZombie      byte   = 13
-	modObserveZombie    byte   = 14
-	modZombieReport     byte   = 15
-	modStartJob         byte   = 16
-	modAcceptJob        byte   = 17
-	modCompleteJob      byte   = 18
-	modAbortJob         byte   = 19
-	modJobPoint         byte   = 20
-	modJobClear         byte   = 21
-	modZombieTotal             = 18
-	modZombieDuration          = 180 * time.Second
-	modVIPDuration             = 180 * time.Second
-	modVIPRadius               = 24.0
-	modCopsDuration            = 90 * time.Second
-	modCopsHold                = 2 * time.Second
-	modCopsFresh               = 500 * time.Millisecond
-	modCopsRadius              = 8.0
-	modMaxPoints               = 8
-	modMaxLaps                 = 3
-	modCheckpointRadius        = 12.0
-	modTimeout                 = 10 * time.Minute
-	modTrialResultHold         = 8 * time.Second
+	modPacket                     = 128
+	modVersion                    = 7
+	modGPS                 uint16 = 1
+	modParty               uint16 = 2
+	modRace                uint16 = 4
+	modTrial               uint16 = 8
+	modCops                uint16 = 16
+	modVIP                 uint16 = 32
+	modZombie              uint16 = 64
+	modJobs                uint16 = 128
+	modCargo               uint16 = 256
+	modTaxiProofCapability uint16 = 512 // recipient-only; not configurable
+	modHumanTaxiCapability uint16 = 1024
+	modSupported                  = modGPS | modParty | modRace | modTrial | modCops | modVIP | modZombie | modJobs | modCargo
+	modPoll                byte   = 0
+	modConfigure           byte   = 1
+	modStart               byte   = 2
+	modStop                byte   = 3
+	modJoin                byte   = 4
+	modStartTrial          byte   = 5
+	modRolePolice          byte   = 6
+	modRoleRunner          byte   = 7
+	modRoleLeave           byte   = 8
+	modStartCops           byte   = 9
+	modRoleVIP             byte   = 10
+	modRoleEscort          byte   = 11
+	modStartVIP            byte   = 12
+	modStartZombie         byte   = 13
+	modObserveZombie       byte   = 14
+	modZombieReport        byte   = 15
+	modStartJob            byte   = 16
+	modAcceptJob           byte   = 17
+	modCompleteJob         byte   = 18
+	modAbortJob            byte   = 19
+	modJobPoint            byte   = 20
+	modJobClear            byte   = 21
+	modStartCargo          byte   = 22
+	modStartVerifiedTaxi   byte   = 23
+	modStartHumanTaxi      byte   = 24
+	modJoinHumanTaxi       byte   = 25
+	modZombieTotal                = 18
+	modZombieDuration             = 180 * time.Second
+	modVIPDuration                = 180 * time.Second
+	modVIPRadius                  = 24.0
+	modCopsDuration               = 90 * time.Second
+	modCopsHold                   = 2 * time.Second
+	modCopsFresh                  = 500 * time.Millisecond
+	modCopsRadius                 = 8.0
+	modMaxPoints                  = 8
+	modMaxLaps                    = 3
+	modCheckpointRadius           = 12.0
+	modTimeout                    = 10 * time.Minute
+	modTrialResultHold            = 8 * time.Second
 )
 
 type modPoint struct{ x, y, z float32 }
@@ -80,42 +88,47 @@ type modClient struct {
 	holdSince, holdLast time.Time
 }
 type onlineModules struct {
-	host            uint64
-	epoch           uint32
-	revision        uint32
-	mask            uint16
-	clients         map[string]modClient
-	points          []modPoint
-	laps            byte
-	start           time.Time
-	raceHost        string // exact host endpoint of an active party race only
-	raceFinished    time.Time
-	raceElapsed     time.Duration
-	trialKey        string // exact host endpoint; empty for multiplayer races
-	trialFinished   time.Time
-	cops            bool
-	copsFinished    time.Time
-	copsElapsed     time.Duration
-	copsPlayers     map[string]bool
-	vipPlayers      map[string]bool
-	vipKey          string
-	vipFinished     time.Time
-	vipElapsed      time.Duration
-	vipGateOpened   time.Time
-	vipWon          bool
-	zombieKey       string
-	zombieToken     uint32
-	zombieCount     byte
-	zombieFinished  time.Time
-	zombieElapsed   time.Duration
-	zombieObservers map[string]bool
-	job             *onlineJob
-	jobRoute        []modPoint
+	host              uint64
+	epoch             uint32
+	revision          uint32
+	mask              uint16
+	clients           map[string]modClient
+	points            []modPoint
+	laps              byte
+	start             time.Time
+	raceHost          string // exact host endpoint of the current race
+	raceFinished      time.Time
+	raceElapsed       time.Duration
+	trialKey          string // exact host endpoint; empty for multiplayer races
+	trialFinished     time.Time
+	cops              bool
+	copsFinished      time.Time
+	copsElapsed       time.Duration
+	copsPlayers       map[string]bool
+	copsBodySeen      map[uint64]bool // session identity latch: no fallback after owner metadata
+	copsBodyStrictAll bool            // bounded-map overflow fails closed, not downgrade
+	vipPlayers        map[string]bool
+	vipGateOpened     time.Time // accepted samples must be newer than this gate boundary
+	vipKey            string
+	vipFinished       time.Time
+	vipElapsed        time.Duration
+	vipWon            bool
+	zombieKey         string
+	zombieToken       uint32
+	zombieCount       byte
+	zombieFinished    time.Time
+	zombieElapsed     time.Duration
+	zombieObservers   map[string]bool
+	job               *onlineJob
+	jobRoute          []modPoint
+	cargoProofs       map[string]cargoProof
+	taxiProofs        map[string]cargoProof
+	humanTaxiProofs   map[string]humanTaxiProof
 }
 
 func parseModRequest(b []byte) (modRequest, bool) {
 	var r modRequest
-	if len(b) != modPacket || string(b[:8]) != "LLM1UP00" || b[8] != modVersion || b[9] > modJobClear {
+	if len(b) != modPacket || string(b[:8]) != "LLM1UP00" || b[8] != modVersion || b[9] > modJoinHumanTaxi {
 		return r, false
 	}
 	r.action = b[9]
@@ -189,6 +202,7 @@ func (m *onlineModules) stop() {
 	m.zombieObservers = nil
 	m.vipPlayers = nil
 	m.vipKey = ""
+	m.vipGateOpened = time.Time{}
 	m.vipFinished = time.Time{}
 	m.vipElapsed = 0
 	m.vipGateOpened = time.Time{}
@@ -211,8 +225,8 @@ func (m *onlineModules) stop() {
 	}
 }
 
-// No new party enrollment is allowed during a race. Count only the
-// surviving joined racers, never role-only clients or spectators.
+// Race results are held only while the exact host and two enrolled racers survive.
+// Party membership is frozen during a round; departures cannot be replaced by spectators.
 func (m *onlineModules) syncPartyRace(now time.Time) {
 	if m.raceHost == "" {
 		return
@@ -227,8 +241,7 @@ func (m *onlineModules) syncPartyRace(now time.Time) {
 		racers++
 		if c.finish == 0 {
 			unfinished++
-		}
-		if c.finish > latest {
+		} else if c.finish > latest {
 			latest = c.finish
 		}
 	}
@@ -237,8 +250,8 @@ func (m *onlineModules) syncPartyRace(now time.Time) {
 		return
 	}
 	if unfinished == 0 && m.raceFinished.IsZero() {
-		m.raceFinished = now
-		m.raceElapsed = latest
+		m.raceFinished, m.raceElapsed = now, latest
+		m.bump()
 	}
 	if !m.raceFinished.IsZero() && now.Sub(m.raceFinished) >= modTrialResultHold {
 		m.stop()
@@ -250,9 +263,16 @@ func (m *onlineModules) sync(h storyHost, peers map[string]nativePeer, now time.
 		m.clients = map[string]modClient{}
 	}
 	if m.host != h.id || m.epoch != h.epoch {
+		if m.host != h.id {
+			m.copsBodySeen = nil
+			m.copsBodyStrictAll = false
+		}
 		m.stop()
 		m.mask = 0
 		m.jobRoute = nil
+		m.cargoProofs = nil
+		m.taxiProofs = nil
+		m.humanTaxiProofs = nil
 		m.host = h.id
 		m.epoch = h.epoch
 		m.bump()
@@ -281,6 +301,9 @@ func (m *onlineModules) sync(h storyHost, peers map[string]nativePeer, now time.
 	}
 	if h.id == 0 || h.active || now.Sub(h.seen) > nativeTTL {
 		m.jobRoute = nil
+		m.cargoProofs = nil
+		m.taxiProofs = nil
+		m.humanTaxiProofs = nil
 	}
 	if h.id == 0 || h.active || now.Sub(h.seen) > nativeTTL || !m.start.IsZero() && now.Sub(m.start) > modTimeout {
 		m.stop()
@@ -289,6 +312,24 @@ func (m *onlineModules) sync(h storyHost, peers map[string]nativePeer, now time.
 		m.stop()
 	}
 	m.syncPartyRace(now)
+	for k, q := range m.cargoProofs {
+		p, ok := peers[k]
+		if !ok || p.id != q.id || now.Sub(p.seen) > nativeTTL {
+			delete(m.cargoProofs, k)
+		}
+	}
+	for k, q := range m.taxiProofs {
+		p, ok := peers[k]
+		if !ok || p.id != q.id || now.Sub(p.seen) > nativeTTL {
+			delete(m.taxiProofs, k)
+		}
+	}
+	for k, q := range m.humanTaxiProofs {
+		p, ok := peers[k]
+		if !ok || p.id != q.id || now.Sub(p.seen) > nativeTTL {
+			delete(m.humanTaxiProofs, k)
+		}
+	}
 	if m.job != nil {
 		changed, remove := m.job.sync(peers, now)
 		if changed {
@@ -426,9 +467,39 @@ func (m *onlineModules) apply(h storyHost, peers map[string]nativePeer, key stri
 		}
 		return true
 	}
-	if r.action == modAcceptJob || r.action == modCompleteJob || r.action == modAbortJob {
-		if m.job != nil && m.job.command(key, p, r.action, now) {
+	if r.action == modJoinHumanTaxi {
+		j := m.job
+		if j != nil && j.humanTaxi && j.snapshot().State == jobs.StateToPickup && j.driver != "" && j.driver != key && j.passenger == "" && m.humanCapability(key, p, now) {
+			j.passenger = key
+			j.passengerID = p.id
 			m.bump()
+		}
+		return true
+	}
+	if r.action == modAcceptJob || r.action == modCompleteJob || r.action == modAbortJob {
+		if m.job != nil {
+			if m.job.humanTaxi {
+				if r.action == modAcceptJob && !m.humanCapability(key, p, now) {
+					return true
+				}
+				if r.action == modCompleteJob && (!m.job.passengerDropped || !m.currentHumanTaxiPair(peers, now, 2)) {
+					return true
+				}
+				if r.action == modAbortJob && key == m.job.passenger {
+					events, _ := m.job.engine.InvalidateDriver(m.job.snapshot().DriverID, now)
+					if len(events) > 0 {
+						m.bump()
+					}
+					return true
+				}
+			}
+			proof := m.cargoProofs[key]
+			if m.job.verifiedTaxi {
+				proof = m.taxiProofs[key]
+			}
+			if m.job.command(key, p, proof, r.action, now) {
+				m.bump()
+			}
 		}
 		return true
 	}
@@ -462,6 +533,11 @@ func (m *onlineModules) apply(h storyHost, peers map[string]nativePeer, key stri
 			m.bump()
 			if m.mask&modJobs == 0 {
 				m.jobRoute = nil
+				m.taxiProofs = nil
+				m.humanTaxiProofs = nil
+			}
+			if m.mask&(modJobs|modCargo) != (modJobs | modCargo) {
+				m.cargoProofs = nil
 			}
 			for k, q := range m.clients {
 				if q.role > 0 && (q.role <= 2 && m.mask&modCops == 0 || q.role >= 3 && m.mask&modVIP == 0) {
@@ -590,7 +666,11 @@ func (m *onlineModules) apply(h storyHost, peers map[string]nativePeer, key stri
 		}
 		point, ok := modDriverPosition(p)
 		if !ok {
-			return true
+			sample, proof := jobCargoSample(p, m.cargoProofs[key], now)
+			if !proof {
+				return true
+			}
+			point = modPoint{float32(sample.Pos.X), float32(sample.Pos.Y), float32(sample.Pos.Z)}
 		}
 		if len(m.jobRoute) == 1 {
 			distance := modDistance(point, m.jobRoute[0])
@@ -605,7 +685,7 @@ func (m *onlineModules) apply(h storyHost, peers map[string]nativePeer, key stri
 			m.jobRoute = nil
 			m.bump()
 		}
-	case modStartJob:
+	case modStartJob, modStartCargo, modStartVerifiedTaxi, modStartHumanTaxi:
 		if !m.start.IsZero() || m.mask&modJobs == 0 || len(m.jobRoute) != 2 {
 			return true
 		}
@@ -613,8 +693,23 @@ func (m *onlineModules) apply(h storyHost, peers map[string]nativePeer, key stri
 		if token == 0 {
 			token = 1
 		}
-		job, ok := newOnlineJob(key, p, m.jobRoute, token, now)
+		kind := jobs.KindTaxi
+		if (r.action == modStartVerifiedTaxi || r.action == modStartHumanTaxi) && !m.taxiCapability(key, p, now) {
+			return true
+		}
+		if r.action == modStartCargo {
+			if m.mask&(modJobs|modCargo) != (modJobs | modCargo) {
+				return true
+			}
+			kind = jobs.KindCargo
+		}
+		if r.action == modStartHumanTaxi && !m.humanCapability(key, p, now) {
+			return true
+		}
+		job, ok := newOnlineJobMode(key, p, m.jobRoute, token, kind, r.action == modStartHumanTaxi, now)
 		if ok {
+			job.verifiedTaxi = r.action == modStartVerifiedTaxi || r.action == modStartHumanTaxi
+			job.verifiedTaxiEpoch = h.epoch
 			m.job = job
 			m.start = now
 			m.bump()
@@ -629,7 +724,7 @@ func (m *onlineModules) apply(h storyHost, peers map[string]nativePeer, key stri
 // This is authoritative ordering for a trusted LAN, not an anti-cheat claim.
 func (m *onlineModules) pose(key string, p nativePeer, now time.Time) {
 	if m.job != nil {
-		if m.job.pose(key, p, now) {
+		if m.job.humanPassengerPose(key, p, now) || m.job.pose(key, p, now) {
 			m.bump()
 		}
 		return
@@ -670,16 +765,85 @@ func (m *onlineModules) pose(key string, p nativePeer, now time.Time) {
 	}
 }
 
+// Only exact accepted self WorldPlayer metadata is eligible. Once observed,
+// that identity cannot downgrade to legacy pose-only mode during the same
+// host session, even after its peer endpoint disappears and reconnects.
+func copsBodyReady(e WorldEntity, id uint64, now time.Time) bool {
+	return id != 0 && e.ID == id && e.Owner == id && e.Kind == worldPlayer &&
+		e.Op != worldDespawn && e.Health != 0 && !e.Seen.IsZero() && !now.Before(e.Seen) &&
+		now.Sub(e.Seen) <= modCopsFresh &&
+		e.State&(128|worldParticipationUnavailable|worldPlayerMotionStale) == 0
+}
+
+func (m *onlineModules) clearCopsBodyHold(id uint64) {
+	if !m.cops || !m.copsFinished.IsZero() {
+		return
+	}
+	for key := range m.copsPlayers {
+		r := m.clients[key]
+		if r.role != 2 || r.captured {
+			continue
+		}
+		if id == 0 || r.id == id || (r.holdKey != "" && m.clients[r.holdKey].id == id) {
+			r.holdKey = ""
+			r.holdSince, r.holdLast = time.Time{}, time.Time{}
+			m.clients[key] = r
+		}
+	}
+}
+
+func (m *onlineModules) noteCopsBody(id uint64) {
+	if !m.copsBodyStrictAll && !m.copsBodySeen[id] {
+		// Bound identity memory even if a trusted-LAN participant churns IDs.
+		// Never evict a latched identity to silently regain the legacy path.
+		if len(m.copsBodySeen) >= 64 {
+			m.copsBodyStrictAll = true
+			m.clearCopsBodyHold(0)
+			return
+		}
+		if m.copsBodySeen == nil {
+			m.copsBodySeen = make(map[uint64]bool)
+		}
+		m.copsBodySeen[id] = true
+		m.clearCopsBodyHold(id) // prior pose-only time is not verified time
+	}
+}
+
+// Called only after accepted owner body metadata. Invalid or interrupted
+// readiness clears the current hold immediately, including when a short
+// death/control loss occurred between two valid LLN3 packets.
+func (m *onlineModules) observeCopsBody(previous, current WorldEntity, now time.Time) {
+	if current.ID == 0 || current.ID != current.Owner || current.Kind != worldPlayer {
+		return
+	}
+	m.noteCopsBody(current.ID)
+	if !copsBodyReady(previous, current.ID, now) || !copsBodyReady(current, current.ID, now) {
+		m.clearCopsBodyHold(current.ID)
+	}
+}
+
 // Cops & Robbers uses accepted fresh poses only; no client-supplied scores.
 // A captured runner contributes one point. If a team leaves, the round aborts.
 // Continuous proximity to the same police player is required (no stale hold).
-func (m *onlineModules) copsPose(peers map[string]nativePeer, now time.Time) {
+func (m *onlineModules) copsPose(peers map[string]nativePeer, world map[uint64]WorldEntity, now time.Time) {
 	if !m.cops || !m.copsFinished.IsZero() {
 		return
+	}
+	// An existing exact-owner observation can predate Cops configuration or
+	// the host assignment. Latch it before taking a copy of any runner hold.
+	for k := range m.copsPlayers {
+		if p, ok := peers[k]; ok && p.id == m.clients[k].id {
+			if body, found := world[p.id]; found && body.ID == p.id && body.Owner == p.id && body.Kind == worldPlayer {
+				m.noteCopsBody(p.id)
+			}
+		}
 	}
 	position := func(k string) (modPoint, bool) {
 		p, ok := peers[k]
 		if !ok || p.id != m.clients[k].id || p.seen.Before(m.start) || p.seen.After(now) || now.Sub(p.seen) > modCopsFresh {
+			return modPoint{}, false
+		}
+		if (m.copsBodyStrictAll || m.copsBodySeen[p.id]) && !copsBodyReady(world[p.id], p.id, now) {
 			return modPoint{}, false
 		}
 		return modPoint{math.Float32frombits(binary.BigEndian.Uint32(p.data[20:24])), math.Float32frombits(binary.BigEndian.Uint32(p.data[24:28])), math.Float32frombits(binary.BigEndian.Uint32(p.data[28:32]))}, true
@@ -708,15 +872,13 @@ func (m *onlineModules) copsPose(peers map[string]nativePeer, now time.Time) {
 			r.holdSince, r.holdLast = time.Time{}, time.Time{}
 			r.holdKey = ""
 		} else {
-			// This callback also runs for unrelated peers. Credit only time
-			// covered by both participants' accepted server-side samples.
+			// Only paired accepted samples earn hold time. Spectators and one-sided
+			// updates cannot extend it; a returning participant cannot hide a gap.
 			through := peers[k].seen
 			if police := peers[candidate].seen; police.Before(through) {
 				through = police
 			}
-			// Compare against the previous pair before replacing it. A
-			// returning peer can otherwise hide its own stale interval.
-			if candidate != r.holdKey || now.Sub(r.holdLast) > modCopsFresh {
+			if candidate != r.holdKey || now.Sub(r.holdLast) > modCopsFresh || through.Before(r.holdLast) {
 				r.holdKey = candidate
 				r.holdSince = now
 			} else if through.Sub(r.holdSince) >= modCopsHold {
@@ -755,10 +917,8 @@ func (m *onlineModules) vipPose(peers map[string]nativePeer, now time.Time) {
 	target := m.points[leader.checkpoint]
 	for k := range m.vipPlayers {
 		p, ok := peers[k]
-		// Only accepted LLN3 poses update seen. Admission samples and
-		// observations consumed at a previous gate cannot count again.
-		if !ok || p.id != m.clients[k].id || !p.seen.After(m.vipGateOpened) ||
-			p.seen.After(now) || now.Sub(p.seen) > modCopsFresh {
+		// Only fresh accepted poses after the current gate opened can advance it.
+		if !ok || p.id != m.clients[k].id || !p.seen.After(m.vipGateOpened) || p.seen.After(now) || now.Sub(p.seen) > modCopsFresh {
 			return
 		}
 		pos, ok := modDriverPosition(p)
@@ -840,7 +1000,14 @@ func (m *onlineModules) packet(key string, now time.Time, waypoint hostWaypoint)
 			}
 		}
 	}
-	binary.BigEndian.PutUint16(b[10:12], modSupported)
+	supported := modSupported
+	if q, ok := m.taxiProofs[key]; ok && q.epoch == m.epoch && !q.seen.IsZero() && !now.Before(q.seen) && now.Sub(q.seen) <= cargoProofLoss {
+		supported |= modTaxiProofCapability
+	}
+	if q, ok := m.humanTaxiProofs[key]; ok && q.epoch == m.epoch && !q.seen.IsZero() && !now.Before(q.seen) && now.Sub(q.seen) <= cargoProofLoss {
+		supported |= modHumanTaxiCapability
+	}
+	binary.BigEndian.PutUint16(b[10:12], supported)
 	binary.BigEndian.PutUint16(b[12:14], m.mask)
 	binary.BigEndian.PutUint64(b[16:24], m.host)
 	binary.BigEndian.PutUint32(b[24:28], m.epoch)

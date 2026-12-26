@@ -4,11 +4,12 @@
 using namespace llmp_native;
 int main(){
  using K=TrainerPermissionKind;
- for(unsigned mask=0;mask<=7;++mask){
+ for(unsigned mask=0;mask<=15;++mask){
   for(bool free:{false,true})for(bool vehicle:{false,true}){
    assert(trainer_permission_allowed(true,mask,K::Heal,free,vehicle)==(free&&(mask&1)));
    assert(trainer_permission_allowed(true,mask,K::Vehicle,free,vehicle)==(free&&vehicle&&(mask&2)));
    assert(trainer_permission_allowed(true,mask,K::Unarmed,free,vehicle)==(free&&(mask&4)));
+   assert(trainer_permission_allowed(true,mask,K::Avatar,free,vehicle)==(free&&(mask&8)));
    assert(!trainer_permission_allowed(true,mask,K::OfflineOnly,free,vehicle));
    assert(!trainer_permission_allowed(true,mask,K(16),free,vehicle));
    assert(trainer_permission_allowed(true,mask,K::Cosmetic,free,vehicle));

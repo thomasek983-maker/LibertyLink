@@ -6,72 +6,125 @@ namespace llmp_native {
 inline bool zombie_mode_requested=false;
 inline bool zombie_mode_reset_pending=false;
 inline bool zombie_mode_on(){return zombie_mode_requested;}
-inline void set_zombie_mode(bool on){zombie_mode_requested=on;}
+enum class ZombieLocalResult {Idle,Active,Won,PlayerDown,TimeUp,Stopped};
+inline ZombieLocalResult zombie_local_result=ZombieLocalResult::Idle;
+inline Clock::time_point zombie_local_deadline{},zombie_local_result_until{},zombie_local_rest_until{};
+inline unsigned zombie_local_alive=0;
+inline constexpr unsigned zombie_local_goal=18;
+inline constexpr unsigned zombie_wave_quota(unsigned deaths){return deaths<4?4:deaths<10?10:18;}
+inline constexpr unsigned zombie_wave_number(unsigned deaths){return deaths<4?1:deaths<10?2:3;}
+inline void set_zombie_mode(bool on){
+ if(on&&!zombie_mode_requested){zombie_local_result=ZombieLocalResult::Idle;zombie_local_deadline={};zombie_local_result_until={};zombie_local_rest_until={};zombie_local_alive=0;}
+ zombie_mode_requested=on;
+}
+inline bool zombie_result_visible(Clock::time_point now){return zombie_local_result!=ZombieLocalResult::Idle&&zombie_local_result!=ZombieLocalResult::Active&&now<zombie_local_result_until;}
+inline unsigned zombie_seconds_left(Clock::time_point now){
+ if(zombie_local_deadline==Clock::time_point{}||now>=zombie_local_deadline)return 0;
+ return unsigned(std::chrono::duration_cast<std::chrono::seconds>(zombie_local_deadline-now+std::chrono::milliseconds(999)).count());
+}
+inline void finish_local_zombie(ZombieLocalResult result,Clock::time_point now){
+ zombie_local_result=result;zombie_local_deadline={};zombie_local_rest_until={};zombie_local_alive=0;zombie_local_result_until=now+std::chrono::seconds(5);set_zombie_mode(false);
+}
 // Loading/cutscene hooks must not call gameplay natives; defer teardown.
-inline void suspend_zombie_mode(){zombie_mode_requested=false;zombie_mode_reset_pending=true;}
+inline uint64_t zombie_suspension_revision=0;
+inline void suspend_zombie_mode(){zombie_mode_requested=false;zombie_mode_reset_pending=true;++zombie_suspension_revision;}
 inline unsigned zombie_kills=0;
 inline unsigned zombie_kill_count(){return zombie_kills;}
-struct LocalZombieProgress {
- unsigned wave=1,defeated=0,target=4,alive=0,rest_seconds=0;
-};
-inline LocalZombieProgress zombie_progress{};
-inline const LocalZombieProgress& local_zombie_progress(){return zombie_progress;}
 struct ZombieMode {
  static constexpr size_t limit=8;
- struct Ped {uint32_t handle=0,model=0;Clock::time_point last_task{};};
+ struct Ped {uint32_t handle=0,model=0;Clock::time_point last_task{},observed{};Pose position{};};
+ static constexpr auto continuity_window=std::chrono::seconds(5);
+ uint64_t suspension_revision=zombie_suspension_revision;
+ bool continuity_failed=false;
  std::array<Ped,limit> peds{};
  uint32_t pending=0,player=0;
  Clock::time_point request_start{},last_scan{},next_spawn{};
- unsigned spawn_index=0,confirmed_kills=0;
- unsigned local_wave=1,local_wave_start=0,local_wave_target=4;
- Clock::time_point wave_resume{};
- unsigned alive()const{return unsigned(std::count_if(peds.begin(),peds.end(),[](const Ped& p){return p.handle!=0;}));}
- void publish_local(Clock::time_point now){
-  const auto left=wave_resume>now?std::chrono::duration_cast<std::chrono::seconds>(wave_resume-now+std::chrono::milliseconds(999)).count():0;
-  zombie_progress={local_wave,confirmed_kills-local_wave_start,local_wave_target,alive(),unsigned(left)};
- }
+ unsigned spawn_index=0,confirmed_kills=0,local_rest_boundary=0;
  bool has_work()const{return pending||player||std::any_of(peds.begin(),peds.end(),[](const Ped& p){return p.handle!=0;});}
  static float distance2(Pose a,Pose b){const float x=a.x-b.x,y=a.y-b.y,z=a.z-b.z;return x*x+y*y+z*z;}
- template<class Ops> bool owns(Ops& op,const Ped& p,uint32_t me)const{
-   return p.handle&&p.handle!=me&&p.handle!=player&&op.exists(p.handle)&&op.model(p.handle)==p.model;
+ bool suspended()const{return suspension_revision!=zombie_suspension_revision;}
+ enum class Proof{Gone,Unknown,Fresh};
+ template<class Ops> Proof observe(Ops& op,Ped& p,uint32_t me,Clock::time_point now)const{
+   if(!p.handle||p.handle==me||p.handle==player||!op.exists(p.handle))return Proof::Gone;
+   const auto model=op.model(p.handle);
+   if(!model)return Proof::Unknown;
+   if(model!=p.model)return Proof::Gone;
+   // Numeric handles and model alone are insufficient after a skipped game
+   // window, failed position getter or a discontinuous movement. Never
+   // delete, task or award a death on an inconclusive observation.
+   if(p.observed==Clock::time_point{}||now<p.observed||now-p.observed>continuity_window)return Proof::Unknown;
+   const auto pos=op.position(p.handle);
+   const float elapsed=std::chrono::duration<float>(now-p.observed).count();
+   const float radius=2.f+elapsed*12.f;
+   if(!valid(pos)||distance2(pos,p.position)>radius*radius)return Proof::Unknown;
+   p.position=pos;p.observed=now;return Proof::Fresh;
  }
- template<class Ops> void stop(Ops& op,uint32_t me){
-   for(auto& p:peds){if(owns(op,p,me))op.erase(p.handle);p={};}
+ template<class Ops> void stop(Ops& op,uint32_t me,Clock::time_point now,bool permit_cleanup=true){
+   const bool cleanup=permit_cleanup&&!suspended()&&me&&(!player||player==me)&&op.exists(me);
+   for(auto& p:peds){if(cleanup&&observe(op,p,me,now)==Proof::Fresh)op.erase(p.handle);p={};}
+   suspension_revision=zombie_suspension_revision;
    if(pending)op.release(pending);
-   pending=player=0;request_start=last_scan=next_spawn=wave_resume={};
+   pending=player=0;request_start=last_scan=next_spawn={};
  }
  // Ops are native-thread callbacks. Invalid handles and unverified spawn sites
  // never receive a gameplay task. Stop immediately when a session/mission starts.
  template<class Ops> void tick(bool allowed,uint32_t me,Pose where,Clock::time_point now,Ops& op,bool online=false,unsigned quota=0){
-   if(!online&&zombie_mode_reset_pending){zombie_mode_reset_pending=false;stop(op,me);if(!online)set_zombie_mode(false);return;}
-   if((!online&&!zombie_mode_on())||!allowed||!me||!valid(where)||!op.exists(me)||op.dead(me)){
-     stop(op,me);if(!online)set_zombie_mode(false);return;
+   if(!has_work()&&suspended())suspension_revision=zombie_suspension_revision;
+   if(!online&&(zombie_mode_reset_pending||suspended())){
+     zombie_mode_reset_pending=false;const bool interrupted=has_work()||zombie_mode_on();
+     stop(op,me,now,!suspended());if(interrupted)finish_local_zombie(ZombieLocalResult::Stopped,now);else set_zombie_mode(false);return;
    }
-   if(player&&player!=me){stop(op,me);if(!online)set_zombie_mode(false);return;}
-   if(!player){player=me;confirmed_kills=0;if(!online){zombie_kills=0;local_wave=1;local_wave_start=0;local_wave_target=4;wave_resume={};zombie_progress={};}spawn_index=0;next_spawn=now;}
+   if(!online&&!zombie_mode_on()){
+     const bool interrupted=has_work();stop(op,me,now);
+     if(interrupted&&zombie_local_result==ZombieLocalResult::Active)finish_local_zombie(ZombieLocalResult::Stopped,now);
+     return;
+   }
+   if(online&&(!allowed||!me||!valid(where)||!op.exists(me)||op.dead(me)||suspended())){stop(op,me,now);return;}
+   if(!online){
+     const bool me_exists=me&&op.exists(me);
+     const bool me_dead=me_exists&&op.dead(me);
+     if(!allowed||!me_exists||me_dead||!valid(where)){
+       stop(op,me,now);finish_local_zombie(me_dead?ZombieLocalResult::PlayerDown:ZombieLocalResult::Stopped,now);return;
+     }
+   }
+   if(player&&player!=me){stop(op,me,now);if(!online)finish_local_zombie(ZombieLocalResult::Stopped,now);return;}
+   if(!player){
+     player=me;confirmed_kills=0;spawn_index=0;next_spawn=now;continuity_failed=false;local_rest_boundary=0;
+     if(!online){zombie_kills=0;zombie_local_result=ZombieLocalResult::Active;zombie_local_deadline=now+std::chrono::seconds(180);zombie_local_rest_until={};zombie_local_alive=0;}
+   }
+   if(!online&&now>=zombie_local_deadline){stop(op,me,now);finish_local_zombie(ZombieLocalResult::TimeUp,now);return;}
    if(last_scan==Clock::time_point{}||now-last_scan>=std::chrono::milliseconds(200)){
      last_scan=now;
      for(auto& p:peds){
        if(!p.handle)continue;
-       if(!owns(op,p,me)){p={};continue;}
+       const auto proof=observe(op,p,me,now);
+       if(proof==Proof::Gone){p={};continue;}
+       if(proof==Proof::Unknown){
+         // Abort instead of spawning an unbounded replacement population.
+         continuity_failed=true;p={};stop(op,me,now,false);
+         if(!online)finish_local_zombie(ZombieLocalResult::Stopped,now);
+         return;
+       }
        if(op.dead(p.handle)){++confirmed_kills;if(!online)++zombie_kills;op.erase(p.handle);p={};continue;}
-       const auto pos=op.position(p.handle);
-       if(!valid(pos)||distance2(pos,where)>80.f*80.f){op.erase(p.handle);p={};continue;}
+       if(distance2(p.position,where)>80.f*80.f){op.erase(p.handle);p={};continue;}
        if(now-p.last_task>=std::chrono::seconds(3)){op.attack(p.handle,me);p.last_task=now;}
      }
    }
-   if(online){if(confirmed_kills+alive()>=quota)return;}
-   else {
-     // A real local wave must finish before the next starts. Count only
-     // deaths of validated owned NPCs; expired/unavailable NPCs never score.
-     if(confirmed_kills-local_wave_start>=local_wave_target&&alive()==0){
-       if(local_wave<10000)++local_wave;
-       local_wave_start=confirmed_kills;local_wave_target=std::min(8u,2u+2u*local_wave);
-       wave_resume=now+std::chrono::seconds(4);next_spawn=wave_resume;
+   if(!online&&confirmed_kills>=zombie_local_goal){stop(op,me,now);finish_local_zombie(ZombieLocalResult::Won,now);return;}
+   // Real tracked NPC death advances a wave; escaping/despawn/stream failure
+   // frees a slot, never gives a kill or advances the wave.
+   const auto alive=std::count_if(peds.begin(),peds.end(),[](const Ped& p){return p.handle!=0;});
+   if(!online){
+     zombie_local_alive=unsigned(alive);
+     // Tom's inter-wave breather applied only to the existing finite 4/6/8
+     // quotas. No timer restart or synthetic kill. Online preview unchanged.
+     if(!alive&&(confirmed_kills==4||confirmed_kills==10)&&local_rest_boundary!=confirmed_kills){
+       local_rest_boundary=confirmed_kills;zombie_local_rest_until=now+std::chrono::seconds(4);next_spawn=zombie_local_rest_until;
      }
-     publish_local(now);
-     if(now<wave_resume||confirmed_kills-local_wave_start+alive()>=local_wave_target)return;
+     if(now<zombie_local_rest_until)return;
    }
+   const unsigned target=online?quota:zombie_wave_quota(confirmed_kills);
+   if(confirmed_kills+alive>=target)return;
    auto free=std::find_if(peds.begin(),peds.end(),[](const Ped& p){return !p.handle;});
    if(free==peds.end()||now<next_spawn)return;
    if(!pending){
@@ -85,55 +138,53 @@ struct ZombieMode {
      op.release(pending);pending=0;next_spawn=now+std::chrono::seconds(2);return;
    }
    if(!op.loaded(pending))return;
-   Pose safe{};bool spot=false;
-   // Try alternate ground points in local mode rather than trapping the
-   // whole wave on one invalid sidewalk. Keep the online preview's cadence.
-   for(unsigned attempt=0;attempt<(online?1u:4u);++attempt){
-     const float angle=float((spawn_index+attempt*5)%16)*.39269908f;
-     const float radius=(online?14.f:17.f)+float((spawn_index+attempt)%5);
-     Pose candidate{where.x+std::sin(angle)*radius,where.y+std::cos(angle)*radius,where.z,0};
-     if(!op.safe_position(candidate,safe)||!valid(safe)||std::abs(safe.z-where.z)>=5.f||distance2(where,safe)<8.f*8.f||distance2(where,safe)>28.f*28.f)continue;
-     if(!online&&std::any_of(peds.begin(),peds.end(),[&](const Ped& p){return owns(op,p,me)&&distance2(op.position(p.handle),safe)<3.f*3.f;}))continue;
-     spot=true;break;
-   }
+   const float angle=float(spawn_index%16)*.39269908f, radius=14.f+float(spawn_index%5);
+   Pose candidate{where.x+std::sin(angle)*radius,where.y+std::cos(angle)*radius,where.z,0};
+   Pose safe{};
+   const bool spot=op.safe_position(candidate,safe)&&valid(safe)&&std::abs(safe.z-where.z)<5.f&&distance2(where,safe)>=8.f*8.f&&distance2(where,safe)<=28.f*28.f;
    const uint32_t model=pending;pending=0;
    if(spot){
      const uint32_t ped=op.spawn(model,safe);
      const bool duplicate=std::any_of(peds.begin(),peds.end(),[&](const Ped& p){return p.handle==ped;});
      if(ped&&ped!=me&&!duplicate&&op.exists(ped)&&op.model(ped)==model){
-       *free={ped,model,now};op.arm(ped);op.attack(ped,me);
+       const Pose actual=op.position(ped);
+       if(valid(actual)&&distance2(actual,safe)<=4.f*4.f){*free={ped,model,now,now,actual};op.arm(ped);op.attack(ped,me);if(!online)++zombie_local_alive;}
+       else{continuity_failed=true;op.release(model);stop(op,me,now,false);if(!online)finish_local_zombie(ZombieLocalResult::Stopped,now);return;}
      }
    }
    op.release(model);
-   next_spawn=now+std::chrono::milliseconds(online?1300:std::max(700,1450-int(local_wave)*150));
-   if(!online)publish_local(now);
+   next_spawn=now+std::chrono::milliseconds(1300);
  }
 };
 // Exact host-native owned waves only; observers never spawn or report kills.
 struct OnlineZombieWave {
  ZombieMode mode;uint32_t token=0,epoch=0;uint64_t host=0;bool aborted=false;
- bool has_work()const{return (token&&!aborted)||mode.has_work();}
+ // A missing state can mean packet expiry or mission transition, not that
+ // the relay stopped this event. Retain one invalidated identity without
+ // retaining any native handles or treating it as active work.
+ uint32_t rejected_token=0,rejected_epoch=0;uint64_t rejected_host=0;
+ void invalidate(){if(token){rejected_token=token;rejected_epoch=epoch;rejected_host=host;}}
+ bool rejected(const ModuleState& s)const{return rejected_token&&s.zombie_token==rejected_token&&s.epoch==rejected_epoch&&s.host==rejected_host;}
+ bool has_work()const{return token||mode.has_work();}
  bool owns(uint32_t ped)const{return ped&&std::any_of(mode.peds.begin(),mode.peds.end(),[&](const ZombieMode::Ped& p){return p.handle==ped;});}
- static unsigned quota(unsigned confirmed){return confirmed<4?4:confirmed<10?10:18;}
+ static unsigned quota(unsigned confirmed){return zombie_wave_quota(confirmed);}
  template<class Ops,class Send> void tick(const ModuleState& s,uint64_t self,bool allowed,uint32_t me,Pose where,Clock::time_point now,Ops& op,Send send){
-  const bool active=s.zombie_active&&s.zombie_token&&s.host==self&&self&&s.joined&&!s.zombie_finished;
-  // An empty snapshot can mean packet loss, not acknowledgement of Stop.
-  // Release native work immediately, but remember the retired round.
-  if(!active){
-   mode.stop(op,me);
-   if(token)aborted=true;
-   return;
-  }
-  if(token!=s.zombie_token||host!=self||epoch!=s.epoch){
-   mode.stop(op,me);
-   token=s.zombie_token;host=self;epoch=s.epoch;mode.confirmed_kills=0;
-   // A fresh local controller cannot reconstruct an already scored wave.
+  if(token&&mode.suspended()){aborted=true;invalidate();mode.stop(op,me,now,false);}
+  bool active=s.zombie_active&&s.zombie_token&&s.host==self&&self&&s.joined&&!s.zombie_finished;
+  if(!active||token!=s.zombie_token||epoch!=s.epoch||host!=self){
+   // Invalidated sessions must never respawn after a transient state loss.
+   invalidate();mode.stop(op,me,now);token=epoch=0;host=0;aborted=false;
+   if(!active)return;
+   if(rejected(s)){send(ModuleCommand::StopRace,0);return;}
+   token=s.zombie_token;epoch=s.epoch;host=self;mode.confirmed_kills=0;
+   // A new native controller cannot reconstruct previously scored actors.
    aborted=s.zombie_count!=0;
   }
-  if(aborted||!allowed||!me||!valid(where)||!op.exists(me)||op.dead(me)||(mode.player&&mode.player!=me)){
-   aborted=true;mode.stop(op,me);send(ModuleCommand::StopRace,0);return;
+  if(!allowed||!me||!valid(where)||!op.exists(me)||op.dead(me)||(mode.player&&mode.player!=me)||aborted){
+   aborted=true;invalidate();mode.stop(op,me,now);send(ModuleCommand::StopRace,0);return;
   }
   mode.tick(true,me,where,now,op,true,quota(s.zombie_count));
+  if(mode.continuity_failed){aborted=true;invalidate();send(ModuleCommand::StopRace,0);return;}
   if(mode.confirmed_kills>s.zombie_count)send(ModuleCommand::ZombieReport,uint8_t(s.zombie_count+1));
  }
 };

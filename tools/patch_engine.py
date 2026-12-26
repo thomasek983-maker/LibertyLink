@@ -53,6 +53,11 @@ def transform(r,m,p,h):
   coop::native_activate(direct);
   static unsigned long long frame=0, ran=0;
   static bool installed=false, reported=false;
+  if(coop::native_save_event_audit_enabled()){
+    native_hooks::on(0x09B85174u,"LLMP_SAVE_AUDIT_REQUEST",[](const native_hooks::Call& c){coop::native_save_event_observe(1,c.script,false);});
+    native_hooks::on(0x601A5770u,"LLMP_SAVE_AUDIT_BUSY",[](const native_hooks::Call& c){if(c.ctx&&c.ctx->result)coop::native_save_event_observe(2,c.script,c.result<bool>());});
+    native_hooks::on(0x5AA33E86u,"LLMP_SAVE_AUDIT_RESULT",[](const native_hooks::Call& c){if(c.ctx&&c.ctx->result)coop::native_save_event_observe(3,c.script,c.result<bool>());});
+  }
   if(coop::native_mission_results_enabled()){
     native_hooks::on(0x5FBE5F52u,"LLMP_MISSION_PASS",[](const native_hooks::Call& c){coop::native_observe_mission_result(c.script,1);});
     native_hooks::on(0x50BB02F7u,"LLMP_MISSION_FAIL",[](const native_hooks::Call& c){coop::native_observe_mission_result(c.script,2);});
@@ -87,14 +92,31 @@ def transform(r,m,p,h):
   if(coop::native_mission_actor_hooks_enabled()){
     native_hooks::on(0x19A64C5D,"LLMP_MISSION_ACTOR_PED",[](const native_hooks::Call& call){
       if(call.arg_count>=2&&call.arg<uint32_t>(0)&&call.arg<uint32_t*>(1))
-        coop::native_observe_mission_actor(1,call.arg<uint32_t>(0),call.out<uint32_t>(1),call.script);
+        coop::native_observe_mission_actor(1,call.arg<uint32_t>(0),call.out<uint32_t>(1),call.script,uint32_t(script::current_thread_id()));
     });
     native_hooks::on(0x6D21564D,"LLMP_MISSION_ACTOR_CAR",[](const native_hooks::Call& call){
       if(call.arg_count>=2&&call.arg<uint32_t>(0)&&call.arg<uint32_t*>(1))
-        coop::native_observe_mission_actor(2,call.arg<uint32_t>(0),call.out<uint32_t>(1),call.script);
+        coop::native_observe_mission_actor(2,call.arg<uint32_t>(0),call.out<uint32_t>(1),call.script,uint32_t(script::current_thread_id()));
     });
-    native_hooks::on(0x7BBF3625,"LLMP_MISSION_ACTOR_REMOVE",[](const native_hooks::Call& call){
+  }
+  if(coop::native_mission_actor_hooks_enabled()||coop::native_mission_route_enabled()||coop::native_mission_coordinates_enabled()){
+    native_hooks::on(0x7BBF3625,"LLMP_MISSION_BLIP_REMOVE",[](const native_hooks::Call& call){
       if(call.arg_count>=1)coop::native_forget_mission_actor(call.arg<uint32_t>(0));
+    });
+  }
+  if(coop::native_mission_route_enabled()){
+    native_hooks::on(0x7B8D68E7u,"LLMP_MISSION_ROUTE",[](const native_hooks::Call& call){
+      if(call.arg_count>=2)coop::native_observe_mission_route(call.script,call.arg<uint32_t>(0),call.arg<uint32_t>(1)!=0);
+    });
+  }
+  if(coop::native_mission_checkpoints_enabled()){
+    native_hooks::on(0x29FC3E19u,"LLMP_MISSION_CHECKPOINT_DRAW",[](const native_hooks::Call& call){
+      if(call.arg_count>=7)coop::native_observe_mission_checkpoint(call.script,call.arg<float>(0),call.arg<float>(1),call.arg<float>(2),call.arg<float>(3),call.arg<uint32_t>(4),call.arg<uint32_t>(5),call.arg<uint32_t>(6));
+    });
+  }
+  if(coop::native_mission_coordinates_enabled()){
+    native_hooks::on(0x3E7D3074u,"LLMP_MISSION_COORDINATE",[](const native_hooks::Call& call){
+      if(call.arg_count>=4&&call.arg<uint32_t*>(3))coop::native_observe_mission_coordinate(call.script,call.out<uint32_t>(3),call.arg<float>(0),call.arg<float>(1),call.arg<float>(2));
     });
   }
   native_hooks::on(0x266716AC,"LLMP_WAIT",[](const native_hooks::Call& call){
@@ -102,7 +124,7 @@ def transform(r,m,p,h):
     if(call.script!="main"||ran==frame)return;
     ran=frame;
     if(!reported){reported=true;log::info("LLMP: active inside main script WAIT");}
-    if(natives::handler(0x6C4568A7)&&natives::invoke<bool>(0x6C4568A7))return;
+    if(natives::handler(0x6C4568A7)&&natives::invoke<bool>(0x6C4568A7)){coop::native_suspend_guest_visuals();return;}
     model_swap::report_native_draw_copy_guard();
     coop::native_tick();
   });
@@ -111,11 +133,21 @@ def transform(r,m,p,h):
     if(!installed&&natives::handler(0x266716AC)){
       installed=true;
       if(!native_hooks::install())log::error("LLMP: WAIT hook installation failed");
+      if(coop::native_save_event_audit_enabled())
+        coop::native_save_event_audit_available(native_hooks::installed(0x09B85174u)&&native_hooks::installed(0x601A5770u)&&native_hooks::installed(0x5AA33E86u));
       if(coop::native_mission_results_enabled()){
         const bool ok=native_hooks::installed(0x5FBE5F52u)&&native_hooks::installed(0x50BB02F7u)&&native_hooks::installed(0x60D94FA7u);
         coop::native_mission_results_available(ok);
         if(!ok)log::warn("LLMP: actual mission result observer unavailable; not fabricating terminal state");
       }
+      if(coop::native_mission_actor_hooks_enabled())
+        coop::native_mission_actor_available(native_hooks::installed(0x19A64C5Du)&&native_hooks::installed(0x6D21564Du)&&native_hooks::installed(0x7BBF3625u));
+      if(coop::native_mission_checkpoints_enabled())
+        coop::native_mission_checkpoints_available(native_hooks::installed(0x29FC3E19u));
+      if(coop::native_mission_coordinates_enabled())
+        coop::native_mission_coordinates_available(native_hooks::installed(0x3E7D3074u)&&native_hooks::installed(0x7BBF3625u));
+      if(coop::native_mission_route_enabled())
+        coop::native_mission_route_available(native_hooks::installed(0x7B8D68E7u)&&native_hooks::installed(0x7BBF3625u));
       if(coop::native_scene_camera_enabled())
         coop::native_scene_camera_available(native_hooks::installed(0x43E42686)&&native_hooks::installed(0x3EBE11B9)&&native_hooks::installed(0x14334EEE));
       if(coop::native_host_story_guard_enabled()){
@@ -146,8 +178,8 @@ def transform(r,m,p,h):
     if(worker)CloseHandle(worker);else log::error("LLMP: could not start activation worker");
     return;
   }''')
-    h=once(h,'void native_tick();','void native_tick();\nvoid native_activate(bool direct);\nvoid native_observe_script(const std::string& name);\nbool native_mission_actor_hooks_enabled();\nvoid native_observe_mission_actor(uint8_t kind,uint32_t entity,uint32_t blip,const std::string& script);\nvoid native_forget_mission_actor(uint32_t blip);\nbool native_host_story_guard_enabled();\nbool native_block_mission_start(const std::string& script);\nvoid native_set_story_guard_available(bool available);\nvoid native_set_launch_observer_available(bool available);\nbool native_is_main_script(const std::string& script);\nvoid native_observe_mission_launch(const std::string& caller,const std::string& target,uint32_t thread);\nbool native_mission_results_enabled();\nvoid native_mission_results_available(bool available);\nvoid native_observe_mission_result(const std::string& script,uint8_t status);\nbool native_scene_camera_enabled();\nvoid native_scene_camera_available(bool available);\nvoid native_observe_scene_camera(unsigned op,uint32_t handle,bool active,const std::string& script);')
-    r=once(r,'void native_tick() { llmp_native_tick(); }','void native_tick() { llmp_native_tick(); }\nvoid native_activate(bool direct) { llmp_activation = direct ? 2 : 1; }\nvoid native_observe_script(const std::string& name) { if(llmp_community_requested())return; llmp_native::mission_observation().observe(name,llmp_native::Clock::now()); }\nbool native_mission_actor_hooks_enabled(){ return !llmp_community_requested()&&llmp_native::mission_actors_enabled(); }\nvoid native_observe_mission_actor(uint8_t kind,uint32_t entity,uint32_t blip,const std::string& script){ llmp_native::mission_actor_observation().observe(script,kind,entity,blip); }\nvoid native_forget_mission_actor(uint32_t blip){ llmp_native::mission_actor_observation().forget(blip); }\nbool native_host_story_guard_enabled(){ return !llmp_community_requested()&&llmp_native::host_story_guard_enabled(); }\nbool native_block_mission_start(const std::string& script){ return llmp_native::guest_mission_gate().block(script); }\nvoid native_set_story_guard_available(bool available){ llmp_native::guest_mission_gate().set_available(available); }\nvoid native_set_launch_observer_available(bool available){ llmp_native::guest_mission_gate().set_launch_available(available); }\nbool native_is_main_script(const std::string& script){ return llmp_native::script_name_equal(script,"main"); }\nvoid native_observe_mission_launch(const std::string& caller,const std::string& target,uint32_t thread){ llmp_native::observe_main_mission_launch(caller,target,thread,llmp_native::Clock::now()); }\nbool native_mission_results_enabled(){ return !llmp_community_requested()&&llmp_native::mission_results_enabled(); }\nvoid native_mission_results_available(bool available){ llmp_native::mission_result_hooks_available()=available; }\nvoid native_observe_mission_result(const std::string& script,uint8_t status){ if(llmp_native::mission_result_hooks_available())llmp_native::mission_result_observation().observe(script,status,llmp_native::Clock::now()); }\nbool native_scene_camera_enabled(){ return !llmp_community_requested()&&llmp_native::scene_camera_enabled(); }\nvoid native_scene_camera_available(bool available){ llmp_native::scene_camera_observation().available(available); }\nvoid native_observe_scene_camera(unsigned op,uint32_t handle,bool active,const std::string& script){ auto& o=llmp_native::scene_camera_observation();if(op==1)o.active(script,handle,active);else if(op==2)o.scripted(script,active);else if(op==3)o.destroyed(handle); }')
+    h=once(h,'void native_tick();','void native_tick();\nvoid native_suspend_guest_visuals();\nvoid native_activate(bool direct);\nvoid native_observe_script(const std::string& name);\nbool native_mission_actor_hooks_enabled();\nvoid native_mission_actor_available(bool available);\nvoid native_observe_mission_actor(uint8_t kind,uint32_t entity,uint32_t blip,const std::string& script,uint32_t caller_thread);\nvoid native_forget_mission_actor(uint32_t blip);\nbool native_mission_route_enabled();\nvoid native_mission_route_available(bool available);\nvoid native_observe_mission_route(const std::string& script,uint32_t handle,bool on);\nbool native_mission_checkpoints_enabled();\nvoid native_mission_checkpoints_available(bool available);\nvoid native_observe_mission_checkpoint(const std::string& script,float x,float y,float z,float radius,uint32_t r,uint32_t g,uint32_t b);\nbool native_mission_coordinates_enabled();\nvoid native_mission_coordinates_available(bool available);\nvoid native_observe_mission_coordinate(const std::string& script,uint32_t handle,float x,float y,float z);\nbool native_host_story_guard_enabled();\nbool native_block_mission_start(const std::string& script);\nvoid native_set_story_guard_available(bool available);\nvoid native_set_launch_observer_available(bool available);\nbool native_is_main_script(const std::string& script);\nvoid native_observe_mission_launch(const std::string& caller,const std::string& target,uint32_t thread);\nbool native_save_event_audit_enabled();\nvoid native_save_event_audit_available(bool available);\nvoid native_save_event_observe(unsigned op,const std::string& script,bool value);\nbool native_mission_results_enabled();\nvoid native_mission_results_available(bool available);\nvoid native_observe_mission_result(const std::string& script,uint8_t status);\nbool native_scene_camera_enabled();\nvoid native_scene_camera_available(bool available);\nvoid native_observe_scene_camera(unsigned op,uint32_t handle,bool active,const std::string& script);')
+    r=once(r,'void native_tick() { llmp_native_tick(); }','void native_tick() { llmp_native_tick(); }\nvoid native_suspend_guest_visuals(){ llmp_native::guest_mission_visual_gate().suspend(); }\nvoid native_activate(bool direct) { llmp_activation = direct ? 2 : 1; }\nvoid native_observe_script(const std::string& name) { if(llmp_community_requested())return; llmp_native::mission_observation().observe(name,llmp_native::Clock::now()); }\nbool native_mission_actor_hooks_enabled(){ return !llmp_community_requested()&&llmp_native::mission_actors_enabled(); }\nvoid native_mission_actor_available(bool available){ llmp_native::mission_actor_observation().available(available); }\nvoid native_observe_mission_actor(uint8_t kind,uint32_t entity,uint32_t blip,const std::string& script,uint32_t caller_thread){ llmp_native::mission_actor_observation().observe(script,kind,entity,blip,llmp_native::Clock::now(),llmp_native::mission_observation().launch_witness(),caller_thread); }\nvoid native_forget_mission_actor(uint32_t blip){ llmp_native::mission_actor_observation().forget(blip);llmp_native::mission_route_observation().forget(blip); llmp_native::mission_coordinate_observation().forget(blip); }\nbool native_mission_route_enabled(){ return !llmp_community_requested()&&llmp_native::route_hints_enabled(); }\nvoid native_mission_route_available(bool available){ llmp_native::mission_route_observation().available(available); }\nvoid native_observe_mission_route(const std::string& script,uint32_t handle,bool on){ llmp_native::mission_route_observation().observe(script,handle,on,llmp_native::Clock::now()); }\nbool native_mission_checkpoints_enabled(){ return !llmp_community_requested()&&llmp_native::mission_checkpoints_enabled(); }\nvoid native_mission_checkpoints_available(bool available){ llmp_native::mission_checkpoint_observation().available(available); }\nvoid native_observe_mission_checkpoint(const std::string& script,float x,float y,float z,float radius,uint32_t r,uint32_t g,uint32_t b){ llmp_native::mission_checkpoint_observation().observe(script,{x,y,z,0},radius,r,g,b,llmp_native::Clock::now()); }\nbool native_mission_coordinates_enabled(){ return !llmp_community_requested()&&llmp_native::mission_coordinates_enabled(); }\nvoid native_mission_coordinates_available(bool available){ llmp_native::mission_coordinate_observation().available(available); }\nvoid native_observe_mission_coordinate(const std::string& script,uint32_t handle,float x,float y,float z){ llmp_native::mission_coordinate_observation().observe(script,handle,{x,y,z,0},llmp_native::Clock::now()); }\nbool native_host_story_guard_enabled(){ return !llmp_community_requested()&&llmp_native::host_story_guard_enabled(); }\nbool native_block_mission_start(const std::string& script){ return llmp_native::guest_mission_gate().block(script); }\nvoid native_set_story_guard_available(bool available){ llmp_native::guest_mission_gate().set_available(available); }\nvoid native_set_launch_observer_available(bool available){ llmp_native::guest_mission_gate().set_launch_available(available); }\nbool native_is_main_script(const std::string& script){ return llmp_native::script_name_equal(script,"main"); }\nvoid native_observe_mission_launch(const std::string& caller,const std::string& target,uint32_t thread){ llmp_native::observe_main_mission_launch(caller,target,thread,llmp_native::Clock::now()); }\nbool native_save_event_audit_enabled(){ return !llmp_community_requested()&&llmp_native::save_event_audit_enabled(); }\nvoid native_save_event_audit_available(bool available){ llmp_native::save_event_observation().available(available); }\nvoid native_save_event_observe(unsigned op,const std::string& script,bool value){ using namespace llmp_native;auto& observer=save_event_observation();const auto now=Clock::now();auto event=op==1?observer.request(script,now):op==2?observer.progress(script,value,now):observer.result(script,value,now);if(event.stage!=SaveAuditStage::None)log::info("LLMP save-audit event: role={} stage={}",save_audit_role(event.role),save_audit_stage(event.stage)); }\nbool native_mission_results_enabled(){ return !llmp_community_requested()&&llmp_native::mission_results_enabled(); }\nvoid native_mission_results_available(bool available){ llmp_native::mission_result_hooks_available()=available; }\nvoid native_observe_mission_result(const std::string& script,uint8_t status){ if(llmp_native::mission_result_hooks_available()){const auto now=llmp_native::Clock::now();llmp_native::mission_result_observation().observe(script,status,now,llmp_native::mission_observation().candidate(true,now));} }\nbool native_scene_camera_enabled(){ return !llmp_community_requested()&&llmp_native::scene_camera_enabled(); }\nvoid native_scene_camera_available(bool available){ llmp_native::scene_camera_observation().available(available); }\nvoid native_observe_scene_camera(unsigned op,uint32_t handle,bool active,const std::string& script){ auto& o=llmp_native::scene_camera_observation();if(op==1)o.active(script,handle,active);else if(op==2)o.scripted(script,active);else if(op==3)o.destroyed(handle); }')
     p=once(p,'kProtocolVersion = 6;','kProtocolVersion = 0x4c01;')
     return r,m,p,h
 

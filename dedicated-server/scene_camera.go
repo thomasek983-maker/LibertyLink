@@ -7,6 +7,7 @@ import (
 )
 
 const sceneCameraSize = 56
+const verifiedSceneCameraSize = 60
 
 type sceneCamera struct {
 	id         uint64
@@ -14,17 +15,26 @@ type sceneCamera struct {
 	candidate  byte
 	pose       [7]float32
 	seen       time.Time
+	verified bool
+	candidateRevision uint32
 }
 
 func parseSceneCamera(b []byte, magic string) (sceneCamera, bool) {
 	var s sceneCamera
-	if len(b) != sceneCameraSize || string(b[:8]) != magic || b[25] != 0 || b[26] != 0 || b[27] != 0 {
+	s.verified = magic == "LLSCUP02" || magic == "LLSCDN02"
+	size := sceneCameraSize
+	if s.verified { size = verifiedSceneCameraSize }
+	if len(b) != size || string(b[:8]) != magic || b[25] != 0 || b[26] != 0 || b[27] != 0 {
 		return s, false
 	}
 	s.id = binary.BigEndian.Uint64(b[8:16])
 	s.epoch = binary.BigEndian.Uint32(b[16:20])
 	s.seq = binary.BigEndian.Uint32(b[20:24])
 	s.candidate = b[24]
+	if s.verified {
+		s.candidateRevision = binary.BigEndian.Uint32(b[56:60])
+		if (s.candidate == 0) != (s.candidateRevision == 0) { return s, false }
+	}
 	if s.id == 0 || s.epoch == 0 || s.seq == 0 || s.candidate > maxMissionCandidate {
 		return s, false
 	}
@@ -41,7 +51,15 @@ func parseSceneCamera(b []byte, magic string) (sceneCamera, bool) {
 	return s, true
 }
 func sceneCameraPacket(s sceneCamera, magic string) []byte {
-	b := make([]byte, sceneCameraSize)
+	size := sceneCameraSize
+	if magic == "LLSCUP02" || magic == "LLSCDN02" {
+		size = verifiedSceneCameraSize
+		if !s.verified { withdrawSceneCamera(&s) }
+	} else if s.verified {
+		// A legacy receiver cannot verify candidate revision.
+		withdrawSceneCamera(&s)
+	}
+	b := make([]byte, size)
 	copy(b, magic)
 	binary.BigEndian.PutUint64(b[8:], s.id)
 	binary.BigEndian.PutUint32(b[16:], s.epoch)
@@ -50,16 +68,46 @@ func sceneCameraPacket(s sceneCamera, magic string) []byte {
 	for i, v := range s.pose {
 		binary.BigEndian.PutUint32(b[28+4*i:], math.Float32bits(v))
 	}
+	if size == verifiedSceneCameraSize { binary.BigEndian.PutUint32(b[56:60], s.candidateRevision) }
 	return b
+}
+
+// A retained camera is specific to the exact observed mission candidate.
+// An explicit ambiguity/change/expiry is a one-way withdrawal of that
+// sample, not a temporary hide that can resurrect if the ID returns.
+func sceneCameraCandidateMatches(m hostMissionCandidate, h storyHost, candidate byte, now time.Time) bool {
+	return candidate == 0 || (m.id == h.id && m.epoch == h.epoch && m.candidate == candidate && !m.seen.IsZero() && !now.Before(m.seen) && now.Sub(m.seen) <= 1500*time.Millisecond)
+}
+func verifiedSceneCameraMatches(s sceneCamera, h storyHost, m hostMissionCandidate, now time.Time) bool {
+	return sceneCameraCandidateMatches(m,h,s.candidate,now) && (!s.verified || s.candidate == 0 || (s.candidateRevision != 0 && s.candidateRevision == m.revision))
+}
+func withdrawSceneCamera(s *sceneCamera) {
+	s.candidate = 0
+	s.candidateRevision = 0
+	s.pose = [7]float32{}
+	// Keep host sequence and timestamp. Never fabricate a new sequence or
+	// refresh freshness on a relay-derived withdrawal.
+}
+func syncSceneCameraCandidate(s *sceneCamera, h storyHost, m hostMissionCandidate, now time.Time) {
+	syncSceneCamera(s, h)
+	if !verifiedSceneCameraMatches(*s,h,m,now) {
+		withdrawSceneCamera(s)
+	}
 }
 func applySceneCamera(s *sceneCamera, h storyHost, m hostMissionCandidate, p nativePeer, next sceneCamera, now time.Time) bool {
 	if !h.active || h.id == 0 || p.address == nil || p.address.String() != h.endpoint || p.id != h.id || now.Sub(h.seen) > nativeTTL || next.id != h.id || next.epoch != h.epoch || now.Sub(p.seen) > nativeTTL {
 		return false
 	}
-	if next.candidate != 0 && (m.id != h.id || m.epoch != h.epoch || m.candidate != next.candidate || now.Sub(m.seen) > 1500*time.Millisecond) {
+	syncSceneCameraCandidate(s, h, m, now)
+	if s.id == next.id && s.epoch == next.epoch && ((s.verified && !next.verified) || int32(next.seq-s.seq) <= 0) {
 		return false
 	}
-	if s.id == next.id && s.epoch == next.epoch && int32(next.seq-s.seq) <= 0 {
+	if !verifiedSceneCameraMatches(next,h,m,now) {
+		// Consume a validated mismatched newer sample. Do not copy stale pose
+		// or make a prior camera appear fresh under the new sequence.
+		s.id, s.epoch, s.seq = next.id, next.epoch, next.seq
+		s.verified = next.verified
+		withdrawSceneCamera(s)
 		return false
 	}
 	next.seen = now

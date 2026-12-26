@@ -121,6 +121,10 @@ struct MacPrivateGitHubSink: MacReportSink {
     static let repository = "thomasek983-maker/LibertyLink"
     static let repositoryID: Int64 = 1510728080
     let transport: any MacPrivateGitHubTransport
+    private let allowMockDelivery: Bool
+    init(transport: any MacPrivateGitHubTransport, allowMockDelivery: Bool = false) {
+        self.transport = transport; self.allowMockDelivery = allowMockDelivery
+    }
 
     private struct Repository: Decodable {
         let id: Int64
@@ -132,13 +136,30 @@ struct MacPrivateGitHubSink: MacReportSink {
     private struct Issue: Encodable { let title: String; let body: String }
 
     static func isAllowedDestination(_ data: Data?) -> Bool {
-        guard let data, data.count <= 8192, let repo = try? JSONDecoder().decode(Repository.self, from: data) else { return false }
+        guard let data, data.count <= 8192,
+              let object = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+              Set(object.keys) == Set(["id", "full_name", "private", "visibility"]),
+              let repo = try? JSONDecoder().decode(Repository.self, from: data) else { return false }
+        // JSONSerialization can collapse duplicate object keys. Our projected
+        // response must be a flat object with exactly four key separators.
+        var inString = false, escaped = false, separators = 0
+        for byte in data {
+            if inString {
+                if escaped { escaped = false }
+                else if byte == 92 { escaped = true }
+                else if byte == 34 { inString = false }
+            } else if byte == 34 { inString = true }
+            else if byte == 58 { separators += 1 }
+        }
+        guard separators == 4 else { return false }
         return repo.id == repositoryID && repo.full_name.caseInsensitiveCompare(repository) == .orderedSame &&
             repo.isPrivate && repo.visibility == "private"
     }
 
     func send(_ event: MacReportEvent) async -> MacSinkResult {
-        guard event.valid, !Task.isCancelled else { return .blocked }
+        // Known privacy change: no production network lookup or delivery. GET
+        // metadata and issue POST are not an atomic privacy guarantee.
+        guard allowMockDelivery, event.valid, !Task.isCancelled else { return .blocked }
         let repo = await transport.getRepository()
         guard Self.isAllowedDestination(repo), !Task.isCancelled else { return .blocked }
         let issue = Issue(title: "Automatic diagnostic: \(event.platform.rawValue) \(event.phase.rawValue) \(event.code.rawValue) None+0", body: event.issueBody)
@@ -147,87 +168,14 @@ struct MacPrivateGitHubSink: MacReportSink {
     }
 }
 
-// Existing installed GitHub CLI credentials stay inside gh. Only fixed absolute
-// locations/endpoints are used, not PATH lookup, a shell, or an exposed auth token.
+// Production remote transport deliberately unavailable. The mock interface
+// remains for tests only; this build never invokes gh, reads credentials,
+// contacts the repository or submits issue payloads. A reviewed and separately
+// authorized private destination is required before reintroducing delivery.
 struct MacInstalledGhTransport: MacPrivateGitHubTransport {
-    static var available: Bool { executable() != nil }
-    private static func executable() -> URL? {
-        for path in ["/opt/homebrew/bin/gh", "/usr/local/bin/gh"] {
-            guard FileManager.default.isExecutableFile(atPath: path) else { continue }
-            let url = URL(fileURLWithPath: path).resolvingSymlinksInPath()
-            let cellar = path.hasPrefix("/opt/homebrew/") ? "/opt/homebrew/Cellar/gh/" : "/usr/local/Cellar/gh/"
-            if url.path == path || (url.path.hasPrefix(cellar) && url.path.hasSuffix("/bin/gh")) { return url }
-        }
-        return nil
-    }
-
-    private static func call(post: Bool, input: Data? = nil) async -> Data? {
-        guard !Task.isCancelled, let executable = executable() else { return nil }
-        let operation = MacGhInvocation()
-        let args = ["api", "--hostname", "github.com", "--method", post ? "POST" : "GET",
-                    "repos/" + MacPrivateGitHubSink.repository + (post ? "/issues" : ""),
-                    "--jq", post ? ".id" : "{id, full_name, private, visibility}"] + (post ? ["--input", "-"] : [])
-        return await withTaskCancellationHandler(operation: {
-            await Task.detached(priority: .utility) { operation.run(executable: executable, arguments: args, input: input) }.value
-        }, onCancel: { operation.cancel() })
-    }
-
-    func getRepository() async -> Data? { await Self.call(post: false) }
-    func postIssue(_ json: Data) async -> Bool {
-        guard !Task.isCancelled, let data = await Self.call(post: true, input: json),
-              let text = String(data: data, encoding: .utf8),
-              let id = Int64(text.trimmingCharacters(in: .whitespacesAndNewlines)), id > 0 else { return false }
-        return true
-    }
-}
-
-private final class MacGhInvocation: @unchecked Sendable {
-    private let lock = NSLock()
-    private var child: Process?
-    private var cancelled = false
-
-    func cancel() {
-        lock.lock(); defer { lock.unlock() }
-        cancelled = true
-        // The process is ours and is only killed when still running; do not touch any game or server process.
-        if let child, child.isRunning { _ = Darwin.kill(child.processIdentifier, SIGKILL) }
-    }
-
-    func run(executable: URL, arguments: [String], input: Data?) -> Data? {
-        let p = Process(), stdout = Pipe(), stdin = Pipe()
-        // A missing login or early CLI exit must never SIGPIPE the launcher.
-        guard fcntl(stdin.fileHandleForWriting.fileDescriptor, F_SETNOSIGPIPE, 1) != -1 else { return nil }
-        p.executableURL = executable; p.arguments = arguments
-        p.standardOutput = stdout; p.standardInput = stdin; p.standardError = FileHandle.nullDevice
-        var env = ProcessInfo.processInfo.environment
-        for key in ["GH_TOKEN", "GITHUB_TOKEN", "GH_ENTERPRISE_TOKEN", "GITHUB_ENTERPRISE_TOKEN",
-                    "GH_HOST", "GH_REPO", "GH_CONFIG_DIR", "GH_DEBUG", "GH_FORCE_TTY", "GH_BROWSER", "BROWSER", "PAGER", "GH_PAGER"] {
-            env.removeValue(forKey: key)
-        }
-        env["GH_PROMPT_DISABLED"] = "1"; env["GH_NO_UPDATE_NOTIFIER"] = "1"; env["GH_NO_EXTENSION_UPDATE_NOTIFIER"] = "1"
-        p.environment = env
-
-        lock.lock()
-        if cancelled { lock.unlock(); return nil }
-        child = p
-        do { try p.run() } catch { child = nil; lock.unlock(); return nil }
-        lock.unlock()
-        let deadline = DispatchWorkItem { [weak self] in self?.cancel() }
-        DispatchQueue.global(qos: .utility).asyncAfter(deadline: .now() + 15, execute: deadline)
-        defer { deadline.cancel(); lock.lock(); child = nil; lock.unlock() }
-        do {
-            if let input { try stdin.fileHandleForWriting.write(contentsOf: input) }
-            try stdin.fileHandleForWriting.close()
-            var result = Data()
-            while let chunk = try stdout.fileHandleForReading.read(upToCount: 1024), !chunk.isEmpty {
-                guard result.count + chunk.count <= 8192 else { cancel(); p.waitUntilExit(); return nil }
-                result.append(chunk)
-            }
-            p.waitUntilExit()
-            lock.lock(); let ok = !cancelled && p.terminationReason == .exit && p.terminationStatus == 0; lock.unlock()
-            return ok ? result : nil
-        } catch { cancel(); p.waitUntilExit(); return nil }
-    }
+    static var available: Bool { false }
+    func getRepository() async -> Data? { nil }
+    func postIssue(_ json: Data) async -> Bool { false }
 }
 
 private struct MacPendingReport: Codable, Equatable {

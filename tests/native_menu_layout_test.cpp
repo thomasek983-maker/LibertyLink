@@ -83,7 +83,7 @@ static void audit_minigame_draw_bounds(){
     const float end=item.x+F10Layout::estimate(item.value,item.scale);
     assert(std::ceil(end*width)<=std::floor((right-.004f)*width)+1);
     if(item.value.find("F3 / BACKSPACE")==0&&item.value.find("ENTER")!=std::string::npos)footer=&item;
-    if(item.value.ends_with("/30"))position=&item;
+    if(item.value.ends_with("/35"))position=&item;
    }
    if(footer&&position)assert(std::ceil((footer->x+F10Layout::estimate(footer->value,footer->scale))*width)<std::floor(position->x*width));
   }
@@ -92,7 +92,7 @@ static void audit_minigame_draw_bounds(){
  for(unsigned i=0;i<4;++i){
   DrawFixture frame;MiniGameKeyFrame keys;if(i)keys.hit[0x28]=true;
   local.frame(now,MiniAccess::Ready,true,keys,false,[&](auto... args){frame.rect(args...);},[&](auto... args){frame.text(args...);});
-  check(frame,.69f);
+  check(frame,.94f);
  }
  local.close_immediate();
  MiniGamesMenu online;ModuleState state{};state.host=11;state.epoch=3;state.revision=5;state.supported=module_supported;state.seen=now;
@@ -100,16 +100,23 @@ static void audit_minigame_draw_bounds(){
  const auto no_send=[](ModuleCommand,uint16_t,uint8_t,const std::vector<ModulePoint>&){assert(false&&"layout audit must not send a command");return false;};
  for(const auto self:std::array<uint64_t,2>{11,22}){
   online.close_immediate();online.toggle();
-  for(unsigned i=0;i<30;++i){
+  for(unsigned i=0;i<35;++i){
    DrawFixture frame;MiniGameKeyFrame keys;if(i)keys.hit[0x28]=true;
    online.frame_online(now,MiniAccess::Ready,state,self,true,true,{0,0,0},keys,false,no_send,[&](auto... args){frame.rect(args...);},[&](auto... args){frame.text(args...);});
-   assert(frame.has(std::to_string(i+1)+"/30"));check(frame,.72f);
+   assert(frame.has(std::to_string(i+1)+"/35"));check(frame,.94f);
   }
+ }
+ // Category-jump selection is presentation only, including simultaneous Enter.
+ online.close_immediate();online.toggle();
+ for(size_t group=0;group<EventsPhone::tabs;++group){
+  DrawFixture phone;MiniGameKeyFrame keys;if(group){keys.hit[0x27]=true;keys.hit[0x0d]=true;}
+  online.frame_online(now,MiniAccess::Ready,state,11,true,true,{0,0,0},keys,false,no_send,[&](auto... args){phone.rect(args...);},[&](auto... args){phone.text(args...);});
+  assert(phone.has(std::to_string(EventsPhone::starts[group]+1)+"/35"));check(phone,.94f);
  }
  online.close_immediate();online.toggle();
  DrawFixture restricted;MiniGameKeyFrame keys;
  online.frame_online(now,MiniAccess::Story,state,11,false,false,{0,0,0},keys,false,no_send,[&](auto... args){restricted.rect(args...);},[&](auto... args){restricted.text(args...);});
- check(restricted,.72f);online.close_immediate();
+ check(restricted,.94f);online.close_immediate();
  MiniGamesMenu pending;pending.toggle();
  unsigned fixture_sends=0;
  auto render_pending=[&](Clock::time_point at,bool select){
@@ -119,14 +126,14 @@ static void audit_minigame_draw_bounds(){
     [&](ModuleCommand command,uint16_t,uint8_t,const std::vector<ModulePoint>&){
      assert(command==ModuleCommand::Configure);++fixture_sends;return true; // no transport
     },[&](auto... args){frame.rect(args...);},[&](auto... args){frame.text(args...);});
-  check(frame,.72f);
+  check(frame,.94f);
   return frame;
  };
  render_pending(now,false);
  const auto waiting=render_pending(now,true);
  assert(waiting.has(czech_ui()?"Nastaveni ceka na potvrzeni serveru":"Configuration pending"));
  const auto unconfirmed=render_pending(now+std::chrono::seconds(2),false);
- assert(unconfirmed.has(czech_ui()?"Nastaveni nepotvrzeno - pripoj se znovu":"Configuration unconfirmed")&&fixture_sends==1);
+ assert(unconfirmed.has(czech_ui()?"Nepotvrzeno - zopakuj":"Unconfirmed - retry")&&fixture_sends==1);
  pending.close_immediate();
 }
 int main(int argc,char** argv){

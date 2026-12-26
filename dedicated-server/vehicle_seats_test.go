@@ -20,41 +20,41 @@ func TestDriverSeatReservationsAndGeneration(t *testing.T) {
 	e := WorldEntity{ID: 1, Owner: 1, Kind: worldPlayer, Op: worldSpawn, Model: 100, State: worldDriverSeatMap, Flags: 2<<12 | 3<<8 | 1, Target: 1, Seen: now}
 	world := map[uint64]WorldEntity{1: e}
 	passenger := seatFrame(nativePeer{id: 2}, 1, 2, 1)
-	rejectReservedPassenger(&passenger, peers, world, now)
+	rejectReservedPassenger(&passenger, peers, world, storyHost{}, now)
 	if _, _, seat := vehicle(passenger.data[:]); seat != 0 || !passenger.seatResetRequired {
 		t.Fatal("scripted occupant seat was accepted")
 	}
 	passenger = seatFrame(passenger, 1, 2, 2)
-	rejectReservedPassenger(&passenger, peers, world, now)
+	rejectReservedPassenger(&passenger, peers, world, storyHost{}, now)
 	if _, _, seat := vehicle(passenger.data[:]); seat != 0 {
 		t.Fatal("claim resurrected without stepping out")
 	}
 	passenger = seatFrame(passenger, 0, 0, 0)
-	rejectReservedPassenger(&passenger, peers, world, now)
+	rejectReservedPassenger(&passenger, peers, world, storyHost{}, now)
 	passenger = seatFrame(passenger, 1, 2, 2)
-	rejectReservedPassenger(&passenger, peers, world, now)
+	rejectReservedPassenger(&passenger, peers, world, storyHost{}, now)
 	if _, _, seat := vehicle(passenger.data[:]); seat != 2 || passenger.seatGeneration != 1 {
 		t.Fatal("real free seat denied")
 	}
 	peers["passenger"] = passenger
 	e.Target = 2
 	world[1] = e
-	clearReservedPassengerClaims(peers, world, now)
+	clearReservedPassengerClaims(peers, world, storyHost{}, now)
 	passenger = peers["passenger"]
 	if _, _, seat := vehicle(passenger.data[:]); seat != 0 || !passenger.seatResetRequired {
 		t.Fatal("old vehicle claim not retired")
 	}
 	passenger = seatFrame(passenger, 0, 0, 0)
-	rejectReservedPassenger(&passenger, peers, world, now)
+	rejectReservedPassenger(&passenger, peers, world, storyHost{}, now)
 	passenger = seatFrame(passenger, 1, 2, 2)
-	rejectReservedPassenger(&passenger, peers, world, now)
+	rejectReservedPassenger(&passenger, peers, world, storyHost{}, now)
 	if _, _, seat := vehicle(passenger.data[:]); seat != 2 || passenger.seatGeneration != 2 {
 		t.Fatal("new vehicle claim denied")
 	}
 	peers["passenger"] = passenger
 	e.Flags |= 2
 	world[1] = e
-	clearReservedPassengerClaims(peers, world, now)
+	clearReservedPassengerClaims(peers, world, storyHost{}, now)
 	if p := peers["passenger"]; !p.seatResetRequired {
 		t.Fatal("new scripted occupant not protected")
 	}

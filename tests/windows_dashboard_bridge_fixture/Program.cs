@@ -8,7 +8,7 @@ var parsed=WindowsDashboardBridge.Parse(good);
 Check(parsed.Action=="play"&&parsed.GameFolder==folder&&parsed.Host=="192.168.10.3"&&
       parsed.Bind=="192.168.10.2"&&parsed.Port==27890&&parsed.Language=="cs","exact LAN command");
 Check(WindowsDashboardBridge.Parse(new[]{"--tauri-lan-install",folder}).Action=="install","install parser");
-Check(WindowsDashboardBridge.Parse(new[]{"--tauri-lan-status",folder}).Action=="status","status parser");
+Check(WindowsDashboardBridge.Protocol=="LibertyLink-LAN-Bridge/2"&&WindowsDashboardBridge.Parse(new[]{"--tauri-lan-status",folder}).Action=="status","read-only v2 status parser");
 Reject(()=>WindowsDashboardBridge.Parse(new[]{"--tauri-lan-status",folder,"--community"}),"extra status mode");
 foreach(string address in new[]{"10.1.2.3","172.16.0.1","172.31.255.254","192.168.0.1","100.64.10.1","100.127.0.1"})
     Check(WindowsDashboardBridge.TrustedAddress(address)==address,"accepted private address");
@@ -66,4 +66,4 @@ try{
     File.Copy(source,asi,true);WriteReceipt();File.WriteAllText(source,"tampered payload");Status("bridgeUnavailable");
 
 }finally{Directory.Delete(temp,true);}
-Console.WriteLine("Fixed native dashboard LAN parser and manifest policy passed (no game or save access).");
+Console.WriteLine("Native dashboard v2 parser, manifest and actual synthetic PE/module read-only status verification PASS (no real game/save access).");

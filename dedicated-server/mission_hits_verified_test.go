@@ -1,0 +1,21 @@
+package main
+import("encoding/binary";"net";"testing";"time")
+func TestVerifiedMissionHitParticipation(t *testing.T){
+ now:=time.Now();addr:=&net.UDPAddr{IP:net.IPv4(127,0,0,1),Port:123};h:=storyHost{id:100,epoch:3,active:true,seen:now,endpoint:addr.String()};host:=nativePeer{id:100,address:addr,seen:now};guest:=nativePeer{id:77,address:&net.UDPAddr{IP:addr.IP,Port:124},seen:now};copy(guest.data[:],sampleNative(guest.id,1,123));binary.BigEndian.PutUint32(guest.data[20:24],0x41200000);binary.BigEndian.PutUint32(guest.data[24:28],0x41700000);binary.BigEndian.PutUint32(guest.data[28:32],0x40800000)
+ actors:=hostMissionActors{id:h.id,epoch:h.epoch,seen:now,actors:[]missionActorRecordBytes{actorRecord(5,1,7)},verified:true,candidateRevision:5}
+ world:=map[uint64]WorldEntity{guest.id:{ID:guest.id,Owner:guest.id,Kind:worldPlayer,Op:worldSpawn,Health:100,Seen:now},host.id:{ID:host.id,Owner:host.id,Kind:worldPlayer,Op:worldSpawn,Health:100,Seen:now}}
+ peers:=map[string]nativePeer{"g":guest,"h":host};var state missionHitState;event:=missionHit{sender:guest.id,host:h.id,epoch:h.epoch,seq:1,serial:5,damage:20,candidate:1,candidateRevision:5}
+ refresh:=func(){now=now.Add(300*time.Millisecond);h.seen=now;guest.seen=now;host.seen=now;actors.seen=now;peers["g"]=guest;peers["h"]=host;for id,v:=range world{v.Seen=now;world[id]=v}}
+ if !applyMissionHit(&state,h,actors,world,guest,event,now){t.Fatal("verified hit rejected")};if _,ok:=nextMissionHit(&state,h,actors,world,peers,now);ok{t.Fatal("legacy poll exposed verified hit")};pending,ok:=nextMissionHitVersion(&state,h,actors,world,peers,now,true);if !ok||pending!=event{t.Fatal("verified delivery missing")}
+ if applyMissionHit(&state,h,actors,world,guest,event,now){t.Fatal("duplicate accepted")}
+ // Host becomes unavailable; subsequent recovery cannot revive the accepted observation.
+ v:=world[host.id];v.State=worldParticipationUnavailable;world[host.id]=v;pruneMissionHits(&state,h,actors,world,peers,now);v.State=0;world[host.id]=v
+ if _,ok:=nextMissionHitVersion(&state,h,actors,world,peers,now,true);ok{t.Fatal("host recovery revived old hit")};refresh();if applyMissionHit(&state,h,actors,world,guest,event,now){t.Fatal("replay after recovery accepted")}
+ event.seq++;event.candidateRevision=4;if applyMissionHit(&state,h,actors,world,guest,event,now){t.Fatal("old revision accepted")};refresh();event.seq++;event.candidateRevision=0;if applyMissionHit(&state,h,actors,world,guest,event,now){t.Fatal("legacy event accepted against verified actor")};refresh();event.seq++;event.candidateRevision=5
+ v=world[guest.id];v.State=worldPlayerMotionStale;world[guest.id]=v;if applyMissionHit(&state,h,actors,world,guest,event,now){t.Fatal("stale guest accepted")};refresh();v=world[guest.id];v.State=0;world[guest.id]=v;event.seq++
+ if !applyMissionHit(&state,h,actors,world,guest,event,now){t.Fatal("fresh hit denied")};ack:=event;ack.candidateRevision++;ack.pollNonce=9;acknowledgeMissionHit(&state,ack);if _,ok:=nextMissionHitVersion(&state,h,actors,world,peers,now,true);!ok{t.Fatal("wrong revision ack retired hit")}
+ ack=event;ack.pollNonce=10;acknowledgeMissionHit(&state,ack);if _,ok:=nextMissionHitVersion(&state,h,actors,world,peers,now,true);ok{t.Fatal("verified ack did not retire hit")}
+ refresh();event.seq++;if !applyMissionHit(&state,h,actors,world,guest,event,now){t.Fatal("next valid hit denied")};actors.candidateRevision=6;pruneMissionHits(&state,h,actors,world,peers,now);actors.candidateRevision=5;if _,ok:=nextMissionHitVersion(&state,h,actors,world,peers,now,true);ok{t.Fatal("A-B-A revived pending hit")}
+ for _,magic:=range []string{"LLS9HIT1","LLS9RCP1","LLS9EVT1","LLS9ACK1"}{x:=event;if magic=="LLS9EVT1"||magic=="LLS9ACK1"{x.pollNonce=11};b:=missionHitPacket(magic,x);got,ok:=parseMissionHit(b,magic);if !ok||got!=x||len(b)!=48{t.Fatal("verified wire",magic)};binary.BigEndian.PutUint32(b[40:44],0);if _,ok:=parseMissionHit(b,magic);ok{t.Fatal("missing candidate revision",magic)}}
+ poll:=missionHit{sender:h.id,host:h.id,epoch:h.epoch,pollNonce:42};if got,ok:=parseMissionHit(missionHitPacket("LLS9POL1",poll),"LLS9POL1");!ok||got!=poll{t.Fatal("poll nonce wire")};poll.pollNonce=0;if _,ok:=parseMissionHit(missionHitPacket("LLS9POL1",poll),"LLS9POL1");ok{t.Fatal("zero poll nonce accepted")}
+}

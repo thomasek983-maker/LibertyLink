@@ -36,6 +36,16 @@ The menu rendering, radar blip and name-tag paths are source-level changes and c
 
 F4 now offers a shared GTA IV-inspired graphite panel with orange highlights and native HUD transitions. The Avatar page selects a validated model for other LibertyLink peers; your actual story character, inventory and save remain unchanged. Missing local models fall back to the current story character. The selection is session-local, not persisted. New offline free-roam actions include stopping the current vehicle, equipping unarmed, noon/midnight and restoring normal time scale. They are blocked during a mission or active connection. The avatar selection is not a local player-model swap. Existing locomotion and network protocols are unchanged. Live visual and gameplay validation is still required.
 
+## F3 Checkpoint Rush (source integration)
+
+During offline free roam on foot, the local challenge asks the engine for a walkable point. Each active safe frame now draws that point in the world with GTA IV's frame-only checkpoint rendering native (0x29FC3E19), using the existing four-unit reach radius. If the optional draw registration is unavailable, the HUD explicitly shows that only the direction/distance guide is available; progress still works. Checkpoint Rush needs its own position, on-foot and safe-point registrations, not zombie spawning/combat registrations. Connecting to LAN, missions, loading/cutscenes, interiors, death, entering a car, position jumps, player loss, stop or completion immediately cease subsequent drawing. No persistent checkpoint or radar blip, waypoint, player position, save, or network state is changed. Actual visual confirmation on Mac and Windows remains required. Native signature evidence: GTA Connected's client native documentation (https://wiki.gtaconnected.com/Client/Natives/IV/All), HappinessMP native catalogue (https://www.citizeniv.net/natives/DRAW_CHECKPOINT/), and the pinned Windows adapter's `src/story/hud.cpp` frame-native registration.
+
+## F3 online checkpoint guidance (source integration)
+
+In the existing LAN race, time trial, VIP convoy and taxi/cargo checkpoint jobs, the recipient-specific fresh server checkpoint now also draws a frame-only orange world checkpoint on both native adapters. This reuses the known `DRAW_CHECKPOINT` rendering native independently of radar-blip availability. The draw size follows the current relay acceptance radius (12 metres for race/trial/jobs and the VIP leader, 24 metres for the VIP escort). Only a currently joined participant in playable outdoor free roam can see the live checkpoint; stale state, GPS waypoints, spectators, completed events, invalid coordinates, mission/indoor/loading and network loss cease world drawing. Existing radar markers and server pose validation/scoring remain unchanged. No new persistent marker, save, waypoint, teleport, reward or network command is added. Real in-game marker visibility and cross-platform play still require acceptance tests.
+
+F4 vehicle appearance: **Wash vehicle (offline)** and **Dirty vehicle (offline)** set only the locally driven vehicle dirt level, 0 or 15, using existing native GET 0x571152F5 / SET 0x02A57428. No repair, spawn, permanent toggle, game-save operation or network permission extension. Require free roam outside missions/interiors/loading, no local F3 activity, actual current driver/existence/model, both registered natives, valid read and revalidated target; readback reports confirmed/already/unconfirmed honestly. No effect during LAN or Community. Native implementation and synthetic regression are not live-game certification.
+
 ## F4 trainer — shared visual redesign
 
 Both generated native adapters use `llmp_trainer_ui.h`: charcoal panels,
@@ -62,3 +72,6 @@ trainer_ui_layout_test --case trainer_ui_layout_test_cs` checks the current
 shared drawing budget, actual normalized geometry and pointer state machine.
 The pinned Windows and Mac source fixtures test their actual generated action
 and focus/transition paths separately.
+
+### Unified F3 Events presentation
+The phone-style seven categories now cover all 35 rows including verified taxi, human passenger taxi and cargo job proofs. Left/right changes category, up/down selection, navigation plus Enter never sends a command. Local zombie survival remains three finite 4/6/8 waves, 180-second global deadline and four-second breaks, with safe native identity continuity and no credit for uncertain actors. Online zombie remains host-local preview; observers see score only.

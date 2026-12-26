@@ -39,4 +39,35 @@ invalid=(byte[])fixture.Clone();BinaryPrimitives.WriteUInt16LittleEndian(invalid
 invalid=(byte[])fixture.Clone();BinaryPrimitives.WriteUInt32LittleEndian(invalid.AsSpan(0x80+24+104),0xfffffff0);Reject(invalid,"bad RVA");
 invalid=(byte[])fixture.Clone();BinaryPrimitives.WriteUInt32LittleEndian(invalid.AsSpan(0x40c),0x17ff);invalid[0xbff]=65;Reject(invalid,"nonterminated import name");
 invalid=(byte[])fixture.Clone();BinaryPrimitives.WriteUInt32LittleEndian(invalid.AsSpan(0x80+24+108),20);Reject(invalid,"unterminated descriptors");
-Console.WriteLine("PASS: synthetic PE32 known-folder candidates, all bypass risk flags, bounded malformed-table rejection");
+// Direct shell imports with an OriginalFirstThunk remain candidates, but
+// API-set aliases, other module names and nameless tables never do.
+static void W32(byte[] b,int at,uint n)=>BinaryPrimitives.WriteUInt32LittleEndian(b.AsSpan(at),n);
+static byte[] OneShell(){
+    var b=FakePe();
+    Array.Clear(b,0x414,40); // first descriptor only + terminator
+    W32(b,0x504,0); // one named import + terminator
+    W32(b,0x80+24+200,0);W32(b,0x80+24+204,0);
+    return b;
+}
+static void Module(byte[] b,string name){
+    W32(b,0x40c,0x1300);
+    Encoding.ASCII.GetBytes(name).CopyTo(b,0x700);
+}
+var directShell=OneShell();
+var directResult=WindowsSaveImportAudit.Inspect(new MemoryStream(directShell));
+Check(directResult.KnownFolderCalls.SequenceEqual(new[]{"SHGetFolderPathW"})&&!directResult.OtherFolderCalls&&!directResult.MissingNamedThunks,"bounded named shell candidate");
+foreach(var module in new[]{"api-ms-win-shell-shellfolders-l1-1-0.dll","ext-ms-win-shell-shell32-l1-2-0.dll","unrelated.dll"}){
+    var alias=OneShell();Module(alias,module);
+    var a=WindowsSaveImportAudit.Inspect(new MemoryStream(alias));
+    Check(a.KnownFolderCalls.Length==0&&a.OtherFolderCalls,"unpatchable named folder module rejected: "+module);
+}
+var absent=OneShell();W32(absent,0x400,0);W32(absent,0x540,0x1200);
+var missing=WindowsSaveImportAudit.Inspect(new MemoryStream(absent));
+Check(missing.MissingNamedThunks&&missing.OtherFolderCalls&&missing.KnownFolderCalls.Length==0,"FirstThunk fallback not counted as patchable");
+Check(missing.Describe(false).Contains("missing named import table"),"exact missing-thunk risk displayed");
+var mixed=FakePe();W32(mixed,0x420,0x1300);Encoding.ASCII.GetBytes("api-ms-win-shell-shellfolders-l1-1-0.dll").CopyTo(mixed,0x700);
+W32(mixed,0x520,0x1200);W32(mixed,0x524,0);
+var m=WindowsSaveImportAudit.Inspect(new MemoryStream(mixed));
+Check(m.KnownFolderCalls.SequenceEqual(new[]{"SHGetFolderPathW"})&&m.OtherFolderCalls,"mixed direct and alias explicitly incomplete");
+Check(result.Describe(false).Contains("delay imports")&&result.Describe(false).Contains("direct file APIs")&&result.Describe(false).Contains("dynamic path/API resolution"),"specific coverage flags displayed");
+Console.WriteLine("PASS: synthetic PE32 direct named candidates, mixed/alias/OFT and bypass risk flags, bounded malformed-table rejection");

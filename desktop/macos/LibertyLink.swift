@@ -39,14 +39,71 @@ final class MacRelayLifetime {
 }
 // END MacRelayLifetime
 
-// BEGIN MacNativeManifest (Foundation-only, compiled by version fixture)
+// BEGIN MacNativeManifest (Foundation-only, compiled by source fixture)
 enum MacNativeManifest {
+    struct FileIdentity: Equatable {
+        let volume: UInt64
+        let inode: UInt64
+        let size: UInt64
+        let modified: Date
+        static func read(_ url: URL) -> FileIdentity? {
+            guard let attrs = try? FileManager.default.attributesOfItem(atPath: url.path),
+                  attrs[.type] as? FileAttributeType == .typeRegular,
+                  let volume = attrs[.systemNumber] as? NSNumber,
+                  let inode = attrs[.systemFileNumber] as? NSNumber,
+                  let size = attrs[.size] as? NSNumber,
+                  let modified = attrs[.modificationDate] as? Date else { return nil }
+            return FileIdentity(volume: volume.uint64Value, inode: inode.uint64Value,
+                                size: size.uint64Value, modified: modified)
+        }
+    }
+    struct Evidence: Equatable {
+        let app: URL
+        let manifest: String
+        let binaryDigest: String
+        let executable: FileIdentity
+    }
     static func matches(marker: String, expected: String) -> Bool {
         let lines = expected.split(whereSeparator: { $0.isNewline }).map(String.init)
-        guard lines.count == 4, lines[0].range(of: "^LibertyLink=[0-9]+\\.[0-9]+\\.[0-9]+$", options: .regularExpression) != nil,
-              lines[1] == "Protocol=LLN3", lines[2].range(of: "^AdapterRevision=[A-Za-z0-9._-]{1,80}$", options: .regularExpression) != nil,
+        guard lines.count == 4,
+              lines[0].range(of: "^LibertyLink=[0-9]+\\.[0-9]+\\.[0-9]+$", options: .regularExpression) != nil,
+              lines[1] == "Protocol=LLN3",
+              lines[2].range(of: "^AdapterRevision=[A-Za-z0-9._-]{1,80}$", options: .regularExpression) != nil,
               lines[3].range(of: "^MacAdapterSHA256=[a-f0-9]{64}$", options: .regularExpression) != nil else { return false }
-        return marker == expected && expected == lines.joined(separator:"\n") + "\n"
+        return marker == expected && expected == lines.joined(separator: "\n") + "\n"
+    }
+    static func readSmall(_ url: URL) -> String? {
+        guard let before = FileIdentity.read(url), before.size <= 1024,
+              let data = try? Data(contentsOf: url), data.count == Int(before.size),
+              FileIdentity.read(url) == before else { return nil }
+        return String(data: data, encoding: .utf8)
+    }
+    static func evidence(app: URL, root: URL) -> Evidence? {
+        let canonical = app.standardizedFileURL.resolvingSymlinksInPath()
+        guard canonical.path == app.standardizedFileURL.path,
+              let marker = readSmall(app.appendingPathComponent("Contents/Resources/LibertyLink-Version.txt")),
+              let expected = readSmall(root.appendingPathComponent("NATIVE-MANIFEST")),
+              matches(marker: marker, expected: expected),
+              let receipt = readSmall(app.deletingLastPathComponent().appendingPathComponent("LibertyLink-Native-Receipt.txt")),
+              receipt.hasPrefix(expected) else { return nil }
+        let suffix = String(receipt.dropFirst(expected.count))
+        guard suffix.range(of: "^MacBinarySHA256=[a-f0-9]{64}\\n$", options: .regularExpression) != nil,
+              suffix.count == "MacBinarySHA256=".count + 65, suffix.last == "\n" else { return nil }
+        let exe = app.appendingPathComponent("Contents/MacOS/gtaiv")
+        guard exe.path == exe.resolvingSymlinksInPath().path,
+              FileManager.default.isExecutableFile(atPath: exe.path),
+              let identity = FileIdentity.read(exe) else { return nil }
+        return Evidence(app: canonical, manifest: marker,
+                        binaryDigest: String(suffix.dropFirst("MacBinarySHA256=".count).dropLast()),
+                        executable: identity)
+    }
+    static func verifiedDigest(_ output: Data, for evidence: Evidence) -> Bool {
+        let digest = String(data: output, encoding: .utf8)?.split(separator: " ").first.map(String.init)
+        return digest == evidence.binaryDigest
+    }
+    static func stillCurrent(_ verified: Evidence, pointer: URL?, root: URL) -> Bool {
+        guard pointer?.standardizedFileURL.path == verified.app.path else { return false }
+        return evidence(app: verified.app, root: root) == verified
     }
 }
 // END MacNativeManifest
@@ -269,9 +326,8 @@ struct NetworkDiagnostic: Decodable {
         #if LL_DASHBOARD_PREVIEW
         if let previewState { return previewState != .setup }
         #endif
-        guard let app = nativeApp, let marker = try? String(contentsOf: app.appendingPathComponent("Contents/Resources/LibertyLink-Version.txt"), encoding: .utf8) else { return false }
-        guard let expected = try? String(contentsOf: root.appendingPathComponent("NATIVE-MANIFEST"), encoding: .utf8) else { return false }
-        return MacNativeManifest.matches(marker: marker, expected: expected)
+        guard let app = nativeApp else { return false }
+        return MacNativeManifest.evidence(app: app, root: root) != nil
     }
     var gameRunning: Bool { gameProcess?.isRunning == true }
     var serverRunning: Bool {
@@ -334,7 +390,7 @@ struct NetworkDiagnostic: Decodable {
         log += text
         if log.count > 80000 { log = String(log.suffix(60000)) }
     }
-    func refresh() { status = installed ? (currentNativeRevision ? "Matching local native build present" : "Older native build: rebuild before LAN play") : "Not installed" }
+    func refresh() { status = installed ? (currentNativeRevision ? "Matching native source receipt; executable checked on LAN join" : "Older native build: rebuild before LAN play") : "Not installed" }
     func install() {
         guard !busy && !gameRunning && !game.isEmpty else { return }
         save()
@@ -593,6 +649,7 @@ struct NetworkDiagnostic: Decodable {
             defer { self.busy = false; self.launching = false; self.playTask = nil }
             var reportPhase: MacReportPhase = offline ? .gameLaunch : .preflight
             do {
+                var verifiedNative: MacNativeManifest.Evidence?
                 if !offline {
                     let executable = URL(fileURLWithPath: launchGame).appendingPathComponent("GTAIV.exe")
                     guard FileManager.default.fileExists(atPath: executable.path) else {
@@ -604,9 +661,19 @@ struct NetworkDiagnostic: Decodable {
                     guard digest == self.expectedGameSHA else {
                         throw NSError(domain: "LibertyLink.Install", code: 2, userInfo: [NSLocalizedDescriptionKey: "Unsupported or modified GTA IV executable. This native build requires the verified 1.0.8.0 executable."])
                     }
-                    guard self.currentNativeRevision else {
+                    guard let witness = MacNativeManifest.evidence(app: app, root: self.root),
+                          MacNativeManifest.stillCurrent(witness, pointer: self.nativeApp, root: self.root) else {
                         throw NSError(domain: "LibertyLink.Install", code: 3, userInfo: [NSLocalizedDescriptionKey: "The installed native build is outdated. Rebuild Liberty Pro Max from Game setup before joining."])
                     }
+                    let nativeDigest = try await Task.detached {
+                        try Self.query(URL(fileURLWithPath: "/usr/bin/shasum"), ["-a", "256", app.appendingPathComponent("Contents/MacOS/gtaiv").path])
+                    }.value
+                    try Task.checkCancellation()
+                    guard MacNativeManifest.verifiedDigest(nativeDigest, for: witness),
+                          MacNativeManifest.stillCurrent(witness, pointer: self.nativeApp, root: self.root) else {
+                        throw NSError(domain: "LibertyLink.Install", code: 5, userInfo: [NSLocalizedDescriptionKey: "The native executable differs from its local build receipt. Rebuild before LAN play."])
+                    }
+                    verifiedNative = witness
                     let report = try await self.runDiagnostics(launchHost, launchPort)
                     try Task.checkCancellation()
                     self.showDiagnostics(report)
@@ -637,6 +704,10 @@ struct NetworkDiagnostic: Decodable {
                     reportPhase = .preflight
                     guard let localBind = self.interfaces.first(where: {$0.ip == launchBind})?.ip else {
                         throw NSError(domain: "LibertyLink.Network", code: 4, userInfo: [NSLocalizedDescriptionKey: "No eligible local IPv4 interface is selected. Refresh interfaces and try again."])
+                    }
+                    guard let witness = verifiedNative,
+                          MacNativeManifest.stillCurrent(witness, pointer: self.nativeApp, root: self.root) else {
+                        throw NSError(domain: "LibertyLink.Install", code: 6, userInfo: [NSLocalizedDescriptionKey: "The native installation changed during LAN preflight. Retry after rebuilding."])
                     }
                     reportPhase = .saveSnapshot
                     // Only the relay launched by this app can opt into the primary profile.
@@ -698,6 +769,12 @@ struct NetworkDiagnostic: Decodable {
                     }
                 }
                 try Task.checkCancellation()
+                if !offline {
+                    guard let witness = verifiedNative,
+                          MacNativeManifest.stillCurrent(witness, pointer: self.nativeApp, root: self.root) else {
+                        throw NSError(domain: "LibertyLink.Install", code: 6, userInfo: [NSLocalizedDescriptionKey: "The native installation changed during LAN preflight. Retry after rebuilding."])
+                    }
+                }
                 try p.run()
                 self.gameProcess = p
                 self.networkMessage = offline ? "Game process running (offline diagnostic)" : "Game started — in-game join is not yet confirmed"

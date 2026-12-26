@@ -23,9 +23,9 @@ int main(int argc,char** argv){
  std::array<uint8_t,world_record_size> record{};encode_world_record(record.data(),self);WorldEntity decoded{};assert(decode_world_record(record.data(),decoded));decoded.seen=now;
  assert(driver_seat_map(&decoded,carpose,now).blocked==1);
 
- Client host,guest;Pose driver{10,10,5,0,2},foot{15,15,5,0};
+ Client host,guest;bool story_active=true;Pose driver{10,10,5,0,2},foot{15,15,5,0};
  auto until=[&](auto tick,auto check){auto deadline=Clock::now()+std::chrono::seconds(6);while(Clock::now()<deadline){auto t=Clock::now();tick(t);if(check(t))return true;std::this_thread::sleep_for(std::chrono::milliseconds(25));}return false;};
- auto host_tick=[&](auto t,DriverSeatMap map){host.tick(driver,t,"127.0.0.1",port);host.send_story_sample(true,t);
+ auto host_tick=[&](auto t,DriverSeatMap map){host.tick(driver,t,"127.0.0.1",port);host.send_story_sample(story_active,t);
   WorldEntity e{};e.id=e.owner=host.identity();e.kind=WorldPlayer;e.op=WorldSpawn;e.model=100;e.x=10;e.y=10;e.z=5;add_driver_seat_map(e,map);
   if(e.id)host.send_world({e},t);
  };
@@ -43,18 +43,38 @@ int main(int argc,char** argv){
  assert(until([&](auto t){both(t,second,good);},[&](auto){return guest.acknowledged_at>denied_at&&guest.acknowledged.seat==0;}));
  assert(until([&](auto t){both(t,second,foot);},[&](auto){return guest.acknowledged.x==foot.x&&guest.acknowledged.seat==0;}));
  assert(until([&](auto t){both(t,second,good);},[&](auto){return guest.acknowledged.seat==2;}));
- // The owner exits, then drives the same model again without seat-map
- // metadata (legacy/fresh connection gap). Keep sending the stale guest pose.
- // This must not reboard until the guest genuinely leaves the old owner.
- const auto previous_driver=driver;
+ // Driver exits and re-enters the SAME model before the original seat TTL.
+ // Send a newer LLW1 packet with the retired serial deliberately; the relay
+ // must strip its seat extension even for a newly joining peer.
+ const Pose original_driver=driver;driver=foot;
+ assert(until([&](auto t){both(t,second,foot);},[&](auto){return host.acknowledged.car==0&&guest.acknowledged.car==0;}));
+ driver=original_driver;
+ Client late;auto late_tick=[&](auto t,DriverSeatMap map,Pose p){both(t,map,foot);late.tick(p,t,"127.0.0.1",port);late.send_story_sample(false,t);};
+ assert(until([&](auto t){late_tick(t,second,foot);},[&](auto t){auto* e=late.world_entity(host.identity());return late.connected(t)&&host.acknowledged.car==2&&e&&!(e->state&world_driver_seat_map);}));
+ auto late_ack=late.acknowledged_at;
+ assert(until([&](auto t){late_tick(t,second,good);},[&](auto){return late.acknowledged_at>late_ack&&late.acknowledged.x==good.x&&late.acknowledged.car==0;}));
+ // This is a genuine next generation with a different scripted occupant.
+ pub.observe(0,0,0,[](unsigned){return false;});
+ const auto reentry=pub.observe(0x20,2,3,[](unsigned seat){return seat==1;});
+ assert(reentry.serial!=second.serial&&reentry.blocked==2);
+ assert(until([&](auto t){late_tick(t,reentry,good);},[&](auto t){return driver_seat_map(late.world_entity(host.identity()),driver,t).serial==reentry.serial&&late.acknowledged.car==0;}));
+ assert(until([&](auto t){late_tick(t,reentry,foot);},[&](auto){return late.acknowledged.x==foot.x&&late.acknowledged.car==0;}));
+ auto free=good;free.seat=3;
+ assert(until([&](auto t){late_tick(t,reentry,free);},[&](auto){return late.acknowledged.seat==3&&late.acknowledged.owner==host.identity();}));
+ // Public legacy fallback regression in explicit FREE ROAM: an observed
+ // driver exit still retires cached passenger claims, while a genuine
+ // on-foot reset permits legacy reboarding without a seat extension.
+ story_active=false;
+ assert(until([&](auto t){both(t,{},foot);late.tick(foot,t,"127.0.0.1",port);},[&](auto t){return !host.story(t).active&&!guest.story(t).active&&guest.acknowledged.car==0&&late.acknowledged.car==0;}));
+ assert(until([&](auto t){both(t,{},good);},[&](auto){return guest.acknowledged.seat==2;}));
  driver=foot;
  assert(until([&](auto t){both(t,{},good);},[&](auto){return host.acknowledged.car==0&&guest.acknowledged.seat==0;}));
- driver=previous_driver;
+ driver=original_driver;
  assert(until([&](auto t){both(t,{},good);},[&](auto){return host.acknowledged.car==2;}));
  const auto exit_ack=guest.acknowledged_at;
  assert(until([&](auto t){both(t,{},good);},[&](auto){return guest.acknowledged_at>exit_ack;}));
  assert(guest.acknowledged.seat==0);
  assert(until([&](auto t){both(t,{},foot);},[&](auto){return guest.acknowledged.x==foot.x&&guest.acknowledged.seat==0;}));
  assert(until([&](auto t){both(t,{},good);},[&](auto){return guest.acknowledged.seat==2;}));
- std::cout<<"Owner's scripted passenger seat rejection, free seat, vehicle replacement, orphan retirement and reboarding passed over real C++/Go UDP\n";
+ std::cout<<"Owner's scripted passenger seat rejection, free seat, vehicle replacement, reboarding and same-model late reentry and legacy free-roam reset passed over real C++/Go UDP\n";
 }

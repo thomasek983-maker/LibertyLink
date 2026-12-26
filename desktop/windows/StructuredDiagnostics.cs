@@ -1,5 +1,4 @@
 // SPDX-License-Identifier: GPL-3.0-only
-using System.Diagnostics;
 using System.Globalization;
 using System.Text;
 using System.Text.Json;
@@ -289,7 +288,7 @@ internal interface IPrivateGitHubTransport
     Task<bool> PostIssueAsync(string requestJson, CancellationToken cancellation);
 }
 
-internal sealed class PrivateGitHubSink(IPrivateGitHubTransport transport) : IReportSink
+internal sealed class PrivateGitHubSink(IPrivateGitHubTransport transport, bool allowMockDelivery = false) : IReportSink
 {
     internal const string Repository = "thomasek983-maker/LibertyLink";
     internal const long RepositoryId = 1510728080;
@@ -299,8 +298,11 @@ internal sealed class PrivateGitHubSink(IPrivateGitHubTransport transport) : IRe
         try {
             using var doc = JsonDocument.Parse(json, new JsonDocumentOptions { MaxDepth = 8 });
             var r = doc.RootElement;
-            return r.ValueKind == JsonValueKind.Object &&
-                r.TryGetProperty("id", out var id) && id.TryGetInt64(out long n) && n == RepositoryId &&
+            if (r.ValueKind != JsonValueKind.Object) return false;
+            // Exactly the projected fields; duplicate/unknown fields are ambiguous.
+            var keys = r.EnumerateObject().Select(property => property.Name).ToArray();
+            if (keys.Length != 4 || !keys.ToHashSet(StringComparer.Ordinal).SetEquals(new[] { "id", "full_name", "private", "visibility" })) return false;
+            return r.TryGetProperty("id", out var id) && id.TryGetInt64(out long n) && n == RepositoryId &&
                 r.TryGetProperty("full_name", out var name) && name.ValueKind == JsonValueKind.String &&
                 string.Equals(name.GetString(), Repository, StringComparison.OrdinalIgnoreCase) &&
                 r.TryGetProperty("private", out var p) && p.ValueKind == JsonValueKind.True &&
@@ -310,79 +312,29 @@ internal sealed class PrivateGitHubSink(IPrivateGitHubTransport transport) : IRe
 
     public async Task<SinkResult> SendAsync(ReportEvent report, CancellationToken cancellation)
     {
-        if (!report.IsValid || cancellation.IsCancellationRequested) return SinkResult.Blocked;
-        string? repo = await transport.GetRepositoryAsync(cancellation).ConfigureAwait(false);
+        // The configured repository is not an authorized private destination anymore.
+        // A metadata GET and issue POST are separate operations, so no client-side
+        // check can guarantee privacy if repository visibility changes in between.
+        // Normal construction is blocked before any network transport or payload.
+        if (!allowMockDelivery || !report.IsValid || cancellation.IsCancellationRequested) return SinkResult.Blocked;
+        string? repo;
+        try { repo = await transport.GetRepositoryAsync(cancellation).ConfigureAwait(false); }
+        catch { return SinkResult.Blocked; } // never persist exception details
         if (!IsAllowedDestination(repo) || cancellation.IsCancellationRequested) return SinkResult.Blocked;
         string request = JsonSerializer.Serialize(new { title = $"Automatic diagnostic: {report.Platform} {report.Phase} {report.Code} {report.Module}+{report.Offset:X}", body = report.IssueBody() });
-        return await transport.PostIssueAsync(request, cancellation).ConfigureAwait(false) ? SinkResult.Delivered : SinkResult.Retry;
+        try { return await transport.PostIssueAsync(request, cancellation).ConfigureAwait(false) ? SinkResult.Delivered : SinkResult.Retry; }
+        catch { return SinkResult.Retry; }
     }
 }
 
-// Windows only: use a preinstalled GitHub CLI in the OS Program Files directory and its existing
-// interactive account configuration. Never read or copy credentials, accept a token, run a shell,
-// prompt for authentication, inherit token overrides, or accept a runtime destination.
+// Production remote transport deliberately unavailable. Keep the interface
+// for synthetic fixtures, but do not invoke gh, read credentials, contact an
+// endpoint or send any payload in this build. A future private destination
+// requires separate explicit authorization and a reviewed delivery design.
 internal sealed class ProgramFilesGhTransport : IPrivateGitHubTransport
 {
-    private static string? LocateGh()
-    {
-        if (!OperatingSystem.IsWindows()) return null;
-        foreach (var folder in new[] { Environment.SpecialFolder.ProgramFiles, Environment.SpecialFolder.ProgramFilesX86 }) {
-            string root = Environment.GetFolderPath(folder); if (string.IsNullOrWhiteSpace(root)) continue;
-            string directory = Path.Combine(root, "GitHub CLI"), path = Path.Combine(directory, "gh.exe");
-            try {
-                if ((File.GetAttributes(directory) & FileAttributes.ReparsePoint) == 0 &&
-                    (File.GetAttributes(path) & (FileAttributes.Directory | FileAttributes.ReparsePoint)) == 0) return path;
-            } catch (Exception e) when (e is IOException or UnauthorizedAccessException) { }
-        }
-        return null;
-    }
-
-    private static async Task<string> ReadBoundedAsync(StreamReader reader, int cap, CancellationToken token)
-    {
-        var sb = new StringBuilder(); char[] buffer = new char[1024];
-        int n;
-        while ((n = await reader.ReadAsync(buffer.AsMemory(), token).ConfigureAwait(false)) > 0) {
-            if (sb.Length + n > cap) throw new IOException("CLI result limit.");
-            sb.Append(buffer, 0, n);
-        }
-        return sb.ToString();
-    }
-
-    private static async Task<string?> CallAsync(bool post, string? json, CancellationToken cancellation)
-    {
-        string? gh = LocateGh(); if (gh is null || cancellation.IsCancellationRequested) return null;
-        var psi = new ProcessStartInfo(gh) { UseShellExecute = false, CreateNoWindow = true,
-            RedirectStandardInput = true, RedirectStandardOutput = true, RedirectStandardError = true };
-        foreach (string key in new[] { "GH_TOKEN", "GITHUB_TOKEN", "GH_ENTERPRISE_TOKEN", "GITHUB_ENTERPRISE_TOKEN", "GH_HOST",
-            "GH_REPO", "GH_CONFIG_DIR", "GH_DEBUG", "GH_FORCE_TTY", "GH_BROWSER", "BROWSER", "PAGER", "GH_PAGER" })
-            psi.Environment.Remove(key);
-        psi.Environment["GH_PROMPT_DISABLED"] = "1"; psi.Environment["GH_NO_UPDATE_NOTIFIER"] = "1";
-        psi.Environment["GH_NO_EXTENSION_UPDATE_NOTIFIER"] = "1";
-        foreach (string arg in new[] { "api", "--hostname", "github.com", "--method", post ? "POST" : "GET",
-            "repos/" + PrivateGitHubSink.Repository + (post ? "/issues" : ""), "--jq",
-            post ? ".id" : "{id, full_name, private, visibility}" }) psi.ArgumentList.Add(arg);
-        if (post) { psi.ArgumentList.Add("--input"); psi.ArgumentList.Add("-"); }
-        using var timeout = CancellationTokenSource.CreateLinkedTokenSource(cancellation);
-        timeout.CancelAfter(TimeSpan.FromSeconds(15));
-        Process? p = null;
-        try {
-            p = Process.Start(psi); if (p is null) return null;
-            Task<string> output = ReadBoundedAsync(p.StandardOutput, 8192, timeout.Token);
-            Task<string> err = ReadBoundedAsync(p.StandardError, 4096, timeout.Token);
-            if (post) await p.StandardInput.WriteAsync((json ?? "").AsMemory(), timeout.Token).ConfigureAwait(false);
-            p.StandardInput.Close();
-            await Task.WhenAll(output, err, p.WaitForExitAsync(timeout.Token)).ConfigureAwait(false);
-            return p.ExitCode == 0 ? await output.ConfigureAwait(false) : null;
-        } catch { return null; } // never expose subprocess output
-        finally { if (p is not null) { try { if (!p.HasExited) p.Kill(true); } catch { } p.Dispose(); } }
-    }
-
-    public Task<string?> GetRepositoryAsync(CancellationToken cancellation) => CallAsync(false, null, cancellation);
-    public async Task<bool> PostIssueAsync(string requestJson, CancellationToken cancellation)
-    {
-        string? result = await CallAsync(true, requestJson, cancellation).ConfigureAwait(false);
-        return long.TryParse(result?.Trim(), NumberStyles.None, CultureInfo.InvariantCulture, out long id) && id > 0;
-    }
+    public Task<string?> GetRepositoryAsync(CancellationToken cancellation) => Task.FromResult<string?>(null);
+    public Task<bool> PostIssueAsync(string requestJson, CancellationToken cancellation) => Task.FromResult(false);
 }
 
 // This is the actual launcher-facing reporter: explicit per-installation opt-in, periodic

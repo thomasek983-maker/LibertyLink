@@ -3,29 +3,26 @@
 // Separate F3 online-mode controller. No native calls or save mutations.
 #include "llmp_native_net.h"
 namespace llmp_native {
-enum class OnlineMiniAction:uint8_t {GToggle,PartyToggle,TrialToggle,CopsToggle,Police,Runner,LeaveRole,StartCops,VIPToggle,VIPDriver,Escort,StartVIP,ZombieToggle,StartZombie,ObserveZombie,JobToggle,JobPoint,JobClear,StartJob,AcceptJob,CompleteJob,AbortJob,Join,AddPoint,ClearCourse,Laps,Start,StartTrial,Stop,Close};
-enum class OnlineMiniResult:uint8_t {RequestSent,CourseChanged,Closed,Unavailable,HostOnly,NeedTwoPoints,NeedParty,NeedTrial,NeedTeams,NeedConvoy,NeedJobRoute,NeedTaxi,NeedSafePosition,TooClose,Full,Busy,Retry,NoEvent,AlreadyJoined};
-// A Configure request is a full-mask write. A later unrelated revision or
-// repeated old heartbeat is not confirmation; never send another UI edit
-// while this write is unresolved. No automatic retry is performed.
-enum class OnlineConfigStatus {Idle,Pending,Confirmed,Unconfirmed};
+enum class OnlineMiniAction:uint8_t {GToggle,PartyToggle,TrialToggle,CopsToggle,Police,Runner,LeaveRole,StartCops,VIPToggle,VIPDriver,Escort,StartVIP,ZombieToggle,StartZombie,ObserveZombie,JobToggle,JobPoint,JobClear,StartJob,AcceptJob,CompleteJob,AbortJob,CargoToggle,StartCargo,StartVerifiedTaxi,StartHumanTaxi,JoinHumanTaxi,Join,AddPoint,ClearCourse,Laps,Start,StartTrial,Stop,Close};
+enum class OnlineMiniResult:uint8_t {RequestSent,CourseChanged,Closed,Unavailable,HostOnly,NeedTwoPoints,NeedParty,NeedTrial,NeedTeams,NeedConvoy,NeedJobRoute,NeedTaxi,NeedCargo,NeedSafePosition,TooClose,Full,Busy,Retry,NoEvent,AlreadyJoined};
+// Configure replaces the complete enabled mask, not a single option. Keep
+// unresolved writes across menu close/loading and never rebase them onto a
+// stale snapshot. A matching newer observed mask is state confirmation, not
+// an acknowledgement of a specific UDP datagram.
+enum class OnlineConfigStatus:uint8_t {Idle,Pending,Confirmed,Unconfirmed};
 class OnlineConfigWrite{
- uint64_t self_=0,host_=0;
- uint32_t epoch_=0,revision_=0;
- uint16_t expected_=0;
- Clock::time_point sent_{};
- bool confirmed_=false;
+ uint64_t self_=0,host_=0;uint32_t epoch_=0,revision_=0;
+ uint16_t original_=0,expected_=0,option_=0;
+ Clock::time_point sent_{};bool confirmed_=false;
+ bool same(const ModuleState& s,uint64_t self)const{return self_&&self==self_&&s.host==host_&&s.epoch==epoch_;}
  public:
- void begin(const ModuleState& s,uint64_t self,uint16_t mask,Clock::time_point now){
-  self_=self;host_=s.host;epoch_=s.epoch;revision_=s.revision;expected_=mask;sent_=now;confirmed_=false;
+ void begin(const ModuleState& s,uint64_t self,uint16_t mask,uint16_t option,Clock::time_point now){
+  self_=self;host_=s.host;epoch_=s.epoch;revision_=s.revision;original_=s.enabled;expected_=mask;option_=option;sent_=now;confirmed_=false;
  }
  bool observe(const ModuleState& s,uint64_t self){
   if(!self_)return false;
-  // Missing or stale state is not an authority change. A genuinely new
-  // identity/host epoch cannot inherit the old pending configuration.
   if((self&&self!=self_)||(s.host&&(s.host!=host_||s.epoch!=epoch_))){*this={};return false;}
-  if(!confirmed_&&self==self_&&s.host==host_&&s.epoch==epoch_&&
-     int32_t(s.revision-revision_)>0&&s.enabled==expected_){confirmed_=true;return true;}
+  if(!confirmed_&&same(s,self)&&s.seen>=sent_&&int32_t(s.revision-revision_)>0&&s.enabled==expected_){confirmed_=true;return true;}
   return false;
  }
  OnlineConfigStatus status(Clock::time_point now)const{
@@ -33,9 +30,15 @@ class OnlineConfigWrite{
   if(confirmed_)return OnlineConfigStatus::Confirmed;
   return now<sent_||now-sent_>=std::chrono::seconds(2)?OnlineConfigStatus::Unconfirmed:OnlineConfigStatus::Pending;
  }
- bool locked(Clock::time_point now)const{
-  const auto s=status(now);return s==OnlineConfigStatus::Pending||s==OnlineConfigStatus::Unconfirmed;
+ bool locked(Clock::time_point now)const{auto s=status(now);return s==OnlineConfigStatus::Pending||s==OnlineConfigStatus::Unconfirmed;}
+ bool retry_allowed(const ModuleState& s,uint64_t self,uint16_t option,Clock::time_point now)const{
+  // Deliberate retry of the SAME full-mask write only; a different server
+  // mask, event, or authority requires observation/reconnect, never rebase.
+  return now>=sent_&&status(now)==OnlineConfigStatus::Unconfirmed&&same(s,self)&&option&&option==option_&&
+    s.seen>=sent_&&now>=s.seen&&now-s.seen<std::chrono::seconds(2)&&!s.race_active&&s.enabled==original_&&
+    int32_t(s.revision-revision_)>=0&&(expected_&~s.supported)==0&&(option_&~s.supported)==0;
  }
+ uint16_t expected()const{return expected_;}
 };
 struct OnlineMiniController{
  uint64_t host=0;uint32_t epoch=0;std::vector<ModulePoint> course;uint8_t laps=1;
@@ -65,12 +68,18 @@ struct OnlineMiniController{
  return send(cmd,0,0,{})?OnlineMiniResult::RequestSent:OnlineMiniResult::Retry;
  }
  if(action==OnlineMiniAction::ObserveZombie){if(!s.zombie_active||s.host==self)return OnlineMiniResult::Unavailable;return send(ModuleCommand::ObserveZombie,0,0,{})?OnlineMiniResult::RequestSent:OnlineMiniResult::Retry;}
+ if(action==OnlineMiniAction::JoinHumanTaxi){
+   if(!s.job_active||s.job_kind!=4||s.job_state!=2||s.count!=1||s.standings[0].id==self||!(s.supported&module_human_taxi_proof))return OnlineMiniResult::Unavailable;
+   return send(ModuleCommand::JoinHumanTaxi,0,0,{})?OnlineMiniResult::RequestSent:OnlineMiniResult::Retry;
+ }
  if(action==OnlineMiniAction::AcceptJob||action==OnlineMiniAction::CompleteJob||action==OnlineMiniAction::AbortJob){
    if(!s.job_active)return OnlineMiniResult::Unavailable;
    if(action==OnlineMiniAction::AcceptJob&&s.job_state!=1)return OnlineMiniResult::Busy;
    if(action==OnlineMiniAction::CompleteJob&&(!s.joined||s.job_state!=4))return OnlineMiniResult::Unavailable;
    if(action==OnlineMiniAction::AbortJob&&(!s.joined||s.job_state<2||s.job_state>4))return OnlineMiniResult::Unavailable;
-   if(action!=OnlineMiniAction::AbortJob&&!position_valid)return OnlineMiniResult::NeedTaxi;
+   if(action!=OnlineMiniAction::AbortJob&&(s.job_kind==3||s.job_kind==4)&&!(s.supported&module_taxi_proof))return OnlineMiniResult::Unavailable;
+   if(action!=OnlineMiniAction::AbortJob&&s.job_kind==4&&(!(s.supported&module_human_taxi_proof)||(action==OnlineMiniAction::CompleteJob&&human_taxi_scope(s,self).role!=1)))return OnlineMiniResult::Unavailable;
+   if(action!=OnlineMiniAction::AbortJob&&!position_valid)return s.job_kind==2?OnlineMiniResult::NeedCargo:OnlineMiniResult::NeedTaxi;
    auto cmd=action==OnlineMiniAction::AcceptJob?ModuleCommand::AcceptJob:action==OnlineMiniAction::CompleteJob?ModuleCommand::CompleteJob:ModuleCommand::AbortJob;
    return send(cmd,0,0,{})?OnlineMiniResult::RequestSent:OnlineMiniResult::Retry;
   }
@@ -118,7 +127,14 @@ struct OnlineMiniController{
    return send(ModuleCommand::StartZombie,0,0,{})?OnlineMiniResult::RequestSent:OnlineMiniResult::Retry;
   case OnlineMiniAction::JobToggle:
    if(!(s.supported&module_jobs))return OnlineMiniResult::Unavailable;
-   return send(ModuleCommand::Configure,s.enabled^module_jobs,0,{})?OnlineMiniResult::RequestSent:OnlineMiniResult::Retry;
+   return send(ModuleCommand::Configure,uint16_t(s.enabled&module_jobs?s.enabled&~(module_jobs|module_cargo):s.enabled|module_jobs),0,{})?OnlineMiniResult::RequestSent:OnlineMiniResult::Retry;
+  case OnlineMiniAction::CargoToggle:
+   if(!(s.supported&module_cargo)||!(s.enabled&module_jobs))return OnlineMiniResult::Unavailable;
+   return send(ModuleCommand::Configure,s.enabled^module_cargo,0,{})?OnlineMiniResult::RequestSent:OnlineMiniResult::Retry;
+  case OnlineMiniAction::StartCargo:
+   if((s.enabled&(module_jobs|module_cargo))!=(module_jobs|module_cargo))return OnlineMiniResult::Unavailable;
+   if(s.job_draft!=2)return OnlineMiniResult::NeedJobRoute;
+   return send(ModuleCommand::StartCargo,0,0,{})?OnlineMiniResult::RequestSent:OnlineMiniResult::Retry;
   case OnlineMiniAction::JobPoint:
    if(!(s.enabled&module_jobs))return OnlineMiniResult::Unavailable;
    if(!position_valid||!valid_module_point(pos))return OnlineMiniResult::NeedSafePosition;
@@ -127,6 +143,14 @@ struct OnlineMiniController{
   case OnlineMiniAction::JobClear:
    if(!(s.enabled&module_jobs))return OnlineMiniResult::Unavailable;
    return send(ModuleCommand::JobClear,0,0,{})?OnlineMiniResult::RequestSent:OnlineMiniResult::Retry;
+  case OnlineMiniAction::StartHumanTaxi:
+   if(!(s.enabled&module_jobs)||(s.supported&(module_taxi_proof|module_human_taxi_proof))!=(module_taxi_proof|module_human_taxi_proof))return OnlineMiniResult::Unavailable;
+   if(s.job_draft!=2)return OnlineMiniResult::NeedJobRoute;
+   return send(ModuleCommand::StartHumanTaxi,0,0,{})?OnlineMiniResult::RequestSent:OnlineMiniResult::Retry;
+  case OnlineMiniAction::StartVerifiedTaxi:
+   if(!(s.enabled&module_jobs)||!(s.supported&module_taxi_proof))return OnlineMiniResult::Unavailable;
+   if(s.job_draft!=2)return OnlineMiniResult::NeedJobRoute;
+   return send(ModuleCommand::StartVerifiedTaxi,0,0,{})?OnlineMiniResult::RequestSent:OnlineMiniResult::Retry;
   case OnlineMiniAction::StartJob:
    if(!(s.enabled&module_jobs))return OnlineMiniResult::Unavailable;
    if(s.job_draft!=2)return OnlineMiniResult::NeedJobRoute;
@@ -166,13 +190,14 @@ inline std::string online_mini_status(OnlineMiniResult result,bool cs){
  case OnlineMiniResult::NeedConvoy:return cs?"Hostitel VIP; nejmene jeden doprovod":"Host VIP and at least one escort";
  case OnlineMiniResult::NeedJobRoute:return cs?"Hostitel musi zaznamenat 2 body":"Host must capture 2 route points";
  case OnlineMiniResult::NeedTaxi:return cs?"Je nutne ridit skutecne taxi":"Drive an actual taxi";
+ case OnlineMiniResult::NeedCargo:return cs?"Je nutne ridit overeny nakladni vuz":"Drive a supported cargo vehicle";
  case OnlineMiniResult::NeedSafePosition:return cs?"Vyber bezpecne venkovni misto":"Choose a safe outdoor position";
  case OnlineMiniResult::TooClose:return cs?"Checkpointy min. 36 m od sebe":"Separate checkpoints by 36 m";
  case OnlineMiniResult::Full:return cs?"Maximalne 8 checkpointu":"Maximum 8 checkpoints";
  case OnlineMiniResult::Busy:return cs?"Minihra probiha":"Event in progress";
  case OnlineMiniResult::Retry:return cs?"Zkus znovu za okamzik":"Try again shortly";
  case OnlineMiniResult::NoEvent:return cs?"Minihra neprobiha":"No event active";
- case OnlineMiniResult::AlreadyJoined:return cs?"Jiz jsi v party":"Already joined the party";
+ case OnlineMiniResult::AlreadyJoined:return cs?"Jiz pripojeno":"Already joined";
  }return {};
 }
 }

@@ -30,7 +30,7 @@ func TestCopsHoldRequiresBothParticipants(t *testing.T) {
 						p.seq++
 						copy(p.data[:], sampleNative(p.id, p.seq, 1))
 						peers[key] = p
-						m.copsPose(peers, now)
+						m.copsPose(peers, nil, now)
 					}
 				}
 				check := func(want bool) {

@@ -842,11 +842,11 @@ internal sealed partial class Launcher
         }, 38);
 
         var diagnosticsPage = CreatePage("Diagnostics");
-        var autoReportsCard = Card(diagnosticsPage, cz ? "Automatické anonymizované reporty" : "Automatic sanitized reports",
-            cz ? "Pouze ověřený soukromý repozitář LibertyLink. Vyžaduje existující přihlášení GitHub CLI." :
-                 "Verified private LibertyLink repository only. Requires existing GitHub CLI authentication.", 208);
+        var autoReportsCard = Card(diagnosticsPage, cz ? "Místní strukturovaná diagnostika" : "Local structured diagnostics",
+            cz ? "Vzdálené odesílání je pozastavené. Repozitář není ověřený jako soukromý." :
+                 "Remote sending is paused. The repository is not verified private.", 208);
         var reportToggle = new CheckBox {
-            Text = cz ? "Automaticky odesílat strukturované chyby" : "Automatically send structured error reports",
+            Text = cz ? "Ukládat strukturované chyby pouze místně" : "Keep structured error reports locally",
             ForeColor = DashboardTheme.Text, Font = new Font("Segoe UI", 10), AutoSize = true,
             Checked = structuredDiagnostics?.Enabled == true, Enabled = structuredDiagnostics is not null
         };
@@ -863,8 +863,8 @@ internal sealed partial class Launcher
         };
         Add(autoReportsCard, reportToggle, 38);
         Add(autoReportsCard, new Label {
-            Text = cz ? "Posílá pouze verzi, kategorii chyby, fázi a relativní adresu v modulu. Žádné logy, IP, uživatelská jména ani savy. GitHub zaznamená účet a čas vytvoření issue. Vypnutí vymaže místní frontu." :
-                "Only build, error category, phase and module-relative offset are sent. No logs, IPs, usernames or saves. GitHub records the account and issue creation time. Turning off clears the local queue.",
+            Text = cz ? "Ukládá pouze verzi, kategorii, fázi a relativní adresu v modulu do místní fronty. Nic se neodesílá. Žádné logy, IP, uživatelská jména ani savy. Vypnutí vymaže místní frontu." :
+                "Only build, category, phase and module-relative offset are kept in the local queue. Nothing is sent. No logs, IPs, usernames or saves. Turning off clears the queue.",
             ForeColor = DashboardTheme.Muted, Font = new Font("Segoe UI", 9),
             Padding = new Padding(3)
         }, 62);

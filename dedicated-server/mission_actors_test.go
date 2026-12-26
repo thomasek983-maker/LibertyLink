@@ -30,35 +30,35 @@ func TestMissionActorAuthorityAndLifecycle(t *testing.T) {
 	s := missionActorSample{id: 100, epoch: 3, seq: 7, actors: []missionActorRecordBytes{actorRecord(1, 1, 3), actorRecord(2, 2, 1)}}
 	guest := p
 	guest.id = 99
-	if applyMissionActors(&a, h, guest, s, now) {
+	if applyMissionActors(&a, h, hostMissionCandidate{}, guest, s, now) {
 		t.Fatal("guest publication accepted")
 	}
 	wrong := p
 	wrong.address = &net.UDPAddr{IP: addr.IP, Port: 124}
-	if applyMissionActors(&a, h, wrong, s, now) {
+	if applyMissionActors(&a, h, hostMissionCandidate{}, wrong, s, now) {
 		t.Fatal("wrong endpoint accepted")
 	}
-	if !applyMissionActors(&a, h, p, s, now) || len(a.actors) != 2 {
+	if !applyMissionActors(&a, h, hostMissionCandidate{}, p, s, now) || len(a.actors) != 2 {
 		t.Fatal("real host rejected")
 	}
-	if applyMissionActors(&a, h, p, s, now.Add(time.Second)) {
+	if applyMissionActors(&a, h, hostMissionCandidate{}, p, s, now.Add(time.Second)) {
 		t.Fatal("replayed actor snapshot accepted")
 	}
 	s.seq++
 	s.actors = nil
-	if !applyMissionActors(&a, h, p, s, now.Add(200*time.Millisecond)) || len(a.actors) != 0 {
+	if !applyMissionActors(&a, h, hostMissionCandidate{}, p, s, now.Add(200*time.Millisecond)) || len(a.actors) != 0 {
 		t.Fatal("explicit clear lost")
 	}
 	s.seq++
 	s.actors = []missionActorRecordBytes{actorRecord(1, 1, 3)}
-	if !applyMissionActors(&a, h, p, s, now.Add(400*time.Millisecond)) {
+	if !applyMissionActors(&a, h, hostMissionCandidate{}, p, s, now.Add(400*time.Millisecond)) {
 		t.Fatal("fresh actor rejected")
 	}
 	syncMissionActors(&a, h, now.Add(2*time.Second))
 	if len(a.actors) != 0 {
 		t.Fatal("expired actors retained")
 	}
-	if applyMissionActors(&a, h, p, s, now.Add(2*time.Second)) {
+	if applyMissionActors(&a, h, hostMissionCandidate{}, p, s, now.Add(2*time.Second)) {
 		t.Fatal("expired replay resurrected")
 	}
 	h.active = false

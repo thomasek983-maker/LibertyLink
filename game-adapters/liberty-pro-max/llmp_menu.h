@@ -10,6 +10,19 @@
 #include <utility>
 namespace llmp_native {
 // Display-only translation. Protocol strings and launcher commands remain unchanged.
+// Local diagnostic only, never a save-isolation or full-story capability claim.
+inline const char* guest_guard_status_detail(GuestGuardStatus status,bool cs){
+ switch(status){
+  case GuestGuardStatus::Disabled:return cs?"Volitelna ochrana vypnuta":"Opt-in guard disabled";
+  case GuestGuardStatus::Idle:return cs?"Mimo relaci":"Session inactive";
+  case GuestGuardStatus::HooksUnconfirmed:return cs?"Nativni hooky nepotvrzeny":"Native hooks unconfirmed";
+  case GuestGuardStatus::AwaitingAuthority:return cs?"Cekam na stav hostitele":"Awaiting host authority";
+  case GuestGuardStatus::LocalHost:return cs?"Hostitel / host neoveren":"Local host / guest unverified";
+  case GuestGuardStatus::Conflict:return cs?"Konflikt vlastniho pribehu":"Independent story conflict";
+  case GuestGuardStatus::GuestGateReady:return cs?"Ochrana aktivni / savy neovereny":"Gate ready / saves unverified";
+ }
+ return cs?"Stav neoveren":"Status unverified";
+}
 inline bool czech_ui(){
  static const bool cs=[]{
 #ifdef _WIN32
@@ -103,7 +116,7 @@ inline std::string ui_text(const std::string& s){
   {"Copy current IP and port via launcher","Kopirovat IP a port pres launcher"},
   {"Network","Sit"},
   {"Same LAN or private virtual LAN","Stejna LAN nebo soukroma virtualni LAN"},
-  {"Zombie survival","Zombie rezim"},{"Local outdoor free roam only","Pouze venku mimo mise a LAN"},{"Zombie survival enabled","Zombie rezim zapnut"},{"Zombie survival disabled","Zombie rezim vypnut"},{"Defeated","Porazeno"},{"Avatar","Avatar"},{"Story character","Pribehova postava"},{"Appearance for other players","Vzhled pro ostatni hrace"},{"Use story character","Pouzit pribehovou postavu"},{"Selected","Vybrano"},{"Stop vehicle","Zastavit vozidlo"},{"Equip unarmed","Schovat zbran"},{"Set normal time","Obnovit rychlost casu"},{"Set noon","Nastavit poledne"},{"Set midnight","Nastavit pulnoc"},{"LOCAL CHEATS / F4","MISTNI CHEATY / F4"},{"LIBERTY CITY / MULTIPLAYER","LIBERTY CITY / HRA V SITI"},{"Avatar selected for peers","Avatar vybran pro spoluhrace"},{"Avatar changes are visual for peers","Avatar je vzhled pro spoluhrace"},{"Offline free roam only","Pouze offline mimo mise"},{"Player","Hrac"},
+  {"Zombie survival","Zombie rezim"},{"Local outdoor free roam only","Pouze venku mimo mise a LAN"},{"Zombie survival enabled","Zombie rezim zapnut"},{"Zombie survival disabled","Zombie rezim vypnut"},{"Defeated","Porazeno"},{"Avatar","Avatar"},{"Local swap readiness (read only)","Overeni lokalniho vzhledu (jen cteni)"},{"No local model mutation","Bez zmeny lokalni postavy"},{"Story character","Pribehova postava"},{"Appearance for other players","Vzhled pro ostatni hrace"},{"Use story character","Pouzit pribehovou postavu"},{"Selected","Vybrano"},{"Stop vehicle","Zastavit vozidlo"},{"Equip unarmed","Schovat zbran"},{"Set normal time","Obnovit rychlost casu"},{"Set noon","Nastavit poledne"},{"Set midnight","Nastavit pulnoc"},{"LOCAL CHEATS / F4","MISTNI CHEATY / F4"},{"LIBERTY CITY / MULTIPLAYER","LIBERTY CITY / HRA V SITI"},{"Avatar selected for peers","Avatar vybran pro spoluhrace"},{"Avatar changes are visual for peers","Avatar je vzhled pro spoluhrace"},{"Offline free roam only","Pouze offline mimo mise"},{"Player","Hrac"},
   {"Wanted level","Hledanost"},
   {"Spawn vehicle","Vytvorit vozidlo"},
   {"My vehicle","Moje vozidlo"},
@@ -119,6 +132,14 @@ inline std::string ui_text(const std::string& s){
   {"Max it (6 stars)","Maximum (6 hvezd)"},
   {"Clear","Zrusit"},
   {"Fix + clean","Opravit a umyt"},
+  {"Wash vehicle (offline)","Umyt vozidlo (offline)"},
+  {"Dirty vehicle (offline)","Zaspinit vozidlo (offline)"},
+  {"Visual only; own driven vehicle","Pouze vzhled; vlastni rizene vozidlo"},
+  {"Primary paint + (offline)","Primarni barva + (offline)"},
+  {"Primary paint - (offline)","Primarni barva - (offline)"},
+  {"Secondary paint + (offline)","Sekundarni barva + (offline)"},
+  {"Secondary paint - (offline)","Sekundarni barva - (offline)"},
+  {"Change one paint slot","Zmenit jednu barvu"},
   {"Indestructible","Neznicitelne"},
   {"Boost!","Zrychlit!"},
   {"Flip upright","Otocit na kola"},
@@ -361,14 +382,27 @@ inline uint32_t avatar_hash(std::string_view value){
  uint32_t h=0;for(char ch:value){h+=uint8_t(ch>='A'&&ch<='Z'?ch+32:ch);h+=h<<10;h^=h>>6;}h+=h<<3;h^=h>>11;h+=h<<15;return h;
 }
 struct AvatarPreference {
- size_t selected=0;
+ size_t selected=0,session_selected=0;uint64_t session_id=0;bool session_allowed=false;
  bool choose(size_t i){if(i>=std::size(avatar_choices))return false;selected=i;return true;}
+ void observe(uint64_t id,bool permitted){if(!permitted||!id||id!=session_id)session_selected=0;session_id=permitted?id:0;session_allowed=permitted&&id;}
+ size_t visible_selected(bool lan)const{return lan?session_selected:selected;}
+ template<class Valid> bool choose_session(size_t i,Valid valid){
+  if(!session_allowed||!session_id||i>=std::size(avatar_choices))return false;
+  if(i){const uint32_t h=avatar_hash(avatar_choices[i].model);if(!h||!valid(h))return false;}
+  session_selected=i;return true;
+ }
  template<class Valid> uint32_t advertised(uint32_t actual,Valid valid)const{
   if(!selected||selected>=std::size(avatar_choices))return actual;
   const uint32_t h=avatar_hash(avatar_choices[selected].model);return h&&valid(h)?h:actual;
  }
+ template<class Valid> uint32_t advertised_session(uint32_t actual,uint64_t id,bool permitted,Valid valid){
+  observe(id,permitted);if(!session_selected||session_selected>=std::size(avatar_choices))return actual;
+  const uint32_t h=avatar_hash(avatar_choices[session_selected].model);if(!h||!valid(h)){session_selected=0;return actual;}return h;
+ }
 };
 inline AvatarPreference avatar_preference;
+// A failed/early-return playable frame must drop the session-only override.
+struct AvatarFrameGuard {bool refreshed=false;~AvatarFrameGuard(){if(!refreshed)avatar_preference.observe(0,false);}};
 inline bool trainer_network_active=false;
 inline uint16_t trainer_session_rights=0;
 inline uint32_t trainer_local_vehicle=0;
@@ -545,7 +579,17 @@ class Browser {
   if(named_ready&&!named_sent&&now>=name_due&&phase_now>=name_due){named_sent=true;send_queries(named_query);}
  }
 };
-
+inline std::string wanted_observation_detail(const HostWantedObservation& v,bool cz){
+ if(!v.present||!valid_wanted_level(v.level))return cz?"Nedostupne / neaktualni":"Unavailable / stale";
+ return std::string(cz?"Pozorovano: ":"Observed: ")+std::to_string(v.level)+" / 6";
+}
+template<class Rect,class Text>void draw_host_wanted_hud(const HostWantedObservation& v,bool cz,Rect rect,Text text){
+ if(!v.present||!valid_wanted_level(v.level))return;
+ constexpr float x=.73f,y=.35f,w=.235f,h=.053f;
+ rect(x,y,w,h,22,23,25,206);rect(x,y,.003f,h,250,189,64,245);
+ text(x+.009f,y+.005f,cz?"HLEDANOST HOSTITELE":"HOST WANTED LEVEL",.245f,250,189,64);
+ text(x+.009f,y+.028f,wanted_observation_detail(v,cz),.235f,245,245,240);
+}
 inline constexpr bool menu_toggle_key(int vk) { return vk==0x79; } // F10; F4 belongs to the trainer
 class Menu {
  enum Page {Home,Session,Settings,Players,Friends,HostSettings,PlayerPermissions,Chat,Social,KickConfirm};
@@ -568,6 +612,19 @@ class Menu {
    if(state==S::Unconfirmed)return WriteView::Unconfirmed;
   }
   return WriteView::Idle;
+ }
+ template<class C> static bool permission_edit_blocked(C& client,Clock::time_point now){
+  if constexpr(requires { client.acl_edit_blocked(now); })return client.acl_edit_blocked(now);
+  const auto status=permission_write_view(client,now);
+  return status==WriteView::Pending||status==WriteView::Unconfirmed;
+ }
+ template<class C> static bool permission_retry_available(C& client,Clock::time_point now){
+  if constexpr(requires { client.acl_retry_available(now); })return client.acl_retry_available(now);
+  return false;
+ }
+ template<class C> static bool permission_retry(C& client,Clock::time_point now){
+  if constexpr(requires { client.retry_acl(now); })return client.retry_acl(now);
+  return false;
  }
  llmp_chat::Editor chat_editor_;
  uint64_t selected_acl_player_=0;uint64_t kick_target_=0;uint32_t kick_epoch_=0;
@@ -595,7 +652,7 @@ class Menu {
  }
  struct Row{std::string title,detail;int action;uint64_t peer=0;uint32_t invitation=0;uint8_t code=0;F10RowTone tone=F10RowTone::Plain;};
  Row social_armed_{};
- enum {Join=1,Scan,PlayerList,Options,Invite,Leave,Close,Back,ToggleCars,Host,StopHost,CopyInvite,HostOptions,ACLDefaultHeal,ACLDefaultVehicle,ACLDefaultUnarmed,ACLPlayerHeal,ACLPlayerVehicle,ACLPlayerUnarmed,ACLPlayerInherit,ChatOpen,SocialOpen,SocialInvite,SocialRespond,SocialStats,KickOpen,KickNow,SessionOpen,Choose=100,ACLChoose=200};
+ enum {Join=1,Scan,PlayerList,Options,Invite,Leave,Close,Back,ToggleCars,Host,StopHost,CopyInvite,HostOptions,ACLDefaultHeal,ACLDefaultVehicle,ACLDefaultUnarmed,ACLDefaultAvatar,ACLPlayerHeal,ACLPlayerVehicle,ACLPlayerUnarmed,ACLPlayerAvatar,ACLPlayerInherit,ACLRetry,ChatOpen,SocialOpen,SocialInvite,SocialRespond,SocialStats,KickOpen,KickNow,SessionOpen,Choose=100,ACLChoose=200};
  public:
  void init(std::string host,unsigned port,bool cars,DiscoveryScope scope=DiscoveryScope::Lan){if(initialized)return;initialized=true;target_={std::move(host),port?port:27890,0,-1};vehicles_=cars;discovery_scope_=scope;}
  void controls(std::string host,unsigned port,std::filesystem::path path,std::string token){
@@ -649,7 +706,9 @@ class Menu {
   const auto acl=client.host_permissions(now);
   const bool own_acl=connected&&acl.host&&acl.host==client.identity()&&acl.supported;
   const auto write_view=permission_write_view(client,now);
-  const bool permission_locked=write_view==WriteView::Pending||write_view==WriteView::Unconfirmed;
+  const bool permission_pending=write_view==WriteView::Pending;
+  const bool permission_locked=permission_edit_blocked(client,now);
+  const bool retry_available=own_acl&&permission_retry_available(client,now);
   if(own_acl&&kick_target_&&client.kick_confirmed(kick_target_,now)){notice_=czech_ui()?"Server odebral hrace":"Player removed by server";kick_target_=0;}
   if(own_acl&&kick_target_&&client.kick_unconfirmed(kick_target_,now)){notice_=czech_ui()?"Odebrani nepotvrzeno; vysledek neznamy":"No removal confirmation; outcome unknown";kick_target_=0;}
   const auto label=[](const char* en,const char* cs){return czech_ui()?std::string(cs):std::string(en);};
@@ -733,7 +792,7 @@ class Menu {
     label("Refresh to find nearby LAN sessions","Obnov pro vyhledani mistnich her");
    const bool target_ok=target_.trusted(),launcher_ok=!request_path_.empty();
    if(session_held)rows.push_back({connected?label("Current LAN session","Aktualni LAN relace"):label("Connection in progress","Probiha pripojovani"),
-    target_.label(),SessionOpen});
+    target_.label()+label(" / Open session controls"," / Otevrit ovladani relace"),SessionOpen});
    else rows.push_back({label("Quick connect","Rychle pripojeni"),
     target_ok?target_.label():label("Choose a private LAN address in the launcher","Vyber soukromou adresu v launcheru"),target_ok?Join:0});
    rows.push_back({label("Refresh LAN servers","Obnovit LAN servery"),
@@ -768,10 +827,15 @@ class Menu {
     {label("Share server address","Sdilet adresu serveru"),target_.trusted()?target_.label():label("No configured address","Zadna nastavena adresa"),target_.trusted()?Invite:0},
     {session_held&&!connected?label("Cancel connection","Zrusit pripojovani"):label("Disconnect","Odpojit"),session_held?label("Leave or cancel the current session","Opustit nebo zrusit relaci"):label("Not connected","Nepripojeno"),session_held?Leave:0},
     {label("Stop local hosting","Ukoncit mistni hostovani"),request_path_.empty()?label("Open desktop launcher first","Nejdrive otevri launcher"):label("Ask launcher to stop its local relay","Pozadat launcher o zastaveni serveru"),request_path_.empty()?0:StopHost}};
+   rows.push_back({label("Local guest story guard","Mistni ochrana pribehu"),guest_guard_status_detail(
+    guest_mission_gate().status(host_story_guard_enabled(),active_,connected,client.identity(),client.story(now)),czech_ui()),0});
   }else if(page==Players){
    subtitle=connected?"LIVE SESSION":"NOT CONNECTED";
    if(connected){rows.push_back({"You",client.nickname().empty()?"Local player":client.nickname(),0});for(const auto& p:client.peers)if(p.id&&now-p.seen<std::chrono::seconds(3)){char id[24]{};std::snprintf(id,sizeof id,"Player %04X",unsigned(p.id&0xffffu));auto nickname=client.peer_nickname(p.id);rows.push_back({nickname.empty()?std::string(id):nickname,p.goal.car?(p.goal.seat?"Passenger":"Driving"):"On foot",0});}}
+   if(connected&&wanted_hud_enabled())rows.push_back({label("Host wanted (observed)","Hledanost hostitele (pozorovano)"),wanted_observation_detail(client.host_wanted(now),czech_ui()),0});
    if(connected){const auto story=client.story(now);rows.push_back({"Host story",story.id?(story.active?"Host mission active":"Host free roam"):"Host story unavailable",0});if(story.active){const auto label=mission_script_label(client.observed_host_mission(now));rows.push_back({"Observed mission script",label.empty()?"Script unknown / ambiguous":std::string(label),0});}const auto cue=client.observed_host_mission_cue(now);if(cue)rows.push_back({"Host mission presentation",cue==2?"Presentation playing (observed)":"Presentation idle (observed)",0});}
+   rows.push_back({label("Local guest story guard","Mistni ochrana pribehu"),guest_guard_status_detail(
+    guest_mission_gate().status(host_story_guard_enabled(),active_,connected,client.identity(),client.story(now)),czech_ui()),0});
    rows.push_back({"Back",label("Session","Relace"),Back});
   }else if(page==HostSettings){
    subtitle=(own_acl?label("HOST / LAN PERMISSIONS","HOSTITEL / OPRAVNENI LAN"):label("YOUR TRAINER PERMISSIONS","TVA OPRAVNENI TRAINERU"))+paused_suffix;
@@ -780,21 +844,27 @@ class Menu {
     rows.push_back({label("Default: heal + armour","Vychozi: zivot a vesta"),grant_detail(acl.default_rights,aclHeal),permission_locked?0:ACLDefaultHeal});
     rows.push_back({label("Default: repair own car","Vychozi: oprava vlastniho auta"),grant_detail(acl.default_rights,aclVehicle),permission_locked?0:ACLDefaultVehicle});
     rows.push_back({label("Default: equip unarmed","Vychozi: schovat zbran"),grant_detail(acl.default_rights,aclUnarmed),permission_locked?0:ACLDefaultUnarmed});
+    if(acl.supported&aclAvatar)rows.push_back({label("Default: peer appearance","Vychozi: vzhled pro spoluhrace"),grant_detail(acl.default_rights,aclAvatar),permission_locked?0:ACLDefaultAvatar});
     for(size_t i=0;i<acl.count;++i){const auto& r=acl.rows[i];rows.push_back({acl_name(r.id),r.override_set?label("Individual permissions","Vlastni opravneni"):label("Inherits default","Dedi vychozi"),ACLChoose+int(i)});}
    }else{
     rows.push_back({label("Heal + armour","Zivot a vesta"),effective_detail(own_acl_row,client.trainer_rights(now),aclHeal,true),0});
     rows.push_back({label("Repair own car","Oprava vlastniho auta"),effective_detail(own_acl_row,client.trainer_rights(now),aclVehicle,true),0});
     rows.push_back({label("Equip unarmed","Schovat zbran"),effective_detail(own_acl_row,client.trainer_rights(now),aclUnarmed,true),0});
+    if(acl.supported&aclAvatar)rows.push_back({label("Peer appearance","Vzhled pro spoluhrace"),effective_detail(own_acl_row,client.trainer_rights(now),aclAvatar,true),0});
    }
-   if(trainer_paused)rows.push_back({label("Permissions suspended","Opravneni pozastavena"),label("Mission or race in progress","Probiha mise nebo zavod"),0});
+   if(retry_available)rows.push_back({label("Retry exact unconfirmed permission","Zopakovat puvodni zmenu opravneni"),label("Same request only; no new edits yet","Pouze puvodni zmena; nove zmeny zamceny"),ACLRetry});
+   if(trainer_paused||(acl.suspended&&acl.supported))rows.push_back({label("Permissions suspended","Opravneni pozastavena"),label("Mission or race in progress","Probiha mise nebo zavod"),0});
    rows.push_back({"Back",label("Session","Relace"),Back});
   }else if(page==PlayerPermissions){
    subtitle=(selected_acl?acl_name(selected_acl->id):label("Player left","Hrac se odpojil"))+paused_suffix;
    if(own_acl&&selected_acl){
     const bool editing_self=selected_acl->id==client.identity();
     const uint16_t effective=editing_self?client.trainer_rights(now):selected_acl->effective;
-    rows={{label("Heal + armour","Zivot a vesta"),effective_detail(selected_acl,effective,aclHeal,editing_self),permission_locked?0:ACLPlayerHeal},{label("Repair own car","Oprava vlastniho auta"),effective_detail(selected_acl,effective,aclVehicle,editing_self),permission_locked?0:ACLPlayerVehicle},{label("Equip unarmed","Schovat zbran"),effective_detail(selected_acl,effective,aclUnarmed,editing_self),permission_locked?0:ACLPlayerUnarmed},{label("Inherit server default","Dedit vychozi server"),selected_acl->override_set?label("Individual override","Vlastni nastaveni"):label("Already inherited","Jiz dedi"),(permission_locked||!selected_acl->override_set)?0:ACLPlayerInherit}};
+    rows={{label("Heal + armour","Zivot a vesta"),effective_detail(selected_acl,effective,aclHeal,editing_self),permission_locked?0:ACLPlayerHeal},{label("Repair own car","Oprava vlastniho auta"),effective_detail(selected_acl,effective,aclVehicle,editing_self),permission_locked?0:ACLPlayerVehicle},{label("Equip unarmed","Schovat zbran"),effective_detail(selected_acl,effective,aclUnarmed,editing_self),permission_locked?0:ACLPlayerUnarmed}};
+    if(acl.supported&aclAvatar)rows.push_back({label("Peer appearance","Vzhled pro spoluhrace"),effective_detail(selected_acl,effective,aclAvatar,editing_self),permission_locked?0:ACLPlayerAvatar});
+    rows.push_back({label("Inherit server default","Dedit vychozi server"),selected_acl->override_set?label("Individual override","Vlastni nastaveni"):label("Already inherited","Jiz dedi"),(permission_locked||!selected_acl->override_set)?0:ACLPlayerInherit});
    }
+   if(retry_available)rows.push_back({label("Retry exact unconfirmed permission","Zopakovat puvodni zmenu opravneni"),label("Same original request; no new edits yet","Pouze puvodni zmena; nove zmeny zamceny"),ACLRetry});
    if(own_acl&&selected_acl&&selected_acl->id!=client.identity())rows.push_back({label("Remove player from LAN session","Odebrat hrace z LAN relace"),label("Requires confirmation; not a ban","Vyzaduje potvrzeni; nejde o ban"),KickOpen});
    rows.push_back({"Back",label("Host settings","Nastaveni serveru"),Back});
   }else if(page==Social){
@@ -831,8 +901,7 @@ class Menu {
   if(shown&&!tab_move&&!back&&up)cursor=(cursor+rows.size()-1)%rows.size();
   if(shown&&!tab_move&&!back&&down)cursor=(cursor+1)%rows.size();
   const Page presented_page=page;const size_t presented_cursor=cursor;
-  // Navigation plus Enter in one sampled frame is selection only. This
-  // avoids accidentally leaving a session (or sending an ACL/host request).
+  // A sampled navigation edge must never execute the newly selected action.
   if(shown&&enter&&!tab_move&&!back&&!up&&!down&&!left_hit&&!right_hit){
    int a=rows[cursor].action;
    if(a==Close){shown=false;browser.stop();}
@@ -852,7 +921,11 @@ class Menu {
    else if(a==KickOpen){if(own_acl&&selected_acl&&selected_acl->id!=client.identity()){kick_target_=selected_acl->id;kick_epoch_=client.story(now).epoch;page=KickConfirm;cursor=0;}}
    else if(a==KickNow){if(!up&&!down&&own_acl&&selected_acl&&selected_acl->id==kick_target_&&client.send_kick(kick_target_,kick_epoch_,now)){notice_=label("Removal requested; awaiting relay","Odebrani vyzadano; cekam na server");page=HostSettings;cursor=0;}else notice_=label("Player or host changed; cancelled","Hrac nebo hostitel se zmenil; zruseno");}
    else if(a>=ACLChoose&&a<ACLChoose+4){if(own_acl&&size_t(a-ACLChoose)<acl.count){selected_acl_player_=acl.rows[size_t(a-ACLChoose)].id;page=PlayerPermissions;cursor=0;}}
-   else if(a>=ACLDefaultHeal&&a<=ACLDefaultUnarmed){
+   else if(a==ACLRetry){
+    if(retry_available&&permission_retry(client,now))notice_=label("Exact permission request retried","Puvodni zmena opravneni znovu odeslana");
+    else notice_=label("Retry unavailable; wait for confirmation or reconnect","Nelze zopakovat; pockej nebo se pripoj znovu");
+   }
+   else if(a>=ACLDefaultHeal&&a<=ACLDefaultAvatar){
     const uint16_t bit=uint16_t(1u<<(a-ACLDefaultHeal));
     if(own_acl&&client.send_acl(ACLCommand::SetDefault,now,acl.default_rights^bit))notice_=label("Permission request sent","Zmena opravneni odeslana");
     else notice_=label("Wait for server, then retry","Pockej na server a zkus znovu");
@@ -873,7 +946,7 @@ class Menu {
     // A reply can arrive in the same frame as Enter while the formerly
     // selected row was empty. Only act on a previously rendered endpoint.
     const auto& endpoint=browser.results[size_t(a-Choose)];
-    if(!session_held&&armed_server_valid_&&armed_server_.same(endpoint)&&browser.fresh(now)&&endpoint.trusted()&&endpoint.count<4){
+    if(!session_held&&!up&&!down&&armed_server_valid_&&armed_server_.same(endpoint)&&browser.fresh(now)&&endpoint.trusted()&&endpoint.count<4){
      target_=endpoint;a=Join;
     }else notice_=label("Server selection changed; press Enter again","Vyber serveru se zmenil; stiskni Enter znovu");
    }
@@ -910,15 +983,17 @@ class Menu {
   else if(focused_action==StopHost)presentation.selected_verb=label("ENTER  REQUEST STOP","ENTER  ZADAT STOP");
   else if(focused_action==CopyInvite)presentation.selected_verb=label("ENTER  COPY","ENTER  KOPIROVAT");
   else if(focused_action==ToggleCars)presentation.selected_verb=label("ENTER  CHANGE","ENTER  ZMENIT");
-  else if((focused_action>=ACLDefaultHeal&&focused_action<=ACLPlayerInherit)||focused_action==KickNow)
+  else if((focused_action>=ACLDefaultHeal&&focused_action<=ACLPlayerInherit)||focused_action==ACLRetry||focused_action==KickNow)
    presentation.selected_verb=label("ENTER  REQUEST","ENTER  POZADAT");
   presentation.notice=notice_;
   if(presented_page==HostSettings||presented_page==PlayerPermissions){
-   if(write_view==WriteView::Pending){
+   if(permission_pending){
     presentation.notice=label("Permission request sent","Zmena opravneni odeslana");
     presentation.secondary_notice=label("Awaiting server confirmation","Cekam na potvrzeni serveru");
    }else if(write_view==WriteView::Confirmed)presentation.notice=label("Permission confirmed by server","Opravneni potvrzeno serverem");
-   else if(write_view==WriteView::Unconfirmed)presentation.notice=label("Permission unconfirmed; reconnect to edit","Opravneni nepotvrzeno; pripoj se znovu");
+   else if(write_view==WriteView::Unconfirmed&&permission_locked)presentation.notice=retry_available?
+    label("Unconfirmed; retry exact request or wait","Nepotvrzeno; zopakuj puvodni zmenu nebo pockej"):
+    label("Unconfirmed; wait or reconnect","Nepotvrzeno; pockej nebo se pripoj znovu");
   }
   F10Layout::draw(presentation,rows,rect,render);
  }

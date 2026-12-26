@@ -1,46 +1,24 @@
-# Windows primary dashboard integration candidate
+# Windows primary dashboard integration candidate (local/manual, same source)
 
-The exact React/Tauri dashboard from Windows Launcher Preview 1 remains the
-visible client: same dark/gold theme, navigation, cards and animated transitions.
-The original native Windows launcher is retained as the engine and classic fallback.
+The React/Tauri dashboard is the modern dark/gold launcher. The original managed Windows launcher remains the verified game-operation engine and Classic fallback. The existing Windows CI is intentionally unchanged: it currently builds the managed portable package and installer without a Tauri build or integration step, so **its development artifact is Classic**, not an integrated modern dashboard. A standalone Tauri UI preview has no authenticated engine and intentionally locks Play/Install. Do not describe either as a fully integrated 1.0 package.
 
-## Packaging (Windows, same commit)
+## Controlled manual build recipe (future approved disposable Windows build host)
 
-1. Build the ordinary Windows portable package using the existing native .NET
-   launcher, verified payload manifest/ASI checksums and LAN relay.
-2. Build the Tauri Windows release executable from the same commit, with the
-   existing bundled LAN relay and locked frontend dependencies.
-3. Before ZIP and Inno Setup packaging, integrate the two outputs:
+1. Start from exactly one reviewed clean source checkout/source-map. Record its full source identity and existing lockfile hashes before building; verify the tracked source and both lockfiles unchanged after all builds. Do not mix artifacts from older commits, the UI-only preview or a different game module. Use a separate approved Windows build environment with the existing supported toolchain, not the user's ordinary game/profile or original Parallels VM. No source publication is required.
+2. In that same checkout, follow the existing native portable build sequence: build the pinned ASI using `tools/build-engine.ps1`, publish `desktop/windows/LibertyLink.csproj` into a fresh `dist-windows/portable`, build the Go relay from `dedicated-server` into the adjacent `LibertyLink-Server.exe`, and copy the verified ASI, loader, checksum files, license and `VERSION` manifest into `portable/payload` exactly as the existing packaging procedure does. Stop if any native or payload verification fails. This prepares files only, not a game installation.
+3. In `desktop/launcher`, restore the pinned `package-lock.json` dependencies on the approved build environment and run the entire frontend test suite (`npm ci`, `npm test`). Copy the **same already-built relay** into `src-tauri/resources/LibertyLink-Server.exe` for the Tauri build's configured resource set. Use the existing Tauri release build command (`npm run tauri:build`), with the locked Rust dependency graph (`cargo metadata --locked` first; verify Cargo.lock unchanged). If using the installed CLI's supported no-bundle/locked flags, confirm those flags on that exact CLI before invoking. The required output is `desktop/launcher/src-tauri/target/release/libertylink-launcher.exe`; do not use an older preview binary.
+4. From the same checkout, before invoking Inno Setup or creating the ZIP:
    ```powershell
    .\desktop\windows\integrate-dashboard.ps1 -PortableDirectory dist-windows\portable -DashboardExecutable desktop\launcher\src-tauri\target\release\libertylink-launcher.exe
    ```
-   The script checks required files, invokes the fixed read-only bridge probe,
-   copies the dashboard with verified SHA-256, and writes the native bridge
-   protocol/hash marker. Start **LibertyLink-Dashboard.exe** from the integrated
-   portable package. The installer uses this as its primary shortcut when
-   both integration files are in the build input, with a Classic shortcut
-   for the original launcher. Standalone UI preview packages remain locked.
-4. Run Windows acceptance of the integrated package before publication.
+   The script checks required files, actual ASI/loader checksums, v2 **read-only** managed bridge probe, and that inputs remain unchanged. It copies the verified dashboard and only then writes the exact package marker with hashes of managed launcher, adjacent relay, actual dashboard, payload version manifest, ASI checksum manifest and loader checksum manifest. It refuses to overwrite an existing dashboard/marker. The installer uses `LibertyLink-Dashboard.exe` as primary only when both integration files are present, with Classic as a separate fallback. Verify the marker and all adjacent files again after packaging; if any check fails do not package or label the result integrated.
+5. Actual Windows acceptance still required on an authorized disposable environment: start the new primary dashboard (not Classic), verify module status against an owned supported executable, change to an unsupported folder and confirm the old status cannot enable Play/Install, use the explicit Install / Update action and verify the current-module hash status, select a private LAN endpoint (selection must never launch), then exercise actual Play and the game-request bridge only after the separate save/game safety gates. Community remains locked. A button or managed launch request returning success is not a gameplay PASS. No installer/run/relay action was performed in this development step.
 
-## Safety and verification boundary
+## Source contract and safety boundary
 
-LAN selection only changes the selected endpoint. The explicit Play action
-invokes a fixed native bridge command and runs the existing WinForms Play
-routine behind the dashboard, not the historical, unregistered Rust launch
-path. That routine validates the LAN interface and module receipt/checksums,
-runs the LLN3 network preflight, creates and verifies a local story-save
-snapshot, configures the native adapter and only then requests actual GTA
-launch. A per-user native operation lock excludes concurrent installation or
-launch preparation, including between classic and dashboard clients. The
-hidden launcher serves existing token-checked game menu requests; the
-dashboard owns its local relay and handles host/stop requests. No credentials
-or arbitrary executable names are accepted by the bridge. Community remains
-locked and cannot invoke the LAN bridge automatically.
+`LibertyLink-LAN-Bridge/2` is deliberately incompatible with the preview/v1 package marker. The frontend validates the exact adjacent managed engine, dashboard and relay plus payload metadata before managed LAN actions. An integrated package must use its adjacent verified relay, never a compiled-in source-tree sidecar. The marker binds bytes, not a signature, and by itself cannot certify source provenance: the same-checkout build procedure and recorded source identity remain required.
 
-The native process returning success means only a launch request was accepted
-after existing checks, not that multiplayer joined or gameplay worked.
-Ordinary LAN uses current local story saves (with backup); this is not Community
-profile isolation. Keep the existing Community fail-closed gates unchanged.
+The managed `--tauri-lan-status` command is read-only. It checks the supported original executable and the same verified current-module/receipt/payload hash policy used by the existing managed Play/Install path. A found executable, old receipt, marker file or failed status does not mean installed/current. React ties a verification response to the exact selected folder, invalidates a prior result on folder change and does not let a delayed response enable actions for another path. The historical Rust function that unconditionally shadowed installed status to false is removed. Explicit Play/Install still route through the managed launcher with interface, module, LLN3 preflight, local save snapshot and launcher-operation exclusion; the obsolete direct Rust game-launch path remains unregistered. No arbitrary executable name, Community credential/command, game profile redirect or automatic launch is added. Ordinary LAN still uses local saves with backup; Windows runtime guest-draft isolation is not solved.
 
 The frontend interaction fixtures cover unavailable-engine refusal, actual
 production React bundle with stub native IPC, explicit LAN Play/Install routing,
@@ -52,7 +30,7 @@ No production service or public release is changed here.
 
 ## Exact read-only game status (bridge v2)
 
-The adjacent hashed native bridge handles the fixed `--tauri-lan-status <local GTA IV folder>` command without starting a UI or touching any game/save files. The v2 marker and exact native executable hash are required before the new command is sent. Status distinguishes unsupported or missing GTA IV, install required, intact older ASI (update), exact current ASI/receipt, damaged or foreign installation, and unavailable bridge/payload. Only exact current status enables the dashboard Play action; the native launch still independently verifies the installation, network and local story-save snapshot. Unverified or stale folder results never enable a new folder. The dashboard does not display raw native errors on status checks.
+The adjacent hashed native bridge handles the fixed `--tauri-lan-status <local GTA IV folder>` command without starting a UI or touching any game/save files. The exact seven-line v2 marker (version and six artifact hashes) and verified package files are required before the new command is sent. Status distinguishes unsupported or missing GTA IV, install required, intact older ASI (update), exact current ASI/receipt, damaged or foreign installation, and unavailable bridge/payload. Only exact current status enables the dashboard Play action; the native launch still independently verifies the installation, network and local story-save snapshot. Unverified or stale folder results never enable a new folder. The dashboard does not display raw native errors on status checks.
 
 ## Hosting readiness
 

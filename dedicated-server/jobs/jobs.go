@@ -239,11 +239,12 @@ type Route struct {
 // player (including the host) may explicitly accept. TimeLimit is the
 // mission budget and starts when a driver accepts, not at creation.
 type CreateJobRequest struct {
-	ID             JobID
-	Kind           Kind
-	Route          Route
-	TimeLimit      time.Duration
-	AssignedDriver PlayerID
+	ID               JobID
+	Kind             Kind
+	Route            Route
+	TimeLimit        time.Duration
+	AssignedDriver   PlayerID
+	RequirePassenger bool // trusted adapter must separately confirm both physical checkpoints
 }
 
 // ScoreBreakdown shows how the temporary points for a completed job were
@@ -988,7 +989,7 @@ func (e *Engine) validateRequestLocked(req CreateJobRequest) error {
 	if req.ID == 0 {
 		return invalid("job id is zero")
 	}
-	if req.Kind != KindTaxi && req.Kind != KindCargo {
+	if (req.Kind != KindTaxi && req.Kind != KindCargo) || (req.RequirePassenger && req.Kind != KindTaxi) {
 		return invalid("unknown kind")
 	}
 	if !e.validPointLocked(req.Route.Pickup) ||
@@ -1114,7 +1115,7 @@ func (e *Engine) AcceptJob(actor Actor, jobID JobID, sample PositionSample, now 
 		Type: EventJobAccepted, JobID: jobID, Kind: j.req.Kind,
 		DriverID: actor.ID, At: now,
 	})
-	if sample.Pos.Distance(j.req.Route.Pickup) <= j.radius {
+	if !j.req.RequirePassenger && sample.Pos.Distance(j.req.Route.Pickup) <= j.radius {
 		j.state = StateToDestination
 		events = append(events, Event{
 			Type: EventCheckpointReached, JobID: jobID, Kind: j.req.Kind,
@@ -1175,7 +1176,7 @@ func (e *Engine) ReportPosition(actor Actor, jobID JobID, sample PositionSample,
 
 	switch j.state {
 	case StateToPickup:
-		if sample.Pos.Distance(j.req.Route.Pickup) <= j.radius {
+		if !j.req.RequirePassenger && sample.Pos.Distance(j.req.Route.Pickup) <= j.radius {
 			j.state = StateToDestination
 			events = append(events, Event{
 				Type: EventCheckpointReached, JobID: jobID, Kind: j.req.Kind,
@@ -1183,7 +1184,7 @@ func (e *Engine) ReportPosition(actor Actor, jobID JobID, sample PositionSample,
 			})
 		}
 	case StateToDestination:
-		if sample.Pos.Distance(j.req.Route.Destination) <= j.radius {
+		if !j.req.RequirePassenger && sample.Pos.Distance(j.req.Route.Destination) <= j.radius {
 			j.state = StateReadyToComplete
 			events = append(events, Event{
 				Type: EventCheckpointReached, JobID: jobID, Kind: j.req.Kind,
@@ -1199,6 +1200,46 @@ func (e *Engine) ReportPosition(actor Actor, jobID JobID, sample PositionSample,
 			})
 		}
 	}
+	return events, nil
+}
+
+// ConfirmPassengerCheckpoint is a trusted adapter-only transition on the
+// current accepted generation-bound position, after two native seat witnesses.
+// No player packet or score field is accepted here; ordinary jobs are unchanged.
+func (e *Engine) ConfirmPassengerCheckpoint(actor Actor, jobID JobID, latest PositionSample, checkpoint Checkpoint, now time.Time) ([]Event, error) {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	if err := e.checkClockLocked(now); err != nil {
+		return nil, err
+	}
+	events := e.expireLocked(now)
+	if _, err := e.authenticateLocked(actor); err != nil {
+		return events, err
+	}
+	j, ok := e.jobs[jobID]
+	if !ok {
+		return events, ErrJobNotFound
+	}
+	if !j.req.RequirePassenger || !e.modeActive || j.driverID != actor.ID || !j.state.Active() {
+		return events, ErrInvalidState
+	}
+	if latest.VehicleID != j.vehicleID || latest.VehicleKind != j.req.Kind {
+		return events, ErrVehicleMismatch
+	}
+	if latest.Seq != j.lastSeq || latest.Pos != j.lastPos || !latest.SampledAt.Equal(j.lastSampleAt) {
+		return events, ErrOutOfOrderSample
+	}
+	if now.Before(j.lastSampleAt) || now.Sub(j.lastSampleAt) > e.cfg.MaxPositionAge {
+		return events, ErrStalePosition
+	}
+	if checkpoint == CheckpointPickup && j.state == StateToPickup && j.lastPos.Distance(j.req.Route.Pickup) <= j.radius {
+		j.state = StateToDestination
+	} else if checkpoint == CheckpointDestination && j.state == StateToDestination && j.lastPos.Distance(j.req.Route.Destination) <= j.radius {
+		j.state = StateReadyToComplete
+	} else {
+		return events, ErrInvalidState
+	}
+	events = append(events, Event{Type: EventCheckpointReached, JobID: jobID, Kind: j.req.Kind, DriverID: actor.ID, Checkpoint: checkpoint, At: now})
 	return events, nil
 }
 

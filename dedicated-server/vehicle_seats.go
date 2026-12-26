@@ -40,10 +40,60 @@ func availableDriverSeats(owner uint64, kind uint32, peers map[string]nativePeer
 	return driverSeatMap{}, false
 }
 
+// A driver pose transition retires the last observed vehicle-instance proof.
+// LLN3 pose and LLW1 metadata have independent sequence spaces: even a newer
+// world packet can describe the old vehicle after the driver's exit.
+func stripDriverSeatMap(e *WorldEntity) {
+	if e.Kind == worldPlayer && e.State&worldDriverSeatMap != 0 {
+		e.State &^= worldDriverSeatMap
+		e.Flags, e.Target = 0, 0
+	}
+}
+
+func retireDriverSeatOnPose(p *nativePeer, old nativePeer, world map[uint64]WorldEntity) {
+	oldCar, oldOwner, oldSeat := vehicle(old.data[:])
+	car, owner, seat := vehicle(p.data[:])
+	if oldCar == 0 || oldOwner != p.id || oldSeat != 0 || (car == oldCar && owner == p.id && seat == 0) {
+		return
+	}
+	if p.driverSeatSerial != 0 {
+		p.driverSeatRetired = true
+	}
+	if e, ok := world[p.id]; ok && e.Kind == worldPlayer && e.Owner == p.id {
+		stripDriverSeatMap(&e)
+		world[p.id] = e // Keep original observation time and all non-seat fields.
+	}
+}
+
+// Only a generation compatible with the peer's current driver pose can be
+// published. A delayed retired serial may update non-seat metadata, but never
+// reopen a reservation. The publisher increments serial on a real exit or
+// vehicle identity change; use the same wrap-safe ordering as pose sequences.
+func applyPeerSeatWorldEntity(world map[uint64]WorldEntity, e WorldEntity, p *nativePeer, now time.Time) bool {
+	var serial uint32
+	if e.Kind == worldPlayer && e.State&worldDriverSeatMap != 0 {
+		m, valid := parseDriverSeatMap(e)
+		car, owner, seat := vehicle(p.data[:])
+		if !valid || e.Op == worldDespawn || car != m.kind || owner != p.id || seat != 0 ||
+			(p.driverSeatSerial != 0 && !nativeNewer(m.serial, p.driverSeatSerial) && (p.driverSeatRetired || m.serial != p.driverSeatSerial)) {
+			stripDriverSeatMap(&e)
+		} else {
+			serial = m.serial
+		}
+	}
+	if !applyWorldEntity(world, e, p.id, now) {
+		return false
+	}
+	if serial != 0 {
+		p.driverSeatSerial, p.driverSeatRetired = serial, false
+	}
+	return true
+}
+
 // Reserve NPC/scripted seats according to the actual registered driver's own
 // current metadata. On a vehicle-instance change, require a real on-foot
 // packet before the old passenger can claim another seat in that owner's car.
-func rejectReservedPassenger(p *nativePeer, peers map[string]nativePeer, world map[uint64]WorldEntity, now time.Time) {
+func rejectReservedPassenger(p *nativePeer, peers map[string]nativePeer, world map[uint64]WorldEntity, host storyHost, now time.Time) {
 	car, owner, seat := vehicle(p.data[:])
 	if car == 0 || seat == 0 {
 		p.seatOwner = 0
@@ -62,8 +112,15 @@ func rejectReservedPassenger(p *nativePeer, peers map[string]nativePeer, world m
 	}
 	m, ok := availableDriverSeats(owner, car, peers, world, now)
 	if !ok {
+		// A story host requires current generation/occupancy proof even
+		// on a delayed or rejoining passenger packet. Free roam retains
+		// compatibility with peers that do not publish the seat extension.
+		if host.active && host.id == owner {
+			p.seatResetRequired = true
+			clear(p.data[36:52])
+		}
 		return
-	} // legacy owner: existing seat arbitration remains authoritative
+	}
 	if (p.seatGeneration != 0 && p.seatGeneration != m.serial) || seat > uint32(m.count) || (m.blocked&(1<<(seat-1))) != 0 {
 		p.seatResetRequired = true
 		clear(p.data[36:52])
@@ -71,13 +128,13 @@ func rejectReservedPassenger(p *nativePeer, peers map[string]nativePeer, world m
 	}
 	p.seatGeneration = m.serial
 }
-func clearReservedPassengerClaims(peers map[string]nativePeer, world map[uint64]WorldEntity, now time.Time) {
+func clearReservedPassengerClaims(peers map[string]nativePeer, world map[uint64]WorldEntity, host storyHost, now time.Time) {
 	for key, p := range peers {
 		_, _, seat := vehicle(p.data[:])
 		if seat == 0 {
 			continue
 		}
-		rejectReservedPassenger(&p, peers, world, now)
+		rejectReservedPassenger(&p, peers, world, host, now)
 		peers[key] = p
 	}
 }

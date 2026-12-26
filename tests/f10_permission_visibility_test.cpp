@@ -59,7 +59,7 @@ int main(int argc,char** argv){
  assert(has(cs?"Vychozi: zivot a vesta":"Default: heal + armour"));
  const bool host_pause=has(cs?"TRAINER POZASTAVEN":"TRAINER PAUSED");
  const bool default_pause=has(cs?"Nastaveni: Povoleno / pozastaveno":"Grant: Allowed / paused");
- for(size_t i=0;i<3+index;++i)frame(host_menu,host,0x28);
+ for(size_t i=0;i<3+unsigned((acl.supported&aclAvatar)!=0)+index;++i)frame(host_menu,host,0x28);
  frame(host_menu,host,0x0d);frame(host_menu,host);
  const bool player_pause=has(cs?"TRAINER POZASTAVEN":"TRAINER PAUSED");
  const bool player_state=has(cs?"Nastaveni: Povoleno / Server: Zakazano":"Grant: Allowed / Relay: Blocked");

@@ -69,18 +69,7 @@ internal static class WindowsGuestSession
             throw new IOException("Refusing a linked or non-file save entry.");
     }
 
-    private static string LocalDirectory(string path)
-    {
-        if (!Path.IsPathFullyQualified(path)) throw new IOException("Save directories must use absolute local paths.");
-        string full = Path.GetFullPath(path);
-        if (full.StartsWith(@"\\", StringComparison.Ordinal))
-            throw new IOException("A network or shared Documents location cannot be used for a Windows guest draft.");
-        var ancestors = new Stack<string>();
-        for (DirectoryInfo? next = new(full); next != null; next = next.Parent)
-            ancestors.Push(next.FullName);
-        foreach (var ancestor in ancestors) RequireDirectory(ancestor);
-        return full;
-    }
+    private static string LocalDirectory(string path) => WindowsSaveFileEvidence.RequireDirectoryTree(path);
 
     private static void EnsureChildDirectory(string path)
     {
@@ -117,10 +106,11 @@ internal static class WindowsGuestSession
         string lockPath = Path.Combine(root, ".prepare.lock");
         if (GetAttributesIfPresent(lockPath) is not null) RequireFile(lockPath);
         using var sessionLock = new FileStream(lockPath, FileMode.OpenOrCreate, FileAccess.ReadWrite, FileShare.None);
+        WindowsSaveFileEvidence.RequireOpenedFile(sessionLock,lockPath);
         if (Directory.EnumerateFileSystemEntries(root, ".pending-*").Any())
             throw new IOException("An incomplete guest draft exists under LibertyLink/guest-sessions. Keep it for inspection and move it outside that folder before retrying. No save was restored.");
 
-        var slots = new List<(string Profile, string Slot, FileStream Input)>();
+        var slots = new List<(string Profile, string Slot, string Path, FileStream Input, WindowsSaveFileEvidence.Identity Identity)>();
         long bytes = 0;
         try {
             foreach (string profile in Directory.EnumerateDirectories(profiles)) {
@@ -132,7 +122,8 @@ internal static class WindowsGuestSession
                     if (!SlotName.IsMatch(slot)) continue;
                     RequireFile(path);
                     var input = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.Read);
-                    slots.Add((name, slot, input));
+                    try { slots.Add((name, slot, path, input, WindowsSaveFileEvidence.RequireOpenedFile(input,path))); }
+                    catch { input.Dispose(); throw; }
                     if (slots.Count > MaxSlots || input.Length <= 0 || input.Length > MaxSlotBytes ||
                         (bytes += input.Length) > MaxTotalBytes)
                         throw new IOException("Guest save slots exceed the supported size or count.");
@@ -146,6 +137,7 @@ internal static class WindowsGuestSession
             Directory.CreateDirectory(pending);
             RequireDirectory(pending);
             var entries = new List<Entry>();
+            var copiedIdentities=new Dictionary<(string Profile,string Slot),WindowsSaveFileEvidence.Identity>();
             var pendingDraft=new Draft(pending,slots.Count);
             // Mirror the game's known Documents layout under a new session.
             // No registry/environment redirection or game launch is performed.
@@ -161,25 +153,32 @@ internal static class WindowsGuestSession
                 string output = Path.Combine(folder, slot.Slot);
                 string digest = Convert.ToHexString(SHA256.HashData(slot.Input));
                 slot.Input.Position = 0;
-                using (var copy = new FileStream(output, FileMode.CreateNew, FileAccess.Write, FileShare.None)) {
-                    slot.Input.CopyTo(copy);
-                    copy.Flush(true);
+                using (var copy = new FileStream(output, FileMode.CreateNew, FileAccess.ReadWrite, FileShare.None)) {
+                    var identity=WindowsSaveFileEvidence.RequireOpenedFile(copy,output);
+                    copiedIdentities.Add((slot.Profile,slot.Slot),identity);
+                    slot.Input.CopyTo(copy);copy.Flush(true);
+                    if(WindowsSaveFileEvidence.RequireOpenedFile(copy,output)!=identity)throw new IOException("Guest copy handle changed during preparation.");
                 }
                 entries.Add(new Entry(slot.Profile, slot.Slot, slot.Input.Length, digest));
             }
 
             string manifest = Path.Combine(pending, "manifest.json");
-            using (var stream = new FileStream(manifest, FileMode.CreateNew, FileAccess.Write, FileShare.None)) {
-                JsonSerializer.Serialize(stream, new Manifest(ManifestSchema,entries.ToArray()));
-                stream.Flush(true);
+            WindowsSaveFileEvidence.Identity manifestCreated;
+            using (var stream = new FileStream(manifest, FileMode.CreateNew, FileAccess.ReadWrite, FileShare.None)) {
+                manifestCreated=WindowsSaveFileEvidence.RequireOpenedFile(stream,manifest);
+                JsonSerializer.Serialize(stream, new Manifest(ManifestSchema,entries.ToArray()));stream.Flush(true);
+                if(WindowsSaveFileEvidence.RequireOpenedFile(stream,manifest)!=manifestCreated)throw new IOException("Guest manifest handle changed during preparation.");
             }
             ensureClosed();
             RequireDirectory(pending);
             RequireFile(manifest);
             using (var stream = File.OpenRead(manifest)) {
+                var identity=WindowsSaveFileEvidence.RequireOpenedFile(stream,manifest);
+                if(identity!=manifestCreated)throw new IOException("Guest manifest identity changed during preparation.");
                 var reread=JsonSerializer.Deserialize<Manifest>(stream);
-                if (reread?.Schema!=ManifestSchema || !reread.Slots.SequenceEqual(entries))
+                if (reread?.Schema!=ManifestSchema || reread.Slots is null || !reread.Slots.SequenceEqual(entries))
                     throw new IOException("The guest draft manifest could not be verified.");
+                WindowsSaveFileEvidence.VerifyStillSame(stream,manifest,identity);
             }
             foreach (var entry in entries) {
                 string profilesCopy = pendingDraft.ProfilesDirectory;
@@ -189,19 +188,40 @@ internal static class WindowsGuestSession
                 string path = Path.Combine(profileCopy,entry.Slot);
                 RequireFile(path);
                 using var verified = File.OpenRead(path);
+                var identity=WindowsSaveFileEvidence.RequireOpenedFile(verified,path);
+                if(identity!=copiedIdentities[(entry.Profile,entry.Slot)])throw new IOException("Guest copy identity changed during preparation.");
                 if (verified.Length != entry.Bytes || Convert.ToHexString(SHA256.HashData(verified)) != entry.Sha256)
                     throw new IOException("The guest draft did not verify against the source save.");
+                WindowsSaveFileEvidence.VerifyStillSame(verified,path,identity);
             }
             foreach (var slot in slots) {
                 var entry=entries.Single(e=>e.Profile==slot.Profile&&e.Slot==slot.Slot);
                 slot.Input.Position=0;
                 if(slot.Input.Length!=entry.Bytes || Convert.ToHexString(SHA256.HashData(slot.Input))!=entry.Sha256)
                     throw new IOException("A source save changed during guest draft preparation.");
+                WindowsSaveFileEvidence.VerifyStillSame(slot.Input,slot.Path,slot.Identity);
             }
+            // Detect newly created or removed supported slots, not just
+            // changes to the still-open original objects.
+            var currentPaths=new List<string>();
+            foreach(string profile in Directory.EnumerateDirectories(profiles)){
+                RequireDirectory(profile);if(!ProfileName.IsMatch(Path.GetFileName(profile)))continue;
+                foreach(string path in Directory.EnumerateFiles(profile))if(SlotName.IsMatch(Path.GetFileName(path))){RequireFile(path);currentPaths.Add(path);}
+            }
+            if(!currentPaths.OrderBy(path=>path,StringComparer.Ordinal).SequenceEqual(slots.Select(slot=>slot.Path).OrderBy(path=>path,StringComparer.Ordinal)))
+                throw new IOException("The source save list changed during guest draft preparation.");
             // A crash or verification failure leaves the staging directory
             // intact. No recovery operation replaces or removes source files.
             Directory.Move(pending, ready);
-            return VerifyReadyDraft(ready,docs,local);
+            var result=VerifyReadyDraft(ready,docs,local);
+            string readyManifest=Path.Combine(ready,"manifest.json");
+            using(var file=File.OpenRead(readyManifest))if(WindowsSaveFileEvidence.RequireOpenedFile(file,readyManifest)!=manifestCreated)throw new IOException("Published guest manifest identity changed.");
+            foreach(var entry in entries){
+                string final=Path.Combine(result.ProfilesDirectory,entry.Profile,entry.Slot);
+                using var file=File.OpenRead(final);
+                if(WindowsSaveFileEvidence.RequireOpenedFile(file,final)!=copiedIdentities[(entry.Profile,entry.Slot)])throw new IOException("Published guest slot identity changed.");
+            }
+            return result;
         } finally {
             foreach (var slot in slots) slot.Input.Dispose();
         }
@@ -220,11 +240,15 @@ internal static class WindowsGuestSession
         string candidate=LocalDirectory(directory);
         if(!SessionName.IsMatch(Path.GetFileName(candidate)) ||
            !string.Equals(Path.GetDirectoryName(candidate),root,StringComparison.OrdinalIgnoreCase) ||
-           ContainsPath(source,candidate) || ContainsPath(candidate,source))
+           ContainsPath(sourceGame,candidate) || ContainsPath(candidate,sourceGame))
             throw new IOException("Not an isolated LibertyLink ready guest session.");
+        string[] rootEntries=Directory.EnumerateFileSystemEntries(candidate).Take(3).Select(path=>Path.GetFileName(path)??"").ToArray();
+        if(rootEntries.Length!=2||!rootEntries.Contains("manifest.json",StringComparer.OrdinalIgnoreCase)||!rootEntries.Contains("Documents",StringComparer.OrdinalIgnoreCase))
+            throw new IOException("Unexpected file or directory in the ready guest draft root.");
         string manifestPath=Path.Combine(candidate,"manifest.json");
         RequireFile(manifestPath);
         using var manifestFile=File.OpenRead(manifestPath);
+        var manifestIdentity=WindowsSaveFileEvidence.RequireOpenedFile(manifestFile,manifestPath);
         if(manifestFile.Length<=0||manifestFile.Length>MaxManifestBytes)throw new IOException("Invalid guest manifest size.");
         Manifest? manifest;
         try{manifest=JsonSerializer.Deserialize<Manifest>(manifestFile);}
@@ -243,33 +267,49 @@ internal static class WindowsGuestSession
                 throw new IOException("Unexpected file or directory in the isolated Documents tree.");
         }
         var seen=new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        var held=new List<(string Path,FileStream Input,WindowsSaveFileEvidence.Identity Identity,Entry Entry)>();
         long total=0;
-        foreach(var entry in manifest.Slots){
-            if(entry is null||entry.Profile is null||entry.Slot is null||entry.Sha256 is null||
-                !ProfileName.IsMatch(entry.Profile)||!SlotName.IsMatch(entry.Slot)||
-                entry.Bytes<=0||entry.Bytes>MaxSlotBytes||(total+=entry.Bytes)>MaxTotalBytes||
-                entry.Sha256.Length!=64||entry.Sha256.Any(c=>!Uri.IsHexDigit(c))||
-                !seen.Add(entry.Profile+"/"+entry.Slot))throw new IOException("Invalid guest slot manifest entry.");
-            string folder=Path.Combine(draft.ProfilesDirectory,entry.Profile);
-            RequireDirectory(folder);
-            string file=Path.Combine(folder,entry.Slot);
-            RequireFile(file);
-            using var input=File.OpenRead(file);
-            if(input.Length!=entry.Bytes||!Convert.ToHexString(SHA256.HashData(input)).Equals(entry.Sha256,StringComparison.OrdinalIgnoreCase))
-                throw new IOException("Guest draft slot failed verification; prepare a fresh session.");
-        }
-        // Reject unrecorded profile directories and extra files or directory links.
-        foreach(string profile in Directory.EnumerateFileSystemEntries(draft.ProfilesDirectory)){
-            RequireDirectory(profile);
-            string name=Path.GetFileName(profile);
-            if(!ProfileName.IsMatch(name)||!manifest.Slots.Any(e=>e.Profile.Equals(name,StringComparison.OrdinalIgnoreCase)))
-                throw new IOException("Guest draft has an unrecorded profile.");
-            foreach(string entry in Directory.EnumerateFileSystemEntries(profile)){
-                RequireFile(entry);
-                if(!seen.Contains(name+"/"+Path.GetFileName(entry)))
-                    throw new IOException("Guest draft has an unrecorded file.");
+        try{
+            foreach(var entry in manifest.Slots){
+                if(entry is null||entry.Profile is null||entry.Slot is null||entry.Sha256 is null||
+                    !ProfileName.IsMatch(entry.Profile)||!SlotName.IsMatch(entry.Slot)||
+                    entry.Bytes<=0||entry.Bytes>MaxSlotBytes||(total+=entry.Bytes)>MaxTotalBytes||
+                    entry.Sha256.Length!=64||entry.Sha256.Any(c=>!Uri.IsHexDigit(c))||
+                    !seen.Add(entry.Profile+"/"+entry.Slot))throw new IOException("Invalid guest slot manifest entry.");
+                string folder=Path.Combine(draft.ProfilesDirectory,entry.Profile);RequireDirectory(folder);
+                string file=Path.Combine(folder,entry.Slot);RequireFile(file);
+                var input=File.OpenRead(file);
+                try{
+                    var identity=WindowsSaveFileEvidence.RequireOpenedFile(input,file);
+                    if(input.Length!=entry.Bytes||!Convert.ToHexString(SHA256.HashData(input)).Equals(entry.Sha256,StringComparison.OrdinalIgnoreCase))
+                        throw new IOException("Guest draft slot failed verification; prepare a fresh session.");
+                    held.Add((file,input,identity,entry));
+                }catch{input.Dispose();throw;}
             }
-        }
+            // Every draft slot remains read-locked while the exact directory
+            // set and every opened object are checked again.
+            var found=new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            foreach(string profile in Directory.EnumerateFileSystemEntries(draft.ProfilesDirectory)){
+                RequireDirectory(profile);string name=Path.GetFileName(profile);
+                if(!ProfileName.IsMatch(name)||!manifest.Slots.Any(e=>e.Profile.Equals(name,StringComparison.OrdinalIgnoreCase)))
+                    throw new IOException("Guest draft has an unrecorded profile.");
+                foreach(string entry in Directory.EnumerateFileSystemEntries(profile)){
+                    RequireFile(entry);string key=name+"/"+Path.GetFileName(entry);
+                    if(!seen.Contains(key)||!found.Add(key))throw new IOException("Guest draft has an unrecorded or duplicate file.");
+                }
+            }
+            if(found.Count!=seen.Count)throw new IOException("Guest draft slot list changed during verification.");
+            foreach(var slot in held){
+                slot.Input.Position=0;
+                if(slot.Input.Length!=slot.Entry.Bytes||!Convert.ToHexString(SHA256.HashData(slot.Input)).Equals(slot.Entry.Sha256,StringComparison.OrdinalIgnoreCase))
+                    throw new IOException("Guest draft slot changed during verification.");
+                WindowsSaveFileEvidence.VerifyStillSame(slot.Input,slot.Path,slot.Identity);
+            }
+            string[] finalRoot=Directory.EnumerateFileSystemEntries(candidate).Take(3).Select(path=>Path.GetFileName(path)??"").ToArray();
+            if(finalRoot.Length!=2||!finalRoot.Contains("manifest.json",StringComparer.OrdinalIgnoreCase)||!finalRoot.Contains("Documents",StringComparer.OrdinalIgnoreCase))
+                throw new IOException("Unexpected file or directory in the ready guest draft root.");
+        }finally{foreach(var slot in held)slot.Input.Dispose();}
+        WindowsSaveFileEvidence.VerifyStillSame(manifestFile,manifestPath,manifestIdentity);
         return draft;
     }
 }

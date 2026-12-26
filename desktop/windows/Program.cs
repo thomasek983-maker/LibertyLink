@@ -16,7 +16,7 @@ internal static class Program {
         // The dashboard may invoke only this fixed LAN bridge. No Community
         // profile, credentials, arbitrary command or URL is admitted here.
         if(args is ["--tauri-lan-probe"]){
-            Console.WriteLine("LibertyLink-LAN-Bridge/2");return 0;
+            Console.WriteLine(WindowsDashboardBridge.Protocol);Console.Out.Flush();return 0;
         }
         try {
             var command=WindowsDashboardBridge.Parse(args);

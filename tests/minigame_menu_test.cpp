@@ -12,6 +12,10 @@ int main(){
  auto frame=[&](MiniAccess access,bool foot,int vk=0,bool toggle=false){key.hit.fill(false);if(vk)key.hit[vk]=true;menu.frame(start,access,foot,key,toggle,rect,text);};
  assert(!menu.open()&&!minigame_active());
  menu.toggle();assert(menu.open()&&minigame_menu_open);
+ key.hit.fill(false);key.hit[0x28]=key.hit[0x0d]=true;
+ menu.frame(start,MiniAccess::Ready,true,key,false,rect,text);
+ assert(menu.open()&&!minigame_active()); // navigation+Enter must not start selected row
+ frame(MiniAccess::Ready,true,0x26); // restore default row
  frame(MiniAccess::Network,true,0x0d);assert(menu.open()&&!minigame_active());
  frame(MiniAccess::Story,true,0x0d);assert(menu.open()&&!minigame_active());
  frame(MiniAccess::Indoor,true,0x0d);assert(menu.open()&&!minigame_active());
@@ -43,4 +47,51 @@ int main(){
  sampled.sample([&](int vk){return edges.pressed(vk,vk==0x72&&held);});assert(!sampled.pressed(0x72));
  held=false;sampled.sample([&](int vk){return edges.pressed(vk,vk==0x72&&held);});held=true;
  sampled.sample([&](int vk){return edges.pressed(vk,vk==0x72&&held);});assert(sampled.pressed(0x72));
+ // A real frame-only checkpoint draw is independent of every zombie model,
+ // ped creation, attack and cleanup native. No persistent blip handle exists.
+ CheckpointRush frame_rush;
+ MiniAccess access=MiniAccess::Ready;bool in_car=false,draw_available=true,safe_available=true;
+ unsigned probes=0,reads=0,queries=0,draws=0;
+ Pose native_pos{500,500,20,0},drawn{};
+ auto frame_access=[&]{++reads;return access;};
+ auto find=[&](uint32_t h){++probes;
+  assert(h==checkpoint_position_native||h==checkpoint_safe_native||h==checkpoint_in_car_native||h==checkpoint_draw_native);
+  return h==checkpoint_draw_native?draw_available:h==checkpoint_safe_native?safe_available:true;
+ };
+ auto foot=[&](uint32_t ped){assert(ped==1);return in_car;};
+ auto pos=[&](uint32_t ped){assert(ped==1);return native_pos;};
+ auto site=[&](Pose in,Pose& out){++queries;out=in;return true;};
+ auto draw=[&](Pose p,float radius,unsigned r,unsigned g,unsigned b){++draws;drawn=p;assert(radius==CheckpointRush::reach_radius&&r==232&&g==141&&b==58);};
+ auto native_frame=[&](bool connected,Clock::time_point t,uint32_t ped=1){checkpoint_native_frame(frame_rush,connected,ped,t,frame_access,find,foot,pos,site,draw);};
+ frame_rush.start();native_frame(false,start);
+ assert(frame_rush.running()&&frame_rush.world_marker_drawn&&draws==1&&queries==1&&drawn.y==frame_rush.target.y);
+ auto first_target=frame_rush.target;native_frame(false,start+std::chrono::milliseconds(16));
+ assert(draws==2&&queries==1); // frame-only drawing, no target mutation
+ draw_available=false;native_frame(false,start+std::chrono::milliseconds(32));
+ assert(frame_rush.running()&&!frame_rush.world_marker_drawn&&draws==2&&queries==1);
+ rush=frame_rush;std::vector<std::string> hud_lines;
+ auto hud_text=[&](float,float,const std::string& value,float,unsigned,unsigned,unsigned){hud_lines.push_back(value);};
+ draw_minigame_hud(start,rect,hud_text);
+ assert(std::find(hud_lines.begin(),hud_lines.end(),mini_label("CHECKPOINTS / HUD ONLY","CHECKPOINTY / JEN HUD"))!=hud_lines.end());
+ rush.clear();
+ draw_available=true;native_pos=first_target;native_frame(false,start+std::chrono::seconds(1));
+ assert(frame_rush.reached==1&&frame_rush.running()&&frame_rush.world_marker_drawn&&draws==3&&queries==2);
+ assert(CheckpointRush::distance2(drawn,first_target)>0.f);
+ for(unsigned k=1;k<CheckpointRush::goal;++k){native_pos=frame_rush.target;native_frame(false,start+std::chrono::seconds(k+1));}
+ assert(!frame_rush.running()&&!frame_rush.world_marker_drawn&&frame_rush.reached==CheckpointRush::goal&&draws==6);
+ frame_rush.start();native_frame(false,start);const unsigned before_draw=draws,before_probe=probes,before_read=reads;
+ native_frame(true,start+std::chrono::milliseconds(1)); // connecting/connected -> no native calls
+ assert(!frame_rush.running()&&!frame_rush.world_marker_drawn&&draws==before_draw&&probes==before_probe&&reads==before_read);
+ for(auto unsafe:{MiniAccess::Unavailable,MiniAccess::Story,MiniAccess::Indoor}){
+  access=MiniAccess::Ready;frame_rush.start();native_frame(false,start);access=unsafe;const unsigned prev=draws;
+  native_frame(false,start+std::chrono::milliseconds(16));assert(!frame_rush.running()&&!frame_rush.world_marker_drawn&&draws==prev);
+ }
+ access=MiniAccess::Ready;frame_rush.start();native_frame(false,start);in_car=true;native_frame(false,start+std::chrono::milliseconds(16));
+ assert(!frame_rush.running()&&!frame_rush.world_marker_drawn);in_car=false;
+ frame_rush.start();safe_available=false;native_frame(false,start);assert(!frame_rush.running()&&!frame_rush.world_marker_drawn);safe_available=true;
+ frame_rush.start();native_pos.x=unbits(0x7fc00000u);native_frame(false,start);assert(!frame_rush.running()&&!frame_rush.world_marker_drawn);native_pos={500,500,20,0};
+ frame_rush.start();native_frame(false,start,0);assert(!frame_rush.running()&&!frame_rush.world_marker_drawn);
+ frame_rush.start();native_frame(false,start);frame_rush.clear();const auto after_clear=draws;
+ native_frame(false,start+std::chrono::milliseconds(16));assert(!frame_rush.world_marker_drawn&&draws==after_clear);
+
 }

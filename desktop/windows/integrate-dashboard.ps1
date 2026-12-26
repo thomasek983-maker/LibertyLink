@@ -13,14 +13,30 @@ $dashboard = (Resolve-Path -LiteralPath $DashboardExecutable).Path
 $native = Join-Path $root 'LibertyLink.exe'
 $relay = Join-Path $root 'LibertyLink-Server.exe'
 $manifest = Join-Path $root 'payload\LibertyLink-Version.txt'
+$checksums = Join-Path $root 'payload\SHA256SUMS.txt'
+$loaderChecksum = Join-Path $root 'payload\LOADER-SHA256.txt'
+$asi = Join-Path $root 'payload\iv-coop.asi'
+$loader = Join-Path $root 'payload\dinput8.dll'
 $destination = Join-Path $root 'LibertyLink-Dashboard.exe'
 $marker = Join-Path $root 'LibertyLink-LAN-Bridge.txt'
-foreach ($file in @($native,$relay,$manifest,(Join-Path $root 'payload\iv-coop.asi'),
-                    (Join-Path $root 'payload\SHA256SUMS.txt'),$dashboard)) {
+foreach ($file in @($native,$relay,$manifest,$checksums,$loaderChecksum,$asi,$loader,$dashboard)) {
     if (!(Test-Path -LiteralPath $file -PathType Leaf)) { throw "Required package file missing: $file" }
 }
 if ($dashboard -eq $native -or $dashboard -eq $destination) { throw 'Expected separately built Tauri executable' }
 if ((Get-Content -LiteralPath $manifest) -notcontains 'Protocol=LLN3') { throw 'Unexpected LAN payload' }
+function VerifiedHash([string]$path) { (Get-FileHash -LiteralPath $path -Algorithm SHA256).Hash.ToLowerInvariant() }
+function RequirePayloadHash([string]$path,[string]$sum) {
+    $expected = ((Get-Content -LiteralPath $sum -Raw).Trim() -split '\s+')[0].ToLowerInvariant()
+    if ($expected -notmatch '^[0-9a-f]{64}$' -or (VerifiedHash $path) -ne $expected) { throw 'Payload checksum verification failed' }
+}
+RequirePayloadHash $asi $checksums
+RequirePayloadHash $loader $loaderChecksum
+$nativeHash = VerifiedHash $native
+$relayHash = VerifiedHash $relay
+$dashboardHash = VerifiedHash $dashboard
+$versionHash = VerifiedHash $manifest
+$checksumsHash = VerifiedHash $checksums
+$loaderChecksumHash = VerifiedHash $loaderChecksum
 if ((Test-Path -LiteralPath $destination) -or (Test-Path -LiteralPath $marker)) { throw 'Use a fresh portable staging directory' }
 # Capture WinExe standard output explicitly; never rely on shell GUI
 # process wait behavior.
@@ -38,11 +54,20 @@ try {
         throw 'Native launcher has not implemented the expected LAN bridge'
     }
 } finally { $proc.Dispose() }
-$nativeHash = (Get-FileHash -LiteralPath $native -Algorithm SHA256).Hash.ToLowerInvariant()
-$dashboardHash = (Get-FileHash -LiteralPath $dashboard -Algorithm SHA256).Hash.ToLowerInvariant()
-Copy-Item -LiteralPath $dashboard -Destination $destination
-if ((Get-FileHash -LiteralPath $destination -Algorithm SHA256).Hash.ToLowerInvariant() -ne $dashboardHash) {
-    throw 'Dashboard copy verification failed'
+if ((VerifiedHash $native) -ne $nativeHash -or (VerifiedHash $relay) -ne $relayHash -or
+    (VerifiedHash $dashboard) -ne $dashboardHash -or (VerifiedHash $manifest) -ne $versionHash -or
+    (VerifiedHash $checksums) -ne $checksumsHash -or (VerifiedHash $loaderChecksum) -ne $loaderChecksumHash) {
+    throw 'Package inputs changed during bridge verification'
 }
-@('LibertyLink-LAN-Bridge/2',$nativeHash) | Set-Content -LiteralPath $marker -Encoding ascii
+RequirePayloadHash $asi $checksums
+RequirePayloadHash $loader $loaderChecksum
+Copy-Item -LiteralPath $dashboard -Destination $destination
+if ((VerifiedHash $destination) -ne $dashboardHash) { throw 'Dashboard copy verification failed' }
+# Only publish the final marker after all adjacent files verify. The runtime
+# requires this exact version and six hashes before any managed bridge action.
+$markerTemp = Join-Path $root ('.pending-bridge-' + [Guid]::NewGuid().ToString('N'))
+$markerLines = @('LibertyLink-LAN-Bridge/2', "native=$nativeHash", "relay=$relayHash", "dashboard=$dashboardHash",
+                 "payload-version=$versionHash", "payload-checksums=$checksumsHash", "loader-checksum=$loaderChecksumHash")
+$markerLines | Set-Content -LiteralPath $markerTemp -Encoding ascii
+Move-Item -LiteralPath $markerTemp -Destination $marker
 Write-Host 'Integrated Windows package prepared: LibertyLink-Dashboard.exe is the primary entry point.'

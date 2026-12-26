@@ -7,7 +7,7 @@ int main(int argc,char** argv){
  ModulePacket p{};
  assert(module_request(p,42,1,1,ModuleCommand::StartRace,0,1,{{0,0,0},{100,0,0}}));
  assert(!module_request(p,42,1,1,ModuleCommand::StartRace,0,1,{{0,0,0},{1,0,0}}));
- assert(!module_request(p,42,1,1,ModuleCommand::Configure,256,0,{}));
+ assert(!module_request(p,42,1,1,ModuleCommand::Configure,512,0,{}));
  assert(module_request(p,42,1,1,ModuleCommand::StartTrial,0,1,{{0,0,0},{100,0,0}})&&p[8]==module_version&&p[9]==5);
  assert(!module_request(p,42,1,1,ModuleCommand::StartTrial,0,1,{{0,0,0},{1,0,0}}));
  ModulePacket state{};std::memcpy(state.data(),"LLM1DN00",8);state[8]=module_version;state[9]=2;
@@ -39,7 +39,21 @@ int main(int argc,char** argv){
  until([&](){return guest.modules(Clock::now()).race_active&&guest.modules(Clock::now()).checkpoint==1;});
  g.x=100;
  until([&](){return guest.modules(Clock::now()).finish_ms>0;});
+ // Both racers must finish before the shared elapsed time freezes. Keep
+ // polling both clients on the exact caller-provided loopback relay port.
+ h.car=1;h.owner=0;h.x=0;
+ until([&](){return host.modules(Clock::now()).checkpoint==1;});
+ h.x=100;
+ until([&](){auto s=host.modules(Clock::now());return s.finish_ms>0&&s.count==2&&s.standings[0].finish_ms>0&&s.standings[1].finish_ms>0;});
+ const auto result=host.modules(Clock::now()).elapsed_ms;
+ const auto check=Clock::now()+std::chrono::seconds(1);
+ while(Clock::now()<check){pump();assert(host.modules(Clock::now()).elapsed_ms==result);}
+ const auto expiry=Clock::now()+std::chrono::seconds(10);
+ while(Clock::now()<expiry&&(guest.modules(Clock::now()).race_active||host.modules(Clock::now()).race_active))pump();
+ assert(!host.modules(Clock::now()).race_active&&!guest.modules(Clock::now()).race_active);
+ send(host,ModuleCommand::StartRace,0,1,{{0,0,0},{100,0,0}});
+ until([&](){return guest.modules(Clock::now()).race_active;});
  send(host,ModuleCommand::StopRace);
  until([&](){return !guest.modules(Clock::now()).race_active;});
- std::puts("native LLM1 relay capability, party, drive, finish, stop passed");
+ std::puts("native LLM1 relay capability, party, drive, frozen finish, automatic cleanup, restart, stop passed");
 }

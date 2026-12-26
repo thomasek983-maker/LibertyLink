@@ -11,5 +11,6 @@
     <Compile Include="../../desktop/windows/GameInstall.cs" Link="GameInstall.cs" />
     <Compile Include="../../desktop/windows/LauncherControls.cs" Link="LauncherControls.cs" />
     <Compile Include="../../desktop/windows/WindowsSaveBackup.cs" Link="WindowsSaveBackup.cs" />
+    <Compile Include="../../desktop/windows/WindowsSaveFileEvidence.cs" Link="WindowsSaveFileEvidence.cs" />
   </ItemGroup>
 </Project>

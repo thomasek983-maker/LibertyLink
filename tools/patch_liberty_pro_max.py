@@ -46,7 +46,7 @@ def transform(s):
     }}
   }}
   f_{address}_lifted(c);
-  if(!script.empty())llmp_native::mission_result_observation().observe(script,{status},llmp_native::Clock::now());
+  if(!script.empty()){{const auto now=llmp_native::Clock::now();llmp_native::mission_result_observation().observe(script,{status},now,llmp_native::mission_observation().candidate(true,now));}}
 }}
 '''
         s=once(s,'void f_00625750(Ctx& c) {',hook+'void f_00625750(Ctx& c) {')
@@ -56,29 +56,57 @@ def transform(s):
         decl='void f_00625750_lifted(Ctx& c);'
         s=once(s,decl,f'void f_{address}_lifted(Ctx& c);\n'+decl)
         hook=f'''void f_{address}(Ctx& c) {{
-  uint32_t entity=0,out=0;std::string script;
+  uint32_t entity=0,out=0,caller_thread=0;std::string script;
   if(llmp_native::enabled()&&llmp_native::mission_actors_enabled()&&!g_c){{
     const uint32_t thread=Rd32(kCurrentThread),ctx=Rd32(c.esp+4);
     if(thread&&ctx&&Rd32(ctx+4)>=2){{
       const uint32_t args=Rd32(ctx+8);
-      if(args){{entity=Rd32(args);out=Rd32(args+4);
+      if(args){{entity=Rd32(args);out=Rd32(args+4);caller_thread=Rd32(thread+4);
         const char* name=reinterpret_cast<const char*>(GPtr(thread+0x70));script.assign(name,strnlen(name,24));}}
     }}
   }}
   f_{address}_lifted(c);
-  if(entity&&out&&!script.empty())llmp_native::mission_actor_observation().observe(script,{kind},entity,Rd32(out));
+  if(entity&&out&&!script.empty())llmp_native::mission_actor_observation().observe(script,{kind},entity,Rd32(out),llmp_native::Clock::now(),llmp_native::mission_observation().launch_witness(),caller_thread);
 }}
 '''
         s=once(s,'void f_00625750(Ctx& c) {',hook+'void f_00625750(Ctx& c) {')
+    # Pinned 1.0.8.0 coordinate blip handler (ADD_BLIP_FOR_COORD and its
+    # same-handler alias, both [x,y,z,out]); input coordinates are a local readback witness only.
+    s=once(s,'void f_00625750_lifted(Ctx& c);','void f_00B59D20_lifted(Ctx& c);\nvoid f_00625750_lifted(Ctx& c);')
+    s=once(s,'void f_00625750(Ctx& c) {','''void f_00B59D20(Ctx& c) {
+  uint32_t out=0;llmp_native::Pose expected{};std::string script;
+  if(llmp_native::enabled()&&llmp_native::mission_coordinates_enabled()&&!g_c){
+    const uint32_t thread=Rd32(kCurrentThread),ctx=Rd32(c.esp+4);
+    if(thread&&ctx&&Rd32(ctx+4)>=4){const uint32_t args=Rd32(ctx+8);if(args){out=Rd32(args+12);expected={llmp_native::unbits(Rd32(args)),llmp_native::unbits(Rd32(args+4)),llmp_native::unbits(Rd32(args+8)),0};
+      const char* name=reinterpret_cast<const char*>(GPtr(thread+0x70));script.assign(name,strnlen(name,24));}}
+  }
+  f_00B59D20_lifted(c);
+  if(out&&!script.empty())llmp_native::mission_coordinate_observation().observe(script,Rd32(out),expected,llmp_native::Clock::now());
+}
+void f_00625750(Ctx& c) {''')
     s=once(s,'void f_00625750_lifted(Ctx& c);','void f_00B58850_lifted(Ctx& c);\nvoid f_00625750_lifted(Ctx& c);')
     s=once(s,'void f_00625750(Ctx& c) {','''void f_00B58850(Ctx& c) {
   uint32_t blip=0;
-  if(llmp_native::enabled()&&llmp_native::mission_actors_enabled()&&!g_c){
+  if(llmp_native::enabled()&&(llmp_native::mission_actors_enabled()||llmp_native::route_hints_enabled())&&!g_c){
     const uint32_t ctx=Rd32(c.esp+4);
     if(ctx&&Rd32(ctx+4)>=1){const uint32_t args=Rd32(ctx+8);if(args)blip=Rd32(args);}
   }
   f_00B58850_lifted(c);
-  if(blip)llmp_native::mission_actor_observation().forget(blip);
+  if(blip){llmp_native::mission_actor_observation().forget(blip);llmp_native::mission_route_observation().forget(blip);llmp_native::mission_coordinate_observation().forget(blip);}
+}
+void f_00625750(Ctx& c) {''')
+    # Pinned 1.0.8.0 registration 00B08EC0 for DRAW_CHECKPOINT, seven scalar args.
+    s=once(s,'void f_00625750_lifted(Ctx& c);','void f_00B08EC0_lifted(Ctx& c);\nvoid f_00625750_lifted(Ctx& c);')
+    s=once(s,'void f_00625750(Ctx& c) {','''void f_00B08EC0(Ctx& c) {
+  std::array<uint32_t,7> value{};std::string script;bool observed=false;
+  if(llmp_native::enabled()&&llmp_native::mission_checkpoints_enabled()&&!g_c){
+    const uint32_t thread=Rd32(kCurrentThread),ctx=Rd32(c.esp+4);
+    if(thread&&ctx&&Rd32(ctx+4)>=7){const uint32_t args=Rd32(ctx+8);if(args){
+      for(size_t i=0;i<value.size();++i)value[i]=Rd32(args+uint32_t(i)*4);
+      const char* name=reinterpret_cast<const char*>(GPtr(thread+0x70));script.assign(name,strnlen(name,24));observed=true;}}
+  }
+  f_00B08EC0_lifted(c);
+  if(observed)llmp_native::mission_checkpoint_observation().observe(script,{llmp_native::unbits(value[0]),llmp_native::unbits(value[1]),llmp_native::unbits(value[2]),0},llmp_native::unbits(value[3]),value[4],value[5],value[6],llmp_native::Clock::now());
 }
 void f_00625750(Ctx& c) {''')
     # Pinned 1.0.8.0 camera registrations: native contexts expose scalar
@@ -102,6 +130,29 @@ void f_00625750(Ctx& c) {''')
   }}
   f_{address}_lifted(c);
   if(observed)llmp_native::scene_camera_observation().{call};
+}}
+'''
+        s=once(s,'void f_00625750(Ctx& c) {',hook+'void f_00625750(Ctx& c) {')
+    # Actual registered autosave request and query natives: no forced save,
+    # no modified result, only local redacted diagnostic state.
+    for address,op in [('00B4FCA0','request'),('00B51040','progress'),('00B51430','result')]:
+        decl='void f_00625750_lifted(Ctx& c);'
+        s=once(s,decl,f'void f_{address}_lifted(Ctx& c);\n'+decl)
+        hook=f'''void f_{address}(Ctx& c) {{
+  uint32_t result=0;std::string script;bool observed=false;
+  if(llmp_native::enabled()&&llmp_native::save_event_audit_enabled()&&!g_c){{
+    const uint32_t thread=Rd32(kCurrentThread),ctx=Rd32(c.esp+4);
+    if(thread&&ctx){{
+      const char* name=reinterpret_cast<const char*>(GPtr(thread+0x70));script.assign(name,strnlen(name,24));
+      result=Rd32(ctx);observed=true;
+    }}
+  }}
+  f_{address}_lifted(c);
+  if(observed){{
+    const auto now=llmp_native::Clock::now();
+    const auto event={'llmp_native::save_event_observation().request(script,now)' if op=='request' else 'result?llmp_native::save_event_observation().'+op+'(script,Rd32(result)!=0,now):llmp_native::SaveAuditEvent{}'};
+    if(event.stage!=llmp_native::SaveAuditStage::None)WarnF("LLMP save-audit event: role=%s stage=%s\\n",llmp_native::save_audit_role(event.role),llmp_native::save_audit_stage(event.stage));
+  }}
 }}
 '''
         s=once(s,'void f_00625750(Ctx& c) {',hook+'void f_00625750(Ctx& c) {')
@@ -159,7 +210,7 @@ void f_00625750(Ctx& c) {''')
     }
   }
   f_00B57FC0_lifted(c);
-  if(handle)llmp_native::mission_route_observation().observe(script,handle,enabled);
+  if(handle)llmp_native::mission_route_observation().observe(script,handle,enabled,llmp_native::Clock::now());
 }
 void f_00625750(Ctx& c) {''')
     s=once(s,'void Frame() {','#include "llmp_native_frame.inc"\n\nvoid Frame() {')
@@ -331,17 +382,22 @@ def patch(repo,commit):
     for address, label in [('B1ACE0','Pass'),('B1ADC0','Fail'),('B1ADE0','Cancel')]:
         if re.search(r'^replace\s+0*'+address+r'\b',data,re.M|re.I):raise ValueError('Mission result native already replaced')
         data=once(data,'replace 00625750 Native_Wait',f'replace 00{address} Native_MissionResult{label}\nreplace 00625750 Native_Wait')
-    for address,label in [('B59CC0','Ped'),('B59CA0','Car'),('B58850','Remove')]:
+    for address,label in [('B59CC0','Ped'),('B59CA0','Car'),('B58850','Remove'),('B59D20','Coordinate')]:
         if re.search(r'^replace\s+0*'+address+r'\b',data,re.M|re.I):raise ValueError('Mission actor native already replaced')
         data=once(data,'replace 00625750 Native_Wait',f'replace 00{address} Native_MissionActor{label}\nreplace 00625750 Native_Wait')
     if re.search(r'^replace\s+0*B37220\b',data,re.M|re.I):raise ValueError('Mission start gate already replaced')
     data=once(data,'replace 00625750 Native_Wait','replace 00B37220 Native_GuestMissionGate\nreplace 00625750 Native_Wait')
+    if re.search(r'^replace\s+0*B08EC0\b',data,re.M|re.I):raise ValueError('Mission checkpoint draw native already replaced')
+    data=once(data,'replace 00625750 Native_Wait','replace 00B08EC0 Native_MissionCheckpointDraw\nreplace 00625750 Native_Wait')
     for address,label in [('B5D730','Active'),('B5DF80','Scripted'),('B5E240','Destroy')]:
         if re.search(r'^replace\s+0*'+address+r'\b',data,re.M|re.I):raise ValueError('Scene camera native already replaced')
         data=once(data,'replace 00625750 Native_Wait',f'replace 00{address} Native_SceneCam{label}\nreplace 00625750 Native_Wait')
     for address,label in [('625880','NoArgs'),('625900','WithArgs')]:
         if re.search(r'^replace\s+0*'+address+r'\b',data,re.M|re.I):raise ValueError('Script launch native already replaced')
         data=once(data,'replace 00625750 Native_Wait',f'replace 00{address} Native_MissionLaunch{label}\nreplace 00625750 Native_Wait')
+    for address,label in [('B4FCA0','Request'),('B51040','Busy'),('B51430','Result')]:
+        if re.search(r'^replace\s+0*'+address+r'\b',data,re.M|re.I):raise ValueError('Save audit native already replaced')
+        data=once(data,'replace 00625750 Native_Wait',f'replace 00{address} Native_SaveAudit{label}\nreplace 00625750 Native_Wait')
     manifest.write_text(data)
     (repo/'src/llmp_draw_guard.h').write_text((ADAPTER/'llmp_draw_guard.h').read_text())
     crt.write_text(crt_source)

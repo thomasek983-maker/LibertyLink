@@ -16,6 +16,7 @@
 #include <cwchar>
 #include <string>
 #include <vector>
+#include "windows_guest_import_policy.h"
 
 namespace llmp_guest_folder {
 namespace detail {
@@ -72,18 +73,11 @@ inline HRESULT WINAPI known(REFKNOWNFOLDERID id,DWORD flags,HANDLE token,PWSTR* 
  if(!copy)return E_OUTOFMEMORY;
  std::copy(docs.cbegin(),docs.cend(),copy);copy[docs.size()]=L'\0';*result=copy;return S_OK;
 }
-inline constexpr std::array<const char*,static_cast<unsigned>(Api::Count)> names={
- "SHGetFolderPathW","SHGetFolderPathA","SHGetSpecialFolderPathW","SHGetSpecialFolderPathA","SHGetKnownFolderPath"
-};
+inline constexpr auto names=llmp_guest_import_policy::names;
+static_assert(names.size()==static_cast<unsigned>(Api::Count));
 inline std::array<void*,static_cast<unsigned>(Api::Count)> replacements(){
  return {reinterpret_cast<void*>(&path_w),reinterpret_cast<void*>(&path_a),reinterpret_cast<void*>(&special_w),
          reinterpret_cast<void*>(&special_a),reinterpret_cast<void*>(&known)};
-}
-inline bool other_folder_call(const char* name){
- for(const char* unsupported:{"SHGetFolderLocation","SHGetSpecialFolderLocation","SHGetKnownFolderIDList","SHGetPathFromIDListA",
-       "SHGetPathFromIDListW","SHGetPathFromIDListEx","SHGetFolderPathEx","SHGetFolderPathAndSubDirA","SHGetFolderPathAndSubDirW"})
-  if(std::strcmp(name,unsupported)==0)return true;
- return false;
 }
 inline bool plain_local_directory(const std::wstring& path){
  if(path.size()<4||path.size()>=MAX_PATH||path[1]!=L':'||path[2]!=L'\\')return false;
@@ -138,7 +132,11 @@ inline bool install_for_test_process(const std::wstring& guest_documents){
  if(dos->e_magic!=IMAGE_DOS_SIGNATURE||dos->e_lfanew<64||dos->e_lfanew>0x100000)return false;
  auto* nt=reinterpret_cast<IMAGE_NT_HEADERS32*>(base+dos->e_lfanew);
  if(nt->Signature!=IMAGE_NT_SIGNATURE||nt->OptionalHeader.Magic!=IMAGE_NT_OPTIONAL_HDR32_MAGIC||
-    nt->FileHeader.Machine!=IMAGE_FILE_MACHINE_I386)return false;
+    nt->FileHeader.Machine!=IMAGE_FILE_MACHINE_I386||
+    nt->FileHeader.SizeOfOptionalHeader<sizeof(IMAGE_OPTIONAL_HEADER32)||
+    nt->OptionalHeader.NumberOfRvaAndSizes<=IMAGE_DIRECTORY_ENTRY_DELAY_IMPORT)return false;
+ const auto& delay=nt->OptionalHeader.DataDirectory[IMAGE_DIRECTORY_ENTRY_DELAY_IMPORT];
+ if(!llmp_guest_import_policy::import_table_supported(delay.VirtualAddress,delay.Size))return false;
  const auto image=nt->OptionalHeader.SizeOfImage;
  auto inside=[&](uint32_t rva,size_t count){return count<=image&&rva<=image-count;};
  const auto& table=nt->OptionalHeader.DataDirectory[IMAGE_DIRECTORY_ENTRY_IMPORT];
@@ -156,9 +154,10 @@ inline bool install_for_test_process(const std::wstring& guest_documents){
  for(unsigned i=0;i<std::min<size_t>(table.Size/sizeof(*desc),512);++i){
   auto& d=desc[i];if(!d.Name){descriptor_end=true;break;}
   auto* dll=str(d.Name);if(!dll)return false;
-  if(_stricmp(dll,"shell32.dll")!=0&&_stricmp(dll,"shfolder.dll")!=0)continue;
-  if(!d.OriginalFirstThunk||!d.FirstThunk)return false;
-  HMODULE module=GetModuleHandleA(dll);if(!module)return false;
+  if(!llmp_guest_import_policy::descriptor_supported(dll,d.OriginalFirstThunk!=0&&d.FirstThunk!=0))return false;
+  const bool supported=llmp_guest_import_policy::supported_module(dll);
+  HMODULE module=supported?GetModuleHandleA(dll):nullptr;
+  if(supported&&!module)return false;
   bool thunk_end=false;
   for(unsigned j=0;j<4096;++j){
    uint64_t name_rva=uint64_t(d.OriginalFirstThunk)+j*sizeof(IMAGE_THUNK_DATA32),iat_rva=uint64_t(d.FirstThunk)+j*sizeof(IMAGE_THUNK_DATA32);
@@ -166,8 +165,15 @@ inline bool install_for_test_process(const std::wstring& guest_documents){
        !inside(uint32_t(iat_rva),sizeof(IMAGE_THUNK_DATA32)))return false;
    auto name=reinterpret_cast<IMAGE_THUNK_DATA32*>(base+name_rva)->u1.AddressOfData;
    if(!name){thunk_end=true;break;}
-   if(IMAGE_SNAP_BY_ORDINAL32(name)||name>UINT32_MAX-2||!inside(name,2))return false;
-   const char* imported=str(name+2);if(!imported||other_folder_call(imported))return false;
+   if(IMAGE_SNAP_BY_ORDINAL32(name)){
+    if(supported)return false; // unknown Shell ordinal could be a folder API
+    continue; // unrelated ordinal remains outside the explicit fixture scope
+   }
+   if(name>UINT32_MAX-2||!inside(name,2))return false;
+   const char* imported=str(name+2);if(!imported)return false;
+   const auto action=llmp_guest_import_policy::classify(dll,imported);
+   if(action==llmp_guest_import_policy::ImportAction::Unsupported)return false;
+   if(action!=llmp_guest_import_policy::ImportAction::Patch)continue;
    for(unsigned k=0;k<names.size();++k)if(std::strcmp(names[k],imported)==0){
     auto** slot=reinterpret_cast<void**>(&reinterpret_cast<IMAGE_THUNK_DATA32*>(base+iat_rva)->u1.Function);
     auto* expected=reinterpret_cast<void*>(GetProcAddress(module,imported));
@@ -177,6 +183,7 @@ inline bool install_for_test_process(const std::wstring& guest_documents){
   }
   if(!thunk_end)return false;
  }
+ // No slot is written until every named descriptor has passed preflight.
  if(!descriptor_end||pending.empty())return false;
  docs=guest_documents;ansi=acp.data();originals=orig;
  for(auto& patch:pending){

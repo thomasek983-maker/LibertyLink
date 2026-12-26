@@ -18,6 +18,8 @@ type missionActorSample struct {
 	id         uint64
 	epoch, seq uint32
 	actors     []missionActorRecordBytes
+ verified bool
+ candidateRevision uint32
 }
 type hostMissionActors struct {
 	id                        uint64
@@ -25,6 +27,8 @@ type hostMissionActors struct {
 	sequenceSeen              bool
 	seen                      time.Time
 	actors                    []missionActorRecordBytes
+ verified bool
+ candidateRevision uint32
 }
 
 func validMissionActorRecord(d []byte) bool {
@@ -46,19 +50,20 @@ func validMissionActorRecord(d []byte) bool {
 }
 func parseMissionActors(b []byte) (missionActorSample, bool) {
 	var s missionActorSample
-	if len(b) < missionActorHeader || string(b[:8]) != "LLS8UP00" || b[24] > missionActorCap || b[25] != 0 || b[26] != 0 || b[27] != 0 ||
-		len(b) != missionActorHeader+int(b[24])*missionActorRecord {
-		return s, false
-	}
+ if len(b)<missionActorHeader{return s,false}
+ s.verified=string(b[:8])=="LLS8UP01"
+ header:=missionActorHeader;if s.verified{header+=4}
+ if (!s.verified&&string(b[:8])!="LLS8UP00")||b[24]>missionActorCap||b[25]!=0||b[26]!=0||b[27]!=0||len(b)!=header+int(b[24])*missionActorRecord{return s,false}
+ if s.verified{s.candidateRevision=binary.BigEndian.Uint32(b[28:32]);if (s.candidateRevision!=0)!=(b[24]!=0){return s,false}}
 	s.id = binary.BigEndian.Uint64(b[8:16])
 	s.epoch = binary.BigEndian.Uint32(b[16:20])
 	s.seq = binary.BigEndian.Uint32(b[20:24])
-	if s.id == 0 || s.epoch == 0 {
+	if s.id == 0 || s.epoch == 0 || s.verified&&s.seq==0 {
 		return s, false
 	}
 	seen := map[uint32]bool{}
 	for i := 0; i < int(b[24]); i++ {
-		d := b[missionActorHeader+i*missionActorRecord : missionActorHeader+(i+1)*missionActorRecord]
+		d := b[header+i*missionActorRecord : header+(i+1)*missionActorRecord]
 		serial := binary.BigEndian.Uint32(d[:4])
 		if !validMissionActorRecord(d) || seen[serial] {
 			return s, false
@@ -87,16 +92,49 @@ func syncMissionActors(a *hostMissionActors, h storyHost, now time.Time) {
 	}
 	if len(a.actors) > 0 && now.Sub(a.seen) > missionActorTTL {
 		a.actors = nil
+    a.candidateRevision=0
 		a.advance()
 	}
 }
-func applyMissionActors(a *hostMissionActors, h storyHost, p nativePeer, s missionActorSample, now time.Time) bool {
+
+// A current LLS3 observation makes the candidate part of actor authority
+// even while the engine's coarse mission-active epoch is unchanged. Legacy
+// clients that never published LLS3 retain the old actor-only path.
+func missionActorCandidateAllows(m hostMissionCandidate, h storyHost, records []missionActorRecordBytes, now time.Time) bool {
+	if len(records) == 0 || !m.sequenceSeen || m.id != h.id || m.epoch != h.epoch {
+		return true
+	}
+	if m.candidate == 0 || m.seen.IsZero() || now.Before(m.seen) || now.Sub(m.seen) > nativeTTL {
+		return false
+	}
+	for _, r := range records {
+		if r[6] != m.candidate {
+			return false
+		}
+	}
+	return true
+}
+func verifiedActorCandidateAllows(m hostMissionCandidate,h storyHost,revision uint32,records []missionActorRecordBytes,now time.Time)bool{
+ if len(records)==0{return true}
+ return revision!=0&&m.sequenceSeen&&m.id==h.id&&m.epoch==h.epoch&&m.revision==revision&&m.candidate!=0&&!m.seen.IsZero()&&!now.Before(m.seen)&&now.Sub(m.seen)<=nativeTTL&&missionActorCandidateAllows(m,h,records,now)
+}
+func syncMissionActorCandidate(a *hostMissionActors, h storyHost, m hostMissionCandidate, now time.Time) {
 	syncMissionActors(a, h, now)
+	if !missionActorCandidateAllows(m, h, a.actors, now)||a.verified&&!verifiedActorCandidateAllows(m,h,a.candidateRevision,a.actors,now) {
+		a.actors = nil
+    a.candidateRevision=0
+		a.advance() // explicit empty snapshot; preserve uplink sequence watermark
+	}
+}
+func applyMissionActors(a *hostMissionActors, h storyHost, m hostMissionCandidate, p nativePeer, s missionActorSample, now time.Time) bool {
+	syncMissionActorCandidate(a, h, m, now)
 	if !h.active || h.id == 0 || s.id != h.id || p.id != h.id || s.epoch != h.epoch || p.address == nil || p.address.String() != h.endpoint ||
 		now.Sub(h.seen) > nativeTTL || now.Sub(p.seen) > nativeTTL || len(s.actors) > missionActorCap {
 		return false
 	}
-	if a.sequenceSeen && (!nativeNewer(s.seq, a.sequence) || now.Sub(a.seen) < 150*time.Millisecond) {
+	if a.verified&&!s.verified{return false}
+ if s.verified&&(s.seq==0||(s.candidateRevision!=0)!=(len(s.actors)!=0)){return false}
+ if a.sequenceSeen && !nativeNewer(s.seq, a.sequence) {
 		return false
 	}
 	for _, r := range s.actors {
@@ -104,8 +142,19 @@ func applyMissionActors(a *hostMissionActors, h storyHost, p nativePeer, s missi
 			return false
 		}
 	}
+	// Consume a structurally valid but candidate-mismatched packet so that
+	// a later candidate transition cannot replay the same actor observation.
+	// Do not refresh the published actors' observation timestamp.
+	if !missionActorCandidateAllows(m, h, s.actors, now)||s.verified&&!verifiedActorCandidateAllows(m,h,s.candidateRevision,s.actors,now) {
+		a.sequence, a.sequenceSeen = s.seq, true
+		return false
+	}
+	if a.sequenceSeen && now.Sub(a.seen) < 150*time.Millisecond {
+		return false
+	}
 	a.sequence, a.sequenceSeen, a.seen = s.seq, true, now
 	a.actors = append(a.actors[:0], s.actors...)
+ a.verified=s.verified;a.candidateRevision=s.candidateRevision
 	a.advance()
 	return true
 }
@@ -120,4 +169,12 @@ func missionActorsPacket(a hostMissionActors) []byte {
 		copy(b[missionActorHeader+i*missionActorRecord:], r[:])
 	}
 	return b
+}
+
+// v1 remains byte compatible. A v2 poll never treats legacy records as verified.
+func verifiedMissionActorsPacket(a hostMissionActors)[]byte{
+ if !a.verified{a.actors=nil;a.candidateRevision=0}
+ legacy:=missionActorsPacket(a);b:=make([]byte,len(legacy)+4);copy(b[:missionActorHeader],legacy[:missionActorHeader]);copy(b,"LLS8DN01")
+ if len(a.actors)>0{binary.BigEndian.PutUint32(b[28:32],a.candidateRevision)}
+ copy(b[32:],legacy[28:]);return b
 }

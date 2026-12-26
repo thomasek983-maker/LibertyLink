@@ -55,7 +55,7 @@ private func safeIssue(_ data: Data) throws {
         var now = Date(timeIntervalSince1970: 1798156800)
         let fake = MockTransport()
         let folder = root.appendingPathComponent("queue")
-        var queue = MacStructuredReportQueue(directory: folder, sink: MacPrivateGitHubSink(transport: fake), clock: { now })
+        var queue = MacStructuredReportQueue(directory: folder, sink: MacPrivateGitHubSink(transport: fake, allowMockDelivery: true), clock: { now })
         queue.reportFailure(.preflight)
         await queue.tick()
         var values = await fake.values()
@@ -70,7 +70,7 @@ private func safeIssue(_ data: Data) throws {
         await fake.setDeliver(true)
         await queue.tick()
         check(queue.count == 0, "Due retry not delivered")
-        queue = MacStructuredReportQueue(directory: folder, sink: MacPrivateGitHubSink(transport: fake), clock: { now })
+        queue = MacStructuredReportQueue(directory: folder, sink: MacPrivateGitHubSink(transport: fake, allowMockDelivery: true), clock: { now })
         check(queue.enabled, "Opt-in not persisted")
         queue.reportFailure(.preflight); await queue.tick()
         values = await fake.values()
@@ -120,14 +120,43 @@ private func safeIssue(_ data: Data) throws {
         queue.reportFailure(.gameLaunch); await queue.tick()
         values = await fake.values(); check(values.1 == 5, "Opt-out permitted transmission")
 
+        // A stale/cached private claim is indistinguishable from a genuine
+        // private response after a visibility change. The production default
+        // blocks *before* consulting any transport, regardless of response.
+        let publicRepo = Data(#"{"id":1510728080,"full_name":"thomasek983-maker/LibertyLink","private":false,"visibility":"public"}"#.utf8)
+        for response in [privateRepo, publicRepo, nil, nil, privateRepo] as [Data?] {
+            // private, public, missing, transport-error-as-nil, stale private
+            let paused = MockTransport(repo: response, deliver: true)
+            let result = await MacPrivateGitHubSink(transport: paused).send(.failure(.preflight))
+            let counts = await paused.values()
+            check(result == .blocked && counts.0 == 0 && counts.1 == 0 && counts.2.isEmpty,
+                "Production pause consulted or sent to transport")
+        }
+        let localOnlyFolder = root.appendingPathComponent("local-only")
+        let unseen = MockTransport(repo: privateRepo, deliver: true)
+        var localOnly = MacStructuredReportQueue(directory: localOnlyFolder, sink: MacPrivateGitHubSink(transport: unseen), clock: { now })
+        check(localOnly.setEnabled(true), "Local-only opt-in failed")
+        localOnly.reportFailure(.preflight); await localOnly.tick()
+        let noNetwork = await unseen.values()
+        check(localOnly.count == 1 && noNetwork.0 == 0 && noNetwork.1 == 0, "Paused local queue sent or lost diagnostic")
+        localOnly = MacStructuredReportQueue(directory: localOnlyFolder, sink: MacPrivateGitHubSink(transport: unseen), clock: { now })
+        check(localOnly.enabled && localOnly.count == 1, "Paused local queue did not persist")
+        check(localOnly.setEnabled(false) && !FileManager.default.fileExists(atPath: localOnlyFolder.appendingPathComponent("structured-diagnostic-queue.json").path), "Paused queue opt-out did not clear")
+        // Inert production stub contains no process or network invocation.
+        let inert = MacInstalledGhTransport()
+        let inertLookup = await inert.getRepository(), inertPost = await inert.postIssue(Data(fakeSecret.utf8))
+        check(inertLookup == nil && !inertPost && !MacInstalledGhTransport.available, "Production transport not inert")
+
         let text = String(data: privateRepo, encoding: .utf8)!
         for wrong in [nil, Data("{}".utf8), Data("[]".utf8),
                       Data(text.replacingOccurrences(of: "\"private\":true", with: "\"private\":false").utf8),
                       Data(text.replacingOccurrences(of: "1510728080", with: "111").utf8),
                       Data(text.replacingOccurrences(of: "LibertyLink", with: "Other").utf8),
-                      Data(text.replacingOccurrences(of: "\"visibility\":\"private\"", with: "\"visibility\":\"internal\"").utf8)] {
+                      Data(text.replacingOccurrences(of: "\"visibility\":\"private\"", with: "\"visibility\":\"internal\"").utf8),
+                      Data(text.replacingOccurrences(of: "\"private\":true", with: "\"private\":false,\"private\":true").utf8),
+                      Data(text.replacingOccurrences(of: "\"private\":true", with: "\"private\":true,\"extra\":true").utf8)] {
             let denied = MockTransport(repo: wrong, deliver: true)
-            let result = await MacPrivateGitHubSink(transport: denied).send(.failure(.preflight))
+            let result = await MacPrivateGitHubSink(transport: denied, allowMockDelivery: true).send(.failure(.preflight))
             let counts = await denied.values()
             check(result == .blocked && counts.0 == 1 && counts.1 == 0, "Unverified destination reached POST")
         }
@@ -136,19 +165,19 @@ private func safeIssue(_ data: Data) throws {
         // Confirm persistence rejects arbitrary schema/unknown raw field before sending.
         let badFolder = root.appendingPathComponent("tampered")
         let denied = MockTransport(deliver: true)
-        var tampered = MacStructuredReportQueue(directory: badFolder, sink: MacPrivateGitHubSink(transport: denied), clock: { now })
+        var tampered = MacStructuredReportQueue(directory: badFolder, sink: MacPrivateGitHubSink(transport: denied, allowMockDelivery: true), clock: { now })
         check(tampered.setEnabled(true), "Tampered fixture opt-in")
         tampered.reportFailure(.preflight)
         let path = badFolder.appendingPathComponent("structured-diagnostic-queue.json")
         let original = try String(contentsOf: path, encoding: .utf8)
         try String(original.dropLast()) .appending(",\"raw\":\"\(fakeSecret)\"}").write(to: path, atomically: true, encoding: .utf8)
-        tampered = MacStructuredReportQueue(directory: badFolder, sink: MacPrivateGitHubSink(transport: denied), clock: { now })
+        tampered = MacStructuredReportQueue(directory: badFolder, sink: MacPrivateGitHubSink(transport: denied, allowMockDelivery: true), clock: { now })
         await tampered.tick()
         let deniedValues = await denied.values()
         check(tampered.count == 0 && deniedValues.1 == 0, "Tampered queue reached sink")
 
         let blocker = BlockingTransport()
-        let cancelling = MacStructuredReportQueue(directory: root.appendingPathComponent("cancel"), sink: MacPrivateGitHubSink(transport: blocker), clock: { now })
+        let cancelling = MacStructuredReportQueue(directory: root.appendingPathComponent("cancel"), sink: MacPrivateGitHubSink(transport: blocker, allowMockDelivery: true), clock: { now })
         check(cancelling.setEnabled(true), "Cancel fixture opt-in")
         cancelling.reportFailure(.saveSnapshot)
         let task = Task { await cancelling.tick() }
@@ -160,7 +189,7 @@ private func safeIssue(_ data: Data) throws {
         check(cancelling.setEnabled(false), "Cancellation opt-out")
         await task.value
         check((await blocker.counts()).1 == 0 && cancelling.count == 0 && !cancelling.enabled, "In-flight opt-out failed")
-        print("macOS structured diagnostic queue: default off, typed process termination, guest SIGBUS observation, no raw data, private destination, retry, dedup and opt-out passed; mock sink, no live upload.")
+        print("macOS structured diagnostic queue: default off, typed process termination, guest SIGBUS observation, no raw data, private destination, retry, dedup and opt-out passed; mock-only private policy, production hard-paused; no live upload.")
     }
 }
 

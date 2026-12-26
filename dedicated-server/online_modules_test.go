@@ -423,9 +423,9 @@ func TestCopsRobbersHoldTimeoutDisconnect(t *testing.T) {
 	if m.clients[b].role != 2 {
 		t.Fatal("role changed during round")
 	}
-	m.copsPose(peers, now)
+	m.copsPose(peers, nil, now)
 	now = now.Add(3 * time.Second)
-	m.copsPose(peers, now)
+	m.copsPose(peers, nil, now)
 	if m.clients[b].captured {
 		t.Fatal("stale samples awarded capture")
 	}
@@ -440,7 +440,7 @@ func TestCopsRobbersHoldTimeoutDisconnect(t *testing.T) {
 			c.seen = now
 			m.clients[k] = c
 		}
-		m.copsPose(peers, now)
+		m.copsPose(peers, nil, now)
 	}
 	if !m.clients[b].captured || m.copsFinished.IsZero() {
 		t.Fatal("fresh sustained capture not awarded")
@@ -550,19 +550,27 @@ func TestVIPConvoyFreshSharedGatesTimeoutAndAbort(t *testing.T) {
 	if m.clients[a].checkpoint != 0 {
 		t.Fatal("solo VIP advanced")
 	}
-	now = now.Add(50 * time.Millisecond)
+	// Admission observations cannot advance gate zero. Even the escort's
+	// fresh arrival is insufficient until the leader also samples after start.
+	now = now.Add(time.Millisecond)
 	makeDriver(b, 0, true)
 	m.vipPose(peers, now)
 	if m.clients[a].checkpoint != 0 || m.clients[b].checkpoint != 0 {
-		t.Error("pre-start VIP pose advanced convoy")
+		t.Fatal("reused admission pose advanced")
 	}
-	now = now.Add(50 * time.Millisecond)
 	makeDriver(a, 0, true)
 	m.vipPose(peers, now)
 	if m.clients[a].checkpoint != 1 || m.clients[b].checkpoint != 1 {
 		t.Fatal("shared advance")
 	}
-	now = now.Add(50 * time.Millisecond)
+	// Deliberately keep both accepted timestamps equal to the gate boundary.
+	makeDriver(a, 100, true)
+	makeDriver(b, 100, true)
+	m.vipPose(peers, now)
+	if m.vipWon {
+		t.Fatal("reused same-gate timestamps won")
+	}
+	now = now.Add(time.Millisecond)
 	makeDriver(a, 100, true)
 	makeDriver(b, 100, true)
 	q := peers[b]
@@ -571,6 +579,21 @@ func TestVIPConvoyFreshSharedGatesTimeoutAndAbort(t *testing.T) {
 	m.vipPose(peers, now)
 	if m.vipWon {
 		t.Fatal("stale escort won")
+	}
+	makeDriver(b, 100, true)
+	q = peers[b]
+	q.id = 99
+	peers[b] = q
+	m.vipPose(peers, now)
+	if m.vipWon {
+		t.Fatal("replacement identity won")
+	}
+	q.id = 2
+	q.seen = now.Add(time.Millisecond)
+	peers[b] = q
+	m.vipPose(peers, now)
+	if m.vipWon {
+		t.Fatal("future pose won")
 	}
 	makeDriver(b, 100, true)
 	m.vipPose(peers, now)

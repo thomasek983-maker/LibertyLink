@@ -3,10 +3,15 @@ set -euo pipefail
 ROOT=$(cd "$(dirname "$0")/../.." && pwd)
 cd "$ROOT"
 [[ $(uname -m) == arm64 ]]
+# Full Xcode supplies SwiftUI's macro plugin on recent SDKs; the separate
+# Command Line Tools may lack it. Select it only for this process.
+if [[ -z "${DEVELOPER_DIR:-}" && "$(xcode-select -p)" == /Library/Developer/CommandLineTools && -d /Applications/Xcode.app/Contents/Developer ]]; then
+  export DEVELOPER_DIR=/Applications/Xcode.app/Contents/Developer
+fi
 # Internal QA/release packages must use the exact committed inputs. A fresh
 # staging directory cannot inherit stale app files or generated Python cache.
 git rev-parse --verify HEAD >/dev/null
-git diff --quiet HEAD -- desktop/macos tools game-adapters dedicated-server VERSION LICENSE || {
+git diff --quiet HEAD -- desktop/macos tools game-adapters dedicated-server tests VERSION LICENSE || {
   echo "Commit the exact package inputs before building the macOS QA archive."; exit 1;
 }
 mkdir -p dist-mac
@@ -17,6 +22,9 @@ mkdir -p "$app/Contents/MacOS" "$app/Contents/Resources/project/bin"
 cp desktop/macos/Info.plist "$app/Contents/Info.plist"
 test_stage="$stage/tests"
 mkdir "$test_stage"
+python3 tests/macos_native_manifest_test.py
+python3 tests/macos_coremath_cache_test.py
+python3 tests/macos_dashboard_contract.py
 # The self-hosted Mac runner is already sandboxed; disable Swift's nested macro sandbox.
 xcrun swiftc -disable-sandbox -parse-as-library desktop/macos/MacSaveProtection.swift tests/macos_save_protection_test.swift -o "$test_stage/save-protection-test"
 "$test_stage/save-protection-test"
@@ -36,11 +44,12 @@ xcrun swiftc -disable-sandbox -swift-version 5 -parse-as-library -O -target arm6
 # Archive only the audited tracked sources (no untracked cache, keys or old outputs).
 git archive HEAD tools game-adapters LICENSE VERSION | tar -xf - -C "$app/Contents/Resources/project"
 python3 "$app/Contents/Resources/project/tools/macos-native-manifest.py" "$app/Contents/Resources/project" > "$app/Contents/Resources/project/NATIVE-MANIFEST"
+python3 "$ROOT/tools/macos-native-manifest.py" "$ROOT" | cmp -s "$app/Contents/Resources/project/NATIVE-MANIFEST" - || { echo "Packaged Mac adapter differs from source"; exit 1; }
 release_version=$(sed -n 's/^LibertyLink=//p' "$ROOT/VERSION")
 /usr/libexec/PlistBuddy -c "Set :CFBundleShortVersionString $release_version" "$app/Contents/Info.plist"
 codesign --force --sign - "$app/Contents/Resources/project/bin/LibertyLink-Server"
 codesign --force --sign - "$app"
-codesign --verify --strict "$app"
+codesign --verify --deep --strict "$app"
 # The isolated self-hosted runner cannot mount disk images under /Volumes.
 # Preserve the complete .app bundle (resource forks, metadata and symlinks) in a ZIP instead.
 ditto -c -k --sequesterRsrc --keepParent "$app" "$stage/LibertyLink-macOS-arm64.zip"

@@ -340,7 +340,6 @@ func TestSequencedStoryRelayRoundTrip(t *testing.T) {
  time.Sleep(260*time.Millisecond)
  transmit("LLS1UP01",8,false,3,false)
  transmit("LLS1UP01",7,true,3,false)
- // A real transition can occur before the ordinary heartbeat interval.
  time.Sleep(30*time.Millisecond)
  transmit("LLS1UP01",9,true,4,true)
  transmit("LLS1UP01",8,false,4,true)
@@ -522,16 +521,13 @@ func TestPassengerSeatReclaimedAfterObservedDriverExitUDP(t *testing.T) {
  sendWait(driver,pose(1,2,0,0,0),0)
  time.Sleep(25*time.Millisecond)
  sendWait(driver,pose(1,3,2,1,0),0)
- // A delayed observation from the old guest's stale replica must not reclaim
- // an identically modeled replacement vehicle before the guest has stepped out.
+ // Old replica may not reclaim the replacement before a real on-foot report.
  sendWait(oldGuest,pose(2,2,2,1,1),0)
  // The old guest is still registered (nativeTTL is 3 sec) but its previous
  // seat was invalidated by the driver's exit. The new guest can claim it.
  sendWait(newGuest,pose(3,1,2,1,1),1)
  time.Sleep(25*time.Millisecond)
  sendWait(newGuest,pose(3,2,0,0,0),0)
- // No on-foot observation from the old guest yet: even when the seat is free,
- // the old replica cannot turn an orphaned claim into real boarding.
  sendWait(oldGuest,pose(2,3,2,1,1),0)
  time.Sleep(25*time.Millisecond)
  sendWait(oldGuest,pose(2,4,0,0,0),0)
