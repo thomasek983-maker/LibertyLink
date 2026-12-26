@@ -130,6 +130,10 @@ with contextlib.ExitStack() as stack:
     accounts = [post("accounts", dict(username="tester" + str(i),
                                      password=secrets.token_urlsafe(24)), status=201)["token"]
                 for i in range(5)]
+    if os.environ.get("LLMP_MAC_MAILBOX_FIXTURE"):
+        from verify_mac_mailbox import run as run_mac_mailbox
+        run_mac_mailbox(os.environ["LLMP_MAC_MAILBOX_FIXTURE"], accounts, join, post, exact, pose, closed)
+        raise SystemExit(0)  # ExitStack still stops both disposable services.
     a, b, c, d, e = accounts
     first, ch = connect()
     stolen = issue(a, ch)

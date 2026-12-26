@@ -63,8 +63,13 @@ int main(){
     auto second=m.take(now+121ms);assert(second);
     assert(!m.publish(*first,response,now+130ms));assert(m.publish(*second,response,now+130ms));
     m.end();assert(!m.peers(now+140ms));assert(!m.can_send(*second,now+140ms));
-    assert(m.begin(2));assert(!m.publish(*second,response,now+150ms));assert(!m.frame({1,2,3},now+150ms));
+    assert(m.begin(2));assert(!m.begin(3));assert(!m.end(1));
+    m.revoke(1);assert(m.admitted()); // stale stop cannot affect the current generation
+    assert(!m.publish(*second,response,now+150ms));assert(!m.frame({1,2,3},now+150ms));
     assert(!m.frame({0.0f/0.0f,0,0},now+160ms));
+    m.revoke(2);assert(!m.admitted());assert(!m.frame({1,2,3},now+170ms));
+    assert(!m.peers(now+170ms));assert(m.end(2));assert(m.begin(3));
+    m.revoke(2);assert(m.admitted());assert(m.end(3));
     auto& hook=mailbox();assert(hook.begin(1));
     for(unsigned i=0;i<120;++i)LLMPCommunityFrame();
     assert(!hook.take(Clock::now()));LLMPCommunityFrame();
