@@ -63,3 +63,44 @@ See the full [final acceptance checklist](FINAL-ACCEPTANCE-CHECKLIST.md).
 The optional [Mac mouse source experiment](../experiments/mac-trainer-mouse/README.md) is not in the production trainer/build. Instrumented exact source reproduces RawInput/key/window-message leakage and verifies a separately gated scoped capture, focus and release barriers. [Apple ARM64 runtime and DirectInput dylib link](https://github.com/thomasek983-maker/LibertyLink/actions/runs/51970195655) passed on exact experiment `3e8e17f8fa9522d0baef9b2a029591430977c644`; the linker warned installed SPIRV-Cross libs target a newer macOS, so older-OS compatibility is not established. The separate [experimental F4 caller](../experiments/mac-trainer-mouse-caller/README.md) passed the exact generated mock-provider safety checks and Linux C++ syntax check, not a game. Real focus, held-click, no-fire and native gameplay proof remain required; keyboard-only remains the production policy.
 
 For the shortest supervised tester handoff in Czech, see [QA-CS](QA-CS.md).
+
+## Exact matched F4/F10 package checkpoint (2026-12-26)
+
+[Pair verification 51972349582](https://github.com/thomasek983-maker/LibertyLink/actions/runs/51972349582)
+succeeded for exact product source `8499b0eef88d5af10357ab93a83e19d5589a0f0b`.
+The report verified SHA-256, native bridge/module manifests, archive safety,
+and matching source, with `actualGameplayVerified: false`. Later changes to
+regression harnesses and isolated input experiments are **not** included in
+these packages or labeled as the same source.
+
+- [Windows native 51971090279](https://github.com/thomasek983-maker/LibertyLink/actions/runs/51971090279):
+  19/19 actual MSVC fixtures, classic Win-x64 launcher, full pinned Win32 ASI,
+  native relay and loader checks. A Windows-only UDP reset on the Python
+  regression proxy was handled in a test-only correction; the original
+  8499 source was restored before producing binaries.
+- [Windows packaged 51972017204](https://github.com/thomasek983-maker/LibertyLink/actions/runs/51972017204):
+  reused exact hashed native and Tauri binaries; installer, actual native
+  PID-owned WebView2 window and initially visible LAN Join passed. The
+  controls remain disabled correctly without a verified game or Community.
+- [Mac package 51971935930](https://github.com/thomasek983-maker/LibertyLink/actions/runs/51971935930):
+  revalidated the formerly red named LAN fixture after the isolated
+  [Darwin diagnostic](https://github.com/thomasek983-maker/LibertyLink/actions/runs/51971663962)
+  proved test timer coalescing (~100–130ms for nominal 2ms sleeps) caused
+  the valid 1400ms production scan to expire. The fix is test-only, uses
+  bounded yielding and does not change the production deadline; source
+  restored before actual Apple ARM64 SwiftUI application packaging/signing.
+  The initial 8499 native trainer/CRT object and other 18 native checks
+  already passed in run 51970404119.
+- [Exact control 51970404119](https://github.com/thomasek983-maker/LibertyLink/actions/runs/51970404119):
+  49/49 portable relay/C++ cases, 84 Node tests, named discovery, restore,
+  recovery and closed upgrade rehearsal, frontend visual and Tauri jobs.
+- [Actual Mac experimental caller object](https://github.com/thomasek983-maker/LibertyLink/actions/runs/51971224063)
+  compiled and matched expected provider symbol imports. Separate Windows
+  [offline PE audit](https://github.com/thomasek983-maker/LibertyLink/actions/runs/51972466658)
+  passed actual MSVC direct/delay import fixture inspection without accessing
+  a game. Neither experiment is activated or proves exclusive mouse ownership.
+
+This is the newest matching internal QA pair, not a released 1.0 or a live
+game result. Game files and personal saves were not consulted. The genuine
+blocking gates remain those in [Two-device QA](TWO-DEVICE-QA.md) and
+[QA-CS](QA-CS.md).

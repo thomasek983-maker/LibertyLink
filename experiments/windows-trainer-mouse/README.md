@@ -44,3 +44,9 @@ imports and malformed/unsupported PE rejection without a real game file.
 `pe_fixture.cpp` is a tiny original source for an actual MSVC x86 DLL import
 fixture. Compile both ordinary and `/DELAYLOAD:dinput8.dll` variants when
 validating on ephemeral Windows; inspect, never load or invoke either DLL.
+
+[Validation run 51972466658](https://github.com/thomasek983-maker/LibertyLink/actions/runs/51972466658)
+passed four synthetic scanner cases and actual MSVC PE32 direct/delay import
+fixtures on ephemeral Windows. Both original fixture DLLs were compiled and
+statically inspected, not loaded. This provides a reviewed local audit tool,
+not confirmation of the installed GTA IV input path or exclusive capture.
