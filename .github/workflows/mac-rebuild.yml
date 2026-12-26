@@ -1,0 +1,72 @@
+name: Mac clean native rebuild without game data
+on:
+  push:
+    branches: [validation/mac-rebuild-aed2a6e5]
+permissions:
+  contents: read
+jobs:
+  clean-rebuild:
+    if: github.repository == 'thomasek983-maker/LibertyLink' && github.actor == 'mrtnvltrs' && github.event.repository.private == false
+    runs-on: macos-15
+    timeout-minutes: 90
+    steps:
+      - run: test "$RUNNER_ENVIRONMENT" = github-hosted && test "$(uname -m)" = arm64
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
+          ref: aed2a6e5152ea6601084a9cc16483aff93ec9926
+      - uses: actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16
+        with:
+          go-version: '1.26.12'
+          cache: false
+      - name: Package the launcher exactly as shipped
+        run: |
+          set -euo pipefail
+          bash desktop/macos/package.sh
+          mkdir -p "$RUNNER_TEMP/Applications"
+          ditto -x -k dist-mac/LibertyLink-macOS-arm64.zip "$RUNNER_TEMP/Applications"
+          app="$RUNNER_TEMP/Applications/LibertyLink.app"
+          test -f "$app/Contents/Resources/project/docs/THIRD-PARTY-NOTICES.md"
+          grep -Fx LibertyLink=0.5.0 "$app/Contents/Resources/project/VERSION"
+          grep -Fx 0.5.0 <(/usr/libexec/PlistBuddy -c 'Print :CFBundleShortVersionString' "$app/Contents/Info.plist")
+      - name: An outdated SDK is refused at once with a clear reason
+        run: |
+          if [ "$(xcrun --show-sdk-version | cut -d. -f1)" -lt 26 ]; then
+            mkdir -p "$RUNNER_TEMP/old"; code=0
+            PATH="/opt/homebrew/bin:$PATH" bash tools/build-native-mac.sh "$RUNNER_TEMP/old" 9bc800e54577fe1d6b11d122e1e016a362473b6e --runtime-only > "$RUNNER_TEMP/old.log" 2>&1 || code=$?
+            cat "$RUNNER_TEMP/old.log"; test "$code" = 5; grep -q 'developer tools are too old' "$RUNNER_TEMP/old.log"
+          fi
+          ls -d /Applications/Xcode*.app
+          newest=$(ls -d /Applications/Xcode_26*.app | sort -V | tail -1); echo "DEVELOPER_DIR=$newest/Contents/Developer" >> "$GITHUB_ENV"
+      - name: Same Homebrew packages as the installer
+        run: |
+          line=$(grep '^brew install' tools/install-native-mac.sh); echo "$line"
+          HOMEBREW_NO_AUTO_UPDATE=1 HOMEBREW_NO_INSTALL_CLEANUP=1 $line || $line
+      - name: Clean rebuild from the installed bundle, folder path with a space, no caches
+        run: |
+          set -euo pipefail
+          export PATH="/opt/homebrew/bin:/opt/homebrew/sbin:$PATH"
+          project="$RUNNER_TEMP/Applications/LibertyLink.app/Contents/Resources/project"
+          root="$HOME/Library/Application Support/LibertyLink/builds"; mkdir -p "$root"; test -z "$(ls -A "$root")"
+          repo=$(mktemp -d "$root/native.XXXXXXXX"); echo "REPO=$repo" >> "$GITHUB_ENV"
+          pin=9bc800e54577fe1d6b11d122e1e016a362473b6e
+          git init -q "$repo"; git -C "$repo" remote add origin https://github.com/Awis13/liberty-pro-max.git
+          git -C "$repo" fetch -q --depth 1 origin "$pin"; git -C "$repo" checkout -q --detach FETCH_HEAD
+          df -g / | tail -1
+          bash "$project/tools/build-native-mac.sh" "$repo" "$pin" --runtime-only
+          du -sh "$repo"; df -g / | tail -1
+      - name: Patched game sources compile and link against that runtime
+        run: PATH="/opt/homebrew/bin:$PATH" bash tests/mac_adapter_link_check.sh "$REPO"
+      - name: The signed application is untouched and the clean-up is bounded
+        run: |
+          set -euo pipefail
+          app="$RUNNER_TEMP/Applications/LibertyLink.app"
+          codesign --verify --deep --strict "$app"
+          python3 -B "$app/Contents/Resources/project/tools/macos-coremath-cache.py" prune "$REPO"
+          ls "$REPO/out/build/release/x86recomp/"*.dylib; du -sh "$REPO"
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: LibertyLink-macOS-aed2a6e5
+          path: dist-mac/LibertyLink-macOS-arm64.zip
+          retention-days: 3
+          compression-level: 0
