@@ -24,7 +24,7 @@ def main(upstream):
     # protagonist model through local zombie, objective or ambient path.
     for entry, end in (
         ("[](uint32_t model,Pose p){if(!ordinary_ped_model_allowed(model))", "return static_cast<uint32_t>(ped);"),
-        ("[&](const MissionActor& a,bool& requested)->uint32_t{", "n::invoke(0x4A673763"),
+        ("[&](const MissionActor& a,bool& requested,bool& invalid)->uint32_t{", "n::invoke(0x4A673763"),
         ("[&](const WorldEntity& e)->uint32_t{\n      if(!ordinary_ped_model_allowed(e.model)", "n::invoke(0x4A673763"),
     ):
         assert "ordinary_ped_model_allowed(" in part(entry,end)
