@@ -74,14 +74,14 @@ def transform(s):
     # same-handler alias, both [x,y,z,out]); input coordinates are a local readback witness only.
     s=once(s,'void f_00625750_lifted(Ctx& c);','void f_00B59D20_lifted(Ctx& c);\nvoid f_00625750_lifted(Ctx& c);')
     s=once(s,'void f_00625750(Ctx& c) {','''void f_00B59D20(Ctx& c) {
-  uint32_t out=0;llmp_native::Pose expected{};std::string script;
+  uint32_t out=0,caller_thread=0;llmp_native::Pose expected{};std::string script;
   if(llmp_native::enabled()&&llmp_native::mission_coordinates_enabled()&&!g_c){
     const uint32_t thread=Rd32(kCurrentThread),ctx=Rd32(c.esp+4);
-    if(thread&&ctx&&Rd32(ctx+4)>=4){const uint32_t args=Rd32(ctx+8);if(args){out=Rd32(args+12);expected={llmp_native::unbits(Rd32(args)),llmp_native::unbits(Rd32(args+4)),llmp_native::unbits(Rd32(args+8)),0};
+    if(thread&&ctx&&Rd32(ctx+4)>=4){const uint32_t args=Rd32(ctx+8);if(args){out=Rd32(args+12);caller_thread=Rd32(thread+4);expected={llmp_native::unbits(Rd32(args)),llmp_native::unbits(Rd32(args+4)),llmp_native::unbits(Rd32(args+8)),0};
       const char* name=reinterpret_cast<const char*>(GPtr(thread+0x70));script.assign(name,strnlen(name,24));}}
   }
   f_00B59D20_lifted(c);
-  if(out&&!script.empty())llmp_native::mission_coordinate_observation().observe(script,Rd32(out),expected,llmp_native::Clock::now());
+  if(out&&!script.empty())llmp_native::mission_coordinate_observation().observe(script,Rd32(out),expected,llmp_native::Clock::now(),llmp_native::mission_observation().launch_witness(),caller_thread);
 }
 void f_00625750(Ctx& c) {''')
     s=once(s,'void f_00625750_lifted(Ctx& c);','void f_00B58850_lifted(Ctx& c);\nvoid f_00625750_lifted(Ctx& c);')
@@ -200,17 +200,17 @@ void f_00625750(Ctx& c) {''')
 void f_00625750(Ctx& c) {''')
     s=once(s,'void f_00625750(Ctx& c) {','''void f_00B57FC0(Ctx& c) {
   // 1.0.8.0 SET_ROUTE handler: context+8 points to [blip, enabled].
-  uint32_t handle=0;bool enabled=false;std::string script;
+  uint32_t handle=0,caller_thread=0;bool enabled=false;std::string script;
   if(llmp_native::enabled()&&llmp_native::route_hints_enabled()&&!g_c){
     const uint32_t thread=Rd32(kCurrentThread),ctx=Rd32(c.esp+4);
     if(thread&&ctx&&Rd32(ctx+4)>=2){
       const uint32_t args=Rd32(ctx+8);
-      if(args){handle=Rd32(args);enabled=Rd32(args+4)!=0;
+      if(args){handle=Rd32(args);enabled=Rd32(args+4)!=0;caller_thread=Rd32(thread+4);
         const char* name=reinterpret_cast<const char*>(GPtr(thread+0x70));script.assign(name,strnlen(name,24));}
     }
   }
   f_00B57FC0_lifted(c);
-  if(handle)llmp_native::mission_route_observation().observe(script,handle,enabled,llmp_native::Clock::now());
+  if(handle)llmp_native::mission_route_observation().observe(script,handle,enabled,llmp_native::Clock::now(),llmp_native::mission_observation().launch_witness(),caller_thread);
 }
 void f_00625750(Ctx& c) {''')
     s=once(s,'void Frame() {','#include "llmp_native_frame.inc"\n\nvoid Frame() {')

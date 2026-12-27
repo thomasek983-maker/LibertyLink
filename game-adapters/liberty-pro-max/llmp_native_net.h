@@ -1888,12 +1888,12 @@ class MissionRouteObservation {
   return revision_?handle_:0;
  }
  void forget(uint32_t handle){if(handle&&handle==handle_)handle_=0;}
- void observe(std::string_view script,uint32_t handle,bool enabled,Clock::time_point now,MissionLaunchWitness launch=mission_observation().launch_witness()){
+ void observe(std::string_view script,uint32_t handle,bool enabled,Clock::time_point now,MissionLaunchWitness launch=mission_observation().launch_witness(),uint32_t caller_thread=0){
   if(!handle)return;
   if(!enabled){forget(handle);return;}
   if(hooks_&&hold_&&launch.serial&&launch.thread&&launch.candidate){
    if(launch.serial!=attempt_){reset();attempt_=launch.serial;}
-   const auto id=mission_script_id(script);handle_=id==launch.candidate?handle:0;held_candidate_=id;return;
+   const auto id=mission_script_id(script);handle_=id==launch.candidate&&caller_thread==launch.thread?handle:0;held_candidate_=id;return;
   }
   if(!hooks_||!host_||!candidate_||frame_==Clock::time_point{}||now<frame_||now-frame_>std::chrono::milliseconds(500)){handle_=0;return;}
   // An unrelated SET_ROUTE may supersede this route. Never guess its owner.
@@ -2458,8 +2458,7 @@ struct ACLWrite {
    if(hold_&&launch.serial&&launch.thread&&launch.candidate){
     if(launch.serial!=attempt_){clear();clear_startup();attempt_=launch.serial;}
     // The launched script's own thread, whatever the network is doing.
-    const bool live=owner_&&script_id==candidate_&&frame_!=Clock::time_point{}&&now>=frame_&&now-frame_<=std::chrono::milliseconds(500);
-    if(script_id!=launch.candidate||(caller_thread?caller_thread!=launch.thread:!live))return;
+    if(script_id!=launch.candidate||caller_thread!=launch.thread)return;
     refs_.erase(std::remove_if(refs_.begin(),refs_.end(),[&](const auto& r){return r.entity==entity&&r.kind==kind;}),refs_.end());
     if(refs_.size()>=mission_actor_cap)return;
     if(++serial_==0)++serial_;
@@ -2699,13 +2698,13 @@ struct ACLWrite {
    host_=h.id;epoch_=h.epoch;candidate_=candidate;revision_=revision;frame_=now;
   }
   void forget(uint32_t h){if(h)refs_.erase(std::remove_if(refs_.begin(),refs_.end(),[&](const auto& x){return x.handle==h;}),refs_.end());}
-  void observe(std::string_view script,uint32_t handle,Pose expected,Clock::time_point now,MissionLaunchWitness launch=mission_observation().launch_witness()){
+  void observe(std::string_view script,uint32_t handle,Pose expected,Clock::time_point now,MissionLaunchWitness launch=mission_observation().launch_witness(),uint32_t caller_thread=0){
    if(!handle)return;
    // A reused native handle must never retain old mission identity, even if the new script is unrelated.
    forget(handle);
    if(hooks_&&hold_&&launch.serial&&launch.thread&&launch.candidate){
     if(launch.serial!=attempt_){clear();attempt_=launch.serial;}
-    if(mission_script_id(script)!=launch.candidate||!valid(expected)||expected.h!=0||expected.car||expected.owner||expected.seat||refs_.size()>=mission_coordinate_cap)return;
+    if(mission_script_id(script)!=launch.candidate||caller_thread!=launch.thread||!valid(expected)||expected.h!=0||expected.car||expected.owner||expected.seat||refs_.size()>=mission_coordinate_cap)return;
     held_candidate_=launch.candidate;if(++serial_==0)++serial_;refs_.push_back({handle,serial_,expected});return;
    }
    if(!hooks_||!host_||!candidate_||mission_script_id(script)!=candidate_||frame_==Clock::time_point{}||now<frame_||now-frame_>std::chrono::milliseconds(500)||!valid(expected)||expected.h!=0||expected.car||expected.owner||expected.seat||refs_.size()>=mission_coordinate_cap)return;
