@@ -40,6 +40,7 @@ func availableDriverSeats(owner uint64, kind uint32, peers map[string]nativePeer
 		if q.id != owner {
 			continue
 		}
+		if q.held{return driverSeatMap{}, false}
 		qc, qo, qs := vehicle(q.data[:])
 		if qc != kind || qo != owner || qs != 0 || q.identified && q.instance == 0 {
 			return driverSeatMap{}, false
@@ -184,6 +185,7 @@ func rejectReservedPassenger(p *nativePeer, peers map[string]nativePeer, world m
 }
 func clearReservedPassengerClaims(peers map[string]nativePeer, world map[uint64]WorldEntity, host storyHost, now time.Time) {
 	for key, p := range peers {
+		if p.held{continue}
 		_, _, seat := vehicle(p.data[:])
 		if seat == 0 {
 			continue

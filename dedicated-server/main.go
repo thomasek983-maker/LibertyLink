@@ -29,7 +29,10 @@ type nativePeer struct {
  id uint64
  seq uint32
  data [nativePacket]byte
- seen time.Time
+ seen time.Time // current real pose; zero while held, never renewed by lease
+ leaseSeen time.Time
+ held bool
+ heldPoseSeq,leaseSeq uint32
  worldSeq uint32
  worldSeqSeen bool
  worldChunkCount uint16
@@ -52,6 +55,22 @@ type nativePeer struct {
  reportedVehicle bool // raw accepted LLN3 claim, before seat arbitration
  identified bool
  extensionsSeen time.Time
+}
+// A held membership reserves the registered ID/endpoint but is not a pose.
+func peerLeaseLive(p nativePeer, now time.Time) bool {
+ t:=p.seen;if p.held{t=p.leaseSeen};return !t.IsZero()&&!now.Before(t)&&now.Sub(t)<=nativeTTL
+}
+const nativeLeaseSize=32
+const nativeLeaseUp="LLN3KU00"
+const nativeLeaseDown="LLN3KD00"
+func acceptNativeLease(p *nativePeer,b []byte,inc uint64,now time.Time)bool{
+ if len(b)!=nativeLeaseSize||string(b[:8])!=nativeLeaseUp||!peerLeaseLive(*p,now)||p.id!=binary.BigEndian.Uint64(b[8:16])||inc==0||inc!=binary.BigEndian.Uint64(b[16:24]){return false}
+ poseSeq,leaseSeq:=binary.BigEndian.Uint32(b[24:28]),binary.BigEndian.Uint32(b[28:32]);if leaseSeq==0||p.leaseSeq!=0&&!nativeNewer(leaseSeq,p.leaseSeq){return false}
+ watermark:=p.seq;if p.held{watermark=p.heldPoseSeq}
+ if poseSeq!=watermark&&!nativeNewer(poseSeq,watermark){return false}
+ if p.held&&now.Sub(p.leaseSeen)<100*time.Millisecond{return false}
+ p.held=true;p.heldPoseSeq=poseSeq;p.leaseSeq=leaseSeq;p.leaseSeen=now;p.seen=time.Time{}
+ return true
 }
 func localIP(s string) bool {
  ip:=net.ParseIP(s)
@@ -83,7 +102,7 @@ func acceptPassenger(p *nativePeer, peers map[string]nativePeer){
  driver:=false
  conflict:=false
  for _,q:=range peers{
-  if q.id==p.id{continue}
+  if q.id==p.id||q.held{continue}
   qc,qo,qs:=vehicle(q.data[:])
   if q.id==owner&&qo==owner&&qc==car&&qs==0{driver=true}
   if qo==owner&&qs==seat&&qc==car{conflict=true}
@@ -98,11 +117,12 @@ func acceptPassenger(p *nativePeer, peers map[string]nativePeer){
 // Preserve original pose/sequence; never fabricate a client sequence.
 func clearOrphanPassengerClaims(peers map[string]nativePeer) {
  for key,p:=range peers{
+  if p.held{continue}
   car,owner,seat:=vehicle(p.data[:])
   if car==0||seat==0{continue}
   validDriver:=false
   for _,q:=range peers{
-   if q.id!=owner{continue}
+   if q.id!=owner||q.held{continue}
    qc,qo,qs:=vehicle(q.data[:])
    if qc==car&&qo==owner&&qs==0{validDriver=true}
    break
@@ -216,7 +236,7 @@ func updateStoryHost(h *storyHost,local net.IP,p nativePeer,id uint64,active boo
 // Keep the sequence watermark on the registered peer, not the ephemeral
 // story state. A stale packet cannot revive an expired host heartbeat.
 func applyStorySample(h *storyHost,local net.IP,p *nativePeer,id uint64,active bool,sequence uint32,sequenced bool,now time.Time)bool{
- if id==0||p.id!=id||p.address==nil||!p.address.IP.Equal(local)||now.Sub(p.seen)>nativeTTL{return false}
+ if id==0||p.id!=id||p.address==nil||!p.address.IP.Equal(local)||!peerLeaseLive(*p,now)||p.held&&(!sequenced||h.id!=p.id||h.endpoint!=p.address.String()){return false}
  if !sequenced{if p.storySeqSeen{return false};return updateStoryHost(h,local,*p,id,active,now)}
  if h.id!=0&&h.id!=id&&now.Sub(h.seen)<=nativeTTL{return false}
  // A verified registered host edge is not rounded down to heartbeat spacing.
@@ -250,7 +270,7 @@ func syncMissionCandidate(m *hostMissionCandidate,host storyHost,now time.Time){
 }
 func applyMissionCandidate(m *hostMissionCandidate,host storyHost,p nativePeer,s missionCandidateSample,now time.Time)bool{
  syncMissionCandidate(m,host,now)
- if !host.active||host.id==0||host.id!=p.id||s.id!=p.id||s.epoch!=host.epoch||p.address==nil||p.address.String()!=host.endpoint||now.Sub(host.seen)>nativeTTL||now.Sub(p.seen)>nativeTTL||s.candidate>maxMissionCandidate{return false}
+ if !host.active||host.id==0||host.id!=p.id||s.id!=p.id||s.epoch!=host.epoch||p.address==nil||p.address.String()!=host.endpoint||now.Sub(host.seen)>nativeTTL||!peerLeaseLive(p,now)||s.candidate>maxMissionCandidate{return false}
  if m.sequenceSeen&&(!nativeNewer(s.seq,m.sequence)||now.Sub(m.seen)<250*time.Millisecond){return false}
  if !m.sequenceSeen||m.candidate!=s.candidate{m.advanceRevision()}
  m.sequence,m.sequenceSeen,m.candidate,m.seen=s.seq,true,s.candidate,now
@@ -445,7 +465,7 @@ func nativeServeCount(c *net.UDPConn,count *atomic.Int32)error{
   n,a,e:=c.ReadFromUDP(buf[:])
   now:=time.Now()
   expiredPeer:=false
-  for k,p:=range peers{if now.Sub(p.seen)>nativeTTL{delete(peers,k);chat.UnregisterPlayer(p.id);removeWorldOwner(world,p.id,now);expiredPeer=true}}
+  for k,p:=range peers{if !peerLeaseLive(p,now){delete(peers,k);chat.UnregisterPlayer(p.id);removeWorldOwner(world,p.id,now);expiredPeer=true}}
   if expiredPeer{clearOrphanPassengerClaims(peers);snapshotClock.request()}
   chat.Tick()
   if expireWorldEntities(world,peers,now){snapshotClock.request()}
@@ -481,6 +501,26 @@ func nativeServeCount(c *net.UDPConn,count *atomic.Int32)error{
   // may then schedule the following generation.
   flushWorld(now)
   if !localIP(a.IP.String()){continue}
+  if n==nativeLeaseSize&&string(buf[:8])==nativeLeaseUp{
+   key:=a.String();p,ok:=peers[key];if !ok{continue};wasHeld:=p.held
+   if !acceptNativeLease(&p,buf[:n],incarnation,now){continue}
+   peers[key]=p
+   if !wasHeld{
+    // Do not turn old body/seat evidence into a current observation. Retain
+    // its namespace slot and permit a real new body update after resume.
+    if body,ok:=world[p.id];ok&&body.Kind==worldPlayer&&body.Owner==p.id&&body.Op!=worldDespawn{stripDriverSeatMap(&body);body.bodyDormant=true;body.Seen=time.Time{};world[p.id]=body}
+    clearOrphanPassengerClaims(peers);clearReservedPassengerClaims(peers,world,hostStory,now);snapshotClock.request();flushWorld(now)
+   }
+   chat.TouchPlayer(p.id)
+   reply:=append([]byte(nativeLeaseDown),buf[8:n]...);_,_=c.WriteToUDP(reply,a)
+   continue
+  }
+  // Held membership may report the current native story flag/candidate only.
+  // Delayed gameplay/body/control uploads on that endpoint are not observations.
+  if p,ok:=peers[a.String()];ok&&p.held{
+   magic:="";if n>=8{magic=string(buf[:8])}
+   if magic!="LLS1UP01"&&magic!="LLS3UP00"&&magic!=nativeUp&&magic!=identifiedUp{continue}
+  }
   if n>=4&&string(buf[:4])=="LLC1"{
    if n>ChatHeaderSize+ChatMaxMessageBytes{continue}
    hdr,valid:=llc1Parse(buf[:n]);p,registered:=peers[a.String()]
@@ -538,7 +578,7 @@ func nativeServeCount(c *net.UDPConn,count *atomic.Int32)error{
    var id uint64;var active,valid bool;var sequence uint32
    if sequenced{id,active,sequence,valid=parseStorySequencedUp(buf[:n])}else{id,active,valid=parseStoryUp(buf[:n])}
    key:=a.String();p,registered:=peers[key]
-   if !valid||!registered||p.id!=id||now.Sub(p.seen)>nativeTTL{continue}
+   if !valid||!registered||p.id!=id||!peerLeaseLive(p,now){continue}
    // Echo the exact request from every registered sequenced peer, including
    // guest polls. The receipt is not a substitute for the story authority check.
    if sequenced{_,_=c.WriteToUDP(relayIncarnationPacket(id,sequence,incarnation),a)}
@@ -554,7 +594,7 @@ func nativeServeCount(c *net.UDPConn,count *atomic.Int32)error{
   }
   if n==missionCandidateSize&&string(buf[:8])=="LLS3UP00"{
    sample,valid:=parseMissionCandidate(buf[:n]);p,registered:=peers[a.String()]
-   if !valid||!registered||p.id!=sample.id||now.Sub(p.seen)>nativeTTL{continue}
+   if !valid||!registered||p.id!=sample.id||!peerLeaseLive(p,now){continue}
    priorRevision:=missionCandidate.revision
    if applyMissionCandidate(&missionCandidate,hostStory,p,sample,now){
     observeMissionResultCandidate(&result,hostStory,missionCandidate,now)
@@ -769,7 +809,7 @@ func nativeServeCount(c *net.UDPConn,count *atomic.Int32)error{
   seq:=binary.BigEndian.Uint32(buf[16:20])
   if blocked,notice:=admin.rejectPose(key,id,now);blocked{if notice!=nil{_,_=c.WriteToUDP(notice,a)};continue}
   old,found:=peers[key]
-  if found&&(id!=old.id||!nativeNewer(seq,old.seq)||now.Sub(old.seen)<15*time.Millisecond){continue}
+  if found&&(id!=old.id||!nativeNewer(seq,old.seq)||old.held&&!nativeNewer(seq,old.heldPoseSeq)||!old.held&&now.Sub(old.seen)<15*time.Millisecond){continue}
   if !found{
    if len(peers)>=nativeCap{continue}
    duplicate:=false
@@ -779,7 +819,7 @@ func nativeServeCount(c *net.UDPConn,count *atomic.Int32)error{
   }
   // Pose updates and world updates have separate sequence counters.
   p:=old
-  p.address,p.id,p.seq,p.seen=a,id,seq,now
+  p.address,p.id,p.seq,p.seen=a,id,seq,now;p.held=false;p.leaseSeen=time.Time{}
   rawCar,_,_:=vehicle(buf[:n]);p.reportedVehicle=rawCar!=0
   p.instance,p.identified=instance,identified
   copy(p.data[:],buf[:n]);copy(p.data[:8],nativeDown);retireDriverSeatOnPose(&p,old,world);rejectReservedPassenger(&p,peers,world,hostStory,now);acceptPassenger(&p,peers);peers[key]=p
@@ -790,7 +830,7 @@ func nativeServeCount(c *net.UDPConn,count *atomic.Int32)error{
   modules.copsPose(peers,world,now)
   modules.vipPose(peers,now)
   if count!=nil{count.Store(int32(len(peers)))}
-  for _,q:=range peers{_,_=c.WriteToUDP(posePacket(q,identified),a)}
+  for _,q:=range peers{if !q.held{_,_=c.WriteToUDP(posePacket(q,identified),a)}}
   snapshotClock.request()
   flushWorld(now)
  }

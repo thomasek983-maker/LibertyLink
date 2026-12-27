@@ -227,7 +227,7 @@ func restrictAmbientToHost(world map[uint64]WorldEntity,host uint64,now time.Tim
 // body identity. A dormant sample cannot refresh a recipient, grant seats,
 // combat readiness or pose; a newer valid body spawn/update can restore it.
 func registeredWorldPlayer(peers map[string]nativePeer,id uint64,now time.Time)bool{
- for _,p:=range peers{if p.id==id&&!p.seen.IsZero()&&!now.Before(p.seen)&&now.Sub(p.seen)<=nativeTTL{return true}}
+ for _,p:=range peers{if p.id==id&&peerLeaseLive(p,now){return true}}
  return false
 }
 func worldEntityIDAvailable(e WorldEntity,peers map[string]nativePeer,now time.Time)bool{
