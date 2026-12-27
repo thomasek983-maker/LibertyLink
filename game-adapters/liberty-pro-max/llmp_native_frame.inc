@@ -588,7 +588,7 @@ void LLMPNativeFrame(bool trainer_toggle,bool phone_network=false) {
       auto& observation=mission_actor_observation();
       const auto candidate=mission_observation().candidate(local_active,now);
       observation.available(true);
-      observation.frame(client.identity(),story,menu.active()&&client.connected(now)&&local_active&&!client.terminal_attempt(now),candidate,client.route_candidate_revision(candidate,now),now);
+      observation.hold(true);observation.frame(client.identity(),story,menu.active()&&client.connected(now)&&local_active&&!client.terminal_attempt(now),candidate,client.route_candidate_revision(candidate,now),now,mission_attempt().frame(natives::Find(*g_c,0x2BC64736u)!=0,local_active,mission_result_observation().local_attempt_terminal(),mission_observation().launch_witness()));
       observation.startup_frame(client.identity(),story,menu.active()&&client.connected(now)&&natives::Find(*g_c,0x2BC64736u)&&!client.terminal_attempt(now),local_active,candidate,client.route_candidate_revision(candidate,now),mission_observation().launch_witness(),now);
       if(menu.active()&&client.actors_due(now)){
         std::vector<MissionActor> actors;
@@ -641,7 +641,7 @@ void LLMPNativeFrame(bool trainer_toggle,bool phone_network=false) {
       const bool local_active=natives::Find(*g_c,0x2BC64736u)&&B(0x2BC64736u,{});
       const auto candidate=mission_observation().candidate(local_active,now);
       auto& observation=mission_route_observation();observation.available(true);const auto story=client.story(now);
-      const auto route=observation.frame(menu.active()&&client.connected(now)&&story.id==client.identity()&&local_active&&!client.terminal_attempt(now),story,candidate,client.route_candidate_revision(candidate,now),now);
+      observation.hold(true);const auto route=observation.frame(menu.active()&&client.connected(now)&&story.id==client.identity()&&local_active&&!client.terminal_attempt(now),story,candidate,client.route_candidate_revision(candidate,now),now,mission_attempt().frame(natives::Find(*g_c,0x2BC64736u)!=0,local_active,mission_result_observation().local_attempt_terminal(),mission_observation().launch_witness()));
       if(menu.active()&&client.route_due(now)){
         Pose dest{};bool present=false;
         if(route&&local_active&&client.story(now).id==client.identity()&&natives::Find(*g_c,0x590A6FF4u)&&natives::Find(*g_c,0x4C1E75DBu)&&B(0x590A6FF4,{route})){
@@ -664,7 +664,7 @@ void LLMPNativeFrame(bool trainer_toggle,bool phone_network=false) {
     if(mission_coordinates_enabled()){
       const bool local_active=natives::Find(*g_c,0x2BC64736u)&&B(0x2BC64736u,{});const auto story=client.story(now);const auto candidate=mission_observation().candidate(local_active,now);
       auto& observation=mission_coordinate_observation();observation.available(true);
-      observation.frame(menu.active()&&client.connected(now)&&story.id==client.identity()&&local_active&&!client.terminal_attempt(now)&&coordinate_read_natives,story,candidate,client.route_candidate_revision(candidate,now),now);
+      observation.hold(true);observation.frame(menu.active()&&client.connected(now)&&story.id==client.identity()&&local_active&&!client.terminal_attempt(now)&&coordinate_read_natives,story,candidate,client.route_candidate_revision(candidate,now),now,mission_attempt().frame(natives::Find(*g_c,0x2BC64736u)!=0,local_active,mission_result_observation().local_attempt_terminal(),mission_observation().launch_witness()));
       if(menu.active()&&client.coordinates_due(now)){
         auto points=observation.snapshot([&](uint32_t h,Pose& p){uint32_t display=0;return read_coordinate(h,p,display);});
         client.send_mission_coordinates(candidate,points,now);

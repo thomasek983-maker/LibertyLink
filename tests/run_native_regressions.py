@@ -43,7 +43,7 @@ NETWORK=(
 # The fault proxy uses POSIX sockets; on Windows it is not built (and not reported as passed).
 if os.name!='nt':
     PURE+=('guest_population_placement_guard_test','llv2_capability_lifetime_test')
-    NETWORK+=('relay_world_hits_integration','relay_host_world_status_loss_integration','relay_host_world_snapshot_loss_integration','relay_guest_population_gate_integration','relay_host_world_omission_guard_integration')
+    NETWORK+=("mission_attempt_hold_integration",'relay_world_hits_integration','relay_host_world_status_loss_integration','relay_host_world_snapshot_loss_integration','relay_guest_population_gate_integration','relay_host_world_omission_guard_integration')
 RESTART=("relay_acl_restart_integration","relay_acl_epoch_recovery_integration")
 FAULT=("relay_host_seat_current_cut_integration",) if os.name!="nt" else ()
 TESTS=PURE+NETWORK+RESTART+FAULT

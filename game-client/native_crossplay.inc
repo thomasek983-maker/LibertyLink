@@ -1180,7 +1180,7 @@ void llmp_native_tick() {
     const auto story=client.story(now);
     auto& observation=mission_actor_observation();
     const auto candidate=mission_observation().candidate(local_active,now);
-    observation.frame(client.identity(),story,menu.active()&&client.connected(now)&&local_active&&!client.terminal_attempt(now),candidate,client.route_candidate_revision(candidate,now),now);
+    observation.hold(true);observation.frame(client.identity(),story,menu.active()&&client.connected(now)&&local_active&&!client.terminal_attempt(now),candidate,client.route_candidate_revision(candidate,now),now,mission_attempt().frame(bool(n::handler(0x2BC64736u)),local_active,mission_result_observation().local_attempt_terminal(),mission_observation().launch_witness()));
       observation.startup_frame(client.identity(),story,menu.active()&&client.connected(now)&&n::handler(0x2BC64736u)&&!client.terminal_attempt(now),local_active,candidate,client.route_candidate_revision(candidate,now),mission_observation().launch_witness(),now);
     if(menu.active()&&client.actors_due(now)){
       std::vector<MissionActor> actors;
@@ -1230,7 +1230,7 @@ void llmp_native_tick() {
     const bool local_active=n::handler(0x2BC64736u)&&n::invoke<bool>(0x2BC64736u);
     const auto candidate=mission_observation().candidate(local_active,now);
     auto& observation=mission_route_observation();const auto story=client.story(now);
-    const auto route=observation.frame(menu.active()&&client.connected(now)&&story.id==client.identity()&&local_active&&!client.terminal_attempt(now),story,candidate,client.route_candidate_revision(candidate,now),now);
+    observation.hold(true);const auto route=observation.frame(menu.active()&&client.connected(now)&&story.id==client.identity()&&local_active&&!client.terminal_attempt(now),story,candidate,client.route_candidate_revision(candidate,now),now,mission_attempt().frame(bool(n::handler(0x2BC64736u)),local_active,mission_result_observation().local_attempt_terminal(),mission_observation().launch_witness()));
     if(menu.active()&&client.route_due(now)){
       Pose dest{};bool present=false;
       if(route&&n::handler(0x590A6FF4u)&&n::handler(0x4C1E75DBu)&&n::invoke<bool>(0x590A6FF4u,route)){
@@ -1252,7 +1252,7 @@ void llmp_native_tick() {
   if(mission_coordinates_enabled()){
     const bool local_active=n::handler(0x2BC64736u)&&n::invoke<bool>(0x2BC64736u);const auto story=client.story(now);const auto candidate=mission_observation().candidate(local_active,now);
     auto& observation=mission_coordinate_observation();
-    observation.frame(menu.active()&&client.connected(now)&&story.id==client.identity()&&local_active&&!client.terminal_attempt(now)&&coordinate_read_natives,story,candidate,client.route_candidate_revision(candidate,now),now);
+    observation.hold(true);observation.frame(menu.active()&&client.connected(now)&&story.id==client.identity()&&local_active&&!client.terminal_attempt(now)&&coordinate_read_natives,story,candidate,client.route_candidate_revision(candidate,now),now,mission_attempt().frame(bool(n::handler(0x2BC64736u)),local_active,mission_result_observation().local_attempt_terminal(),mission_observation().launch_witness()));
     if(menu.active()&&client.coordinates_due(now)){
       auto points=observation.snapshot([&](uint32_t h,Pose& p){uint32_t display=0;return read_coordinate(h,p,display);});
       client.send_mission_coordinates(candidate,points,now);

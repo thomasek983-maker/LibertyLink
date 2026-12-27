@@ -1006,6 +1006,23 @@ class MissionObservation {
  }
 };
 inline MissionObservation& mission_observation(){static MissionObservation o;return o;}
+// One engine attempt at a mission: the exact successful launch by main (serial
+// and thread), until this game itself reports the mission over. It outlives
+// what says nothing about the mission: a paused or stalled frame, a lost relay,
+// a new story epoch. A script creates its blips once, so whatever is dropped in
+// such a moment never comes back. Zero: no such proof, or the attempt is over.
+class MissionAttempt {
+ uint32_t serial_=0,over_=0;bool active_=false;
+public:
+ uint32_t frame(bool known,bool active,bool terminal,const MissionLaunchWitness& w){
+  if(!w.serial||!w.candidate||!w.thread)return 0;
+  if(w.serial!=serial_){serial_=w.serial;active_=false;}
+  if(terminal||(known&&!active&&active_))over_=serial_;
+  if(known&&active)active_=true;
+  return over_==serial_?0:serial_;
+ }
+};
+inline MissionAttempt& mission_attempt(){static MissionAttempt v;return v;}
 // The read-only native reports whether the game's completion presentation is playing.
 inline constexpr uint32_t mission_complete_playing_native=0x6C3B5917u;
 enum class MissionCue { NoChange, Unavailable, Idle, Playing };
@@ -1854,21 +1871,30 @@ inline bool route_hints_enabled(){const char* v=std::getenv("LLMP_SYNC_MISSION_R
 // frame interruption or native removal requires a new actual SET_ROUTE call.
 class MissionRouteObservation {
  uint64_t host_=0;uint32_t epoch_=0,handle_=0,revision_=0;uint8_t candidate_=0;
- Clock::time_point frame_{};bool hooks_=false;
+ Clock::time_point frame_{};bool hooks_=false,hold_=false;uint32_t attempt_=0;uint8_t held_candidate_=0;
+ void park(){host_=0;epoch_=revision_=0;candidate_=0;frame_={};}
+ void lose(){if(attempt_)park();else reset();}
  public:
- void reset(){host_=0;epoch_=handle_=revision_=0;candidate_=0;frame_={};}
+ void hold(bool on){hold_=on;if(!on)attempt_=0;}
+ void reset(){park();handle_=attempt_=0;held_candidate_=0;}
  void available(bool b){hooks_=b;if(!b)reset();}
- uint32_t frame(bool allowed,const HostStoryState& h,uint8_t candidate,uint32_t revision,Clock::time_point now){
-  if(!hooks_||!allowed||!h.id||!h.active||!h.epoch||!candidate){reset();return 0;}
+ uint32_t frame(bool allowed,const HostStoryState& h,uint8_t candidate,uint32_t revision,Clock::time_point now,uint32_t attempt=0){
+  if(hold_&&attempt!=attempt_){reset();attempt_=attempt;}
+  if(!hooks_||!allowed||!h.id||!h.active||!h.epoch||!candidate){lose();return 0;}
   if(host_!=h.id||epoch_!=h.epoch||candidate_!=candidate||
-    (revision_&&revision_!=revision)||frame_==Clock::time_point{}||now<frame_||now-frame_>std::chrono::milliseconds(500))reset();
+    (revision_&&revision_!=revision)||frame_==Clock::time_point{}||now<frame_||now-frame_>std::chrono::milliseconds(500))lose();
+  if(attempt_&&handle_&&held_candidate_!=candidate)handle_=0;
   host_=h.id;epoch_=h.epoch;candidate_=candidate;revision_=revision;frame_=now;
   return revision_?handle_:0;
  }
  void forget(uint32_t handle){if(handle&&handle==handle_)handle_=0;}
- void observe(std::string_view script,uint32_t handle,bool enabled,Clock::time_point now){
+ void observe(std::string_view script,uint32_t handle,bool enabled,Clock::time_point now,MissionLaunchWitness launch=mission_observation().launch_witness()){
   if(!handle)return;
   if(!enabled){forget(handle);return;}
+  if(hooks_&&hold_&&launch.serial&&launch.thread&&launch.candidate){
+   if(launch.serial!=attempt_){reset();attempt_=launch.serial;}
+   const auto id=mission_script_id(script);handle_=id==launch.candidate?handle:0;held_candidate_=id;return;
+  }
   if(!hooks_||!host_||!candidate_||frame_==Clock::time_point{}||now<frame_||now-frame_>std::chrono::milliseconds(500)){handle_=0;return;}
   // An unrelated SET_ROUTE may supersede this route. Never guess its owner.
   handle_=mission_script_id(script)==candidate_?handle:0;
@@ -2378,12 +2404,20 @@ struct ACLWrite {
    if(w.serial!=staged_launch_.serial||w.candidate!=staged_launch_.candidate||w.thread!=staged_launch_.thread||w.seen!=staged_launch_.seen||now<staged_launch_.seen||now-staged_launch_.seen>std::chrono::seconds(2)){clear_startup();return false;}
    return true;
   }
-  void clear(){owner_=0;epoch_=revision_=0;candidate_=0;frame_={};refs_.clear();}
+  bool hold_=false,bound_=false;uint32_t attempt_=0;
+  void park(){owner_=0;epoch_=revision_=0;candidate_=0;frame_={};}
+  void clear(){park();refs_.clear();attempt_=0;bound_=false;}
+  void lose(){if(attempt_)park();else clear();}
  public:
+  // Keep what the current attempt's own script created while nothing may be
+  // published; frame() exposes it again only under fresh authority.
+  void hold(bool on){hold_=on;if(!on)attempt_=0;}
   void available(bool b){hooks_=b;if(!b){clear();clear_startup();}}
-  void frame(uint64_t own,const HostStoryState& h,bool allowed,uint8_t candidate,uint32_t revision,Clock::time_point now){
-   if(!hooks_||!allowed||!own||h.id!=own||!h.active||!h.epoch||!candidate){clear();return;}
-   if(owner_!=own||epoch_!=h.epoch||candidate_!=candidate||(revision_&&revision_!=revision)||frame_==Clock::time_point{}||now<frame_||now-frame_>std::chrono::milliseconds(500))clear();
+  void frame(uint64_t own,const HostStoryState& h,bool allowed,uint8_t candidate,uint32_t revision,Clock::time_point now,uint32_t attempt=0){
+   if(hold_&&attempt!=attempt_){clear();attempt_=attempt;}
+   if(!hooks_||!allowed||!own||h.id!=own||!h.active||!h.epoch||!candidate){lose();return;}
+   if(owner_!=own||epoch_!=h.epoch||candidate_!=candidate||(revision_&&revision_!=revision)||frame_==Clock::time_point{}||now<frame_||now-frame_>std::chrono::milliseconds(500))lose();
+   if(attempt_){refs_.erase(std::remove_if(refs_.begin(),refs_.end(),[&](const auto& r){return r.candidate!=candidate;}),refs_.end());bound_|=revision!=0;}
    owner_=own;epoch_=h.epoch;candidate_=candidate;revision_=revision;frame_=now;
   }
   // Initial script blips can be allocated before its first WAIT and before
@@ -2421,6 +2455,17 @@ struct ACLWrite {
    forget(blip);
    if(!hooks_||!entity||(kind!=ActorPed&&kind!=ActorCar))return;
    const auto script_id=mission_script_id(script);
+   if(hold_&&launch.serial&&launch.thread&&launch.candidate){
+    if(launch.serial!=attempt_){clear();clear_startup();attempt_=launch.serial;}
+    // The launched script's own thread, whatever the network is doing.
+    const bool live=owner_&&script_id==candidate_&&frame_!=Clock::time_point{}&&now>=frame_&&now-frame_<=std::chrono::milliseconds(500);
+    if(script_id!=launch.candidate||(caller_thread?caller_thread!=launch.thread:!live))return;
+    refs_.erase(std::remove_if(refs_.begin(),refs_.end(),[&](const auto& r){return r.entity==entity&&r.kind==kind;}),refs_.end());
+    if(refs_.size()>=mission_actor_cap)return;
+    if(++serial_==0)++serial_;
+    // Created before the relay ever confirmed this attempt: visual only.
+    refs_.push_back({serial_,entity,blip,kind,script_id,!bound_});return;
+   }
    if(!owner_||script_id!=candidate_||frame_==Clock::time_point{}||now<frame_||now-frame_>std::chrono::milliseconds(500)){
     if(!track_launch(launch,now)||!script_id||script_id!=staged_launch_.candidate||!caller_thread||caller_thread!=staged_launch_.thread)return;
     staged_.erase(std::remove_if(staged_.begin(),staged_.end(),[&](const auto& r){return r.entity==entity&&r.kind==kind;}),staged_.end());
@@ -2639,20 +2684,30 @@ struct ACLWrite {
  class MissionCoordinateObservation {
   struct Ref {uint32_t handle=0,serial=0;Pose expected{};};
   uint64_t host_=0;uint32_t epoch_=0,revision_=0,serial_=0;uint8_t candidate_=0;bool hooks_=false;
-  Clock::time_point frame_{};std::vector<Ref> refs_;
-  void clear(){host_=0;epoch_=revision_=0;candidate_=0;frame_={};refs_.clear();}
+  Clock::time_point frame_{};std::vector<Ref> refs_;bool hold_=false;uint32_t attempt_=0;uint8_t held_candidate_=0;
+  void park(){host_=0;epoch_=revision_=0;candidate_=0;frame_={};}
+  void clear(){park();refs_.clear();attempt_=0;held_candidate_=0;}
+  void lose(){if(attempt_)park();else clear();}
  public:
+  void hold(bool on){hold_=on;if(!on)attempt_=0;}
   void available(bool b){hooks_=b;if(!b)clear();}
-  void frame(bool allowed,const HostStoryState& h,uint8_t candidate,uint32_t revision,Clock::time_point now){
-   if(!hooks_||!allowed||!h.id||!h.epoch||!h.active||!candidate){clear();return;}
-   if(host_!=h.id||epoch_!=h.epoch||candidate_!=candidate||(revision_&&revision_!=revision)||frame_==Clock::time_point{}||now<frame_||now-frame_>std::chrono::milliseconds(500))clear();
+  void frame(bool allowed,const HostStoryState& h,uint8_t candidate,uint32_t revision,Clock::time_point now,uint32_t attempt=0){
+   if(hold_&&attempt!=attempt_){clear();attempt_=attempt;}
+   if(!hooks_||!allowed||!h.id||!h.epoch||!h.active||!candidate){lose();return;}
+   if(host_!=h.id||epoch_!=h.epoch||candidate_!=candidate||(revision_&&revision_!=revision)||frame_==Clock::time_point{}||now<frame_||now-frame_>std::chrono::milliseconds(500))lose();
+   if(attempt_&&held_candidate_!=candidate)refs_.clear();
    host_=h.id;epoch_=h.epoch;candidate_=candidate;revision_=revision;frame_=now;
   }
   void forget(uint32_t h){if(h)refs_.erase(std::remove_if(refs_.begin(),refs_.end(),[&](const auto& x){return x.handle==h;}),refs_.end());}
-  void observe(std::string_view script,uint32_t handle,Pose expected,Clock::time_point now){
+  void observe(std::string_view script,uint32_t handle,Pose expected,Clock::time_point now,MissionLaunchWitness launch=mission_observation().launch_witness()){
    if(!handle)return;
    // A reused native handle must never retain old mission identity, even if the new script is unrelated.
    forget(handle);
+   if(hooks_&&hold_&&launch.serial&&launch.thread&&launch.candidate){
+    if(launch.serial!=attempt_){clear();attempt_=launch.serial;}
+    if(mission_script_id(script)!=launch.candidate||!valid(expected)||expected.h!=0||expected.car||expected.owner||expected.seat||refs_.size()>=mission_coordinate_cap)return;
+    held_candidate_=launch.candidate;if(++serial_==0)++serial_;refs_.push_back({handle,serial_,expected});return;
+   }
    if(!hooks_||!host_||!candidate_||mission_script_id(script)!=candidate_||frame_==Clock::time_point{}||now<frame_||now-frame_>std::chrono::milliseconds(500)||!valid(expected)||expected.h!=0||expected.car||expected.owner||expected.seat||refs_.size()>=mission_coordinate_cap)return;
    if(++serial_==0)++serial_;
    refs_.push_back({handle,serial_,expected});
