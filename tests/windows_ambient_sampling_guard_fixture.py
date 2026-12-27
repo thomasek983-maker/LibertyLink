@@ -31,7 +31,7 @@ namespace fixture_log{template<class... Args>void info(const char*,Args...){}}
 static int missing=0, pedQueries=0, carQueries=0;
 struct Entity{uint32_t model=0;Pose p={};bool mission=false,human=false,dead=false,seated=false;unsigned reads=0;bool change=false;unsigned modelReads=0;bool changeModel=false;};
 static std::map<int,Entity> peds,cars;
-static std::vector<int> pedList,carList;static TrafficDrivers traffic_drivers;static struct{bool natives()const{return true;}uint64_t scope(uint32_t)const{return 0;}std::optional<uint32_t> driver(uint32_t)const{return std::nullopt;}uint32_t make(uint32_t)const{assert(false);return 0;}uint32_t model(uint32_t,uint32_t)const{return 0;}void prepare(uint32_t)const{assert(false);}void drop(uint32_t)const{assert(false);}} traffic_driver_ops;
+static std::vector<int> pedList,carList;static TrafficDrivers traffic_drivers;static struct{bool natives()const{return true;}uint64_t scope(uint32_t)const{return 0;}std::optional<uint32_t> driver(uint32_t)const{return std::nullopt;}bool streaming(uint32_t)const{return false;}uint32_t make(uint32_t,uint32_t)const{assert(false);return 0;}uint32_t model(uint32_t,uint32_t)const{return 0;}void prepare(uint32_t)const{assert(false);}void drop(uint32_t)const{assert(false);}} traffic_driver_ops;
 namespace n {
 using Ped=int;using Vehicle=int;struct Vector3{float x,y,z;};
 bool handler(uint32_t h){return h!=uint32_t(missing);}

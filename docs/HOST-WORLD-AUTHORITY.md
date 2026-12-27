@@ -282,6 +282,16 @@ commit they were sent for. `LLN3UP01`/`DN01` is LLN3 plus the number of the
 driver's physical car. Passenger seats are valid only for exactly that number,
 also between two cars of one model.
 
+## Who drives the host's cars (LLW2ST00/LLW2SD00)
+
+With each cut the host names the driver of every moving vehicle: the vehicle's
+network ID of that cut, the host's own number for the person and the exact model.
+The relay repeats a list only complete, only for the commit it belongs to and
+only if all its vehicles are in that cut. The guest seats exactly that model
+(`CREATE_CHAR_INSIDE_CAR`), replaces the person when the number changes and
+removes them when the host reports nobody. While the list is unknown nothing is
+invented. The packet has room for passengers; they are not read or shown yet.
+
 ## Guest's own population (`LLMP_SYNC_THIN_GUEST_POPULATION=1`)
 
 Off by default in both launchers until its proof is reviewed and seen in the

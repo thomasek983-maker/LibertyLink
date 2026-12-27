@@ -728,6 +728,32 @@ inline bool parse_host_world_region(const uint8_t* b,size_t n,uint64_t own,HostW
  float* v[]={&r.x,&r.y,&r.z,&r.radius};for(int i=0;i<4;++i){const uint32_t w=host_world_u32(b+44+4*i);std::memcpy(v[i],&w,4);}
  if(!r.inc||!r.host||r.host==own||!r.epoch||!r.commit||!valid_host_world_region(r))return false;out=r;return true;
 }
+// LLW2 seats (optional like the region): who sits in the vehicles of one cut.
+// vehicle is the stable network ID of that same cut, serial the host's number
+// for this very person, model their exact appearance, seat 0 the driver. A
+// vehicle that is not listed has nobody the host may show, not "unknown".
+struct HostSeat{uint64_t vehicle=0;uint32_t serial=0,model=0;uint8_t seat=0;friend bool operator==(const HostSeat&,const HostSeat&)=default;};
+inline constexpr size_t host_seat_up_header=36,host_seat_down_header=44,host_seat_record=20,host_seat_per_packet=56,host_seat_max=224;
+struct HostSeatRoster{uint64_t inc=0,host=0;uint32_t epoch=0,commit=0;uint8_t chunks=0,mask=0;std::array<std::vector<HostSeat>,4> parts{};Clock::time_point seen{};
+ bool complete()const{return chunks&&mask==uint8_t((1u<<chunks)-1u);}};
+inline bool valid_host_seat(const HostSeat& s){return s.vehicle&&s.serial&&s.model>0xffffu&&s.seat<=8;}
+inline std::vector<std::vector<uint8_t>> host_seat_upload(uint64_t host,uint64_t inc,uint32_t epoch,uint32_t seq,const std::vector<HostSeat>& seats){
+ if(!host||!inc||!epoch||!seq||seats.size()>host_seat_max||!std::all_of(seats.begin(),seats.end(),valid_host_seat))return {};
+ const size_t chunks=std::max<size_t>(1,(seats.size()+host_seat_per_packet-1)/host_seat_per_packet);std::vector<std::vector<uint8_t>> out;
+ for(size_t c=0;c<chunks;++c){const size_t first=c*host_seat_per_packet,last=std::min(first+host_seat_per_packet,seats.size());std::vector<uint8_t> b(host_seat_up_header+(last-first)*host_seat_record);
+  std::memcpy(b.data(),"LLW2ST00",8);put64(b.data()+8,host);put64(b.data()+16,inc);host_world_put32(b.data()+24,epoch);host_world_put32(b.data()+28,seq);put16(b.data()+32,uint16_t(last-first));b[34]=uint8_t(c);b[35]=uint8_t(chunks);
+  for(size_t i=first;i<last;++i){auto* r=b.data()+host_seat_up_header+(i-first)*host_seat_record;put64(r,seats[i].vehicle);host_world_put32(r+8,seats[i].serial);host_world_put32(r+12,seats[i].model);r[16]=seats[i].seat;}
+  out.push_back(std::move(b));}
+ return out;
+}
+struct HostSeatPart{uint64_t inc=0,host=0;uint32_t epoch=0,commit=0;uint8_t index=0,chunks=0;std::vector<HostSeat> seats;};
+inline bool parse_host_seats(const uint8_t* b,size_t n,uint64_t own,HostSeatPart& out){
+ if(n<host_seat_down_header||std::memcmp(b,"LLW2SD00",8)||!own||get64(b+8)!=own||(n-host_seat_down_header)%host_seat_record)return false;
+ HostSeatPart p{};p.inc=get64(b+16);p.host=get64(b+24);p.epoch=host_world_u32(b+32);p.commit=host_world_u32(b+36);const size_t count=get16(b+40);p.index=b[42];p.chunks=b[43];
+ if(!p.inc||!p.host||p.host==own||!p.epoch||!p.commit||!p.chunks||p.chunks>4||p.index>=p.chunks||count!=(n-host_seat_down_header)/host_seat_record||count>host_seat_per_packet)return false;
+ for(size_t i=0;i<count;++i){const auto* r=b+host_seat_down_header+i*host_seat_record;HostSeat s{get64(r),host_world_u32(r+8),host_world_u32(r+12),r[16]};if(!valid_host_seat(s)||r[17]||r[18]||r[19])return false;p.seats.push_back(s);}
+ out=std::move(p);return true;
+}
 // Guest: the newest host cut it holds completely, with the region it covers.
 struct HostWorldCoverage{uint32_t commit=0;uint16_t flags=0;HostWorldRegion region{};std::vector<WorldEntity> records;};
 // LLW2 guest receipt: what a guest holds of the host's current cut. Only the
@@ -1156,12 +1182,13 @@ class AmbientVehicleWitness {
   return identify()&&after.valid()&&after.primary==desired.primary&&after.secondary==desired.secondary&&close_dirt(after.dirt)?ParkedAppearanceEffect::Confirmed:ParkedAppearanceEffect::Unconfirmed;
  }
 };
-// Visible local drivers are generic game visuals, not host identities. Keep
+// The person the host sees at the wheel: exact model, and replaced when the host
+// reports another person (serial). Nobody is invented when that is unknown. Keep
 // ownership bound to a tracked network car generation and current native
 // model/seat/pose readback. A gap or uncertainty loses authority permanently
 // for that allocation; an occupied unproven seat is never masked as empty.
 class TrafficDrivers {
- struct Entry{uint64_t scope=0;uint32_t ped=0,model=0;Clock::time_point attempt{},verified{};};
+ struct Entry{uint64_t scope=0;uint32_t ped=0,model=0,serial=0;Clock::time_point attempt{},verified{};};
  std::unordered_map<uint32_t,Entry> cars_;
  static constexpr auto continuity=std::chrono::milliseconds(250);
  template<class Ops> bool check(uint32_t car,Entry& e,Clock::time_point now,Ops& ops){
@@ -1170,7 +1197,7 @@ class TrafficDrivers {
   const auto again=ops.driver(car);if(!again||*again!=e.ped||ops.scope(car)!=e.scope)return false;
   e.verified=now;return true;
  }
- static void clear_ped(Entry& e){e.ped=e.model=0;e.verified={};}
+ static void clear_ped(Entry& e){e.ped=e.model=e.serial=0;e.verified={};}
 public:
  void forget(uint32_t car){cars_.erase(car);}
  template<class Ops> bool is(uint32_t car,uint32_t ped,Clock::time_point now,Ops& ops){
@@ -1181,18 +1208,24 @@ public:
   if(!ped)return false;for(auto& item:cars_)if(item.second.ped==ped)return is(item.first,ped,now,ops);return false;
  }
  size_t count()const{return size_t(std::count_if(cars_.begin(),cars_.end(),[](const auto& c){return c.second.ped!=0;}));}
- template<class Ops> void seat(uint32_t car,Clock::time_point now,Ops& ops){
+ // who: nullopt = unknown now, keep the present driver; serial 0 = nobody.
+ template<class Ops> void seat(uint32_t car,const std::optional<HostSeat>& who,Clock::time_point now,Ops& ops){
   const auto scope=car&&ops.natives()?ops.scope(car):0;if(!scope){forget(car);return;}
   auto& e=cars_[car];if(e.scope!=scope)e={};e.scope=scope;
-  if(e.ped){if(check(car,e,now,ops))return;clear_ped(e);}
+  if(e.ped){
+   if(!check(car,e,now,ops))clear_ped(e);
+   else if(!who||who->serial==e.serial)return;
+   else{ops.drop(e.ped);clear_ped(e);e.attempt={};return;} // the next one is seated after the seat reads empty
+  }
+  if(!who||!who->serial||who->seat)return;
   if(e.attempt!=Clock::time_point{}&&now>=e.attempt&&now-e.attempt<std::chrono::seconds(2))return;
   e.attempt=now;const auto before=ops.driver(car);if(!before||*before||ops.scope(car)!=scope)return;
-  const uint32_t ped=ops.make(car);if(!ped)return;
-  const auto after=ops.driver(car);const uint32_t model=after&&*after==ped?ops.model(car,ped):0;
+  const uint32_t ped=ops.make(car,who->model);if(!ped){if(ops.streaming(who->model))e.attempt={};return;}
+  const auto after=ops.driver(car);uint32_t model=after&&*after==ped?ops.model(car,ped):0;if(model!=who->model)model=0;
   // An unproven/misplaced returned handle is abandoned, never deleted or
   // mutated merely because it exists. Recheck scope and seat before prepare.
   const auto again=ops.driver(car);if(!model||!again||*again!=ped||ops.scope(car)!=scope)return;
-  e.ped=ped;e.model=model;e.verified=now;
+  e.ped=ped;e.model=model;e.serial=who->serial;e.verified=now;
   if(!check(car,e,now,ops)){clear_ped(e);return;}ops.prepare(ped);
   if(!check(car,e,now,ops))clear_ped(e);
  }
@@ -2583,7 +2616,7 @@ class Client {
  // kept for the last few rounds. Only a complete snapshot with a binding
  // naming exactly its records can be acknowledged.
  struct CompleteSnapshot{uint32_t seq=0;std::unordered_map<uint64_t,WorldEntity> records;};
- std::vector<WorldEntity> snapshot_batch_;std::array<CompleteSnapshot,4> complete_snapshots_{};std::array<HostWorldBinding,8> host_world_bindings_{};std::array<HostWorldRegion,8> host_world_regions_{};
+ std::vector<WorldEntity> snapshot_batch_;std::array<CompleteSnapshot,4> complete_snapshots_{};std::array<HostWorldBinding,8> host_world_bindings_{};std::array<HostWorldRegion,8> host_world_regions_{};std::array<HostSeatRoster,8> host_seat_rosters_{};std::vector<HostSeat> host_seats_out_;
  HostMissionCandidate host_mission_candidate{},result_candidate_witness{};uint32_t mission_seq=0;
  HostMissionCue host_mission_cue{};uint32_t cue_seq=0;Clock::time_point cue_sent{};
  HostWaypoint host_waypoint{};uint32_t waypoint_seq=0;
@@ -2993,7 +3026,7 @@ class Client {
   }
   chat_.reset();social_.reset();
   kicked_=false;kick_pending_={};kick_confirmed_={};kick_sent_=kick_confirmed_at_={};kick_sequence_=0;
-  own=0;seq=ack_seq=world_seq=story_seq=0;sent=attempt=ack=world_sent=nickname_sent=mission_sent=waypoint_sent=environment_sent=environment_requested={};host_environment={};environment_seq=0;environment_nonce_=0;environment_published=false;observed_wanted={};wanted_seq=0;wanted_sent={};wanted_published=false;modules_={};modules_seq=0;modules_sent={};cargo_handle_=cargo_model_=cargo_generation_=cargo_sent_seq_=0;cargo_announced_=false;taxi_generation_.reset();taxi_sent_seq_=0;human_previous_={};human_sent_seq_=0;acl_={};acl_write_={};acl_seq=0;acl_sent={};host_story={};story_samples_={};relay_incarnation_={};host_world_={};host_world_regions_={};vehicle_identity_={};vehicle_identity_asked_={};host_world_receipts_={};host_world_acked_={};host_world_ack_seq_=0;host_cars_={};snapshot_batch_.clear();complete_snapshots_={};host_world_bindings_={};host_world_request_=host_world_upload_seq_=0;host_world_polled_=host_world_uploaded_={};host_mission_candidate={};result_candidate_witness={};mission_seq=0;host_mission_cue={};cue_seq=0;cue_sent={};host_waypoint={};waypoint_seq=0;host_route={};route_seq=0;route_sent={};host_coordinates={};coordinate_seq=0;coordinate_sent={};host_checkpoints={};checkpoint_seq=0;checkpoint_sent={};host_result={};result_sent={};verified_result_epoch_sent_=verified_result_seq_sent_=0;host_actors={};actor_age_request={};actors_sent={};actors_seq=0;reset_hits();host_scene_camera={};scene_camera_seq=0;scene_camera_sent={};peers={};world_map.clear();snapshot_window={};parked_appearance_cap_seen={};parked_appearance_cap_batch=false;world_entities.clear();local_tracks.clear();local_entity_sequence=1;acknowledged={};acknowledged_at=seat_revoked_at={};history={};rtt=-1;
+  own=0;seq=ack_seq=world_seq=story_seq=0;sent=attempt=ack=world_sent=nickname_sent=mission_sent=waypoint_sent=environment_sent=environment_requested={};host_environment={};environment_seq=0;environment_nonce_=0;environment_published=false;observed_wanted={};wanted_seq=0;wanted_sent={};wanted_published=false;modules_={};modules_seq=0;modules_sent={};cargo_handle_=cargo_model_=cargo_generation_=cargo_sent_seq_=0;cargo_announced_=false;taxi_generation_.reset();taxi_sent_seq_=0;human_previous_={};human_sent_seq_=0;acl_={};acl_write_={};acl_seq=0;acl_sent={};host_story={};story_samples_={};relay_incarnation_={};host_world_={};host_world_regions_={};host_seat_rosters_={};host_seats_out_.clear();vehicle_identity_={};vehicle_identity_asked_={};host_world_receipts_={};host_world_acked_={};host_world_ack_seq_=0;host_cars_={};snapshot_batch_.clear();complete_snapshots_={};host_world_bindings_={};host_world_request_=host_world_upload_seq_=0;host_world_polled_=host_world_uploaded_={};host_mission_candidate={};result_candidate_witness={};mission_seq=0;host_mission_cue={};cue_seq=0;cue_sent={};host_waypoint={};waypoint_seq=0;host_route={};route_seq=0;route_sent={};host_coordinates={};coordinate_seq=0;coordinate_sent={};host_checkpoints={};checkpoint_seq=0;checkpoint_sent={};host_result={};result_sent={};verified_result_epoch_sent_=verified_result_seq_sent_=0;host_actors={};actor_age_request={};actors_sent={};actors_seq=0;reset_hits();host_scene_camera={};scene_camera_seq=0;scene_camera_sent={};peers={};world_map.clear();snapshot_window={};parked_appearance_cap_seen={};parked_appearance_cap_batch=false;world_entities.clear();local_tracks.clear();local_entity_sequence=1;acknowledged={};acknowledged_at=seat_revoked_at={};history={};rtt=-1;
  }
  Client()=default;Client(const Client&)=delete;Client& operator=(const Client&)=delete;
  ~Client(){if(fd!=invalid)close_socket(fd);
@@ -3023,12 +3056,26 @@ class Client {
  // A missing feature heartbeat must not erase the identity of a moving car.
  bool vehicle_identity_ready(Clock::time_point now)const{return connected(now)&&vehicle_identity_!=Clock::time_point{}&&now>=vehicle_identity_;}
  HostWorldObservation host_world_status(Clock::time_point now=Clock::now())const{return connected(now)&&host_world_scope(host_world_,story(now),own,relay_incarnation_.value(),now)?host_world_:HostWorldObservation{};}
+ // Host: occupants of the vehicles in the cut sent next, and only in that one.
+ void host_seats(std::vector<HostSeat> seats){host_seats_out_=std::move(seats);}
+ // Guest: nullopt = the host's seats are not known now (keep what is shown);
+ // serial 0 = known, and nobody to show in that seat.
+ std::optional<HostSeat> host_seat(uint64_t vehicle,uint8_t seat,Clock::time_point now=Clock::now())const{
+  const auto o=host_world_status(now);if(!vehicle||!own||!o.incarnation||!o.host||o.host==own)return std::nullopt;
+  const HostSeatRoster* best=nullptr;
+  for(const auto& r:host_seat_rosters_)if(r.complete()&&r.inc==o.incarnation&&r.host==o.host&&r.epoch==o.epoch&&now>=r.seen&&now-r.seen<=std::chrono::seconds(1)&&(!best||int32_t(r.commit-best->commit)>0))best=&r;
+  if(!best)return std::nullopt;
+  for(const auto& part:best->parts)for(const auto& s:part)if(s.vehicle==vehicle&&s.seat==seat)return s;
+  return HostSeat{vehicle,0,0,seat};
+ }
  // Deliberately not invoked by legacy local scanners. A platform adapter must
  // supply a complete, verified host observation rather than infer it from flags.
  bool send_host_world(uint16_t flags,const std::vector<WorldEntity>& records,Clock::time_point now=Clock::now(),const HostWorldRegion& region={}){
   const auto h=story(now);const auto inc=relay_incarnation_.value();if(!connected(now)||fd==invalid||!inc||host_world_status(now).incarnation!=inc||h.id!=own||h.active||!h.epoch||(host_world_uploaded_!=Clock::time_point{}&&(now<host_world_uploaded_||now-host_world_uploaded_<std::chrono::milliseconds(100))))return false;
   const bool vitality=std::any_of(records.begin(),records.end(),tagged_ped_vitality_source);if(vitality&&!host_world_status(now).vitality)return false;
   auto batch=host_world_upload(own,inc,h.epoch,host_world_upload_seq_+1,flags,records,vitality);if(batch.empty())return false;++host_world_upload_seq_;host_world_uploaded_=now;bool ok=true;
+  if(vehicle_identity_ready(now))for(const auto& b:host_seat_upload(own,inc,h.epoch,host_world_upload_seq_,host_seats_out_))(void)send(fd,reinterpret_cast<const char*>(b.data()),static_cast<int>(b.size()),0);
+  host_seats_out_.clear();
   if(flags&&valid_host_world_region(region)){const auto g=host_world_region_up(own,inc,h.epoch,host_world_upload_seq_,flags,region);(void)send(fd,reinterpret_cast<const char*>(g.data()),static_cast<int>(g.size()),0);}
   for(const auto& b:batch)if(send(fd,reinterpret_cast<const char*>(b.data()),static_cast<int>(b.size()),0)!=static_cast<int>(b.size()))ok=false;return ok;
  }
@@ -3234,6 +3281,13 @@ public:
    }
    if(n==static_cast<decltype(n)>(host_world_region_down_size)&&!std::memcmp(data.data(),"LLW2RD00",8)){
     HostWorldRegion r{};if(connected(now)&&parse_host_world_region(data.data(),size_t(n),own,r)&&r.inc==relay_incarnation_.value()){r.seen=now;host_world_regions_[r.commit%host_world_regions_.size()]=r;}continue;
+   }
+   if(n>=static_cast<decltype(n)>(host_seat_down_header)&&!std::memcmp(data.data(),"LLW2SD00",8)){
+    HostSeatPart p{};if(connected(now)&&parse_host_seats(data.data(),size_t(n),own,p)&&p.inc==relay_incarnation_.value()){
+     auto& r=host_seat_rosters_[p.commit%host_seat_rosters_.size()];
+     if(r.commit!=p.commit||r.inc!=p.inc||r.host!=p.host||r.epoch!=p.epoch||r.chunks!=p.chunks){r={};r.inc=p.inc;r.host=p.host;r.epoch=p.epoch;r.commit=p.commit;r.chunks=p.chunks;}
+     r.parts[p.index]=std::move(p.seats);r.mask|=uint8_t(1u<<p.index);r.seen=now;
+    }continue;
    }
    if(n==24&&!std::memcmp(data.data(),"LLV2CAP0",8)){
     if(connected(now)&&get64(data.data()+8)==own&&get64(data.data()+16)==relay_incarnation_.value()&&relay_incarnation_.value())vehicle_identity_=now;continue;

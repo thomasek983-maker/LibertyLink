@@ -688,6 +688,9 @@ func nativeServeCount(c *net.UDPConn,count *atomic.Int32)error{
   if n==hostWorldRegionUpSize&&string(buf[:8])==hostWorldRegionUp{
    if p,ok:=peers[a.String()];ok{hostWorld.observeRegion(p,hostStory,buf[:n],incarnation,now)};continue
   }
+  if n>=hostSeatUpHeader&&string(buf[:8])==hostSeatsUp{
+   if p,ok:=peers[a.String()];ok{hostWorld.observeSeats(p,hostStory,buf[:n],incarnation,now)};continue
+  }
   // LLN3UP01 is LLN3UP00 plus the driver's car incarnation.
   var instance uint32;identified:=false
   if n==identifiedPoseSize&&string(buf[:8])==identifiedUp{

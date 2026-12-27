@@ -24,6 +24,13 @@ const (
 	hostWorldRegionDown     = "LLW2RD00"
 	hostWorldRegionUpSize   = 52
 	hostWorldRegionDownSize = 60
+	hostSeatsUp             = "LLW2ST00"
+	hostSeatsDown           = "LLW2SD00"
+	hostSeatUpHeader        = 36
+	hostSeatDownHeader      = 44
+	hostSeatRecord          = 20
+	hostSeatPerPacket       = 56
+	hostSeatMaxChunks       = 4
 )
 
 func posePacket(q nativePeer, identified bool) []byte {
@@ -44,6 +51,79 @@ type hostWorldRegion struct {
 	seq            uint32
 	flags, omitted uint16
 	area           [16]byte // centre x, y, z and radius as sent
+}
+
+// Who sits in the vehicles of one cut. Forwarded as sent, never merged with
+// another cut, and only while every vehicle it names is a member of that cut.
+type hostSeats struct {
+	seq    uint32
+	chunks uint8
+	parts  [hostSeatMaxChunks][]byte
+}
+
+func (s *hostWorldAuthority) observeSeats(p nativePeer, h storyHost, b []byte, inc uint64, now time.Time) bool {
+	if len(b) < hostSeatUpHeader || h.id == 0 || h.active || p.id != h.id || p.address == nil || p.address.String() != h.endpoint || now.Sub(p.seen) > nativeTTL ||
+		s.owner != h.id || s.epoch != h.epoch || s.endpoint != h.endpoint ||
+		binary.BigEndian.Uint64(b[8:16]) != h.id || binary.BigEndian.Uint64(b[16:24]) != inc || binary.BigEndian.Uint32(b[24:28]) != h.epoch {
+		return false
+	}
+	seq, count, index, chunks := binary.BigEndian.Uint32(b[28:32]), int(binary.BigEndian.Uint16(b[32:34])), b[34], b[35]
+	if seq == 0 || chunks == 0 || chunks > hostSeatMaxChunks || index >= chunks || count > hostSeatPerPacket || len(b) != hostSeatUpHeader+count*hostSeatRecord {
+		return false
+	}
+	for i := 0; i < count; i++ {
+		r := b[hostSeatUpHeader+i*hostSeatRecord:]
+		if binary.BigEndian.Uint64(r) == 0 || binary.BigEndian.Uint32(r[8:]) == 0 || binary.BigEndian.Uint32(r[12:]) <= 0xffff || r[16] > 8 || r[17] != 0 || r[18] != 0 || r[19] != 0 {
+			return false
+		}
+	}
+	latest := &s.seats[1]
+	if latest.seq != seq {
+		if latest.seq != 0 && !nativeNewer(seq, latest.seq) {
+			return false
+		}
+		s.seats[0], s.seats[1] = s.seats[1], hostSeats{seq: seq, chunks: chunks}
+	}
+	if latest.chunks != chunks || latest.parts[index] != nil {
+		return false
+	}
+	latest.parts[index] = append([]byte{}, b[hostSeatUpHeader:]...)
+	return true
+}
+
+func (s *hostWorldAuthority) seatPackets(recipient, inc uint64, h storyHost, now time.Time) [][]byte {
+	if h.id == 0 || h.active || recipient == h.id || s.owner != h.id || s.epoch != h.epoch || s.seen.IsZero() || now.Before(s.seen) || now.Sub(s.seen) > hostWorldLease {
+		return nil
+	}
+	for _, q := range s.seats {
+		if q.seq == 0 || q.seq != s.committed {
+			continue
+		}
+		var out [][]byte
+		for i := uint8(0); i < q.chunks; i++ {
+			part := q.parts[i]
+			if part == nil {
+				return nil
+			}
+			for o := 0; o < len(part); o += hostSeatRecord {
+				if e, ok := s.active[binary.BigEndian.Uint64(part[o:])]; !ok || e.Kind != worldVehicle {
+					return nil
+				}
+			}
+			b := make([]byte, hostSeatDownHeader, hostSeatDownHeader+len(part))
+			copy(b, hostSeatsDown)
+			binary.BigEndian.PutUint64(b[8:], recipient)
+			binary.BigEndian.PutUint64(b[16:], inc)
+			binary.BigEndian.PutUint64(b[24:], h.id)
+			binary.BigEndian.PutUint32(b[32:], h.epoch)
+			binary.BigEndian.PutUint32(b[36:], s.committed)
+			binary.BigEndian.PutUint16(b[40:], uint16(len(part)/hostSeatRecord))
+			b[42], b[43] = i, q.chunks
+			out = append(out, append(b, part...))
+		}
+		return out
+	}
+	return nil
 }
 
 // A region is only ever reported together with the commit it was sent for. It
@@ -110,6 +190,9 @@ func (s *hostWorldAuthority) sendRegions(c *net.UDPConn, peers map[string]native
 			continue
 		}
 		if b := s.regionPacket(p.id, inc, h, now); b != nil {
+			_, _ = c.WriteToUDP(b, p.address)
+		}
+		for _, b := range s.seatPackets(p.id, inc, h, now) {
 			_, _ = c.WriteToUDP(b, p.address)
 		}
 	}

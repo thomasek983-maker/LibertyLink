@@ -364,22 +364,26 @@ void LLMPNativeFrame(bool trainer_toggle,bool phone_network=false) {
       return 0;
     };
     auto ped_car=[&](uint32_t ped){if(!B(IS_CHAR_IN_ANY_CAR,{ped}))return uint32_t(0);Wr32(Out(6),0);N(GET_CAR_CHAR_IS_USING,{ped,Out(6)});return OutVal(6);};
+    auto exit_car=[&](uint32_t ped,Pose p){N(0x6A77506A,{ped,Bits(p.x),Bits(p.y),Bits(p.z)});};
+    auto car_position=[&](uint32_t car){for(int j=0;j<4;j++)Wr32(Out(j),0);N(car_coords,{car,Out(0),Out(1),Out(2)});N(car_heading,{car,Out(3)});return Pose{Float(OutVal(0)),Float(OutVal(1)),Float(OutVal(2)),Float(OutVal(3))};};
     auto parked_vehicle_position=[&](uint32_t h){
       if(!natives::Find(*g_c,car_coords)||!natives::Find(*g_c,car_heading))return Pose{Float(0x7fc00000u),0,0,0};
       for(int j=0;j<4;++j)Wr32(Out(j),0x7fc00000u);
       N(car_coords,{h,Out(0),Out(1),Out(2)});N(car_heading,{h,Out(3)});
       return Pose{Float(OutVal(0)),Float(OutVal(1)),Float(OutVal(2)),Float(OutVal(3))};
     };
-    struct {std::function<bool()> natives;std::function<uint64_t(uint32_t)> scope;std::function<std::optional<uint32_t>(uint32_t)> driver;std::function<uint32_t(uint32_t)> make;std::function<uint32_t(uint32_t,uint32_t)> model;std::function<void(uint32_t)> prepare,drop;} traffic_driver_ops{
-      []{for(uint32_t h:{0x31CD5F18u,0x22457083u,0x46531797u,0x0A3D60CEu,0x37C85316u,0x6A6B4F18u,uint32_t(IS_CHAR_IN_ANY_CAR),uint32_t(GET_CAR_CHAR_IS_USING),0x76247429u,uint32_t(SET_CHAR_INVINCIBLE),0x0E3B49BFu,0x67A42263u,0x5FF84497u})if(!natives::Find(*g_c,h))return false;return true;},
+    struct {std::function<bool()> natives;std::function<uint64_t(uint32_t)> scope;std::function<std::optional<uint32_t>(uint32_t)> driver;std::function<uint32_t(uint32_t,uint32_t)> make;std::function<bool(uint32_t)> streaming;std::function<uint32_t(uint32_t,uint32_t)> model;std::function<void(uint32_t)> prepare,drop;} traffic_driver_ops{
+      []{for(uint32_t h:{0x2702274Du,0x22457083u,0x46531797u,0x0A3D60CEu,0x37C85316u,0x6A6B4F18u,uint32_t(IS_CHAR_IN_ANY_CAR),uint32_t(GET_CAR_CHAR_IS_USING),0x76247429u,uint32_t(SET_CHAR_INVINCIBLE),0x0E3B49BFu,0x67A42263u,0x5FF84497u})if(!natives::Find(*g_c,h))return false;return true;},
       [&](uint32_t car)->uint64_t{if(!natives::Find(*g_c,car_exists)||!natives::Find(*g_c,car_model)||!B(car_exists,{car}))return 0;return parked_visuals.vehicle_scope(car,get_car_model(car),parked_vehicle_position(car));},
       [](uint32_t car)->std::optional<uint32_t>{if(!natives::Find(*g_c,0x22457083u))return std::nullopt;Wr32(Out(6),0xffffffffu);N(0x22457083u,{car,Out(6)});const uint32_t d=OutVal(6);if(d==0xffffffffu)return std::nullopt;return d;},
-      [](uint32_t car)->uint32_t{Wr32(Out(6),0);N(0x31CD5F18u,{car,Out(6)});const uint32_t d=OutVal(6);return d==0xffffffffu?0u:d;},
+      [](uint32_t car,uint32_t model)->uint32_t{
+        if(!ordinary_ped_model_allowed(model)||!B(IS_MODEL_IN_CDIMAGE,{model}))return 0;
+        N(REQUEST_MODEL,{model});if(!B(HAS_MODEL_LOADED,{model}))return 0;
+        Wr32(Out(6),0);N(0x2702274Du,{car,4,model,Out(6)});const uint32_t d=OutVal(6);N(MARK_MODEL_AS_NO_LONGER_NEEDED,{model});return d==0xffffffffu?0u:d;},
+      [](uint32_t model){return B(IS_MODEL_IN_CDIMAGE,{model})&&!B(HAS_MODEL_LOADED,{model});},
       [&](uint32_t car,uint32_t ped)->uint32_t{if(!ped||ped==g.ped||ambient_peds.uses(ped)||objective_visuals.uses_ped(ped)||online_zombie_wave().owns(ped)||std::any_of(avatars.begin(),avatars.end(),[&](const auto& a){return a.ped==ped;})||!B(exists,{ped})||B(0x37C85316u,{ped})||B(0x6A6B4F18u,{ped})||ped_car(ped)!=car)return 0;Wr32(Out(5),0);N(get_model,{ped,Out(5)});return OutVal(5);},
       [&](uint32_t ped){N(block,{ped,1});N(SET_CHAR_INVINCIBLE,{ped,1});},
       [&](uint32_t ped){Wr32(Out(4),ped);N(erase,{Out(4)});}};
-    auto exit_car=[&](uint32_t ped,Pose p){N(0x6A77506A,{ped,Bits(p.x),Bits(p.y),Bits(p.z)});};
-    auto car_position=[&](uint32_t car){for(int j=0;j<4;j++)Wr32(Out(j),0);N(car_coords,{car,Out(0),Out(1),Out(2)});N(car_heading,{car,Out(3)});return Pose{Float(OutVal(0)),Float(OutVal(1)),Float(OutVal(2)),Float(OutVal(3))};};
     if(cars_ready&&local_car)for(const auto& a:avatars)if(a.car==local_car&&a.id&&!a.car_retire.active&&!a.ped_retire.active&&a.ped&&a.ped!=g.ped&&B(exists,{a.ped})&&B(car_exists,{local_car})&&get_car_model(local_car)==car_hash(a.car_kind)){
       Wr32(Out(5),0);N(get_model,{a.ped,Out(5)});if(OutVal(5)!=a.model||!std::any_of(client.peers.begin(),client.peers.end(),[&](const auto& peer){return fresh_remote_driver(peer,a.id,a.car_kind,now);}))continue;
       Wr32(Out(5),0xffffffffu);N(driver,{local_car,Out(5)});if(OutVal(5)!=a.ped||ped_car(a.ped)!=local_car)continue;
@@ -767,7 +771,7 @@ void LLMPNativeFrame(bool trainer_toggle,bool phone_network=false) {
             Wr32(Out(6),0xffffffffu);N(driver,{h,Out(6)});const uint32_t d=OutVal(6);if(d==0xffffffffu)return HostRead::Unreadable;
             if(!d)return HostRead::Excluded; // passengers only: known, outside the contract, no reason to lose the whole cut
             if(d==g.ped||known_ped(d)||!B(exists,{d})||B(0x6A6B4F18u,{d})||B(0x05801768u,{d})||B(0x37C85316u,{d})||ped_car(d)!=h)return HostRead::Excluded;
-            e.flags=world_host_moving_vehicle;
+            {Wr32(Out(5),0);N(get_model,{d,Out(5)});host_world.driver(h,d,OutVal(5));}e.flags=world_host_moving_vehicle;
           }
           read_pose(car_coords,car_heading,h,e);e.vx=e.vy=e.vz=0;return HostRead::Eligible;
         },[&](uint8_t kind,const EntityPoolCut& c){return (kind==WorldPed?host_ped_pool:host_car_pool).unchanged(LLMPGuestRead,c);});
@@ -1337,7 +1341,7 @@ void LLMPNativeFrame(bool trainer_toggle,bool phone_network=false) {
         if(!parked_vehicle_identity(h,e.model)){witness.abandon();return false;}
         const bool here=witness.observe_move({e.x,e.y,e.z,e.heading},parked_vehicle_position(h));
         if(!here||!parked_vehicle_free(h,e.model)){witness.abandon();return false;}
-        if(here&&moving_traffic_record(e))traffic_drivers.seat(h,now,traffic_driver_ops);
+        if(here&&moving_traffic_record(e))traffic_drivers.seat(h,client.host_seat(e.id,0,now),now,traffic_driver_ops);
         return here; // credited only with readback at the record
       },
       [&](uint32_t h,uint32_t model,const AmbientVehicleWitness& witness){

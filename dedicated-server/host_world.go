@@ -102,6 +102,7 @@ type hostWorldAuthority struct {
 	committed uint32
 	active    map[uint64]WorldEntity
 	regions   [2]hostWorldRegion
+	seats     [2]hostSeats
 	// Highest record ID ever committed for this owner and epoch. A record
 	// not in the current cut must exceed it: retired IDs can never revive,
 	// in O(1) memory and without a lifetime cap (host IDs are monotonic).
@@ -125,6 +126,7 @@ func (s *hostWorldAuthority) retire(world map[uint64]WorldEntity, now time.Time)
 	s.receipts = nil
 	s.bindings = nil
 	s.regions = [2]hostWorldRegion{}
+	s.seats = [2]hostSeats{}
 	s.seen = time.Time{}
 	s.flags = 0
 	return changed

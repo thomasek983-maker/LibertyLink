@@ -954,11 +954,15 @@ void llmp_native_tick() {
     if(n::handler(0x2D432EABu)&&n::handler(0x46803CFAu)){n::invoke(0x2D432EABu,n::Vehicle(h),&p.x,&p.y,&p.z);n::invoke(0x46803CFAu,n::Vehicle(h),&p.h);}
     return p;
   };
-  struct {std::function<bool()> natives;std::function<uint64_t(uint32_t)> scope;std::function<std::optional<uint32_t>(uint32_t)> driver;std::function<uint32_t(uint32_t)> make;std::function<uint32_t(uint32_t,uint32_t)> model;std::function<void(uint32_t)> prepare,drop;} traffic_driver_ops{
-    []{for(uint32_t h:{0x31CD5F18u,0x22457083u,0x46531797u,0x0A3D60CEu,0x37C85316u,0x6A6B4F18u,0x71184DA3u,0x21CC647Fu,0x76247429u,0x2A58578Bu,0x0E3B49BFu,0x67A42263u,0x5FF84497u})if(!n::handler(h))return false;return true;},
+  struct {std::function<bool()> natives;std::function<uint64_t(uint32_t)> scope;std::function<std::optional<uint32_t>(uint32_t)> driver;std::function<uint32_t(uint32_t,uint32_t)> make;std::function<bool(uint32_t)> streaming;std::function<uint32_t(uint32_t,uint32_t)> model;std::function<void(uint32_t)> prepare,drop;} traffic_driver_ops{
+    []{for(uint32_t h:{0x2702274Du,0x22457083u,0x46531797u,0x0A3D60CEu,0x37C85316u,0x6A6B4F18u,0x71184DA3u,0x21CC647Fu,0x76247429u,0x2A58578Bu,0x0E3B49BFu,0x67A42263u,0x5FF84497u})if(!n::handler(h))return false;return true;},
     [&](uint32_t h)->uint64_t{const auto car=n::Vehicle(h);if(!n::handler(0x67A42263u)||!n::handler(0x5FF84497u)||!n::DoesVehicleExist(car))return 0;return parked_visuals.vehicle_scope(h,n::GetCarModel(car),parked_vehicle_position(h));},
     [](uint32_t car)->std::optional<uint32_t>{if(!n::handler(0x22457083u))return std::nullopt;n::Ped d=-1;n::invoke(0x22457083u,n::Vehicle(car),&d);if(d<0)return std::nullopt;return uint32_t(d);},
-    [](uint32_t car)->uint32_t{n::Ped d=0;n::invoke(0x31CD5F18u,n::Vehicle(car),&d);return d>0?uint32_t(d):0;},
+    [](uint32_t car,uint32_t model)->uint32_t{
+      if(!ordinary_ped_model_allowed(model)||!n::IsModelInCdimage(model)||!n::IsThisModelAPed(model))return 0;
+      n::RequestModel(model);if(!n::HasModelLoaded(model))return 0;
+      n::Ped d=0;n::invoke(0x2702274Du,n::Vehicle(car),n::kPedTypeCivMale,model,&d);n::MarkModelAsNoLongerNeeded(model);return d>0?uint32_t(d):0;},
+    [](uint32_t model){return n::IsModelInCdimage(model)&&!n::HasModelLoaded(model);},
     [&](uint32_t car,uint32_t h)->uint32_t{const auto ped=n::Ped(h);if(!h||ped==me||ambient_peds.uses(h)||objective_visuals.uses_ped(h)||online_zombie_wave().owns(h)||std::any_of(avatars.begin(),avatars.end(),[&](const auto& a){return uint32_t(a.ped)==h;})||!n::DoesCharExist(ped)||n::invoke<bool>(0x37C85316u,ped)||n::IsCharDead(ped)||!n::IsCharInAnyCar(ped)||uint32_t(n::StoreCarCharIsInNoSave(ped))!=car)return 0;return n::GetCharModel(ped);},
     [](uint32_t ped){n::SetBlockingOfNonTemporaryEvents(n::Ped(ped),true);n::SetCharInvincible(n::Ped(ped),true);},
     [](uint32_t ped){n::Ped p=n::Ped(ped);n::DeleteChar(p);}};
@@ -1414,7 +1418,7 @@ void llmp_native_tick() {
           n::Ped d=-1;n::invoke(0x22457083u,car,&d);if(d<0)return HostRead::Unreadable;
           if(!d)return HostRead::Excluded; // passengers only: known, outside the contract, no reason to lose the whole cut
           if(!windows_ambient_ped_candidate(d,me,false,known_ped)||!n::IsCharInAnyCar(d)||n::StoreCarCharIsInNoSave(d)!=car)return HostRead::Excluded;
-          e.flags=world_host_moving_vehicle;
+          host_world.driver(h,uint32_t(d),n::GetCharModel(d));e.flags=world_host_moving_vehicle;
         }
         const auto p=windows_ambient_sample_pose(car,true);e.x=p.x;e.y=p.y;e.z=p.z;e.heading=p.h;e.vx=e.vy=e.vz=0;return HostRead::Eligible;
       },[&](uint8_t kind,const EntityPoolCut& c){return (kind==WorldPed?host_ped_pool:host_car_pool).unchanged(windows_guest_read,c);});
@@ -1990,7 +1994,7 @@ void llmp_native_tick() {
       if(!parked_vehicle_identity(h,e.model)){witness.abandon();return false;}
       const bool here=witness.observe_move({e.x,e.y,e.z,e.heading},parked_vehicle_position(h));
       if(!here||!parked_vehicle_free(h,e.model)){witness.abandon();return false;}
-      if(here&&moving_traffic_record(e))traffic_drivers.seat(h,now,traffic_driver_ops);
+      if(here&&moving_traffic_record(e))traffic_drivers.seat(h,client.host_seat(e.id,0,now),now,traffic_driver_ops);
       return here; // credited only with readback at the record
     },
     [&](uint32_t h,uint32_t model,const AmbientVehicleWitness& witness){

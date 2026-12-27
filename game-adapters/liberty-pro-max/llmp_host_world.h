@@ -44,6 +44,10 @@ class HostWorldPublisher {
  // expired and retired them (or never committed): continue with fresh IDs,
  // at most once per window.
  uint32_t ids_first_seq_=0,last_sent_seq_=0;Clock::time_point ids_since_{},confirmed_{};
+ // Drivers named by read_entity() for this cut, and the host's own number for
+ // each person: a pool handle carries its slot generation.
+ struct Person {uint32_t serial=0,model=0;bool kept=false;};
+ std::unordered_map<uint32_t,Person> people_;std::unordered_map<uint32_t,uint32_t> drivers_;uint32_t next_person_=0;
  Clock::time_point attempt_{},complete_{};float radius_=max_radius;HostWorldStats stats_{};
  static uint64_t key(uint8_t kind,uint32_t handle){return uint64_t(kind)<<32|handle;}
  HostCut finish(HostCut value){stats_.last=value;return value;}
@@ -59,6 +63,11 @@ public:
  std::optional<Published> published_vehicle(uint64_t id)const{
   for(const auto& t:tracks_)if(id&&t.second.id==id&&(t.first>>32)==WorldVehicle)return Published{uint32_t(t.first),t.second.model};
   return std::nullopt;
+ }
+ // Called by read_entity() for a moving vehicle: its proven ordinary driver.
+ void driver(uint32_t car,uint32_t ped,uint32_t model){
+  if(!car||!ped||model<=0xffffu)return;auto& p=people_[ped];
+  if(!p.serial||p.model!=model){if(!++next_person_)++next_person_;p={next_person_,model,false};}drivers_[car]=ped;
  }
  // IDs from a lost/ceded/expired authority are terminal at the relay.
  void reset(){renew_ids();terminal_peds_.clear();complete_={};own_=incarnation_=0;epoch_=0;}
@@ -94,7 +103,7 @@ public:
   // its members was read. A handle carries its slot generation, so what was
   // read of a surviving handle stays valid; new ones are read in the next
   // pass and vanished ones are dropped. Not settling is still no cut at all.
-  std::unordered_map<uint64_t,Verdict> verdicts;bool settled=false;
+  std::unordered_map<uint64_t,Verdict> verdicts;bool settled=false;drivers_.clear();
   while(!settled&&stats_.rounds<max_rounds){
    ++stats_.rounds;
    peds=(scope&host_world_peds)?peds_cut():empty;cars=(scope&host_world_vehicles)?cars_cut():empty;
@@ -147,7 +156,8 @@ public:
    count=size_t(std::count_if(eligible.begin(),eligible.end(),[&](const auto& c){return wanted(c,false);}));
   }
   stats_.radius=cut_radius;
-  std::vector<WorldEntity> records;records.reserve(count);
+  std::vector<WorldEntity> records;records.reserve(count);std::vector<HostSeat> seats;
+  for(auto& p:people_)p.second.kept=false;
   for(auto& item:tracks_)item.second.kept=false;
   stats_.peds=stats_.cars=0;
   for(const auto& c:eligible){
@@ -168,6 +178,7 @@ public:
     if(!valid_moving_traffic(e)){e.vx=e.vy=e.vz=0;}
     track.last={e.x,e.y,e.z,e.heading};track.at=now;
    }
+   if(moving_traffic_record(e))if(const auto at=drivers_.find(c.handle);at!=drivers_.end()){auto& p=people_[at->second];p.kept=true;seats.push_back({e.id,p.serial,p.model,0});}
    records.push_back(e);++(c.kind==WorldPed?stats_.peds:stats_.cars);
   }
   for(auto it=tracks_.begin();it!=tracks_.end();){
@@ -175,6 +186,8 @@ public:
    const bool ped=(it->first>>32)==WorldPed;const auto& cut=ped?peds:cars;
    ++(cut.complete()&&!cut.contains(uint32_t(it->first))?stats_.left_pool:stats_.withdrawn);it=tracks_.erase(it);
   }
+  std::erase_if(people_,[](const auto& p){return !p.second.kept;});
+  if constexpr(requires{client.host_seats(seats);})client.host_seats(std::move(seats));
   complete_=now;
   // Next cut's radius; this one is already fixed.
   radius_=count<host_world_max/2?std::min(max_radius,cut_radius+radius_step):cut_radius;
