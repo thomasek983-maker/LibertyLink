@@ -309,19 +309,40 @@ public:
 // (exists, not a player, mission entity, replica, own car or anyone's seat).
 // ops: ped(centre,radius)/car(centre,radius) -> handle or 0;
 // removable_ped/removable_car(handle,Pose& at) -> all of the above and off
-// screen; erase_ped/erase_car(handle).
+// screen; erase_ped/erase_car(handle,own) -> confirmed, skipped or uncertain.
+enum class SceneErase:uint8_t {Skipped,Unconfirmed,Confirmed};
+struct SceneLocalProof {EntityPoolLayout pool{};uint32_t handle=0,model=0;Pose at{};};
+inline bool scene_near(Pose own,Pose at){return valid(own)&&valid(at)&&std::sqrt((at.x-own.x)*(at.x-own.x)+(at.y-own.y)*(at.y-own.y)+(at.z-own.z)*(at.z-own.z))<=GuestPopulation::needed_m;}
+// Candidate comes from an independent native area query. Read the local-player
+// witnessed pool first, and recheck all slots after every native eligibility read.
+template<class Cut,class Sample,class Unchanged> std::optional<SceneLocalProof> scene_local_proof(uint32_t h,Cut cut,Sample sample,Unchanged unchanged){
+ const auto c=cut();if(!h||!c.complete()||!c.contains(h))return std::nullopt;
+ Pose at{};const uint32_t model=sample(h,at);if(!model||!valid(at)||!unchanged(c))return std::nullopt;
+ return SceneLocalProof{EntityPoolReader::identity(c),h,model,at};
+}
+template<class Cut,class Sample,class Unchanged,class Delete> SceneErase scene_local_erase(const std::optional<SceneLocalProof>& first,uint32_t h,Pose own,Cut cut,Sample sample,Unchanged unchanged,Delete del){
+ if(!first||first->handle!=h)return SceneErase::Skipped;
+ const auto latest=scene_local_proof(h,cut,sample,unchanged);
+ if(!latest||latest->pool!=first->pool||latest->model!=first->model||!scene_near(own,latest->at))return SceneErase::Skipped;
+ del(h); // same script tick, immediately after final eligibility / generation check
+ const auto after=cut();return after.complete()&&EntityPoolReader::identity(after)==latest->pool&&!after.contains(h)?SceneErase::Confirmed:SceneErase::Unconfirmed;
+}
 class GuestSceneCleaner {
  Clock::time_point last_{};
+ // A native write whose effect was unknown is never repeated for that raw
+ // handle by this cleaner. A bounded quarantine fails closed at capacity.
+ std::vector<uint64_t> uncertain_;
 public:
  static constexpr unsigned per_pass=3,ped_tries=4,car_tries=3;
  static constexpr auto interval=std::chrono::milliseconds(700);
  uint32_t removed_peds=0,removed_cars=0;
  template<class Ops> void tick(bool complete,Pose own,Clock::time_point now,Ops&& ops){
-  if(!complete||!valid(own)||(last_!=Clock::time_point{}&&now>=last_&&now-last_<interval))return;
-  last_=now;unsigned left=per_pass;
-  const auto near_by=[&](const Pose& p){return valid(p)&&std::sqrt((p.x-own.x)*(p.x-own.x)+(p.y-own.y)*(p.y-own.y)+(p.z-own.z)*(p.z-own.z))<=GuestPopulation::needed_m;};
-  for(unsigned i=0;i<car_tries&&left;++i){const uint32_t h=ops.car(own,GuestPopulation::needed_m);Pose at{};if(h&&ops.removable_car(h,at)&&near_by(at)){ops.erase_car(h);++removed_cars;--left;}}
-  for(unsigned i=0;i<ped_tries&&left;++i){const uint32_t h=ops.ped(own,GuestPopulation::needed_m);Pose at{};if(h&&ops.removable_ped(h,at)&&near_by(at)){ops.erase_ped(h);++removed_peds;--left;}}
+  if(!complete||!valid(own)||uncertain_.size()>=128||(last_!=Clock::time_point{}&&now>=last_&&now-last_<interval))return;
+  last_=now;unsigned left=per_pass;std::vector<uint64_t> tried;
+  auto candidate=[&](uint32_t h,bool car){const uint64_t k=uint64_t(car)<<32|h;if(!h||std::find(tried.begin(),tried.end(),k)!=tried.end()||std::find(uncertain_.begin(),uncertain_.end(),k)!=uncertain_.end())return false;tried.push_back(k);return true;};
+  auto result=[&](uint32_t h,bool car,SceneErase r){if(r==SceneErase::Skipped)return;--left;if(r==SceneErase::Confirmed){if(car)++removed_cars;else ++removed_peds;}else if(uncertain_.size()<128)uncertain_.push_back(uint64_t(car)<<32|h);};
+  for(unsigned i=0;i<car_tries&&left&&uncertain_.size()<128;++i){const uint32_t h=ops.car(own,GuestPopulation::needed_m);Pose at{};if(candidate(h,true)&&ops.removable_car(h,at)&&scene_near(own,at))result(h,true,ops.erase_car(h,own));}
+  for(unsigned i=0;i<ped_tries&&left&&uncertain_.size()<128;++i){const uint32_t h=ops.ped(own,GuestPopulation::needed_m);Pose at{};if(candidate(h,false)&&ops.removable_ped(h,at)&&scene_near(own,at))result(h,false,ops.erase_ped(h,own));}
  }
 };
 // Runs on every exit of the frame function, so an early return restores too.

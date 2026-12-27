@@ -2154,21 +2154,20 @@ void llmp_native_tick() {
   const auto replica_ped=[&](uint32_t h){return traffic_drivers.uses(h,now,traffic_driver_ops)||traffic_passengers.uses(h,now,traffic_passenger_ops)||ambient_peds.uses(h)||objective_visuals.uses_ped(h)||online_zombie_wave().owns(h)||std::any_of(avatars.begin(),avatars.end(),[&](const auto& a){return uint32_t(a.ped)==h;});};
   const auto replica_car=[&](uint32_t h){return parked_visuals.uses(h)||objective_visuals.uses_vehicle(h)||std::any_of(avatars.begin(),avatars.end(),[&](const auto& a){return uint32_t(a.car)==h;});};
   struct Known {decltype(replica_ped)& ped;decltype(replica_car)& car;} known_replica{replica_ped,replica_car};
-  struct SceneOps {decltype(known_replica)& replica;n::Ped me;n::Vehicle local;
-   bool ready()const{for(uint32_t h:{0x6ED17CF8u,0x0A7E36E5u,0x59471B11u,0x59E3553Fu,0x22457083u,0x554014F1u,0x1BDA0DA5u})if(!n::handler(h))return false;return true;}
-   uint32_t ped(Pose c,float r)const{if(!ready())return 0;n::Ped h=0;n::invoke(0x6ED17CF8u,c.x,c.y,c.z,r,r,r,&h);return h>0?uint32_t(h):0;}
-   uint32_t car(Pose c,float r)const{if(!ready())return 0;n::Vehicle h=0;n::invoke(0x0A7E36E5u,c.x,c.y,c.z,r,0u,false,&h);return h>0?uint32_t(h):0;}
-   bool ordinary(uint32_t h)const{return windows_ambient_ped_candidate(n::Ped(h),me,false,replica.ped)&&ordinary_ped_model_allowed(n::GetCharModel(n::Ped(h)));}
-   bool removable_ped(uint32_t h,Pose& at)const{if(!ordinary(h)||n::IsCharInAnyCar(n::Ped(h))||n::invoke<bool>(0x59471B11u,n::Ped(h)))return false;at=windows_ambient_sample_pose(n::Ped(h),false);return ordinary(h);}
-   bool removable_car(uint32_t h,Pose& at)const{const auto car=n::Vehicle(h);
-    if(!windows_ambient_car_candidate(car,me,local,replica.car)||!civilian_traffic_model(n::GetCarModel(car))||n::invoke<bool>(0x59E3553Fu,car))return false;
-    n::Ped d=-1;n::invoke(0x22457083u,car,&d);if(d<0||(d&&!ordinary(uint32_t(d))))return false;
-    uint32_t seats=0xffffffffu;n::invoke(0x554014F1u,car,&seats);if(seats>8u)return false;
-    for(uint32_t i=0;i<seats;++i)if(!n::IsCarPassengerSeatFree(car,i))return false; // someone else's seat: leave it
-    at=windows_ambient_sample_pose(car,true);return windows_ambient_car_candidate(car,me,local,replica.car);}
-   void erase_ped(uint32_t h)const{n::Ped p=n::Ped(h);n::DeleteChar(p);}
-   void erase_car(uint32_t h)const{n::Vehicle car=n::Vehicle(h);n::Ped d=0;n::invoke(0x22457083u,car,&d);if(d>0&&ordinary(uint32_t(d)))n::DeleteChar(d);n::DeleteCar(car);}};
-  guest_scene_cleaner.tick(guest_population_enabled()&&host_scene_complete,own,now,SceneOps{known_replica,me,local_car});
+  struct SceneCallbacks {std::function<uint32_t(Pose,float)> ped,car;std::function<bool(uint32_t,Pose&)> removable_ped,removable_car;std::function<SceneErase(uint32_t,Pose)> erase_ped,erase_car;};
+  const bool scene_ready=[](){for(uint32_t h:{0x6ED17CF8u,0x0A7E36E5u,0x59471B11u,0x59E3553Fu,0x22457083u,0x554014F1u,0x1BDA0DA5u,0x0E3B49BFu,0x7F71342Du})if(!n::handler(h))return false;return true;}();
+  const auto scene_car_cut=[&](){const auto pc=guest_ped_cut();if(!pc.complete())return EntityPoolCut{};const auto c=guest_vehicle_cut();if(!c.complete())return EntityPoolCut{};if(n::IsCharInAnyCar(me)){const auto actual=n::StoreCarCharIsInNoSave(me);if(!actual||!c.contains(uint32_t(actual)))return EntityPoolCut{};}if(!guest_ped_pool.unchanged(windows_guest_read,pc))return EntityPoolCut{};return c;};
+  const auto scene_ped_unchanged=[&](const EntityPoolCut& c){return guest_ped_pool.unchanged(windows_guest_read,c);};
+  const auto ped_sample=[&](uint32_t h,Pose& at)->uint32_t{const auto p=n::Ped(h);const auto eligible=[&](){return windows_ambient_ped_candidate(p,me,true,known_replica.ped)&&!n::invoke<bool>(0x59471B11u,p);};if(!eligible())return 0;const auto model=n::GetCharModel(p);if(!ordinary_ped_model_allowed(model))return 0;at=windows_ambient_sample_pose(p,false);return n::GetCharModel(p)==model&&eligible()?model:0;};
+  const auto car_sample=[&](uint32_t h,Pose& at)->uint32_t{const auto car=n::Vehicle(h);const auto eligible=[&](){if(!windows_ambient_car_candidate(car,me,local_car,known_replica.car)||n::invoke<bool>(0x59E3553Fu,car))return false;n::Ped d=-1;n::invoke(0x22457083u,car,&d);if(d!=0)return false;uint32_t seats=0xffffffffu;n::invoke(0x554014F1u,car,&seats);if(seats>8u)return false;for(uint32_t i=0;i<seats;++i)if(!n::IsCarPassengerSeatFree(car,i))return false;d=-1;n::invoke(0x22457083u,car,&d);return d==0;};if(!eligible())return 0;const auto model=n::GetCarModel(car);if(!civilian_traffic_model(model))return 0;at=windows_ambient_sample_pose(car,true);return n::GetCarModel(car)==model&&eligible()?model:0;};
+  std::optional<SceneLocalProof> ped_proof,car_proof;
+  guest_scene_cleaner.tick(scene_ready&&guest_population_enabled()&&host_scene_complete,own,now,SceneCallbacks{
+   [&](Pose c,float r){n::Ped h=0;n::invoke(0x6ED17CF8u,c.x,c.y,c.z,r,r,r,&h);return h>0?uint32_t(h):0u;},
+   [&](Pose c,float r){n::Vehicle h=0;n::invoke(0x0A7E36E5u,c.x,c.y,c.z,r,0u,false,&h);return h>0?uint32_t(h):0u;},
+   [&](uint32_t h,Pose& at){ped_proof=scene_local_proof(h,guest_ped_cut,ped_sample,scene_ped_unchanged);if(!ped_proof)return false;at=ped_proof->at;return true;},
+   [&](uint32_t h,Pose& at){car_proof=scene_local_proof(h,scene_car_cut,car_sample,guest_vehicle_unchanged);if(!car_proof)return false;at=car_proof->at;return true;},
+   [&](uint32_t h,Pose center){return scene_local_erase(ped_proof,h,center,guest_ped_cut,ped_sample,scene_ped_unchanged,[](uint32_t p){n::Ped ped=n::Ped(p);n::DeleteChar(ped);});},
+   [&](uint32_t h,Pose center){return scene_local_erase(car_proof,h,center,scene_car_cut,car_sample,guest_vehicle_unchanged,[](uint32_t h){n::Vehicle car=n::Vehicle(h);n::DeleteCar(car);});}});
   if(cars_ready){
     for(size_t i=0;i<avatars.size();++i){
       auto& a=avatars[i];const auto& r=client.peers[i];

@@ -44,12 +44,15 @@ int main(){
   uint32_t ped(Pose,float){return pick(peds);}uint32_t car(Pose,float){return pick(cars);}
   bool removable(std::map<uint32_t,Pose>& m,uint32_t h,Pose& at){if(std::find(keep.begin(),keep.end(),h)!=keep.end())return false;at=m.at(h);return true;}
   bool removable_ped(uint32_t h,Pose& at){return removable(peds,h,at);}bool removable_car(uint32_t h,Pose& at){return removable(cars,h,at);}
-  void erase_ped(uint32_t h){peds.erase(h);}void erase_car(uint32_t h){cars.erase(h);}} w;
+  SceneErase erase_ped(uint32_t h,Pose){peds.erase(h);return SceneErase::Confirmed;}SceneErase erase_car(uint32_t h,Pose){cars.erase(h);return SceneErase::Confirmed;}} w;
  for(uint32_t i=1;i<=20;++i){w.peds[i]={float(i),0,0,0};w.cars[100+i]={float(i),5,0,0};}
  w.peds[50]={200,0,0,0};w.cars[150]={200,0,0,0};w.keep={3,103}; // far away; a player's, mission or on-screen one
  GuestSceneCleaner cleaner;cleaner.tick(false,{},now,w);assert(!w.asked);
  cleaner.tick(true,{},now,w);assert(w.peds.size()+w.cars.size()==42-3);cleaner.tick(true,{},now+300ms,w);assert(w.peds.size()+w.cars.size()==39);
  for(int i=1;i<200;++i)cleaner.tick(true,{},now+i*700ms,w);
  assert(w.peds.size()==2&&w.cars.size()==2&&w.peds.count(3)&&w.peds.count(50)&&w.cars.count(103)&&w.cars.count(150));
+ // Native writes that could not be confirmed never increment counts or retry
+ // raw identity, even after the next interval. Unrelated identities remain usable.
+ {struct Unknown{unsigned writes=0;uint32_t active=12;uint32_t car(Pose,float){return active;}uint32_t ped(Pose,float){return 0;}bool removable_car(uint32_t,Pose& at){at={1,0,0,0};return true;}bool removable_ped(uint32_t,Pose&){return false;}SceneErase erase_car(uint32_t h,Pose){++writes;return h==12?SceneErase::Unconfirmed:SceneErase::Confirmed;}SceneErase erase_ped(uint32_t,Pose){return SceneErase::Skipped;}} u;GuestSceneCleaner c;c.tick(true,{},now,u);assert(u.writes==1&&!c.removed_cars);c.tick(true,{},now+1s,u);assert(u.writes==1&&!c.removed_cars);u.active=13;c.tick(true,{},now+2s,u);assert(u.writes==2&&c.removed_cars==1);}
  std::puts("guest population: complete proven scene only, bounded gap, restore, bounded cleanup PASS");
 }
