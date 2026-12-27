@@ -29,12 +29,14 @@ int main(int argc,char** argv){if(argc!=2)return 2;const unsigned port=unsigned(
   if(n<=0||!known)continue;
   if(drop_snapshots&&n>=8&&!std::memcmp(b,"LLW1SNAP",8)){++dropped;continue;}
   sendto(front,b,size_t(n),0,reinterpret_cast<sockaddr*>(const_cast<sockaddr_in*>(&guest_addr)),sizeof(guest_addr));}});
+ for(const char* name:{"LLMP_SYNC_MOVING_TRAFFIC","LLMP_SYNC_MOVING_TRAFFIC_VISUAL_TEST"})setenv(name,"1",1);
  Client host,guest;Pose hp{100,100,5,0},gp{110,100,5,0};HostWorldPublisher pub;GuestPopulation population;std::vector<float> density;
  const uint32_t futo=model_hash("futo");std::map<uint32_t,Pose> peds,cars;
  for(uint32_t i=0;i<10;++i)peds[(i+1)<<8|1]={100.f+float(i)*3,110,5,0};for(uint32_t i=0;i<3;++i)cars[(i+1)<<8|1]={100.f+float(i)*8,90,5,0};
  uint16_t scope=host_world_all;size_t shown_limit=0;bool region=true;
  auto pool=[](const std::map<uint32_t,Pose>& m){return [&m]{EntityPoolCut c;c.failure=PoolFailure::None;for(const auto& x:m)c.handles.push_back(x.first);return c;};};
- auto read=[&](uint8_t kind,uint32_t h,WorldEntity& e){const Pose p=kind==WorldPed?peds.at(h):cars.at(h);e.model=kind==WorldPed?0x22222222u:futo;e.x=p.x;e.y=p.y;e.z=p.z;e.flags=kind==WorldPed?world_host_visual_ped:0;return HostRead::Eligible;};
+ const std::vector<uint32_t>* traffic=nullptr;
+ auto read=[&](uint8_t kind,uint32_t h,WorldEntity& e){const Pose p=kind==WorldPed?peds.at(h):cars.at(h);e.model=kind==WorldPed?0x22222222u:futo;e.x=p.x;e.y=p.y;e.z=p.z;e.flags=kind==WorldPed?world_host_visual_ped:0;if(traffic&&kind==WorldVehicle){e.model=traffic->at((h>>8)-1);e.flags=world_host_moving_vehicle;}return HostRead::Eligible;};
  bool want=false;
  auto frame=[&](Clock::time_point now){host.tick(hp,now,"127.0.0.1",port);host.send_story_sample(false,now);guest.tick(gp,now,"127.0.0.1",proxy_port);guest.send_story_sample(false,now);
   pub.publish(host,hp,scope,now,pool(peds),pool(cars),read,[](uint8_t,const EntityPoolCut&){return true;});
@@ -68,6 +70,13 @@ int main(int argc,char** argv){if(argc!=2)return 2;const unsigned port=unsigned(
  hp.car=car_id(model_hash("sabregt"));hp.vehicle=41;
  auto named=[&](uint32_t v){return until([&](auto){for(const auto& r:guest.peers)if(r.id==host.identity())return r.goal.car==hp.car&&r.goal.vehicle==v;return false;},3000);};
  assert(named(41));hp.vehicle=42;assert(named(42));
+ // A city street through the actual relay: every civilian model as moving
+ // traffic. One refused model would refuse the host's whole world.
+ hp.car=0;hp.vehicle=0;hp.x=100;cars.clear();peds.clear();scope=host_world_all;
+ std::vector<uint32_t> models;for(const char* name:{"admiral","airtug","banshee","benson","biff","blista","bobcat","boxville","buccaneer","burrito","bus","cabby","cavalcade","cognoscenti","comet","coquette","dilettante","dukes","emperor","esperanto","faction","feltzer","feroci","flatbed","forklift","fortune","futo","fxt","habanero","hakumai","huntley","infernus","ingot","intruder","landstalker","lokus","manana","marbella","merit","minivan","moonbeam","mrtasty","mule","oracle","packer","patriot","perennial","peyote","phantom","pinnacle","pmp600","pony","premier","pres","primo","rancher","rebla","ripley","romero","ruiner","sabre","sabregt","schafter","sentinel","solair","speedo","stalion","steed","stockade","stratum","stretch","sultan","supergt","taxi","taxi2","trash","turismo","uranus","vigero","vincent","virgo","voodoo","washington","willard","yankee","faggio","hellfury","nrg900","pcj","sanchez"})models.push_back(model_hash(name));
+ for(uint32_t i=0;i<models.size();++i)cars[(i+1)<<8|1]={60.f+float(i%10)*8,60.f+float(i/10)*8,5,0};
+ traffic=&models;assert(until([&](auto now){const auto c=guest.host_world_coverage(now);return c&&c->records.size()==models.size();},6000));
+ const auto street=guest.host_world_coverage(Clock::now());assert(street);for(const auto& e:street->records)assert(moving_traffic_record(e));
  run=false;up.join();down.join();close(front);close(back);
  std::printf("Own population yields only to the complete newest host scene; restored %lld ms after loss; named cars PASS\n",static_cast<long long>(took));
 }

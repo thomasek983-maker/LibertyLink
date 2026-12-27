@@ -11,7 +11,7 @@ int main(){
  GuestPopulationProof ok{};ok.guest=ok.playable=ok.wanted_clear=ok.host_fresh=true;
  HostWorldCoverage c{};c.flags=host_world_all;c.region.radius=110;c.region.x=40;
  for(uint64_t i=1;i<=6;++i){WorldEntity e{};e.id=i;e.kind=i<4?WorldPed:WorldVehicle;e.x=float(i*9);c.records.push_back(e);ok.proven.push_back(i);}
- {WorldEntity far{};far.id=99;far.kind=WorldPed;far.x=61;c.records.push_back(far);} // outside the needed surroundings
+ {WorldEntity away{};away.id=99;away.kind=WorldPed;away.x=61;c.records.push_back(away);} // outside the needed surroundings
  ok.cover=c;
  g.finish(false,now,set);assert(calls.empty()); // never touches the game unless it thinned it
  assert(g.wanted(ok,now));

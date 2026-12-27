@@ -392,11 +392,11 @@ void dispatch_remote_foot(RemoteMotionPlan plan,Pose current,Clock::time_point n
  if(dx*dx+dy*dy+dz*dz>max_error*max_error)correct(current);
 }
 inline constexpr uint16_t world_host_moving_vehicle=2;
-// Shared as ordinary traffic: any vehicle except taxis and emergency services,
-// whose drivers the game scripts treat specially.
+// Shared as ordinary traffic: any vehicle except emergency services, whose crews
+// the game scripts drive. Same rule as movingTrafficModel() in the relay.
 inline bool civilian_traffic_model(uint32_t model){
  if(!car_id(model))return false;
- for(const char* name:{"taxi","taxi2","cabby","police","police2","polpatriot","noose","nstockade","pstockade","fbi","ambulance","firetruk","predator","polmav","annihilator"})if(model_hash(name)==model)return false;
+ for(const char* name:{"police","police2","polpatriot","noose","nstockade","pstockade","fbi","ambulance","firetruk","predator","polmav","annihilator"})if(model_hash(name)==model)return false;
  return true;
 }
 inline bool moving_traffic_record(const WorldEntity& e){return e.kind==WorldVehicle&&e.flags==world_host_moving_vehicle;}

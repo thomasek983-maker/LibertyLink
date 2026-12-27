@@ -79,15 +79,20 @@ func decodeWorldRecord(b []byte) (WorldEntity,bool) {
  return e,validWorldEntity(e)
 }
 
-func movingTrafficModel(model uint32)bool{
- for _,name:=range []string{"admiral","banshee","comet","dukes","futo","infernus","sultan","sentinel","washington","buffalo"}{
+// Must stay the same rule as civilian_traffic_model() in llmp_native_net.h: a
+// single record refused here refuses the host's whole cut. Any vehicle model
+// except emergency services, whose crews the game's own scripts drive.
+var emergencyModels=func()map[uint32]bool{
+ m:=map[uint32]bool{}
+ for _,name:=range []string{"police","police2","polpatriot","noose","nstockade","pstockade","fbi","ambulance","firetruk","predator","polmav","annihilator"}{
   var hash uint32
   for _,c:=range []byte(name){hash+=uint32(c);hash+=hash<<10;hash^=hash>>6}
   hash+=hash<<3;hash^=hash>>11;hash+=hash<<15
-  if model==hash{return true}
+  m[hash]=true
  }
- return false
-}
+ return m
+}()
+func movingTrafficModel(model uint32)bool{return model>0xffff&&!emergencyModels[model]}
 func movingTraffic(e WorldEntity)bool{return e.Kind==worldVehicle&&e.Flags==worldHostMovingVehicle}
 func validWorldEntity(e WorldEntity) bool {
  if e.ID==0||e.Owner==0{return false}
