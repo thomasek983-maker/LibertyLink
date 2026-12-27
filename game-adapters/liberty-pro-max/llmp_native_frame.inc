@@ -685,14 +685,14 @@ void LLMPNativeFrame(bool trainer_toggle,bool phone_network=false) {
           // The player's own current car must be known to be excluded.
           const uint32_t current=CurrentCar();if(B(IS_CHAR_IN_ANY_CAR,{g.ped})&&!current)return HostRead::Unreadable;
           if(h==local_car||h==current||known_car(h)||B(0x7A422E14,{h})||B(0x2AAB340A,{h}))return HostRead::Excluded;
-          const auto seats=occupancy(h);if(seats==Seats::Unknown)return HostRead::Unreadable;
           e.model=get_car_model(h);if(!e.model)return HostRead::Unreadable;if(!car_id(e.model))return HostRead::Excluded;
+          const auto seats=occupancy(h);if(seats==Seats::Unknown)return HostRead::Unreadable;
           e.flags=0;
           if(seats==Seats::Occupied){
             // Moving host traffic (opt-in): an ambient civilian driver, every
             // passenger seat free, a civilian model. Anything else is excluded.
             if(!moving_traffic||!civilian_traffic_model(e.model))return HostRead::Excluded;
-            Wr32(Out(6),0xffffffffu);N(driver,{h,Out(6)});const uint32_t d=OutVal(6);if(!d||d==0xffffffffu)return HostRead::Unreadable;
+            Wr32(Out(6),0xffffffffu);N(driver,{h,Out(6)});const uint32_t d=OutVal(6);if(d==0xffffffffu)return HostRead::Unreadable;if(!d)return HostRead::Excluded;
             if(d==g.ped||known_ped(d)||!B(exists,{d})||B(0x6A6B4F18u,{d})||B(0x05801768u,{d})||B(0x37C85316u,{d})||ped_car(d)!=h)return HostRead::Excluded;
             const uint32_t capacity=raw_seats(h);if(capacity>8u)return HostRead::Unreadable;
             for(uint32_t seat=0;seat<capacity;++seat)if(!seat_free(h,seat))return HostRead::Excluded;

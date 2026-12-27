@@ -1337,14 +1337,14 @@ void llmp_native_tick() {
         // The player's own current car must be known to be excluded.
         if(n::IsCharInAnyCar(me)&&!n::StoreCarCharIsInNoSave(me))return HostRead::Unreadable;
         if(!windows_ambient_car_candidate(car,me,local_car,known_car))return HostRead::Excluded;
-        const auto seats=occupancy(car);if(seats==Seats::Unknown)return HostRead::Unreadable;
         e.model=n::GetCarModel(car);if(!e.model)return HostRead::Unreadable;if(!car_id(e.model))return HostRead::Excluded;
+        const auto seats=occupancy(car);if(seats==Seats::Unknown)return HostRead::Unreadable;
         e.flags=0;
         if(seats==Seats::Occupied){
           // Moving host traffic (opt-in): an ambient civilian driver, every
           // passenger seat free, a civilian model. Anything else is excluded.
           if(!moving_traffic||!civilian_traffic_model(e.model))return HostRead::Excluded;
-          n::Ped d=-1;n::invoke(0x22457083u,car,&d);if(d<=0)return HostRead::Unreadable;
+          n::Ped d=-1;n::invoke(0x22457083u,car,&d);if(d<0)return HostRead::Unreadable;if(!d)return HostRead::Excluded;
           if(!windows_ambient_ped_candidate(d,me,false,known_ped)||!n::IsCharInAnyCar(d)||n::StoreCarCharIsInNoSave(d)!=car)return HostRead::Excluded;
           uint32_t capacity=0xffffffffu;n::invoke(0x554014F1u,car,&capacity);if(capacity>8u)return HostRead::Unreadable;
           for(uint32_t seat=0;seat<capacity;++seat)if(!n::IsCarPassengerSeatFree(car,seat))return HostRead::Excluded;
