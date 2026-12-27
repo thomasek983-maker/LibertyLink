@@ -1083,7 +1083,9 @@ inline bool accept_host_environment(EnvironmentState& old,EnvironmentState next,
 inline constexpr size_t wanted_observation_size=32;
 inline constexpr auto wanted_observation_ttl=std::chrono::milliseconds(1500);
 struct HostWantedObservation {uint64_t id=0;uint32_t epoch=0,seq=0;bool present=false;uint8_t level=0;uint16_t age_ms=0;Clock::time_point seen{};};
-inline bool wanted_hud_enabled(){const char* v=std::getenv("LLMP_SYNC_WANTED_HUD");return v&&std::strcmp(v,"1")==0;}
+// One wanted level for players who are together: see docs/SHARED-LAW.md.
+inline bool shared_law_enabled(){const char* v=std::getenv("LLMP_SYNC_LAW");return v&&std::strcmp(v,"1")==0;}
+inline bool wanted_hud_enabled(){const char* v=std::getenv("LLMP_SYNC_WANTED_HUD");return (v&&std::strcmp(v,"1")==0)||shared_law_enabled();}
 inline bool valid_wanted_level(unsigned level){return level<=6;}
 inline std::array<uint8_t,wanted_observation_size> wanted_sample(uint64_t id,uint32_t epoch,uint32_t seq,bool present,unsigned level){
  std::array<uint8_t,wanted_observation_size> b{};std::memcpy(b.data(),"LLPWUP00",8);put64(b.data()+8,id);
@@ -1106,6 +1108,73 @@ inline bool accept_host_wanted(HostWantedObservation& old,HostWantedObservation 
 inline bool fresh_host_wanted(const HostWantedObservation& v,const HostStoryState& host,Clock::time_point now){
  return !host.active&&host.id&&host.seen!=Clock::time_point{}&&now>=host.seen&&now-host.seen<std::chrono::seconds(3)&&v.present&&v.id==host.id&&v.epoch==host.epoch&&valid_wanted_level(v.level)&&v.seen!=Clock::time_point{}&&now>=v.seen&&now-v.seen<wanted_observation_ttl;
 }
+// The host's world has the only police worth sharing, so a guest's stars move
+// to the host. The guest keeps its own until the host has read back at least as
+// many: every loss, refusal, old relay or old host leaves the guest unchanged.
+inline constexpr size_t crime_up_size=32,crime_down_size=36;
+struct CrimeReport {uint64_t guest=0,host=0;uint32_t epoch=0,incident=0;uint8_t level=0;bool operator==(const CrimeReport&)const=default;};
+inline bool valid_crime(const CrimeReport& c){return c.guest&&c.host&&c.guest!=c.host&&c.epoch&&c.incident&&c.level>=1&&c.level<=6;}
+inline std::array<uint8_t,crime_up_size> crime_report_packet(const CrimeReport& c){
+ std::array<uint8_t,crime_up_size> b{};std::memcpy(b.data(),"LLPCUP00",8);put64(b.data()+8,c.guest);host_world_put32(b.data()+16,c.epoch);host_world_put32(b.data()+20,c.incident);b[24]=c.level;return b;
+}
+inline std::array<uint8_t,crime_down_size> crime_packet(const char* magic,const CrimeReport& c){
+ std::array<uint8_t,crime_down_size> b{};std::memcpy(b.data(),magic,8);put64(b.data()+8,c.guest);put64(b.data()+16,c.host);host_world_put32(b.data()+24,c.epoch);host_world_put32(b.data()+28,c.incident);b[32]=c.level;return b;
+}
+inline bool parse_crime(const uint8_t* b,size_t n,const char* magic,CrimeReport& out){
+ if(!b||n!=crime_down_size||std::memcmp(b,magic,8)||b[33]||b[34]||b[35])return false;
+ const CrimeReport c{get64(b+8),get64(b+16),host_world_u32(b+24),host_world_u32(b+28),b[32]};if(!valid_crime(c))return false;out=c;return true;
+}
+// Guest side. allowed: free roam of the current host, playable, no mission.
+class GuestLaw {
+ CrimeReport open_{};uint32_t last_=0;Clock::time_point sent_{},cleared_{};
+public:
+ static constexpr std::chrono::milliseconds repeat{250},settle{2000};
+ const CrimeReport& open()const{return open_;}
+ // send(report) and clear() are called at most once per frame.
+ template<class Send,class Clear> bool tick(bool allowed,uint64_t own,const HostStoryState& host,std::optional<uint8_t> level,const std::optional<CrimeReport>& receipt,Clock::time_point now,Send send,Clear clear){
+  if(!allowed||!own||!host.id||host.id==own||host.active||!host.epoch||!level||!valid_wanted_level(*level)||(open_.incident&&(open_.host!=host.id||open_.epoch!=host.epoch||open_.guest!=own))){open_={};return false;}
+  if(!*level){open_={};return false;} // lost on their own, nothing to hand over
+  if(open_.incident&&receipt&&receipt->guest==open_.guest&&receipt->host==open_.host&&receipt->epoch==open_.epoch&&receipt->incident==open_.incident&&receipt->level>=open_.level&&*level<=open_.level){
+   open_={};cleared_=now;clear();return true;
+  }
+  if(!open_.incident||*level>open_.level){
+   // Give the native clear time to show before calling anything a new crime.
+   if(cleared_!=Clock::time_point{}&&now-cleared_<settle)return false;
+   if(!last_)last_=uint32_t(std::chrono::duration_cast<std::chrono::milliseconds>(now.time_since_epoch()).count());
+   if(!++last_)++last_;
+   open_={own,host.id,host.epoch,last_,*level};sent_={};
+  }
+  if(sent_==Clock::time_point{}||now-sent_>=repeat){sent_=now;send(open_);}
+  return false;
+ }
+};
+// Host side. A report raises the host once, to at least that level, and is
+// confirmed only from a later read of the host's own level.
+class HostLaw {
+ struct Seen {CrimeReport report;Clock::time_point raised{};uint8_t confirmed=0;};
+ std::vector<Seen> seen_;uint64_t host_=0;uint32_t epoch_=0;
+public:
+ static constexpr auto wait=std::chrono::milliseconds(1500);
+ template<class Raise,class Confirm> void tick(bool allowed,uint64_t own,const HostStoryState& host,std::optional<uint8_t> level,const std::vector<CrimeReport>& reports,Clock::time_point now,Raise raise,Confirm confirm){
+  if(host_!=host.id||epoch_!=host.epoch){seen_.clear();host_=host.id;epoch_=host.epoch;}
+  if(!own||host.id!=own||host.active)return;
+  bool raised=false;
+  for(const auto& r:reports){
+   if(!valid_crime(r)||r.host!=own||r.epoch!=host.epoch)continue;
+   auto it=std::find_if(seen_.begin(),seen_.end(),[&](const Seen& s){return s.report.guest==r.guest;});
+   if(it==seen_.end()){if(seen_.size()>=8)continue;seen_.push_back({});it=seen_.end()-1;}
+   if(it->report!=r){
+    // Not playable now: leave it unanswered; the guest keeps asking.
+    if(!allowed||!level)continue;
+    *it={r,now,0};
+    if(*level<r.level&&!raised){raised=true;raise(r.level);continue;}
+    if(*level<r.level){*it={};continue;} // one native change a frame
+   }
+   if(!it->confirmed&&allowed&&level&&*level>=r.level&&now-it->raised<=wait)it->confirmed=*level;
+   if(it->confirmed){auto answer=r;answer.level=it->confirmed;confirm(answer);}
+  }
+ }
+};
 // Parked ambient cars are an opt-in free-roam visual milestone. Player
 // vehicles retain their independent LLN3 seat/driver authority.
 inline bool moving_traffic_visual_test_enabled(){const char* v=std::getenv("LLMP_SYNC_MOVING_TRAFFIC_VISUAL_TEST");return v&&std::strcmp(v,"1")==0;}
@@ -2849,6 +2918,7 @@ class Client {
  MissionCoordinateSnapshot host_coordinates{};MissionCoordinateAgeRequest coordinate_age_request{};uint32_t coordinate_seq=0;Clock::time_point coordinate_sent{};
  MissionCheckpointSnapshot host_checkpoints{};uint32_t checkpoint_seq=0;Clock::time_point checkpoint_sent{};
  EnvironmentState host_environment{};uint32_t environment_seq=0;uint16_t environment_nonce_=0;bool environment_published=false;
+ std::vector<CrimeReport> crimes_;std::optional<CrimeReport> crime_receipt_;
  HostWantedObservation observed_wanted{};uint32_t wanted_seq=0;Clock::time_point wanted_sent{};bool wanted_published=false;
  struct LocalTrack {uint64_t id=0;uint8_t kind=0,missed=0;uint32_t handle=0;bool seen=false;WorldEntity last{};};
  std::unordered_map<uint64_t,LocalTrack> local_tracks;
@@ -2949,6 +3019,12 @@ class Client {
  HostWantedObservation host_wanted(Clock::time_point now)const{
   const auto current=story(now);return connected(now)&&fresh_host_wanted(observed_wanted,current,now)?observed_wanted:HostWantedObservation{};
  }
+ // Shared law: reports heard by the host since the last frame, the guest's
+ // newest receipt, and both ways out.
+ std::vector<CrimeReport> take_crimes(){return std::exchange(crimes_,{});}
+ std::optional<CrimeReport> crime_receipt()const{return crime_receipt_;}
+ void send_crime(const CrimeReport& c,Clock::time_point now){if(fd==invalid||!connected(now)||!valid_crime(c)||c.guest!=own)return;const auto b=crime_report_packet(c);(void)send(fd,reinterpret_cast<const char*>(b.data()),static_cast<int>(b.size()),0);}
+ void confirm_crime(const CrimeReport& c,Clock::time_point now){if(fd==invalid||!connected(now)||!valid_crime(c)||c.host!=own)return;const auto b=crime_packet("LLPCAK00",c);(void)send(fd,reinterpret_cast<const char*>(b.data()),static_cast<int>(b.size()),0);}
  bool wanted_due(Clock::time_point now)const{return wanted_sent==Clock::time_point{}||now-wanted_sent>=std::chrono::milliseconds(500);}
  void send_wanted(bool present,unsigned level,Clock::time_point now){
   const auto h=story(now);
@@ -3243,7 +3319,7 @@ class Client {
   }
   chat_.reset();social_.reset();
   kicked_=false;kick_pending_={};kick_confirmed_={};kick_sent_=kick_confirmed_at_={};kick_sequence_=0;
-  own=0;seq=ack_seq=world_seq=story_seq=0;sent=attempt=ack=world_sent=nickname_sent=mission_sent=waypoint_sent=environment_sent=environment_requested={};host_environment={};environment_seq=0;environment_nonce_=0;environment_published=false;observed_wanted={};wanted_seq=0;wanted_sent={};wanted_published=false;modules_={};modules_seq=0;modules_sent={};cargo_handle_=cargo_model_=cargo_generation_=cargo_sent_seq_=0;cargo_announced_=false;taxi_generation_.reset();taxi_sent_seq_=0;human_previous_={};human_sent_seq_=0;acl_={};acl_write_={};acl_seq=0;acl_sent={};host_story={};story_samples_={};relay_incarnation_={};host_world_={};host_world_regions_={};host_seat_rosters_={};host_seats_out_.clear();vehicle_identity_={};vehicle_identity_asked_={};relay_features_=0;host_world_receipts_={};host_world_acked_={};host_world_ack_seq_=0;host_cars_={};snapshot_batch_.clear();complete_snapshots_={};host_world_bindings_={};host_world_request_=host_world_upload_seq_=0;host_world_polled_=host_world_uploaded_={};host_mission_candidate={};result_candidate_witness={};mission_seq=0;host_mission_cue={};cue_seq=0;cue_sent={};host_waypoint={};waypoint_seq=0;host_route={};route_age_request={};route_seq=0;route_sent={};host_coordinates={};coordinate_age_request={};coordinate_seq=0;coordinate_sent={};host_checkpoints={};checkpoint_seq=0;checkpoint_sent={};host_result={};result_sent={};verified_result_epoch_sent_=verified_result_seq_sent_=0;host_actors={};actor_age_request={};actors_sent={};actors_seq=0;reset_hits();host_scene_camera={};scene_camera_age_request={};scene_camera_seq=0;scene_camera_sent={};peers={};world_map.clear();snapshot_window={};parked_appearance_cap_seen={};parked_appearance_cap_batch=false;world_entities.clear();local_tracks.clear();local_entity_sequence=1;acknowledged={};acknowledged_at=seat_revoked_at={};history={};rtt=-1;
+  own=0;seq=ack_seq=world_seq=story_seq=0;sent=attempt=ack=world_sent=nickname_sent=mission_sent=waypoint_sent=environment_sent=environment_requested={};host_environment={};environment_seq=0;environment_nonce_=0;environment_published=false;observed_wanted={};wanted_seq=0;wanted_sent={};wanted_published=false;modules_={};modules_seq=0;modules_sent={};cargo_handle_=cargo_model_=cargo_generation_=cargo_sent_seq_=0;cargo_announced_=false;taxi_generation_.reset();taxi_sent_seq_=0;human_previous_={};human_sent_seq_=0;acl_={};acl_write_={};acl_seq=0;acl_sent={};host_story={};story_samples_={};relay_incarnation_={};host_world_={};host_world_regions_={};host_seat_rosters_={};host_seats_out_.clear();vehicle_identity_={};vehicle_identity_asked_={};relay_features_=0;crimes_.clear();crime_receipt_.reset();host_world_receipts_={};host_world_acked_={};host_world_ack_seq_=0;host_cars_={};snapshot_batch_.clear();complete_snapshots_={};host_world_bindings_={};host_world_request_=host_world_upload_seq_=0;host_world_polled_=host_world_uploaded_={};host_mission_candidate={};result_candidate_witness={};mission_seq=0;host_mission_cue={};cue_seq=0;cue_sent={};host_waypoint={};waypoint_seq=0;host_route={};route_age_request={};route_seq=0;route_sent={};host_coordinates={};coordinate_age_request={};coordinate_seq=0;coordinate_sent={};host_checkpoints={};checkpoint_seq=0;checkpoint_sent={};host_result={};result_sent={};verified_result_epoch_sent_=verified_result_seq_sent_=0;host_actors={};actor_age_request={};actors_sent={};actors_seq=0;reset_hits();host_scene_camera={};scene_camera_age_request={};scene_camera_seq=0;scene_camera_sent={};peers={};world_map.clear();snapshot_window={};parked_appearance_cap_seen={};parked_appearance_cap_batch=false;world_entities.clear();local_tracks.clear();local_entity_sequence=1;acknowledged={};acknowledged_at=seat_revoked_at={};history={};rtt=-1;
  }
  Client()=default;Client(const Client&)=delete;Client& operator=(const Client&)=delete;
  ~Client(){if(fd!=invalid)close_socket(fd);
@@ -3529,6 +3605,14 @@ public:
     HostSeatPart p{};if(connected(now)&&parse_host_seats(data.data(),size_t(n),own,p)&&p.inc==relay_incarnation_.value()){
      const auto h=story(now);if(h.id==p.host&&h.epoch==p.epoch&&!h.active)accept_host_seat_part(host_seat_rosters_[p.commit%host_seat_rosters_.size()],std::move(p),now);
     }continue;
+   }
+   if(n==static_cast<decltype(n)>(crime_down_size)&&!std::memcmp(data.data(),"LLPC",4)){
+    CrimeReport c{};const auto h=story(now);if(!connected(now)||!shared_law_enabled()||h.active)continue;
+    if(parse_crime(data.data(),size_t(n),"LLPCDN00",c)&&c.host==own&&h.id==own&&c.epoch==h.epoch){
+     auto it=std::find_if(crimes_.begin(),crimes_.end(),[&](const CrimeReport& x){return x.guest==c.guest;});
+     if(it!=crimes_.end())*it=c;else if(crimes_.size()<8)crimes_.push_back(c);
+    }else if(parse_crime(data.data(),size_t(n),"LLPCRC00",c)&&c.guest==own&&h.id==c.host&&c.epoch==h.epoch)crime_receipt_=c;
+    continue;
    }
    if(n==28&&!std::memcmp(data.data(),"LLV2CAPS",8)){
     if(connected(now)&&get64(data.data()+8)==own&&get64(data.data()+16)==relay_incarnation_.value()&&relay_incarnation_.value())relay_features_=host_world_u32(data.data()+24);continue;

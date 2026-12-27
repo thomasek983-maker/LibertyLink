@@ -47,6 +47,7 @@ type nativePeer struct {
  // LLV2: the driver's physical car as named in its latest pose (0: not
  // stated), whether that peer speaks LLN3UP01, and its last capability query.
  instance uint32
+ crime crimeState // newest report for the shared law
  identified bool
  extensionsSeen time.Time
 }
@@ -608,6 +609,14 @@ func nativeServeCount(c *net.UDPConn,count *atomic.Int32)error{
    if !valid||!registered||p.id!=sample.id||now.Sub(p.seen)>nativeTTL{continue}
    _=applyMissionCue(&missionCue,hostStory,p,sample,now)
    _,_=c.WriteToUDP(missionCuePacket(missionCue),a)
+   continue
+  }
+  if n==crimeUpSize&&string(buf[:8])==crimeUp{
+   if v,valid:=parseCrimeUp(buf[:n]);valid{if h,v,ok:=reportCrime(peers,hostStory,a.String(),v,now);ok{_,_=c.WriteToUDP(crimePacket(crimeDown,v),h.address)}}
+   continue
+  }
+  if n==crimeDownSize&&string(buf[:8])==crimeAck{
+   if v,valid:=parseCrimeAck(buf[:n]);valid{if g,ok:=confirmCrime(peers,hostStory,a.String(),v,now);ok{_,_=c.WriteToUDP(crimePacket(crimeReceipt,v),g.address)}}
    continue
   }
   if n==wantedSize&&string(buf[:8])==wantedUp{

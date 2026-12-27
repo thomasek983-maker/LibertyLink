@@ -28,6 +28,7 @@ PURE=(
     'community_menu_test','mac_community_frame_test','native_host_world_test','native_entity_pool_test','ambient_nearest_test','host_world_publisher_test','qa_flags_test','guest_population_test','remote_vehicle_wire_test','traffic_drivers_test','traffic_passengers_test','host_ped_vitality_test','llv2_exact_replica_regression','environment_verified_age_test','ambient_ped_health_witness_test','ambient_ped_quarantine_test','host_world_status_reorder_test','host_seat_roster_integrity_test',
 )
 NETWORK=(
+    "relay_shared_law_integration","relay_wanted_observation_integration",
     'relay_mission_cue_integration','relay_host_visual_ped_integration','relay_mission_route_integration','relay_mission_route_order_age_integration','relay_mission_checkpoint_reorder_integration','relay_mission_coordinates_integration','relay_mission_coordinate_reorder_integration','relay_mission_coordinate_age_integration',
     'relay_mission_result_integration','relay_mission_result_expiry_integration','relay_mission_actors_integration','relay_mission_actor_reorder_integration','relay_mission_actor_age_integration','relay_mission_vehicle_seats_integration',
     'relay_mission_hits_integration','relay_verified_mission_hits_integration','online_modules_client_test','host_permissions_client_test',

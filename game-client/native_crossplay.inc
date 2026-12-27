@@ -1282,6 +1282,14 @@ void llmp_native_tick() {
       if(story.id==client.identity()&&n::handler(0x12AA6D71u))n::invoke(0x12AA6D71u,player,&level);
       client.send_wanted(story.id==client.identity()&&valid_wanted_level(level),level,now);
     }
+    if(shared_law_enabled()){
+      static GuestLaw guest_law;static HostLaw host_law;
+      bool law_natives=native_ready;for(uint32_t h:{0x12AA6D71u,0x60C80EC9u,0x705A6ED9u,0x205622ACu,0x2BC64736u})if(!n::handler(h)){law_natives=false;break;}
+      const bool law=allowed&&law_natives&&!n::invoke<bool>(0x2BC64736u);std::optional<uint8_t> stars;
+      if(law){uint32_t level=0xffffffffu;n::invoke(0x12AA6D71u,player,&level);if(valid_wanted_level(level))stars=uint8_t(level);}
+      guest_law.tick(law,client.identity(),story,stars,client.crime_receipt(),now,[&](const CrimeReport& c){client.send_crime(c,now);},[&]{n::invoke(0x205622ACu,player);});
+      host_law.tick(law,client.identity(),story,stars,client.take_crimes(),now,[&](uint8_t level){n::invoke(0x60C80EC9u,player,uint32_t(level));n::invoke(0x705A6ED9u,player);},[&](const CrimeReport& c){client.confirm_crime(c,now);});
+    }
     if(allowed&&draw_ready&&!menu.open()){
       reset_text_state();draw_host_wanted_hud(client.host_wanted(now),czech_ui(),draw_rect,draw_text);
     }

@@ -642,6 +642,15 @@ void LLMPNativeFrame(bool trainer_toggle,bool phone_network=false) {
         }
         client.send_wanted(story.id==client.identity()&&valid_wanted_level(level),level,now);
       }
+      if(shared_law_enabled()){
+        // Natives the pinned trainer already uses on this binary.
+        static GuestLaw guest_law;static HostLaw host_law;
+        bool law_natives=native_ready;for(uint32_t h:{0x62E319C6u,0x12AA6D71u,0x60C80EC9u,0x705A6ED9u,0x205622ACu,0x2BC64736u})if(!natives::Find(*g_c,h)){law_natives=false;break;}
+        const bool law=allowed&&law_natives&&!B(0x2BC64736u,{});std::optional<uint8_t> stars;uint32_t player=0;
+        if(law){player=N(0x62E319C6u,{});Wr32(Out(0),0xffffffffu);N(0x12AA6D71u,{player,Out(0)});if(valid_wanted_level(OutVal(0)))stars=uint8_t(OutVal(0));}
+        guest_law.tick(law,client.identity(),story,stars,client.crime_receipt(),now,[&](const CrimeReport& c){client.send_crime(c,now);},[&]{N(0x205622ACu,{player});WarnF("LLMP law: the host took over the pursuit\n");});
+        host_law.tick(law,client.identity(),story,stars,client.take_crimes(),now,[&](uint8_t level){N(0x60C80EC9u,{player,level});N(0x705A6ED9u,{player});WarnF("LLMP law: a partner's crime, %u stars\n",unsigned(level));},[&](const CrimeReport& c){client.confirm_crime(c,now);});
+      }
       if(allowed&&draw_ready&&!menu.open())draw_host_wanted_hud(client.host_wanted(now),czech_ui(),rect,text);
     }
     static EnvironmentFollower environment_follower;

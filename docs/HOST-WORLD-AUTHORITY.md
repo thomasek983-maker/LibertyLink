@@ -316,6 +316,7 @@ their crews. Older relays refuse a whole cut because of one, so the host sends
 them only to a relay that announced `LLV2CAPS` bit 0. This is what the host
 sees, not shared law enforcement: the guest's own wanted level, its own police
 and every AI decision stay local, and nothing is chased or arrested through it.
+`SHARED-LAW.md` describes the separate opt-in that moves a guest's stars to the host.
 
 ## Guest's own population (`LLMP_SYNC_THIN_GUEST_POPULATION=1`)
 
