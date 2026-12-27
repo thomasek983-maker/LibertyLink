@@ -1499,21 +1499,23 @@ void LLMPNativeFrame(bool trainer_toggle,bool phone_network=false) {
     const auto replica_ped=[&](uint32_t h){return traffic_drivers.uses(h,now,traffic_driver_ops)||traffic_passengers.uses(h,now,traffic_passenger_ops)||ambient_peds.uses(h)||objective_visuals.uses_ped(h)||online_zombie_wave().owns(h)||std::any_of(avatars.begin(),avatars.end(),[&](const auto& a){return uint32_t(a.ped)==h;});};
     const auto replica_car=[&](uint32_t h){return parked_visuals.uses(h)||objective_visuals.uses_vehicle(h)||std::any_of(avatars.begin(),avatars.end(),[&](const auto& a){return uint32_t(a.car)==h;});};
     struct Known {decltype(replica_ped)& ped;decltype(replica_car)& car;} known_replica{replica_ped,replica_car};
-    struct SceneCallbacks {std::function<uint32_t(Pose,float)> ped,car;std::function<bool(uint32_t,Pose&)> removable_ped,removable_car;std::function<void(uint32_t)> erase_ped,erase_car;};
-    const bool scene_ready=[&]{for(uint32_t h:{0x6ED17CF8u,0x0A7E36E5u,0x59471B11u,0x59E3553Fu,0x554014F1u,0x1BDA0DA5u,0x05801768u,0x37C85316u,0x6A6B4F18u,0x7A422E14u,0x2AAB340Au,uint32_t(driver),uint32_t(delete_car),uint32_t(car_exists)})if(!natives::Find(*g_c,h))return false;return true;}();
+    struct SceneCallbacks {std::function<uint32_t(Pose,float)> ped,car;std::function<bool(uint32_t,Pose&)> removable_ped,removable_car;std::function<SceneErase(uint32_t,Pose)> erase_ped,erase_car;};
+    const bool scene_ready=[&]{for(uint32_t h:{0x6ED17CF8u,0x0A7E36E5u,0x59471B11u,0x59E3553Fu,0x554014F1u,0x1BDA0DA5u,0x05801768u,0x37C85316u,0x6A6B4F18u,0x7A422E14u,0x2AAB340Au,uint32_t(driver),uint32_t(delete_car),uint32_t(car_exists),exists,erase,get_model,coords,uint32_t(GET_CHAR_HEADING),uint32_t(IS_CHAR_IN_ANY_CAR),uint32_t(GET_CAR_CHAR_IS_USING),car_model,car_coords,car_heading})if(!natives::Find(*g_c,h))return false;return true;}();
     const auto scene_pose=[&](uint32_t position,uint32_t direction,uint32_t h){for(int j=0;j<4;++j)Wr32(Out(j),0x7fc00000u);N(position,{h,Out(0),Out(1),Out(2)});N(direction,{h,Out(3)});return Pose{Float(OutVal(0)),Float(OutVal(1)),Float(OutVal(2)),Float(OutVal(3))};};
     const auto ordinary=[&](uint32_t h){if(!h||h==g.ped||known_replica.ped(h)||!B(exists,{h})||B(0x6A6B4F18u,{h})||B(0x05801768u,{h})||B(0x37C85316u,{h}))return false;Wr32(Out(5),0);N(get_model,{h,Out(5)});return ordinary_ped_model_allowed(OutVal(5));};
     const auto own_free_car=[&](uint32_t h){return h&&h!=uint32_t(local_car)&&h!=ped_car(g.ped)&&!known_replica.car(h)&&B(car_exists,{h})&&!B(0x7A422E14u,{h})&&!B(0x2AAB340Au,{h});};
+    const auto scene_car_cut=[&](){const auto pc=guest_ped_cut();if(!pc.complete())return EntityPoolCut{};const auto c=guest_vehicle_cut();if(!c.complete())return EntityPoolCut{};const bool in=B(IS_CHAR_IN_ANY_CAR,{g.ped});const auto actual=ped_car(g.ped);if((in&&(!actual||!c.contains(actual)))||!guest_ped_pool.unchanged(LLMPGuestRead,pc))return EntityPoolCut{};return c;};
+    const auto scene_ped_unchanged=[&](const EntityPoolCut& c){return guest_ped_pool.unchanged(LLMPGuestRead,c);};
+    const auto ped_sample=[&](uint32_t h,Pose& at)->uint32_t{const auto eligible=[&](){return ordinary(h)&&!B(IS_CHAR_IN_ANY_CAR,{h})&&!B(0x59471B11u,{h});};if(!eligible())return 0;Wr32(Out(5),0);N(get_model,{h,Out(5)});const uint32_t model=OutVal(5);at=scene_pose(coords,uint32_t(GET_CHAR_HEADING),h);if(!eligible())return 0;Wr32(Out(5),0);N(get_model,{h,Out(5)});return OutVal(5)==model?model:0;};
+    const auto car_sample=[&](uint32_t h,Pose& at)->uint32_t{const auto eligible=[&](){if(!own_free_car(h)||B(0x59E3553Fu,{h}))return false;Wr32(Out(6),0xffffffffu);N(driver,{h,Out(6)});if(OutVal(6)!=0)return false;const uint32_t seats=raw_seats(h);if(seats>8u)return false;for(uint32_t i=0;i<seats;++i)if(!seat_free(h,i))return false;Wr32(Out(6),0xffffffffu);N(driver,{h,Out(6)});return OutVal(6)==0;};if(!eligible())return 0;const auto model=get_car_model(h);if(!civilian_traffic_model(model))return 0;at=scene_pose(car_coords,car_heading,h);return get_car_model(h)==model&&eligible()?model:0;};
+    std::optional<SceneLocalProof> ped_proof,car_proof;
     guest_scene_cleaner.tick(scene_ready&&guest_population_enabled()&&host_scene_complete,own,now,SceneCallbacks{
      [&](Pose c,float r){Wr32(Out(6),0);N(0x6ED17CF8u,{Bits(c.x),Bits(c.y),Bits(c.z),Bits(r),Bits(r),Bits(r),Out(6)});return OutVal(6)==0xffffffffu?0u:OutVal(6);},
      [&](Pose c,float r){Wr32(Out(6),0);N(0x0A7E36E5u,{Bits(c.x),Bits(c.y),Bits(c.z),Bits(r),0,0,Out(6)});return OutVal(6)==0xffffffffu?0u:OutVal(6);},
-     [&](uint32_t h,Pose& at){if(!ordinary(h)||B(IS_CHAR_IN_ANY_CAR,{h})||B(0x59471B11u,{h}))return false;at=scene_pose(coords,uint32_t(GET_CHAR_HEADING),h);return ordinary(h);},
-     [&](uint32_t h,Pose& at){if(!own_free_car(h)||!civilian_traffic_model(get_car_model(h))||B(0x59E3553Fu,{h}))return false;
-      Wr32(Out(6),0xffffffffu);N(driver,{h,Out(6)});const uint32_t d=OutVal(6);if(d==0xffffffffu||(d&&!ordinary(d)))return false;
-      const uint32_t seats=raw_seats(h);if(seats>8u)return false;for(uint32_t i=0;i<seats;++i)if(!seat_free(h,i))return false; // someone else's seat: leave it
-      at=scene_pose(car_coords,car_heading,h);return own_free_car(h);},
-     [&](uint32_t h){avatar_erase(h);},
-     [&](uint32_t h){Wr32(Out(6),0);N(driver,{h,Out(6)});const uint32_t d=OutVal(6);if(d&&ordinary(d))avatar_erase(d);Wr32(Out(4),h);N(delete_car,{Out(4)});}});
+     [&](uint32_t h,Pose& at){ped_proof=scene_local_proof(h,guest_ped_cut,ped_sample,scene_ped_unchanged);if(!ped_proof)return false;at=ped_proof->at;return true;},
+     [&](uint32_t h,Pose& at){car_proof=scene_local_proof(h,scene_car_cut,car_sample,guest_vehicle_unchanged);if(!car_proof)return false;at=car_proof->at;return true;},
+     [&](uint32_t h,Pose center){return scene_local_erase(ped_proof,h,center,guest_ped_cut,ped_sample,scene_ped_unchanged,[&](uint32_t p){avatar_erase(p);});},
+     [&](uint32_t h,Pose center){return scene_local_erase(car_proof,h,center,scene_car_cut,car_sample,guest_vehicle_unchanged,[&](uint32_t car){Wr32(Out(4),car);N(delete_car,{Out(4)});});}});
     if(cars_ready){
       for(size_t i=0;i<avatars.size();++i){
         auto& a=avatars[i];const auto& r=client.peers[i];
