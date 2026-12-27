@@ -955,10 +955,21 @@ void llmp_native_tick() {
     if(n::handler(0x2D432EABu)&&n::handler(0x46803CFAu)){n::invoke(0x2D432EABu,n::Vehicle(h),&p.x,&p.y,&p.z);n::invoke(0x46803CFAu,n::Vehicle(h),&p.h);}
     return p;
   };
+  const auto traffic_seat_read=[&](uint32_t car,uint8_t seat)->std::optional<uint32_t>{
+    for(uint32_t hash:{0x67A42263u,0x22457083u,0x554014F1u,0x1BDA0DA5u,0x5E756B51u,0x46531797u})if(!n::handler(hash))return std::nullopt;
+    const auto v=n::Vehicle(car);if(!n::DoesVehicleExist(v))return std::nullopt;
+    const auto at=reciprocal_traffic_seat(seat,
+      [&]()->std::optional<uint32_t>{n::Ped d=-1;n::invoke(0x22457083u,v,&d);if(d<0)return std::nullopt;return uint32_t(d);},
+      [&](){uint32_t count=0xffffffffu;n::invoke(0x554014F1u,v,&count);return count;},
+      [&](uint32_t s)->std::optional<bool>{return n::IsCarPassengerSeatFree(v,s);},
+      [&](uint32_t s)->std::optional<uint32_t>{const auto d=n::GetCharInCarPassengerSeat(v,s);if(d<=0)return std::nullopt;return uint32_t(d);},
+      [&](uint32_t h){return n::DoesCharExist(n::Ped(h));});
+    return n::DoesVehicleExist(v)?at:std::nullopt;
+  };
   struct {std::function<bool()> natives;std::function<uint64_t(uint32_t)> scope;std::function<std::optional<uint32_t>(uint32_t)> driver;std::function<uint32_t(uint32_t,uint32_t)> make;std::function<bool(uint32_t)> streaming;std::function<uint32_t(uint32_t,uint32_t)> model;std::function<void(uint32_t)> prepare,drop;std::function<EntityPoolLayout(uint32_t)> proof;} traffic_driver_ops{
     []{for(uint32_t h:{0x2702274Du,0x22457083u,0x46531797u,0x0A3D60CEu,0x37C85316u,0x6A6B4F18u,0x71184DA3u,0x21CC647Fu,0x76247429u,0x2A58578Bu,0x0E3B49BFu,0x67A42263u,0x5FF84497u})if(!n::handler(h))return false;return true;},
     [&](uint32_t h)->uint64_t{const auto car=n::Vehicle(h);if(!n::handler(0x67A42263u)||!n::handler(0x5FF84497u)||!n::DoesVehicleExist(car))return 0;const auto model=n::GetCarModel(car);const auto cut=guest_vehicle_cut();if(!guest_vehicle_allocations.verify(h,model,cut,vehicle_identity_now)||!guest_vehicle_unchanged(cut)){guest_vehicle_allocations.abandon(h);return 0;}const auto at=parked_vehicle_position(h);if(!guest_vehicle_unchanged(cut)){guest_vehicle_allocations.abandon(h);return 0;}return parked_visuals.vehicle_scope(h,model,at);},
-    [](uint32_t car)->std::optional<uint32_t>{if(!n::handler(0x22457083u))return std::nullopt;n::Ped d=-1;n::invoke(0x22457083u,n::Vehicle(car),&d);if(d<0)return std::nullopt;return uint32_t(d);},
+    [&](uint32_t car)->std::optional<uint32_t>{return traffic_seat_read(car,0);},
     [&](uint32_t car,uint32_t model)->uint32_t{
       if(!ordinary_ped_model_allowed(model)||!n::IsModelInCdimage(model)||!n::IsThisModelAPed(model))return 0;
       n::RequestModel(model);if(!n::HasModelLoaded(model))return 0;
@@ -974,11 +985,7 @@ void llmp_native_tick() {
       if(!cut.complete()||!cut.contains(ped)||!has(ped)||!pool.unchanged(windows_guest_read,cut))return {};return EntityPoolReader::identity(cut);}};
   // Never ask who sits in a free seat: that native answers with garbage.
   TrafficPassengerOps traffic_passenger_ops{traffic_driver_ops,
-    [](uint32_t car,uint8_t seat)->std::optional<uint32_t>{
-      if(!seat||!n::handler(0x67A42263u)||!n::handler(0x554014F1u)||!n::handler(0x1BDA0DA5u)||!n::handler(0x5E756B51u)||!n::DoesVehicleExist(n::Vehicle(car)))return std::nullopt;
-      uint32_t seats=0xffffffffu;n::invoke(0x554014F1u,n::Vehicle(car),&seats);if(seats>8u||seat>seats)return std::nullopt;
-      if(n::IsCarPassengerSeatFree(n::Vehicle(car),uint32_t(seat-1)))return 0u;
-      const auto ped=n::GetCharInCarPassengerSeat(n::Vehicle(car),uint32_t(seat-1));if(ped<=0||!n::DoesCharExist(ped))return std::nullopt;return uint32_t(ped);},
+    [&](uint32_t car,uint8_t seat)->std::optional<uint32_t>{return seat?traffic_seat_read(car,seat):std::nullopt;},
     [&](uint32_t car,uint8_t seat,uint32_t model)->uint32_t{
       if(!n::handler(0x442B1C1Du)||!ordinary_ped_model_allowed(model)||!n::IsModelInCdimage(model)||!n::IsThisModelAPed(model))return 0;
       n::RequestModel(model);if(!n::HasModelLoaded(model))return 0;

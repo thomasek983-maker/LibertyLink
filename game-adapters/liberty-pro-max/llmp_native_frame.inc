@@ -432,10 +432,21 @@ void LLMPNativeFrame(bool trainer_toggle,bool phone_network=false) {
       N(car_coords,{h,Out(0),Out(1),Out(2)});N(car_heading,{h,Out(3)});
       return Pose{Float(OutVal(0)),Float(OutVal(1)),Float(OutVal(2)),Float(OutVal(3))};
     };
+    const auto traffic_seat_read=[&](uint32_t car,uint8_t seat)->std::optional<uint32_t>{
+      for(uint32_t hash:{0x67A42263u,0x22457083u,0x554014F1u,0x1BDA0DA5u,0x5E756B51u,0x46531797u})if(!natives::Find(*g_c,hash))return std::nullopt;
+      if(!B(0x67A42263u,{car}))return std::nullopt;
+      const auto at=reciprocal_traffic_seat(seat,
+        [&]()->std::optional<uint32_t>{Wr32(Out(6),0xffffffffu);N(0x22457083u,{car,Out(6)});const uint32_t d=OutVal(6);if(d==0xffffffffu)return std::nullopt;return d;},
+        [&](){Wr32(Out(6),0xffffffffu);N(0x554014F1u,{car,Out(6)});return OutVal(6);},
+        [&](uint32_t s)->std::optional<bool>{return B(0x1BDA0DA5u,{car,s});},
+        [&](uint32_t s)->std::optional<uint32_t>{Wr32(Out(6),0xffffffffu);N(0x5E756B51u,{car,s,Out(6)});const uint32_t d=OutVal(6);if(!d||d==0xffffffffu)return std::nullopt;return d;},
+        [&](uint32_t h){return B(0x46531797u,{h});});
+      return B(0x67A42263u,{car})?at:std::nullopt;
+    };
     struct {std::function<bool()> natives;std::function<uint64_t(uint32_t)> scope;std::function<std::optional<uint32_t>(uint32_t)> driver;std::function<uint32_t(uint32_t,uint32_t)> make;std::function<bool(uint32_t)> streaming;std::function<uint32_t(uint32_t,uint32_t)> model;std::function<void(uint32_t)> prepare,drop;std::function<EntityPoolLayout(uint32_t)> proof;} traffic_driver_ops{
       []{for(uint32_t h:{0x2702274Du,0x22457083u,0x46531797u,0x0A3D60CEu,0x37C85316u,0x6A6B4F18u,uint32_t(IS_CHAR_IN_ANY_CAR),uint32_t(GET_CAR_CHAR_IS_USING),0x76247429u,uint32_t(SET_CHAR_INVINCIBLE),0x0E3B49BFu,0x67A42263u,0x5FF84497u})if(!natives::Find(*g_c,h))return false;return true;},
       [&](uint32_t car)->uint64_t{if(!natives::Find(*g_c,car_exists)||!natives::Find(*g_c,car_model)||!B(car_exists,{car}))return 0;const auto model=get_car_model(car);const auto cut=guest_vehicle_cut();if(!guest_vehicle_allocations.verify(car,model,cut,now)||!guest_vehicle_unchanged(cut)){guest_vehicle_allocations.abandon(car);return 0;}const auto at=parked_vehicle_position(car);if(!guest_vehicle_unchanged(cut)){guest_vehicle_allocations.abandon(car);return 0;}return parked_visuals.vehicle_scope(car,model,at);},
-      [](uint32_t car)->std::optional<uint32_t>{if(!natives::Find(*g_c,0x22457083u))return std::nullopt;Wr32(Out(6),0xffffffffu);N(0x22457083u,{car,Out(6)});const uint32_t d=OutVal(6);if(d==0xffffffffu)return std::nullopt;return d;},
+      [&](uint32_t car)->std::optional<uint32_t>{return traffic_seat_read(car,0);},
       [](uint32_t car,uint32_t model)->uint32_t{
         if(!ordinary_ped_model_allowed(model)||!natives::Find(*g_c,is_ped)||!B(IS_MODEL_IN_CDIMAGE,{model})||!B(is_ped,{model}))return 0;
         N(REQUEST_MODEL,{model});if(!B(HAS_MODEL_LOADED,{model}))return 0;
@@ -451,12 +462,7 @@ void LLMPNativeFrame(bool trainer_toggle,bool phone_network=false) {
         if(!cut.complete()||!cut.contains(ped)||!has(ped)||!pool.unchanged(LLMPGuestRead,cut))return {};return EntityPoolReader::identity(cut);}};
     // Never ask who sits in a free seat: that native answers with garbage.
     TrafficPassengerOps traffic_passenger_ops{traffic_driver_ops,
-      [](uint32_t car,uint8_t seat)->std::optional<uint32_t>{
-        for(uint32_t h:{0x67A42263u,0x554014F1u,0x1BDA0DA5u,0x5E756B51u,0x46531797u})if(!natives::Find(*g_c,h))return std::nullopt;
-        if(!seat||!B(0x67A42263u,{car}))return std::nullopt;
-        Wr32(Out(6),0xffffffffu);N(0x554014F1u,{car,Out(6)});const uint32_t seats=OutVal(6);if(seats>8u||seat>seats)return std::nullopt;
-        if(B(0x1BDA0DA5u,{car,uint32_t(seat-1)}))return 0u;
-        Wr32(Out(6),0xffffffffu);N(0x5E756B51u,{car,uint32_t(seat-1),Out(6)});const uint32_t ped=OutVal(6);if(!ped||ped==0xffffffffu||!B(0x46531797u,{ped}))return std::nullopt;return ped;},
+      [&](uint32_t car,uint8_t seat)->std::optional<uint32_t>{return seat?traffic_seat_read(car,seat):std::nullopt;},
       [](uint32_t car,uint8_t seat,uint32_t model)->uint32_t{
         if(!natives::Find(*g_c,0x442B1C1Du)||!ordinary_ped_model_allowed(model)||!natives::Find(*g_c,is_ped)||!B(IS_MODEL_IN_CDIMAGE,{model})||!B(is_ped,{model}))return 0;
         N(REQUEST_MODEL,{model});if(!B(HAS_MODEL_LOADED,{model}))return 0;
