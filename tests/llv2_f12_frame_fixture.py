@@ -86,7 +86,7 @@ ACTUAL
 for label,path,decl in [('Mac','game-adapters/liberty-pro-max/llmp_native_frame.inc',mac),('Win','game-client/native_crossplay.inc',win)]:
   src=(root/path).read_text();i=src.index('const bool ride_pressed=');e=src.index('// LLV1 host:',i);code=src[i:e]
   with tempfile.TemporaryDirectory(prefix='llv2-f12-',dir=os.environ.get('TMPDIR')) as tmp:
-    f=Path(tmp)/'test.cpp';f.write_text(common+decl+cases.replace('ACTUAL',code));exe=Path(tmp)/'test'
+    f=Path(tmp)/'test.cpp';f.write_text((common+decl+cases.replace('ACTUAL',code)).replace('namespace log','namespace fixture_log').replace('log::info(','fixture_log::info('));exe=Path(tmp)/'test'
     subprocess.run(['/usr/bin/clang++','-std=c++20','-Wall','-Wextra','-Werror','-isystem',str(root/'game-adapters/liberty-pro-max'),str(f),'-o',str(exe)],check=True)
     subprocess.run([str(exe)],check=True)
     print(label,'PASS')

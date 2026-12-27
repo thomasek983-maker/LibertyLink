@@ -69,5 +69,5 @@ end=r'''
 for label,file,decl in [('Mac','game-adapters/liberty-pro-max/llmp_native_frame.inc',mac),('Windows','game-client/native_crossplay.inc',win)]:
  frame=(ROOT/file).read_text();i=frame.index('if(mission_combat_enabled()&&menu.active())client.pump_mission_hits');j=frame.index('},true);',i)+len('},true);');actual=frame[i:j]
  with tempfile.TemporaryDirectory() as d:
-  p=Path(d)/'fixture.cpp';p.write_text(common+decl+main+actual+end);exe=Path(d)/'fixture';subprocess.run([os.environ.get('CXX','c++'),'-std=c++20','-Wall','-Wextra','-Werror','-isystem',str(ROOT/'game-adapters/liberty-pro-max'),str(p),'-o',str(exe)],check=True);subprocess.run([str(exe)],check=True)
+  p=Path(d)/'fixture.cpp';p.write_text((common+decl+main+actual+end).replace('namespace log','namespace fixture_log').replace('log::info(','fixture_log::info('));exe=Path(d)/'fixture';subprocess.run([os.environ.get('CXX','c++'),'-std=c++20','-Wall','-Wextra','-Werror','-isystem',str(ROOT/'game-adapters/liberty-pro-max'),str(p),'-o',str(exe)],check=True);subprocess.run([str(exe)],check=True)
  print(label,'PASS')

@@ -23,7 +23,9 @@ int main(int argc,char** argv){
  std::array<uint8_t,world_record_size> record{};encode_world_record(record.data(),self);WorldEntity decoded{};assert(decode_world_record(record.data(),decoded));decoded.seen=now;
  assert(driver_seat_map(&decoded,carpose,now).blocked==1);
 
- Client host,guest;bool story_active=true;Pose driver{10,10,5,0,2},foot{15,15,5,0};
+ // Peers from before LLV2: serial order and the free-roam fallback still hold.
+ // Named cars are covered by relay_guest_population_gate_integration and Go.
+ Client host,guest;host.negotiate_extensions=guest.negotiate_extensions=false;bool story_active=true;Pose driver{10,10,5,0,2},foot{15,15,5,0};
  auto until=[&](auto tick,auto check){auto deadline=Clock::now()+std::chrono::seconds(6);while(Clock::now()<deadline){auto t=Clock::now();tick(t);if(check(t))return true;std::this_thread::sleep_for(std::chrono::milliseconds(25));}return false;};
  auto host_tick=[&](auto t,DriverSeatMap map){host.tick(driver,t,"127.0.0.1",port);host.send_story_sample(story_active,t);
   WorldEntity e{};e.id=e.owner=host.identity();e.kind=WorldPlayer;e.op=WorldSpawn;e.model=100;e.x=10;e.y=10;e.z=5;add_driver_seat_map(e,map);
@@ -49,7 +51,7 @@ int main(int argc,char** argv){
  const Pose original_driver=driver;driver=foot;
  assert(until([&](auto t){both(t,second,foot);},[&](auto){return host.acknowledged.car==0&&guest.acknowledged.car==0;}));
  driver=original_driver;
- Client late;auto late_tick=[&](auto t,DriverSeatMap map,Pose p){both(t,map,foot);late.tick(p,t,"127.0.0.1",port);late.send_story_sample(false,t);};
+ Client late;late.negotiate_extensions=false;auto late_tick=[&](auto t,DriverSeatMap map,Pose p){both(t,map,foot);late.tick(p,t,"127.0.0.1",port);late.send_story_sample(false,t);};
  assert(until([&](auto t){late_tick(t,second,foot);},[&](auto t){auto* e=late.world_entity(host.identity());return late.connected(t)&&host.acknowledged.car==2&&e&&!(e->state&world_driver_seat_map);}));
  auto late_ack=late.acknowledged_at;
  assert(until([&](auto t){late_tick(t,second,good);},[&](auto){return late.acknowledged_at>late_ack&&late.acknowledged.x==good.x&&late.acknowledged.car==0;}));
