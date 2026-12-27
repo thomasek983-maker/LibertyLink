@@ -13,10 +13,10 @@ int main(int argc,char** argv){
  host_menu.init("127.0.0.1",port,true,DiscoveryScope::LoopbackOnly);
  guest_menu.init("127.0.0.1",port,true,DiscoveryScope::LoopbackOnly);
  host_menu.join_configured(host);guest_menu.join_configured(guests[0]);
- Pose pose{},guest_pose{};bool mission=false;
+ Pose pose{},guest_pose{};bool mission=false,hold_target_receive=false;
  auto pump=[&]{
   const auto now=Clock::now();host.tick(pose,now,"127.0.0.1",port);
-  for(auto& guest:guests)guest.tick(guest_pose,now,"127.0.0.1",port);
+  for(auto& guest:guests)if(!hold_target_receive||&guest!=&guests[0])guest.tick(guest_pose,now,"127.0.0.1",port);
   host.send_story_sample(mission,now);
   if(host.story(now).id==host.identity())for(auto& guest:guests)guest.send_story_sample(false,now);
   std::this_thread::sleep_for(std::chrono::milliseconds(25));
@@ -80,11 +80,28 @@ int main(int argc,char** argv){
  assert(has(cs?"Zmena opravneni odeslana":"Permission request sent"));
  until([&]{return configured()==0&&host.acl_write_status(Clock::now())==ACLWriteStatus::Confirmed;});
  frame(host_menu,host);assert(has(cs?"TRAINER POZASTAVEN":"TRAINER PAUSED")&&has(cs?"Nastaveni: Zakazano / Server: Zakazano":"Grant: Blocked / Relay: Blocked"));
+ auto guest_grant=[&](uint16_t grant){
+  const auto now=Clock::now();const auto a=guests[0].host_permissions(now);
+  if(!a.suspended||!a.supported||a.recipient!=target||guests[0].trainer_rights(now)!=0)return false;
+  for(size_t i=0;i<a.count;++i)if(a.rows[i].id==target)return a.rows[i].configured==grant&&a.rows[i].effective==0;
+  return false;
+ };
+ until([&]{return guest_grant(0);});
+ // Force a real recipient receive delay: host can confirm its write while
+ // guest is still correctly displaying the previous confirmed grant.
+ hold_target_receive=true;
  std::this_thread::sleep_for(std::chrono::milliseconds(130));
  frame(host_menu,host,0x0d);
  until([&]{return configured()==aclHeal&&host.acl_write_status(Clock::now())==ACLWriteStatus::Confirmed;});
+ assert(guest_grant(0));
  frame(host_menu,host);assert(has(cs?"TRAINER POZASTAVEN":"TRAINER PAUSED")&&has(cs?"Nastaveni: Povoleno / Server: Zakazano":"Grant: Allowed / Relay: Blocked"));
  open_permissions(guest_menu,guests[0]);
+ assert(has(cs?"TRAINER POZASTAVEN":"TRAINER PAUSED"));
+ assert(has(cs?"Nastaveni: Zakazano / Relace: Zakazano":"Grant: Blocked / Session: Blocked"));
+ const auto confirmed_revision=host.host_permissions(Clock::now()).revision;
+ hold_target_receive=false;
+ until([&]{return guest_grant(aclHeal)&&guests[0].host_permissions(Clock::now()).revision==confirmed_revision;});
+ frame(guest_menu,guests[0]);
  assert(has(cs?"TRAINER POZASTAVEN":"TRAINER PAUSED"));
  assert(has(cs?"Nastaveni: Povoleno / Relace: Zakazano":"Grant: Allowed / Session: Blocked"));
  // Same grant visibly resumes only once the actual network session gate does.

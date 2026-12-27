@@ -48,17 +48,18 @@ std::optional<std::vector<SeatRead>> read_passengers(uint32_t capacity,Free free
 // person up without touching them. ops: natives(), scope(car), streaming(model),
 // model(car,ped) (0 unless this ped sits in this car and nothing else owns it),
 // occupant(car,seat)->optional (0 = proven free), make(car,seat,model),
-// 0xffffffff if the new handle is not proven), prepare(ped), drop(ped).
+// 0xffffffff if the new handle is not proven), proof(ped) -> exact current
+// pool layout including the generation-bearing handle, prepare(ped), drop(ped).
 class TrafficPassengers {
- struct Entry{uint64_t scope=0;uint32_t ped=0,model=0,serial=0;Clock::time_point attempt{},verified{};bool abandoned=false;};
+ struct Entry{EntityPoolLayout pool{};uint64_t scope=0;uint32_t ped=0,model=0,serial=0;Clock::time_point attempt{},verified{};bool abandoned=false;};
  std::unordered_map<uint64_t,Entry> seats_;
  static constexpr auto continuity=std::chrono::milliseconds(250);
  static uint64_t key(uint32_t car,uint8_t seat){return uint64_t(car)<<8|seat;}
- static void clear_ped(Entry& e){e.ped=e.model=e.serial=0;e.verified={};}
+ static void clear_ped(Entry& e){e.ped=e.model=e.serial=0;e.verified={};e.pool={};}
  template<class Ops> bool check(uint32_t car,uint8_t seat,Entry& e,Clock::time_point now,Ops& ops){
-  if(!e.ped||!e.model||!e.scope||!ops.natives()||e.verified==Clock::time_point{}||now<e.verified||now-e.verified>continuity||ops.scope(car)!=e.scope)return false;
+  if(!e.ped||!e.model||!e.scope||!ops.natives()||e.verified==Clock::time_point{}||now<e.verified||now-e.verified>continuity||ops.scope(car)!=e.scope||!e.pool.pool||ops.proof(e.ped)!=e.pool)return false;
   const auto at=ops.occupant(car,seat);if(!at||*at!=e.ped||ops.model(car,e.ped)!=e.model)return false;
-  const auto again=ops.occupant(car,seat);if(!again||*again!=e.ped||ops.scope(car)!=e.scope)return false;
+  const auto again=ops.occupant(car,seat);if(!again||*again!=e.ped||ops.scope(car)!=e.scope||ops.proof(e.ped)!=e.pool)return false;
   e.verified=now;return true;
  }
 public:
@@ -90,11 +91,11 @@ public:
   if(e.attempt!=Clock::time_point{}&&now>=e.attempt&&now-e.attempt<std::chrono::seconds(2))return;
   e.attempt=now;const auto before=ops.occupant(car,seat);if(!before||*before||ops.scope(car)!=scope)return;
   const uint32_t ped=ops.make(car,seat,who->model);if(ped==0xffffffffu){e.abandoned=true;return;}if(!ped){if(ops.streaming(who->model))e.attempt={};return;}
-  const auto after=ops.occupant(car,seat);
-  if(!after||*after!=ped||ops.model(car,ped)!=who->model||ops.scope(car)!=scope){e.abandoned=true;return;} // unproven: given up, never deleted, never repeated for this car
-  e.ped=ped;e.model=who->model;e.serial=who->serial;e.verified=now;
-  if(!check(car,seat,e,now,ops)){clear_ped(e);return;}ops.prepare(ped);
-  if(!check(car,seat,e,now,ops))clear_ped(e);
+  const auto pool=ops.proof(ped);const auto after=ops.occupant(car,seat);
+  if(!pool.pool||!after||*after!=ped||ops.model(car,ped)!=who->model||ops.scope(car)!=scope||ops.proof(ped)!=pool){e.abandoned=true;return;} // unproven: given up, never deleted, never repeated for this car
+  e.pool=pool;e.ped=ped;e.model=who->model;e.serial=who->serial;e.verified=now;
+  if(!check(car,seat,e,now,ops)){clear_ped(e);e.abandoned=true;return;}ops.prepare(ped);
+  if(!check(car,seat,e,now,ops)){clear_ped(e);e.abandoned=true;}
  }
  // Before the car itself is released or deleted.
  template<class Ops> void leave(uint32_t car,Clock::time_point now,Ops& ops){
@@ -103,14 +104,15 @@ public:
  }
 };
 struct TrafficPassengerRelease{TrafficPassengers& state;uint32_t car;~TrafficPassengerRelease(){state.forget(car);}};
-// The driver's operations plus the three that name a seat.
-template<class Driver,class Occupant,class Make> struct TrafficPassengerOps {
- Driver& driver_ops;Occupant occupant_;Make make_;
+// The driver's operations plus seat-specific reads, birth and pool proof.
+template<class Driver,class Occupant,class Make,class Proof> struct TrafficPassengerOps {
+ Driver& driver_ops;Occupant occupant_;Make make_;Proof proof_;
  bool natives(){return driver_ops.natives();}uint64_t scope(uint32_t car){return driver_ops.scope(car);}
  bool streaming(uint32_t m){return driver_ops.streaming(m);}uint32_t model(uint32_t car,uint32_t ped){return driver_ops.model(car,ped);}
  std::optional<uint32_t> occupant(uint32_t car,uint8_t seat){return occupant_(car,seat);}
  uint32_t make(uint32_t car,uint8_t seat,uint32_t model){return make_(car,seat,model);}
+ EntityPoolLayout proof(uint32_t ped){return proof_(ped);}
  void prepare(uint32_t ped){driver_ops.prepare(ped);}void drop(uint32_t ped){driver_ops.drop(ped);}
 };
-template<class D,class O,class M> TrafficPassengerOps(D&,O,M)->TrafficPassengerOps<D,O,M>;
+template<class D,class O,class M,class P> TrafficPassengerOps(D&,O,M,P)->TrafficPassengerOps<D,O,M,P>;
 }

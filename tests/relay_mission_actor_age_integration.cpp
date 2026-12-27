@@ -21,13 +21,25 @@ int main(int argc,char** argv){
  pose_in(host,host_id);send_bytes(host,story_sample_sequenced(host_id,true,1));HostStoryState authority{};assert(receive(host,"LLS1DN00",[&](const uint8_t* d,size_t n){return parse_host_story(d,n,authority)&&authority.id==host_id&&authority.active;}));
  pose_in(guest,guest_id);send_bytes(guest,story_sample_sequenced(guest_id,false,1));HostStoryState guest_authority{};assert(receive(guest,"LLS1DN00",[&](const uint8_t* d,size_t n){return parse_host_story(d,n,guest_authority)&&guest_authority.id==host_id&&guest_authority.epoch==authority.epoch&&guest_authority.active;}));
  send_bytes(host,mission_candidate_packet(host_id,authority.epoch,1,1));HostMissionCandidate candidate{};assert(receive(host,"LLS3DN00",[&](const uint8_t* d,size_t n){return parse_host_mission_candidate(d,n,candidate)&&candidate.id==host_id&&candidate.candidate==1&&candidate.seq;}));
+ // These fixtures deliberately stop the object stream, not the live players
+ // or their unchanged mission candidate. Keep the actual normal heartbeat
+ // channels alive while withholding a camera/actor/coordinate observation.
+ uint32_t host_pose_seq=1,guest_pose_seq=1,host_story_seq=1,host_candidate_seq=1;auto last_heartbeat=Clock::now();
+ auto heartbeat=[&](){
+  send_bytes(host,packet(host_id,++host_pose_seq,own));assert(receive(host,"LLN3DN00",[&](const uint8_t* d,size_t n){return n==Packet{}.size()&&get64(d+8)==host_id&&actor_get32(d+16)==host_pose_seq;}));
+  send_bytes(guest,packet(guest_id,++guest_pose_seq,own));assert(receive(guest,"LLN3DN00",[&](const uint8_t* d,size_t n){return n==Packet{}.size()&&get64(d+8)==guest_id&&actor_get32(d+16)==guest_pose_seq;}));
+  HostStoryState renewed{};send_bytes(host,story_sample_sequenced(host_id,true,++host_story_seq));assert(receive(host,"LLS1DN00",[&](const uint8_t* d,size_t n){return parse_host_story(d,n,renewed)&&renewed.id==host_id&&renewed.epoch==authority.epoch&&renewed.active;}));authority=renewed;
+  HostMissionCandidate current{};send_bytes(host,mission_candidate_packet(host_id,authority.epoch,++host_candidate_seq,1));assert(receive(host,"LLS3DN00",[&](const uint8_t* d,size_t n){return parse_host_mission_candidate(d,n,current)&&current.id==host_id&&current.epoch==authority.epoch&&current.candidate==1&&current.seq==candidate.seq;}));candidate=current;
+  last_heartbeat=Clock::now();
+ };
+ auto wait_live=[&](milliseconds delay){const auto end=Clock::now()+delay;while(Clock::now()<end){std::this_thread::sleep_until(std::min(end,last_heartbeat+milliseconds(350)));if(Clock::now()-last_heartbeat>=milliseconds(300))heartbeat();}};
  MissionActor a{17,42,ActorPed,uint8_t(ActorAlive|ActorVisual|ActorCombat),1,100,{10,20,3,0}},b=a;b.serial=18;b.pose.x=12;
  auto host_update=[&](uint32_t seq,std::vector<MissionActor> actors){send_bytes(host,verified_mission_actor_packet(host_id,authority.epoch,seq,actors.empty()?0:candidate.seq,actors));MissionActorSnapshot out{};assert(receive(host,"LLS8DN01",[&](const uint8_t* d,size_t n){return parse_mission_actor_snapshot(d,n,out)&&out.id==host_id&&out.epoch==authority.epoch;}));return out;};
  uint32_t guest_seq=0;auto guest_poll=[&](){send_bytes(guest,verified_mission_actor_packet(guest_id,authority.epoch,++guest_seq,0,{}));MissionActorSnapshot out{};assert(receive(guest,"LLS8DN01",[&](const uint8_t* d,size_t n){return parse_mission_actor_snapshot(d,n,out)&&out.id==host_id&&out.epoch==authority.epoch;}));return out;};
  auto original=host_update(1,{a,b});assert(original.actors.size()==2);
  const auto publication=Clock::now();
  if(old_relay){Client late;auto stop=Clock::now()+milliseconds(450);while(Clock::now()<stop){auto now=Clock::now();late.tick(own,now,"127.0.0.1",port);late.send_story_sample(false,now);late.send_mission_candidate(0,now);late.send_verified_mission_actors({},0,now);std::this_thread::sleep_for(milliseconds(15));}auto now=Clock::now();assert(late.connected(now)&&late.story(now).id==host_id&&late.verified_mission_actors(now).actors.empty());close_socket(host);close_socket(guest);std::cout<<"New native Client against actual old relay remains fail closed PASS\n";return 0;}
- std::this_thread::sleep_for(milliseconds(950));
+ wait_live(milliseconds(950));
  // A new local scene is qualified long after the cached host actor sample.
  GuestMissionVisualGate gate;GuestMissionVisualStamp stamp{guest_id,host_id,authority.epoch,candidate.seq,100,0};auto t=Clock::now();gate.frame(true,stamp,t);gate.frame(true,stamp,t+milliseconds(1));std::this_thread::sleep_for(milliseconds(3));
  MissionActorAgeRequest request;MissionActorSnapshot cache{};
@@ -40,9 +52,9 @@ int main(int argc,char** argv){
  auto current=host_update(2,{a,b});assert(current.revision!=original.revision);auto fresh=query(guest,guest_id,++guest_seq);assert(fresh.source_age_ms<200);auto wrong_member=fresh;wrong_member.requester++;assert(!request.accept(cache,wrong_member,guest_authority,Clock::now()));auto wrong_epoch=fresh;wrong_epoch.epoch++;assert(!request.accept(cache,wrong_epoch,guest_authority,Clock::now()));at=Clock::now();assert(request.accept(cache,fresh,guest_authority,at));gate.frame(true,stamp,at);assert(gate.allows(cache.id,cache.epoch,cache.candidate_revision,cache.seen,at));assert(verified_actor_hit_matches(event,cache,at));const auto seen=cache.seen;assert(!request.accept(cache,fresh,guest_authority,at+milliseconds(50))&&cache.seen==seen);
  // Withhold a genuinely new response until the conservative source+RTT
  // bound is stale. No old actor is revived even though request still matches.
- std::this_thread::sleep_for(milliseconds(170));current=host_update(3,{b});std::this_thread::sleep_for(milliseconds(450));auto delayed=query(guest,guest_id,++guest_seq);assert(delayed.source_age_ms>=400);std::this_thread::sleep_for(milliseconds(1150));assert(request.accept(cache,delayed,guest_authority,Clock::now())&&cache.actors.empty());
+ wait_live(milliseconds(170));current=host_update(3,{b});wait_live(milliseconds(450));auto delayed=query(guest,guest_id,++guest_seq);assert(delayed.source_age_ms>=400);wait_live(milliseconds(1150));assert(request.accept(cache,delayed,guest_authority,Clock::now())&&cache.actors.empty());
  // A new host observation is needed after expiration; keep authority alive.
- send_bytes(host,packet(host_id,2,own));assert(receive(host,"LLN3DN00",[&](const uint8_t* d,size_t n){return n==Packet{}.size()&&get64(d+8)==host_id;}));send_bytes(host,story_sample_sequenced(host_id,true,2));assert(receive(host,"LLS1DN00",[&](const uint8_t* d,size_t n){return parse_host_story(d,n,authority)&&authority.id==host_id&&authority.active;}));current=host_update(4,{b});assert(current.actors.size()==1);
+ heartbeat();current=host_update(4,{b});assert(current.actors.size()==1);
  // Reconnect/new member uses fresh bounded request identity; a prior replay
  // cannot answer the new endpoint even when sequence numbers repeat.
  close_socket(guest);guest=make();const uint64_t late_id=10003;pose_in(guest,late_id);send_bytes(guest,story_sample_sequenced(late_id,false,1));assert(receive(guest,"LLS1DN00",[&](const uint8_t* d,size_t n){return parse_host_story(d,n,guest_authority)&&guest_authority.id==host_id;}));request={};cache={};auto rejoin=query(guest,late_id,1);assert(!request.accept(cache,stale,guest_authority,Clock::now()));assert(request.accept(cache,rejoin,guest_authority,Clock::now()));assert(cache.actors.size()==1&&cache.actors[0].serial==18);

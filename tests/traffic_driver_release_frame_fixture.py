@@ -18,10 +18,10 @@ struct Mock {uint32_t ped=0,model_id=99,next=100;bool exists=true,known=true,for
  std::optional<uint32_t> driver(uint32_t)const{if(!known)return std::nullopt;return ped;}
  bool streaming(uint32_t)const{return false;}uint32_t make(uint32_t,uint32_t model){ped=++next;model_id=model;foreign=false;return ped;}
  uint32_t model(uint32_t,uint32_t p)const{return p==ped&&known?model_id:0;}
- bool ours(uint32_t p)const{return p==ped;}void prepare(uint32_t){}
+ bool ours(uint32_t p)const{return p==ped;}EntityPoolLayout proof(uint32_t p)const{return p==ped&&known?EntityPoolLayout{1,2,3,4,5}:EntityPoolLayout{};}void prepare(uint32_t){}
  void drop(uint32_t p){assert(p==ped);++dropped;if(foreign)++foreign_dropped;ped=0;}
 } traffic_driver_ops;
-TrafficPassengers traffic_passengers;struct{bool natives(){return true;}uint64_t scope(uint32_t){return 0;}bool streaming(uint32_t){return false;}uint32_t model(uint32_t,uint32_t){return 0;}std::optional<uint32_t> occupant(uint32_t,uint8_t){return std::nullopt;}uint32_t make(uint32_t,uint8_t,uint32_t){assert(false);return 0;}void prepare(uint32_t){assert(false);}void drop(uint32_t){assert(false);}} traffic_passenger_ops;
+TrafficPassengers traffic_passengers;struct{bool natives(){return true;}uint64_t scope(uint32_t){return 0;}bool streaming(uint32_t){return false;}uint32_t model(uint32_t,uint32_t){return 0;}std::optional<uint32_t> occupant(uint32_t,uint8_t){return std::nullopt;}uint32_t make(uint32_t,uint8_t,uint32_t){assert(false);return 0;}EntityPoolLayout proof(uint32_t){return {};}void prepare(uint32_t){assert(false);}void drop(uint32_t){assert(false);}} traffic_passenger_ops;
 uint32_t out=0;
 ''' +(r'''
 constexpr uint32_t car_exists=1,driver=2,delete_car=3,car_freeze=4,car_collision=5,SET_CAR_CAN_BE_DAMAGED=6;

@@ -1350,16 +1350,16 @@ class AmbientVehicleWitness {
 // model/seat/pose readback. A gap or uncertainty loses authority permanently
 // for that allocation; an occupied unproven seat is never masked as empty.
 class TrafficDrivers {
- struct Entry{uint64_t scope=0;uint32_t ped=0,model=0,serial=0;Clock::time_point attempt{},verified{};bool abandoned=false;};
+ struct Entry{EntityPoolLayout pool{};uint64_t scope=0;uint32_t ped=0,model=0,serial=0;Clock::time_point attempt{},verified{};bool abandoned=false;};
  std::unordered_map<uint32_t,Entry> cars_;
  static constexpr auto continuity=std::chrono::milliseconds(250);
  template<class Ops> bool check(uint32_t car,Entry& e,Clock::time_point now,Ops& ops){
-  if(!e.ped||!e.model||!e.scope||!ops.natives()||e.verified==Clock::time_point{}||now<e.verified||now-e.verified>continuity||ops.scope(car)!=e.scope)return false;
+  if(!e.ped||!e.model||!e.scope||!ops.natives()||e.verified==Clock::time_point{}||now<e.verified||now-e.verified>continuity||ops.scope(car)!=e.scope||!e.pool.pool||ops.proof(e.ped)!=e.pool)return false;
   const auto seat=ops.driver(car);if(!seat||*seat!=e.ped||ops.model(car,e.ped)!=e.model)return false;
-  const auto again=ops.driver(car);if(!again||*again!=e.ped||ops.scope(car)!=e.scope)return false;
+  const auto again=ops.driver(car);if(!again||*again!=e.ped||ops.scope(car)!=e.scope||ops.proof(e.ped)!=e.pool)return false;
   e.verified=now;return true;
  }
- static void clear_ped(Entry& e){e.ped=e.model=e.serial=0;e.verified={};}
+ static void clear_ped(Entry& e){e.ped=e.model=e.serial=0;e.verified={};e.pool={};}
 public:
  void forget(uint32_t car){cars_.erase(car);}
  template<class Ops> bool is(uint32_t car,uint32_t ped,Clock::time_point now,Ops& ops){
@@ -1384,13 +1384,13 @@ public:
   if(e.attempt!=Clock::time_point{}&&now>=e.attempt&&now-e.attempt<std::chrono::seconds(2))return;
   e.attempt=now;const auto before=ops.driver(car);if(!before||*before||ops.scope(car)!=scope)return;
   const uint32_t ped=ops.make(car,who->model);if(ped==0xffffffffu){e.abandoned=true;return;}if(!ped){if(ops.streaming(who->model))e.attempt={};return;}
-  const auto after=ops.driver(car);uint32_t model=after&&*after==ped?ops.model(car,ped):0;if(model!=who->model)model=0;
+  const auto pool=ops.proof(ped);const auto after=ops.driver(car);uint32_t model=after&&*after==ped?ops.model(car,ped):0;if(model!=who->model)model=0;
   // An unproven/misplaced returned handle is abandoned, never deleted or
   // mutated merely because it exists. Recheck scope and seat before prepare.
-  const auto again=ops.driver(car);if(!model||!again||*again!=ped||ops.scope(car)!=scope){e.abandoned=true;return;}
-  e.ped=ped;e.model=model;e.serial=who->serial;e.verified=now;
-  if(!check(car,e,now,ops)){clear_ped(e);return;}ops.prepare(ped);
-  if(!check(car,e,now,ops))clear_ped(e);
+  const auto again=ops.driver(car);if(!pool.pool||!model||!again||*again!=ped||ops.scope(car)!=scope||ops.proof(ped)!=pool){e.abandoned=true;return;}
+  e.pool=pool;e.ped=ped;e.model=model;e.serial=who->serial;e.verified=now;
+  if(!check(car,e,now,ops)){clear_ped(e);e.abandoned=true;return;}ops.prepare(ped);
+  if(!check(car,e,now,ops)){clear_ped(e);e.abandoned=true;}
  }
  // Before the car itself is released or deleted. Uncertain identity is
  // abandoned without native deletion; always erase bookkeeping.
