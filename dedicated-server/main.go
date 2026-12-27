@@ -50,6 +50,8 @@ type nativePeer struct {
  crime crimeState // newest report for the shared law
  worldHit worldHitState // newest hit on one of the host's people
  reportedVehicle bool // raw accepted LLN3 claim, before seat arbitration
+ returnPose rawCarReturnPose // actual accepted pre-arbitration wire pose, never sanitized
+ returnCap hostCarReturnCapability
  identified bool
  extensionsSeen time.Time
 }
@@ -453,6 +455,8 @@ func nativeServeCount(c *net.UDPConn,count *atomic.Int32)error{
   expireStoryHost(&hostStory,peers,now)
   if hostWorld.sync(world,hostStory,now){snapshotClock.request()}
   hostCars.sync(peers,hostStory,now)
+  hostCars.syncReturn(peers,hostStory,now)
+  hostCars.pumpReturn(c,peers,hostStory,&hostWorld,incarnation,now)
   clearReservedPassengerClaims(peers,world,hostStory,now)
   if priorStoryHost!=hostStory.id{restrictParkedVehicles(world,hostStory,now);snapshotClock.request()}
   modules.sync(hostStory,peers,now)
@@ -706,8 +710,28 @@ func nativeServeCount(c *net.UDPConn,count *atomic.Int32)error{
   }
   if n==hostWorldPollSize&&(string(buf[:8])==hostWorldPoll||string(buf[:8])==hostWorldVitalityPoll||string(buf[:8])==hostWorldVitalityAgePoll){
    p,ok:=peers[a.String()];if !ok||p.id!=binary.BigEndian.Uint64(buf[8:16])||incarnation!=binary.BigEndian.Uint64(buf[16:24])||now.Sub(p.seen)>nativeTTL{continue}
-   reply:=hostWorld.status(p.id,incarnation,hostStory,binary.BigEndian.Uint32(buf[24:28]),now);if string(buf[:8])==hostWorldVitalityPoll{copy(reply,hostWorldVitalityDown)}else if string(buf[:8])==hostWorldVitalityAgePoll{reply=hostWorld.vitalityAgeStatus(p.id,incarnation,hostStory,binary.BigEndian.Uint32(buf[24:28]),now)};_,_=c.WriteToUDP(reply,a)
+   reply:=hostWorld.status(p.id,incarnation,hostStory,binary.BigEndian.Uint32(buf[24:28]),now);if string(buf[:8])==hostWorldVitalityPoll{copy(reply,hostWorldVitalityDown)}else if string(buf[:8])==hostWorldVitalityAgePoll{reply=hostWorld.vitalityAgeStatus(p.id,incarnation,hostStory,binary.BigEndian.Uint32(buf[24:28]),now)};if sent,err:=c.WriteToUDP(reply,a);err==nil&&sent==len(reply){hostCars.noteReturnCutAck(p,hostStory,&hostWorld,reply,now)}
    if r:=hostWorld.receiptPacket(p.id,incarnation,hostStory,peers,now);r!=nil{_,_=c.WriteToUDP(r,a)}
+   continue
+  }
+  if n==hostCarReturnQuerySize&&string(buf[:8])==hostCarReturnQuery{
+   if reply:=updateCarReturnCapability(peers,a.String(),hostStory,buf[:n],incarnation,now);reply!=nil{_,_=c.WriteToUDP(reply,a)}
+   continue
+  }
+  if n==hostCarUpSize&&(string(buf[:8])==hostCarReturnRequest||string(buf[:8])==hostCarReturnDecision){
+   v,valid:=parseHostCarWire(buf[:n],string(buf[:8]));p,registered:=peers[a.String()];if !valid||!registered{continue}
+   decision:=string(buf[:8])==hostCarReturnDecision
+   if decision&&hostCars.decideReturn(p,hostStory,peers,&hostWorld,v,incarnation,now)||!decision&&hostCars.requestReturn(p,hostStory,peers,&hostWorld,v,incarnation,now){hostCars.reportReturn(c,peers,hostStory,&hostWorld,v.guest,incarnation,now)}
+   continue
+  }
+  if n==hostCarReturnMapSize&&string(buf[:8])==hostCarReturnMap{
+   v,valid:=parseCarReturnMap(buf[:n]);p,registered:=peers[a.String()];if !valid||!registered{continue}
+   if hostCars.bindReturn(p,hostStory,peers,&hostWorld,v,incarnation,now){hostCars.reportReturn(c,peers,hostStory,&hostWorld,v.guest,incarnation,now)}
+   continue
+  }
+  if n==hostCarReturnAckSize&&string(buf[:8])==hostCarReturnAck{
+   v,valid:=parseCarReturnAck(buf[:n]);p,registered:=peers[a.String()];if !valid||!registered{continue}
+   if hostCars.ackReturn(p,hostStory,peers,&hostWorld,v,incarnation,now){hostCars.reportReturn(c,peers,hostStory,&hostWorld,v.guest,incarnation,now)}
    continue
   }
   if n==hostCarUpSize&&(string(buf[:8])==hostCarRequest||string(buf[:8])==hostCarDecision){
@@ -780,12 +804,16 @@ func nativeServeCount(c *net.UDPConn,count *atomic.Int32)error{
   // Pose updates and world updates have separate sequence counters.
   p:=old
   p.address,p.id,p.seq,p.seen=a,id,seq,now
-  rawCar,_,_:=vehicle(buf[:n]);p.reportedVehicle=rawCar!=0
+  rawCar,rawOwner,rawSeat:=vehicle(buf[:n]);p.reportedVehicle=rawCar!=0
+  p.returnPose=rawCarReturnPose{valid:true,named:identified,car:rawCar,owner:rawOwner,seat:rawSeat,instance:instance}
   p.instance,p.identified=instance,identified
   copy(p.data[:],buf[:n]);copy(p.data[:8],nativeDown);retireDriverSeatOnPose(&p,old,world);rejectReservedPassenger(&p,peers,world,hostStory,now);acceptPassenger(&p,peers);peers[key]=p
   if !chat.TouchPlayer(id){_ = chat.RegisterPlayer(id,a,false)}
   clearOrphanPassengerClaims(peers)
   clearReservedPassengerClaims(peers,world,hostStory,now)
+  // Observe every accepted raw pose before processing a subsequent datagram.
+  hostCars.syncReturn(peers,hostStory,now)
+  hostCars.pumpReturn(c,peers,hostStory,&hostWorld,incarnation,now)
   modules.pose(key,peers[key],now)
   modules.copsPose(peers,world,now)
   modules.vipPose(peers,now)

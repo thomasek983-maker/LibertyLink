@@ -105,7 +105,10 @@ for platform,path,decl in [('Mac','game-adapters/liberty-pro-max/llmp_native_fra
  while depth:
   depth+=(frame[end]=='{')-(frame[end]=='}');end+=1
  actual_host=frame[first:end]
- actual_guest=part('auto parked_vehicle_position=','struct {std::function<bool()> natives;')+part('auto parked_vehicle_occupancy=','// Both features that touch')
+ # LLV3 return-specific readiness and mutation callbacks have their own tests.
+ # This existing appearance fixture keeps the real idle GuestCarTake state
+ # and real allocation/movement callbacks, without faking a live return.
+ actual_guest=part('auto parked_vehicle_position=','struct {std::function<bool()> natives;')+part('auto parked_vehicle_occupancy=','const auto car_return_ready=')+'GuestCarTake guest_car;auto& guest_car_v3=guest_car_native;\n'+part('if(car_natives)parked_visuals.tick','// Both features that touch')
  source=common+decl+r'''
 int main(){
  setenv("LLMP_SYNC_AMBIENT_VEHICLES","1",1); // only this fake native fixture

@@ -352,43 +352,58 @@ sign at once, sets the multipliers back to 1.0. Taking a parked host car needs
 the same evidence. The multiplier in force before cannot be read. If the game
 unloads without another frame, nothing can be restored from here.
 
-## Taking a parked host car (LLV1, `LLMP_SYNC_TAKE_HOST_CARS=1`)
+## Taking a parked host car (LLV1/LLV3, experimental)
 
-F12 beside a parked car of the host's world asks for it. The relay allows one
-live claim per car and guest, checks scope, distance and cut membership, and
-never decides that a car is free. The host grants only after native readback
-(same model, no driver, no passenger, not its own car or the one it is getting
-into) and starts the climb-in on the guest's body. When the guest really drives,
-the host's own car becomes that body's car and leaves the cut; the guest's own
-replica becomes its car. Neither is recreated. On leaving, disconnect or loss
-the host's car is handed back, never deleted. LLV1 has no authoritative
-binding from the original claim to a new parked record ID: the original ID is
-retired while borrowed. The guest therefore leaves its proven car ordinary,
-without moving, locking, freezing or rebinding it to any same-model nearby
-record. A later host snapshot can create a separate ordinary visual replica;
-the shared scene is incomplete and duplicate-looking cars are possible.
-Same-handle return is unavailable until an explicit, versioned host/relay
-return binding is implemented and verified. Taking remains opt-in only.
-A future compatible return contract must:
-- retain the original claim's guest, host, relay incarnation, story epoch,
-  sequence, model and host pool allocation/generation through adoption;
-  invalidate it on any unknown/changed allocation, ownership or session;
-- observe the same host allocation becoming parked, then identify its newly
-  reserved entity ID in an accepted complete world cut (never revive a retired
-  ID), with the immutable committed cut revision and exact model;
-- send a separate versioned host return-binding message and relay receipt,
-  capability-gated on both peers, bound to the original taken claim and the
-  fresh parked ID in that exact current cut. Reject duplicates with conflicting
-  fields, old claim/epoch/relay/process and unknown or expired membership;
-- on the guest, preflight the exact original local allocation and free seats,
-  check that the new ID is not already owned, then bind only the proven new ID.
-  Recheck identity before each native effect and confirm readback; on uncertain
-  outcome abandon tracking rather than retrying a guessed mutation.
-- prove nearby same-model cars, changed/reused handle, missing packet/cut,
-  reconnect, packet reorder and duplicate acknowledgements in matched relay
-  and native fixtures before enabling this feature. Real two-screen play and
-  ordinary-car cleanup still require separate gameplay validation.
-Occupied cars are refused; riding along with a remote driver is the existing F12
-passenger path. Request/OK/taken from crmntt/gta-iv-coop `vehicles.inl` @
-`74fae3e` (GPL-3.0); boarding event from iv-coop `puppet.cpp` @ `c81bc1e` (MIT).
-Covered by a relay test with two real clients, not by a game run.
+`LLMP_SYNC_TAKE_HOST_CARS` remains disabled by default. The existing F12
+feature asks for a parked car in the host's cut. A grant requires native
+readback of an empty vehicle; passengers and foreign drivers are not evicted.
+LLV1 supports a legacy grant and drive, but cannot prove the identity of a new
+parked record after the old network ID retires. It never moves or rebinds a
+returned local car based on model or distance. A separate mirror may appear
+next to the ordinary returned car; this is explicitly incomplete.
+
+LLV3 adds an opt-in, mutually negotiated return binding without changing the
+LLV1 or LLV2 wire formats. The relay accepts exactly one claim per guest/car,
+retains the original model and actual LLV2 self-driver instance, and accepts a
+return only after a newer explicitly accepted raw on-foot pose. A disconnect,
+invalidated seat, passenger or different driver instance is not an exit proof.
+The host independently retains current native allocation identity across the
+borrow and requires actual current wheel and seat metadata before TAKEN. The
+returned allocation must become empty, appear as a fresh parked ID in the
+host's settled cut, and match the actual current relay acknowledgement. The
+relay will not revive a retired ID or accept an unrelated active record, stale
+cut, conflicting mapping or old endpoint/epoch. Same-ID mappings may refresh
+on a newer coherent cut only; a duplicate cannot refresh their age.
+
+The guest holds only its original continuously witnessed allocation during a
+bounded return window, defers new parked births while awaiting exact proof,
+and checks the current bound snapshot before attempting rebind. It checks
+identity and emptiness before each native effect. Success or failure is cached
+before sending an acknowledgment so retransmission cannot repeat an effect.
+If proof expires, ownership becomes uncertain, or the peer lacks capability,
+no guessed rebind occurs; an exact free local car can be left ordinary, and
+tracked or uncertain handles remain excluded from cleanup until a complete
+pool cut proves they no longer refer to that allocation. No opt-in changes are
+made by the launcher or these source tests.
+
+Wire families (big-endian, reserved bytes zero): capability 32-byte LLV3QRY0
+and 48-byte LLV3CAP0, claim 56-byte LLV3RQ00/LLV3GR00 and 64-byte LLV3ST00,
+72-byte LLV3MAP0 host binding, 80-byte LLV3RET0 aged receipt, and 72-byte
+LLV3ACK0 guest disposition. The claim sequence plus host, guest, relay
+incarnation and epoch scope all state. The map binds original ID, new parked
+ID, current relay committed revision, model and driver instance. Returning,
+Bound, Applied and Failed are additional states; legacy peers cannot opt in.
+
+Pure source tests, mock native allocation/seat/pose tests and actual isolated
+Go relay/C++ client tests check this contract (including conflicting same-model
+ID, stale/current cut, capability/epoch and acknowledgment replay). These do
+not prove an actual GTA vehicle was rendered or returned in either game.
+The feature must remain off until a separately approved paired live test
+verifies the real car, both player views and safe cleanup; even with the
+protocol a failed or uncertain return can leave duplicate-looking ordinary
+cars. The complete shared world and story are not implied by these tests.
+
+Occupied cars are refused; riding along with a remote driver stays the
+existing F12 passenger path. Request/OK/taken from crmntt/gta-iv-coop
+`vehicles.inl` @ `74fae3e` (GPL-3.0); boarding event from iv-coop `puppet.cpp`
+@ `c81bc1e` (MIT).

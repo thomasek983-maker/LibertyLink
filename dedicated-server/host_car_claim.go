@@ -68,17 +68,22 @@ type hostCarClaim struct {
 	entity        uint64
 	state         byte
 	since, polled time.Time // since: start of the current state
+	returnMode    bool
+	returnProof   hostCarReturnProof
 }
 
 func (c hostCarClaim) live() bool {
-	return c.state == hostCarPending || c.state == hostCarGranted || c.state == hostCarTaken
+	return c.state == hostCarPending || c.state == hostCarGranted || c.state == hostCarTaken || c.returnMode && (c.state == hostCarReturning || c.state == hostCarBound)
 }
 
 type hostCarClaims struct {
-	owner  uint64
-	epoch  uint32
-	claims map[uint64]hostCarClaim // guest -> its only claim
-	marks  map[uint64]uint32       // guest -> newest claim sequence, for as long as it is registered
+	owner             uint64
+	epoch             uint32
+	claims            map[uint64]hostCarClaim // guest -> its only claim
+	marks             map[uint64]uint32       // guest -> newest claim sequence, for as long as it is registered
+	returnIDWatermark uint64                  // conservative never-reuse watermark within one authority epoch
+	returnAckCut      uint32
+	returnAckAt       time.Time
 }
 
 func peerDrives(p nativePeer) bool {
@@ -89,10 +94,12 @@ func peerDrives(p nativePeer) bool {
 func (s *hostCarClaims) sync(peers map[string]nativePeer, h storyHost, now time.Time) {
 	if s.owner != h.id || s.epoch != h.epoch || h.active {
 		marks := s.marks
+		watermark := s.returnIDWatermark
 		if s.owner != h.id || s.epoch != h.epoch {
 			marks = nil
+			watermark = 0
 		}
-		*s = hostCarClaims{owner: h.id, epoch: h.epoch, marks: marks}
+		*s = hostCarClaims{owner: h.id, epoch: h.epoch, marks: marks, returnIDWatermark: watermark}
 	}
 	present := map[uint64]nativePeer{}
 	for _, p := range peers {
@@ -106,6 +113,9 @@ func (s *hostCarClaims) sync(peers map[string]nativePeer, h storyHost, now time.
 		}
 	}
 	for id, c := range s.claims {
+		if c.returnMode {
+			continue
+		} // independent LLV3 raw-pose/capability lifecycle
 		p, ok := present[id]
 		if !ok || now.Before(c.since) || now.Before(c.polled) {
 			delete(s.claims, id)
@@ -136,15 +146,28 @@ func (s *hostCarClaims) sync(peers map[string]nativePeer, h storyHost, now time.
 
 // request returns whether the claim changed or must be reported.
 func (s *hostCarClaims) request(p nativePeer, h storyHost, w *hostWorldAuthority, v hostCarWire, inc uint64, now time.Time) bool {
+	return s.requestMode(p, h, w, v, inc, now, false)
+}
+
+func (s *hostCarClaims) requestMode(p nativePeer, h storyHost, w *hostWorldAuthority, v hostCarWire, inc uint64, now time.Time, returnMode bool) bool {
 	if p.id != v.guest || v.inc != inc || h.id == 0 || h.active || v.host != h.id || v.epoch != h.epoch || s.owner != h.id || s.epoch != h.epoch ||
 		now.Before(p.seen) || now.Sub(p.seen) > nativeTTL || v.op != hostCarAsk && v.op != hostCarGiveUp {
 		return false
 	}
 	old, have := s.claims[p.id]
+	if returnMode && !have && len(s.claims) >= nativeCap {
+		return false
+	} // terminal retention cannot grow beyond the live session bound
 	if have && old.seq == v.seq {
-		if old.entity != v.entity {
+		if old.entity != v.entity || old.returnMode != returnMode {
 			return false
 		}
+		if returnMode && old.returnProof.guestEndpoint != endpointOf(p) {
+			return false
+		}
+		if returnMode && v.op == hostCarGiveUp && old.state == hostCarTaken {
+			return false
+		} // actual raw foot must have been accepted first
 		old.polled = now
 		if v.op == hostCarGiveUp && (old.state == hostCarPending || old.state == hostCarGranted) {
 			old.state, old.since = hostCarEnded, now
@@ -159,7 +182,7 @@ func (s *hostCarClaims) request(p nativePeer, h storyHost, w *hostWorldAuthority
 		return false
 	}
 	e, member := w.active[v.entity]
-	if car, _, _ := vehicle(p.data[:]); !member || e.Kind != worldVehicle || movingTraffic(e) || car != 0 {
+	if car, _, _ := vehicle(p.data[:]); !member || e.Kind != worldVehicle || movingTraffic(e) || car != 0 || returnMode && !rawReturnFoot(p, now) {
 		return false
 	}
 	at := func(o int) float64 { return float64(math.Float32frombits(binary.BigEndian.Uint32(p.data[o : o+4]))) }
@@ -180,7 +203,13 @@ func (s *hostCarClaims) request(p nativePeer, h storyHost, w *hostWorldAuthority
 		s.marks = map[uint64]uint32{}
 	}
 	s.marks[p.id] = v.seq
-	s.claims[p.id] = hostCarClaim{seq: v.seq, entity: v.entity, state: state, since: now, polled: now}
+	c := hostCarClaim{seq: v.seq, entity: v.entity, state: state, since: now, polled: now, returnMode: returnMode}
+	if returnMode {
+		c.returnProof.model = e.Model
+		c.returnProof.guestEndpoint = endpointOf(p)
+		c.returnProof.hostEndpoint = h.endpoint
+	}
+	s.claims[p.id] = c
 	return true
 }
 
@@ -189,7 +218,7 @@ func (s *hostCarClaims) decide(p nativePeer, h storyHost, peers map[string]nativ
 		return false
 	}
 	c, ok := s.claims[v.guest]
-	if !ok || c.seq != v.seq || c.entity != v.entity {
+	if !ok || c.returnMode || c.seq != v.seq || c.entity != v.entity {
 		return false
 	}
 	next := byte(0)
@@ -223,6 +252,9 @@ func (s *hostCarClaims) packet(recipient, guest, inc uint64) []byte {
 	}
 	b := make([]byte, hostCarStateSize)
 	copy(b, hostCarState)
+	if c.returnMode {
+		copy(b, hostCarReturnState)
+	}
 	binary.BigEndian.PutUint64(b[8:16], recipient)
 	binary.BigEndian.PutUint64(b[16:24], inc)
 	binary.BigEndian.PutUint64(b[24:32], s.owner)
