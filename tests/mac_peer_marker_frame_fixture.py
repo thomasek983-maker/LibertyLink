@@ -36,7 +36,7 @@ def part(s, a, b):
 def build(rev):
     frame = frame_source(rev)
     typed = 'LLMPPeerRadarTypes()' in frame
-    matches = part(frame, 'std::unordered_map<uint32_t,uint32_t>& LLMPPeerRadarTypes()' if typed else 'bool LLMPPeerRadarMatches(', 'void LLMPPeerRadarClear(')
+    matches = part(frame, ('std::unordered_map<uint32_t,std::pair<uint32_t,bool>>& LLMPPeerRadarTypes()' if 'std::pair<uint32_t,bool>>& LLMPPeerRadarTypes()' in frame else 'std::unordered_map<uint32_t,uint32_t>& LLMPPeerRadarTypes()') if typed else 'bool LLMPPeerRadarMatches(', 'void LLMPPeerRadarClear(')
     radar_call = part(frame, 'LLMPPeerRadar().tick(client.peers,peer_hud,now,', ',LLMPPeerRadarMatches);')
     radar_lambdas = radar_call[len('LLMPPeerRadar().tick(client.peers,peer_hud,now,'):]
     read_coordinate = part(frame, 'auto read_coordinate=', '\n    if(mission_coordinates_enabled())')
@@ -50,7 +50,7 @@ def build(rev):
 #include <vector>
 using namespace llmp_native;
 struct Blip{float x,y,z;int colour=0,sprite=0;uint32_t display=0,type=4;};
-static std::map<uint32_t,Blip> blips;static uint32_t next=40;static bool colour_broken=false;
+static std::map<uint32_t,Blip> blips;static uint32_t next=40;static bool colour_broken=false,move_broken=false,delete_broken=false,move_partial=false,coords_unknown=false,recycle_on_style=false;static uint32_t unknown_handle=0;
 struct Ctx{};Ctx ctx;Ctx* g_c=&ctx;namespace natives{bool Find(Ctx&,uint32_t){return true;}}
 static uint32_t outs[8]{};uint32_t Out(int i){return unsigned(i);}uint32_t OutVal(int i){return outs[i];}void Wr32(uint32_t i,uint32_t v){outs[i]=v;}
 uint32_t Bits(float f){return fbits(f);}float Float(uint32_t f){return unbits(f);}
@@ -59,16 +59,16 @@ uint32_t N(uint32_t h,std::initializer_list<uint32_t> v){std::vector<uint32_t> a
  if(h==0x3E7D3074u){const uint32_t id=++next;blips[id]={Float(a[0]),Float(a[1]),Float(a[2])};Wr32(a[3],id);return 0;} // ADD_BLIP_FOR_COORD
  auto& b=blips.at(a[0]);
  switch(h){
- case 0x3ACC1794u:b.display=a[1];return 0;                       // CHANGE_BLIP_DISPLAY
+ case 0x3ACC1794u:b.display=a[1];if(recycle_on_style)b.type=99;return 0;                       // CHANGE_BLIP_DISPLAY
  case 0x6A90123Du:b.sprite=int(a[1]);return 0;                   // CHANGE_BLIP_SPRITE
  case 0x1D8800E3u:if(!colour_broken)b.colour=int(a[1]);return 0; // CHANGE_BLIP_COLOUR
  case 0x2ED90276u:return 0;                                      // CHANGE_BLIP_SCALE / flag
  case 0x59B425DAu:Wr32(a[1],uint32_t(b.colour));return 0;        // GET_BLIP_COLOUR
- case 0x4C1E75DBu:Wr32(a[1],Bits(b.x));Wr32(a[1]+1,Bits(b.y));Wr32(a[1]+2,Bits(b.z));return 0; // GET_BLIP_COORDS
- case 0x3D91564Eu:b.x=Float(a[1]);b.y=Float(a[2]);b.z=Float(a[3]);return 0; // CHANGE_BLIP_COORDS
+ case 0x4C1E75DBu:if(coords_unknown&&a[0]==unknown_handle)return 0;Wr32(a[1],Bits(b.x));Wr32(a[1]+1,Bits(b.y));Wr32(a[1]+2,Bits(b.z));return 0; // GET_BLIP_COORDS
+ case 0x3D91564Eu:if(move_partial)b.x=(b.x+Float(a[1]))/2;else if(!move_broken){b.x=Float(a[1]);b.y=Float(a[2]);b.z=Float(a[3]);}return 0; // CHANGE_BLIP_COORDS
  case 0x1B731C3Fu:return b.display;                              // GET_BLIP_INFO_ID_DISPLAY
  case 0x6A9E5CE5u:return b.type;                                 // GET_BLIP_INFO_ID_TYPE
- case 0x7BBF3625u:blips.erase(a[0]);return 0;                    // REMOVE_BLIP
+ case 0x7BBF3625u:if(!delete_broken)blips.erase(a[0]);return 0;                    // REMOVE_BLIP
  }
  std::fprintf(stderr,"unexpected native %08X\n",h);assert(false);return 0;
 }
@@ -112,6 +112,79 @@ int main(){
   now+=std::chrono::milliseconds(300);ps[0].goal.x=50;ps[0].seen=now;t3();
   now+=std::chrono::seconds(4);t3();
   if(blips.size()!=1||blips.begin()->second.x!=10.f){std::puts("foreign recycled arrow touched");++bugs;}}
+ // Failed void coordinate update leaves the original arrow alive. It must
+ // never become an orphan or create a second arrow after identity changes.
+ {blips.clear();PeerPlayerMarkers r4;std::array<Remote,2> ps{};ps[0].id=901;ps[0].goal={10,0,5,0};ps[0].seen=now;
+  auto t4=[&]{r4.tick(ps,true,now,''' + radar_lambdas + r''',LLMPPeerRadarMatches);};
+  t4();move_broken=true;delete_broken=true;
+  now+=std::chrono::milliseconds(300);ps[0].goal.x=50;ps[0].seen=now;t4();
+  if(blips.size()!=1||!at(10))++bugs;
+  // No confirmed deletion yet: don't allocate over the old owned arrow.
+  ps[0].id=902;now+=std::chrono::milliseconds(300);ps[0].goal.x=80;ps[0].seen=now;t4();
+  if(blips.size()!=1||!at(10)){std::printf("duplicate after failed remove: %zu arrows\n",blips.size());++bugs;}
+  delete_broken=false;now+=std::chrono::milliseconds(300);ps[0].seen=now;t4();
+  if(blips.size()!=1||!at(80)){std::printf("stale arrow survived identity change: %zu arrows\n",blips.size());++bugs;}
+  now+=std::chrono::milliseconds(300);ps[0].goal.x=120;ps[0].seen=now;t4();
+  if(blips.size()!=1||!at(120)){std::puts("failed movement not recovered");++bugs;}
+  move_broken=false;now+=std::chrono::seconds(4);t4();
+  if(!blips.empty()){std::puts("stale after expiry");++bugs;}
+ }
+ // Failed immediate removal of a raw unproven allocation cannot be
+ // retried blindly later, nor create duplicates after the peer rejoins.
+ {blips.clear();PeerPlayerMarkers r5;std::array<Remote,2> ps{};ps[0].id=9010;ps[0].goal={10,0,5,0};ps[0].seen=now;
+  auto t5=[&]{r5.tick(ps,true,now,''' + radar_lambdas + r''',LLMPPeerRadarMatches);};
+  colour_broken=delete_broken=true;t5();if(blips.size()!=1)++bugs;
+  ps[0].id=9011;ps[0].goal.x=90;ps[0].seen=now+=std::chrono::milliseconds(300);t5();
+  if(blips.size()!=1||!at(10))++bugs;
+  // A disappeared raw handle is no longer an orphan. Recover without
+  // deleting any unproved/recycled foreign marker.
+  colour_broken=delete_broken=false;blips.clear();ps[0].seen=now+=std::chrono::milliseconds(300);t5();
+  if(blips.size()!=1||!at(90))++bugs;
+  now+=std::chrono::seconds(4);t5();if(!blips.empty())++bugs;
+ }
+ // Partial move or unreadable native coordinate is NOT proof that the
+ // original visible handle was recycled. Quarantine precisely that slot.
+ for(int fault=0;fault<2;++fault){blips.clear();PeerPlayerMarkers r6;std::array<Remote,2> ps{};ps[0].id=9030+fault*10;ps[0].goal={10,0,5,0};ps[0].seen=now;
+  auto t6=[&]{r6.tick(ps,true,now,''' + radar_lambdas + r''',LLMPPeerRadarMatches);};
+  t6();unknown_handle=blips.begin()->first;move_partial=fault==0;coords_unknown=fault==1;ps[0].goal.x=50;ps[0].seen=now+=std::chrono::milliseconds(300);t6();
+  const float old_x=blips.begin()->second.x;const auto old_h=blips.begin()->first;
+  ps[0].id++;ps[0].goal.x=80;ps[0].seen=now+=std::chrono::milliseconds(300);move_partial=false;t6();
+  if(blips.size()!=1||!blips.count(old_h)||!at(old_x)){std::printf("ambiguous %d duplicate=%zu\n",fault,blips.size());++bugs;}
+  // Different, fresh identity slot remains unaffected.
+  ps[1].id=9990+fault;ps[1].goal={99,0,5,0};ps[1].seen=now+=std::chrono::milliseconds(100);ps[0].seen=now;t6();
+  if(blips.size()!=2||!at(99)||!blips.count(old_h))++bugs;
+  // The engine later either proves another native type (leave foreign
+  // intact), or confirms the old handle gone. Rejoin/retry is then safe.
+  if(fault==0)blips.at(old_h).type=99;else blips.erase(old_h);
+  coords_unknown=false;ps[0].seen=ps[1].seen=now+=std::chrono::milliseconds(300);t6();
+  if(blips.size()!=size_t(fault==0?3:2)||!at(80)||!at(99)||(fault==0&&!blips.count(old_h)))++bugs;
+  if(LLMPPeerRadarTypes().count(old_h)){std::puts("quarantined handle witness leaked after detach");++bugs;}
+  now+=std::chrono::seconds(4);t6();
+  if(fault==0){if(blips.size()!=1||!blips.count(old_h))++bugs;blips.clear();}
+  else if(!blips.empty())++bugs;
+ }
+ // Definitively gone can recover for the SAME fresh identity at latest pose.
+ {blips.clear();PeerPlayerMarkers r7;std::array<Remote,2> ps{};ps[0].id=9050;ps[0].goal={10,0,5,0};ps[0].seen=now;
+  auto t7=[&]{r7.tick(ps,true,now,''' + radar_lambdas + r''',LLMPPeerRadarMatches);};
+  t7();blips.clear();ps[0].goal.x=30;ps[0].seen=now+=std::chrono::milliseconds(300);t7();
+  ps[0].goal.x=40;ps[0].seen=now+=std::chrono::milliseconds(20);t7();
+  if(blips.size()!=1||!at(40))++bugs;
+  now+=std::chrono::seconds(4);t7();if(!blips.empty())++bugs;
+  // Definite foreign type returned during creation is never blindly deleted.
+  recycle_on_style=true;ps[0].id++;ps[0].seen=now;t7();recycle_on_style=false;
+  if(blips.size()!=1||blips.begin()->second.type!=99)++bugs;
+  now+=std::chrono::seconds(4);t7();if(blips.size()!=1||blips.begin()->second.type!=99)++bugs;blips.clear();
+ }
+ // The SAME identity can have an ambiguous handle disappear independently.
+ {blips.clear();PeerPlayerMarkers r8;std::array<Remote,2> ps{};ps[0].id=9055;ps[0].goal={10,0,5,0};ps[0].seen=now;
+  auto t8=[&]{r8.tick(ps,true,now,''' + radar_lambdas + r''',LLMPPeerRadarMatches);};
+  t8();const auto old=blips.begin()->first;unknown_handle=old;coords_unknown=true;
+  ps[0].goal.x=30;ps[0].seen=now+=std::chrono::milliseconds(300);t8();
+  if(!LLMPPeerRadarTypes().count(old))++bugs;
+  blips.erase(old);coords_unknown=false;ps[0].goal.x=40;ps[0].seen=now+=std::chrono::milliseconds(300);t8();
+  if(blips.size()!=1||!at(40)||LLMPPeerRadarTypes().count(old)){std::puts("same-peer quarantined handle witness leaked");++bugs;}
+  now+=std::chrono::seconds(4);t8();
+ }
  // Story marker: created, styled, proven, else removed.
  const bool coordinate_read_natives=true;(void)coordinate_read_natives;
  ''' + read_coordinate + r'''

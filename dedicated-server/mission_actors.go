@@ -20,6 +20,7 @@ type missionActorSample struct {
 	actors     []missionActorRecordBytes
  verified bool
  candidateRevision uint32
+ ageReply bool
 }
 type hostMissionActors struct {
 	id                        uint64
@@ -51,7 +52,8 @@ func validMissionActorRecord(d []byte) bool {
 func parseMissionActors(b []byte) (missionActorSample, bool) {
 	var s missionActorSample
  if len(b)<missionActorHeader{return s,false}
- s.verified=string(b[:8])=="LLS8UP01"
+ s.ageReply=string(b[:8])=="LLS8UP02"
+ s.verified=string(b[:8])=="LLS8UP01"||s.ageReply
  header:=missionActorHeader;if s.verified{header+=4}
  if (!s.verified&&string(b[:8])!="LLS8UP00")||b[24]>missionActorCap||b[25]!=0||b[26]!=0||b[27]!=0||len(b)!=header+int(b[24])*missionActorRecord{return s,false}
  if s.verified{s.candidateRevision=binary.BigEndian.Uint32(b[28:32]);if (s.candidateRevision!=0)!=(b[24]!=0){return s,false}}
@@ -206,4 +208,28 @@ func verifiedMissionActorsPacket(a hostMissionActors)[]byte{
  legacy:=missionActorsPacket(a);b:=make([]byte,len(legacy)+4);copy(b[:missionActorHeader],legacy[:missionActorHeader]);copy(b,"LLS8DN01")
  if len(a.actors)>0{binary.BigEndian.PutUint32(b[28:32],a.candidateRevision)}
  copy(b[32:],legacy[28:]);return b
+}
+
+// UP02/DN02 retain the verified upload record layout, but the reply echoes
+// the requesting member and sequence and carries ceil(relay source age ms).
+// A new client can conservatively subtract its full measured round trip too.
+func agedMissionActorsPacket(a hostMissionActors, requester uint64, request uint32, now time.Time) []byte {
+ age := uint16(0)
+ if len(a.actors)>0 {
+  elapsed:=now.Sub(a.seen)
+  if !a.verified || a.seen.IsZero() || elapsed<0 || elapsed>=missionActorTTL {
+   a.actors=nil
+   a.candidateRevision=0
+  } else {
+   age=uint16((elapsed+time.Millisecond-1)/time.Millisecond)
+   if age>=uint16(missionActorTTL/time.Millisecond){a.actors=nil;a.candidateRevision=0;age=0}
+  }
+ }
+ verified:=verifiedMissionActorsPacket(a)
+ b:=make([]byte,len(verified)+12)
+ copy(b[:32],verified[:32]);copy(b,"LLS8DN02")
+ binary.BigEndian.PutUint16(b[25:27],age)
+ binary.BigEndian.PutUint32(b[32:36],request)
+ binary.BigEndian.PutUint64(b[36:44],requester)
+ copy(b[44:],verified[32:]);return b
 }

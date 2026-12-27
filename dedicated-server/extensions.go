@@ -85,7 +85,19 @@ func (s *hostWorldAuthority) regionPacket(recipient, inc uint64, h storyHost, no
 		binary.BigEndian.PutUint32(b[32:], h.epoch)
 		binary.BigEndian.PutUint32(b[36:], s.committed)
 		binary.BigEndian.PutUint16(b[40:], s.flags)
-		binary.BigEndian.PutUint16(b[42:], r.omitted)
+		omitted := r.omitted
+		// Positional placement is not evidence that vitality was applied. This
+		// lower bound also covers terminal records absent from live bindings.
+		var vitalityUnapplied uint16
+		for _, e := range s.active {
+			if e.Kind == worldPed && e.State&0xfff0 == 0x5610 {
+				vitalityUnapplied++
+			}
+		}
+		if omitted < vitalityUnapplied {
+			omitted = vitalityUnapplied
+		}
+		binary.BigEndian.PutUint16(b[42:], omitted)
 		copy(b[44:], r.area[:])
 		return b
 	}

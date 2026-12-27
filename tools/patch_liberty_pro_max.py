@@ -319,8 +319,8 @@ bool Pressed(uint8_t vk) {''')
     s=once(s,'    if (it.page >= 0) g.pages.push_back(it.page);','    if (it.page >= 0) {g.pages.push_back(it.page);OpenMenu(true);}')
     s=once(s,'    if (g.pages.size() > 1) g.pages.pop_back();','    if (g.pages.size() > 1) {g.pages.pop_back();OpenMenu(true);}')
     # Do not activate a different row in the same frame that changes selection.
-    s=once(s,'  if (!toggle && enter) {','  if (!toggle && !up && !down && enter) {')
-    s=once(s,'  } else if (!toggle && (left || right) && it.act) {','  } else if (!toggle && !up && !down && left!=right && it.act) {')
+    s=once(s,'  if (!toggle && enter) {','  if (!toggle && !up && !down && !back && !left && !right && enter) {')
+    s=once(s,'  } else if (!toggle && (left || right) && it.act) {','  } else if (!toggle && !up && !down && !back && !enter && left!=right && it.act) {')
     s=once(s,'  if(!allow)return;\n  if(!g.menu){if(trainer_open_amount>.004f)','''  if(!allow){if(g.menu)OpenMenu(false);trainer_open_amount=0.f;return;}
   if(!g.menu){if(trainer_open_amount>.004f)''')
     s=once(s,'void Frame() {\n  if(llmp_community::requested()){LLMPCommunityFrame();return;}','''void SuspendTrainerUI() {

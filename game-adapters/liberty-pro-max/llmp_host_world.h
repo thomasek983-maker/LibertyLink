@@ -34,8 +34,9 @@ struct HostWorldStats {
 // host_world_status(now), reserve_entity_id(), send_host_world(scope,records,now)
 // and host_world_upload_sequence().
 class HostWorldPublisher {
- struct Track {uint64_t id=0;uint32_t model=0;uint16_t flags=0;bool kept=false;Pose last{};Clock::time_point at{};};
+ struct Track {uint64_t id=0;uint32_t model=0;uint16_t flags=0;bool kept=false;Pose last{};Clock::time_point at{};bool terminal=false;};
  std::unordered_map<uint64_t,Track> tracks_;
+ std::unordered_map<uint32_t,uint32_t> terminal_peds_;
  uint64_t own_=0,incarnation_=0;uint32_t epoch_=0;
  // Correlation of our uploads with the relay's committed sequence. IDs in
  // tracks_ were first sent with ids_first_seq_. Without a relay status naming
@@ -60,7 +61,7 @@ public:
   return std::nullopt;
  }
  // IDs from a lost/ceded/expired authority are terminal at the relay.
- void reset(){renew_ids();complete_={};own_=incarnation_=0;epoch_=0;}
+ void reset(){renew_ids();terminal_peds_.clear();complete_={};own_=incarnation_=0;epoch_=0;}
  // peds()/cars() -> EntityPoolCut are called only after the authority and
  // status gates hold, at most once per attempt_interval.
  // read_entity(kind,handle,record)->HostRead fills model, flags and pose;
@@ -81,7 +82,7 @@ public:
   if(ids_since_!=Clock::time_point{}&&now-std::max(ids_since_,confirmed_)>renew_after){renew_ids();++stats_.renewed;}
   // A handle's generation has 7 bits. Consecutive complete cuts cannot miss a
   // full wrap of one slot; after a long gap that is no longer evident.
-  if(complete_!=Clock::time_point{}&&(now<complete_||now-complete_>std::chrono::seconds(10))){renew_ids();complete_={};}
+  if(complete_!=Clock::time_point{}&&(now<complete_||now-complete_>std::chrono::seconds(10))){renew_ids();terminal_peds_.clear();complete_={};}
   const EntityPoolCut empty{};
   EntityPoolCut peds,cars;
   struct Candidate {float distance;uint8_t kind;uint32_t handle;WorldEntity record;};
@@ -115,12 +116,21 @@ public:
    settled=true;for(const auto& k:kinds)if((scope&k.flag)&&!unchanged(k.kind,k.cut)){settled=false;stats_.kind=k.kind;}
   }
   if(!settled)return finish(HostCut::PoolChanged);
+  if(scope&host_world_peds)for(auto it=terminal_peds_.begin();it!=terminal_peds_.end();){if(!peds.contains(it->first))it=terminal_peds_.erase(it);else ++it;}
   stats_.kind=0;std::vector<Candidate> eligible;
   for(const auto& k:kinds)if(scope&k.flag)for(uint32_t handle:k.cut.handles){
    const auto& v=verdicts.at(key(k.kind,handle));
    if(v.read==HostRead::Unreadable){stats_.kind=k.kind;return finish(HostCut::EntityUnreadable);}
    if(v.read==HostRead::LocalPlayer)continue; // local human, not an ambient entity
    if(v.read==HostRead::Excluded){++stats_.omitted;continue;}
+   // Vitality is observational only: no guest health/death effect is yet verified.
+   if(tagged_ped_vitality_source(v.record))++stats_.omitted;
+   if(k.kind==WorldPed){
+    const auto terminal=terminal_peds_.find(handle);
+    if(terminal!=terminal_peds_.end()&&terminal->second==v.record.model&&v.record.state!=ped_vitality_dead_source){++stats_.omitted;continue;}
+    if(v.record.state==ped_vitality_dead_source)terminal_peds_[handle]=v.record.model;
+    else if(terminal!=terminal_peds_.end())terminal_peds_.erase(terminal);
+   }
    const float x=v.record.x-centre.x,y=v.record.y-centre.y,z=v.record.z-centre.z;
    eligible.push_back({std::sqrt(x*x+y*y+z*z),k.kind,handle,v.record});
   }
@@ -145,6 +155,8 @@ public:
    auto& track=tracks_[key(c.kind,c.handle)];
    // The relay binds an ID to one model and visual class.
    if(!track.id||track.model!=c.record.model||track.flags!=c.record.flags)track={client.reserve_entity_id(),c.record.model,c.record.flags};
+   if(track.terminal&&c.record.state!=ped_vitality_dead_source){++stats_.omitted;continue;}
+   track.terminal=c.kind==WorldPed&&c.record.state==ped_vitality_dead_source;
    track.kept=true;auto e=c.record;e.id=track.id;e.owner=own;
    // Moving host traffic: velocity from this track's previous complete cut
    // (0.15-0.9 s apart), never from the game's own velocity natives. A first
