@@ -5,6 +5,13 @@ import "time"
 const worldDriverSeatMap uint16 = 0x8000
 const driverSeatTTL = time.Second
 
+// The driver's LLN3 vehicle is a model hash, which four bits cannot repeat.
+const seatKindFromPose uint32 = 15
+
+func (m driverSeatMap) describes(car uint32) bool {
+	return m.kind == car || m.kind == seatKindFromPose && car > 0xffff
+}
+
 type driverSeatMap struct {
 	kind, serial   uint32
 	count, blocked uint8
@@ -12,7 +19,7 @@ type driverSeatMap struct {
 
 func parseDriverSeatMap(e WorldEntity) (driverSeatMap, bool) {
 	m := driverSeatMap{uint32(e.Flags >> 12), e.Target, uint8((e.Flags >> 8) & 15), uint8(e.Flags & 255)}
-	if e.Kind != worldPlayer || e.ID != e.Owner || e.State&worldDriverSeatMap == 0 || m.kind == 0 || m.kind > 12 || m.serial == 0 || m.count > 8 {
+	if e.Kind != worldPlayer || e.ID != e.Owner || e.State&worldDriverSeatMap == 0 || m.kind == 0 || m.kind > 12 && m.kind != seatKindFromPose || m.serial == 0 || m.count > 8 {
 		return m, false
 	}
 	mask := uint16(1<<m.count) - 1
@@ -35,7 +42,7 @@ func availableDriverSeats(owner uint64, kind uint32, peers map[string]nativePeer
 			return driverSeatMap{}, false
 		}
 		m, valid := parseDriverSeatMap(e)
-		return m, valid && m.kind == kind
+		return m, valid && m.describes(kind)
 	}
 	return driverSeatMap{}, false
 }
@@ -74,7 +81,7 @@ func applyPeerSeatWorldEntity(world map[uint64]WorldEntity, e WorldEntity, p *na
 	if e.Kind == worldPlayer && e.State&worldDriverSeatMap != 0 {
 		m, valid := parseDriverSeatMap(e)
 		car, owner, seat := vehicle(p.data[:])
-		if !valid || e.Op == worldDespawn || car != m.kind || owner != p.id || seat != 0 ||
+		if !valid || e.Op == worldDespawn || !m.describes(car) || owner != p.id || seat != 0 ||
 			(p.driverSeatSerial != 0 && !nativeNewer(m.serial, p.driverSeatSerial) && (p.driverSeatRetired || m.serial != p.driverSeatSerial)) {
 			stripDriverSeatMap(&e)
 		} else {

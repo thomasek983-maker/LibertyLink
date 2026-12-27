@@ -59,7 +59,8 @@ func validNativePacket(b []byte,magic string) bool {
  car, owner, seat := vehicle(b)
  id:=binary.BigEndian.Uint64(b[8:16])
  if car==0{return owner==0&&seat==0}
- if car>12||seat>8||owner==0{return false}
+ // 1..12: the original list. Any other vehicle is its model hash.
+ if car>12&&car<=0xffff||seat>8||owner==0{return false}
  if seat==0{return owner==id}
  return owner!=id
 }
@@ -349,7 +350,7 @@ func nativeServeCount(c *net.UDPConn,count *atomic.Int32)error{
  // A zero incarnation is invalid; do not fall back to the wall clock.
  var bootBytes [8]byte;var incarnation uint64
  for incarnation==0{if _,err:=rand.Read(bootBytes[:]);err!=nil{return err};incarnation=binary.BigEndian.Uint64(bootBytes[:])}
- movingTrafficEnabled:=os.Getenv("LLMP_SYNC_MOVING_TRAFFIC")=="1"
+ movingTrafficEnabled:=os.Getenv("LLMP_SYNC_MOVING_TRAFFIC")!="0" // the host decides by sending it
  peers:=map[string]nativePeer{}
  world:=map[uint64]WorldEntity{}
  var worldSnapshotSequence uint32

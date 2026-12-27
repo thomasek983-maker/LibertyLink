@@ -823,6 +823,11 @@ private struct DashboardStaticFieldReadout: View {
                     Text(cz ? "Jazyk launcheru se automaticky předá hernímu menu F3/F4/F10 při příštím spuštění hry. Čeština v herním menu je bez diakritiky." : "Launcher language is automatically passed to the F3/F4/F10 in-game menus on the next game launch. Czech in-game labels use ASCII transliteration.")
                         .font(.system(size: 10)).foregroundStyle(Color.llMuted)
                 }
+                LibertyCard(title: cz ? "SDÍLENÝ SVĚT (TEST)" : "SHARED WORLD (TEST)") {
+                    Toggle(cz ? "Zapnout sdílený svět hostitele" : "Use the host's shared world", isOn: $model.sharedWorldTest).tint(Color.llGold)
+                    Text(cz ? "Lidé a auta jsou od hostitele, F12 u zaparkovaného auta ho převezme. Nechte zapnuté u obou hráčů; F10 ukáže, co se opravdu sdílí." : "People and cars come from the host; F12 beside a parked car takes it. Keep it on for both players; F10 shows what is really shared.")
+                        .font(.system(size: 10)).foregroundStyle(Color.llMuted)
+                }
                 LibertyCard(title: cz ? "PŘÍBĚH A ULOŽENÉ POZICE" : "STORY & SAVES") {
                     Toggle(cz ? "Automaticky načíst poslední uloženou pozici" : "Automatically resume the latest story save", isOn: $model.autoResumeStory).tint(Color.llGold)
                     Text(cz ? "Hostitel používá svůj běžný profil a před spuštěním se vytvoří ověřená záloha. Hostující hráč používá oddělenou místní kopii vlastních uložených pozic. Společný postup misí zatím není dokončen." : "The host uses the normal profile with a verified pre-launch backup. A joining player uses a separate local copy of their own saves. Shared mission progression is not complete yet.")

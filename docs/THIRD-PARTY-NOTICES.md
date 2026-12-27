@@ -6,7 +6,8 @@ LibertyLink is GPL-3.0. Adapted source keeps its own notice.
 |---|---|---|---|
 | DanOSG/iv-coop | `c81bc1e01d70d6a92242d4b91237d253c4058317` | MIT | Windows game client base (patched at build); guest population thinning in `llmp_host_world.h`, method and constants from `src/sync/ambient_sync.cpp`; early boarding from `src/sync/puppet.cpp` |
 | Awis13/liberty-pro-max | `9bc800e54577fe1d6b11d122e1e016a362473b6e` | GPL-3.0 | Mac engine boundary (patched locally by the user) |
-| crmntt/gta-iv-coop | `74fae3e8d5fb8bbd0a9d6b71e586588307c3ab86` | GPL-3.0 | Car hand-over in `llmp_host_car.h` and `host_car_claim.go`: order and timeouts of `plugin/source/vehicles.inl` |
+| crmntt/gta-iv-coop | `74fae3e8d5fb8bbd0a9d6b71e586588307c3ab86` | GPL-3.0 | Car hand-over in `llmp_host_car.h` and `host_car_claim.go`: order and timeouts of `plugin/source/vehicles.inl`; bounded 250 ms extrapolation in `RemotePoseTrack` after `plugin/source/interp.h`; stopping the guest's own new traffic after `plugin/source/world.inl` |
+| Zolika1351/iv-sdk | `dddbd3f54b146bdb3a9852809e48e5cb169af3cd` | GPL-3.0 | One native hash (IS_INTERIOR_SCENE) looked up in `include/Scripting/NativeHashes.h`; no code copied |
 
 ## iv-coop licence
 

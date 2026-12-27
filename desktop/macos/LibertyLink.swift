@@ -291,6 +291,11 @@ struct NetworkDiagnostic: Decodable {
         guard nickname.utf8.count <= 24, nickname.first != " ", nickname.last != " " else { return false }
         return nickname.utf8.allSatisfy { (65...90).contains($0) || (97...122).contains($0) || (48...57).contains($0) || [32,45,95].contains($0) }
     }
+    // Shared-world test: the fixed list the Windows launcher writes, as environment.
+    static let sharedWorldSwitches = ["LLMP_SYNC_ENVIRONMENT","LLMP_SYNC_WEATHER_TEST","LLMP_SYNC_HOST_WORLD","LLMP_SYNC_AMBIENT_PEDS","LLMP_SYNC_AMBIENT_VEHICLES","LLMP_SYNC_MOVING_TRAFFIC","LLMP_SYNC_MOVING_TRAFFIC_VISUAL_TEST","LLMP_SYNC_THIN_GUEST_POPULATION","LLMP_SYNC_TAKE_HOST_CARS"]
+    @Published var sharedWorldTest = UserDefaults.standard.object(forKey: "sharedWorldTest") as? Bool ?? true {
+        didSet { UserDefaults.standard.set(sharedWorldTest, forKey: "sharedWorldTest") }
+    }
     @Published var autoResumeStory = UserDefaults.standard.object(forKey: "autoResumeStory") as? Bool ?? true {
         didSet { UserDefaults.standard.set(autoResumeStory, forKey: "autoResumeStory") }
     }
@@ -746,7 +751,7 @@ struct NetworkDiagnostic: Decodable {
         guard nicknameValid else { networkMessage = "Nickname: use up to 24 ASCII letters, digits, spaces, - or _."; return }
         let launchGame = game, launchHost = host, launchPort = port, launchNickname = nickname
         let launchLanguage = MacLanguagePreference.current()
-        let launchBind = bind, launchAutoResume = autoResumeStory
+        let launchBind = bind, launchAutoResume = autoResumeStory, launchSharedWorld = sharedWorldTest
         let externalNative = app.path.hasPrefix("/Volumes/")
         let intendedEndpoint = "\(launchHost):\(launchPort)"
         let intendedHostRelay = !offline && serverEndpoint == intendedEndpoint ? server : nil
@@ -851,6 +856,7 @@ struct NetworkDiagnostic: Decodable {
                     env["LLMP_NATIVE_PORT"] = launchPort
                     env["LLMP_NATIVE_VEHICLES"] = "1"
                     env["LLMP_AUTO_JOIN"] = "1"
+                    if launchSharedWorld { for name in Self.sharedWorldSwitches { env[name] = "1" } }
                     // The native --no-launcher path does not otherwise continue the latest save.
                     // If there is no save, the game keeps its normal story chooser.
                     env["GTAIV_CONTINUE"] = launchAutoResume ? "1" : "0"

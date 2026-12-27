@@ -9,6 +9,19 @@
 #include <fstream>
 #include <utility>
 namespace llmp_native {
+// Says what is really shared right now, from this game's own readback.
+inline std::string shared_world_detail(const SharedWorldStatus& w,bool connected,Clock::time_point now,bool cs){
+ char t[96]{};
+ if(!w.enabled)return cs?"VYPNUTO v launcheru":"OFF in the launcher";
+ if(!connected||w.at==Clock::time_point{}||now<w.at||now-w.at>std::chrono::seconds(3))return cs?"Ceka na hru a relaci":"Waiting for the game and a session";
+ if(w.host){
+  if(!w.confirmed)std::snprintf(t,sizeof t,cs?"HOSTITEL / nepotvrzeno (%s)":"HOST / not confirmed (%s)",w.cut);
+  else std::snprintf(t,sizeof t,cs?"HOSTITEL / posilam %u lidi, %u aut":"HOST / sending %u people, %u cars",w.sent_peds,w.sent_cars);
+ }else if(!w.guest)return cs?"Hostitel zatim neznamy":"Host not known yet";
+ else if(!w.confirmed)return cs?"HOST / svet hostitele zatim neprisel":"GUEST / no host world received yet";
+ else std::snprintf(t,sizeof t,cs?"HOST / zobrazeno %u z %u, vlastni doprava %s":"GUEST / showing %u of %u, own traffic %s",w.shown,w.offered,w.thinned?(cs?"stop":"off"):(cs?"bezi":"on"));
+ return t;
+}
 // Display-only translation. Protocol strings and launcher commands remain unchanged.
 // Local diagnostic only, never a save-isolation or full-story capability claim.
 inline const char* guest_guard_status_detail(GuestGuardStatus status,bool cs){
@@ -844,6 +857,7 @@ class Menu {
     {label("Stop local hosting","Ukoncit mistni hostovani"),request_path_.empty()?label("Open desktop launcher first","Nejdrive otevri launcher"):label("Stop local relay","Zastavit mistni server"),request_path_.empty()?0:StopHost}};
    rows.push_back({label("Local guest story guard","Mistni ochrana pribehu"),guest_guard_status_detail(
     guest_mission_gate().status(host_story_guard_enabled(),active_,connected,client.identity(),client.story(now)),czech_ui()),0});
+   rows.push_back({label("Shared world","Sdileny svet"),shared_world_detail(shared_world_status(),connected,now,czech_ui()),0});
   }else if(page==Players){
    subtitle=connected?"LIVE SESSION":"NOT CONNECTED";
    if(connected){rows.push_back({"You",client.nickname().empty()?"Local player":client.nickname(),0});for(const auto& p:client.peers)if(p.id&&now-p.seen<std::chrono::seconds(3)){char id[24]{};std::snprintf(id,sizeof id,"Player %04X",unsigned(p.id&0xffffu));auto nickname=client.peer_nickname(p.id);rows.push_back({nickname.empty()?std::string(id):nickname,p.goal.car?(p.goal.seat?"Passenger":"Driving"):"On foot",0});}}

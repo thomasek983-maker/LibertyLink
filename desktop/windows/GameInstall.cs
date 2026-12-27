@@ -213,6 +213,7 @@ internal static class GameInstall
         if(File.Exists(config) && r.ConfigHash is not null &&
             Hash(config).Equals(r.ConfigHash,StringComparison.OrdinalIgnoreCase))
             File.Delete(config);
+        SetSharedWorld(folder,false);
         File.Delete(Path.Combine(folder,ReceiptPath));
     }
     internal static bool ValidNickname(string value) => value.Length<=24 && (value.Length==0 || (value[0]!=' ' && value[^1]!=' ')) && value.All(ch=>(ch>='A'&&ch<='Z')||(ch>='a'&&ch<='z')||(ch>='0'&&ch<='9')||ch==' '||ch=='-'||ch=='_');
@@ -234,6 +235,22 @@ internal static class GameInstall
         AtomicWrite(backup,before,false);
         if(!File.ReadAllBytes(backup).SequenceEqual(before))throw new IOException("Could not verify legacy configuration backup.");
         return backup;
+    }
+    // The shared-world test choice of the launcher. The game module accepts only
+    // this fixed list; without the file the shared world stays off.
+    internal const string SharedWorldPath = "plugins/llmp-qa.txt";
+    internal const string SharedWorldSwitches = "LLMP_SYNC_ENVIRONMENT=1\r\nLLMP_SYNC_WEATHER_TEST=1\r\nLLMP_SYNC_HOST_WORLD=1\r\nLLMP_SYNC_AMBIENT_PEDS=1\r\nLLMP_SYNC_AMBIENT_VEHICLES=1\r\nLLMP_SYNC_MOVING_TRAFFIC=1\r\nLLMP_SYNC_MOVING_TRAFFIC_VISUAL_TEST=1\r\nLLMP_SYNC_THIN_GUEST_POPULATION=1\r\nLLMP_SYNC_TAKE_HOST_CARS=1\r\nLLMP_WINDOWS_REPLICA_MODE=full\r\n";
+    // Returns false if a hand-made file is there: it is left alone, and it decides.
+    internal static bool SetSharedWorld(string folder,bool on) {
+        folder=Normalize(folder);
+        string path=Path.Combine(folder,SharedWorldPath);
+        if(Path.Exists(path)) {
+            if(!File.Exists(path)||(File.GetAttributes(path)&FileAttributes.ReparsePoint)!=0||File.ReadAllText(path)!=SharedWorldSwitches) return false;
+            if(!on) File.Delete(path);
+            return true;
+        }
+        if(on) { if(!Installed(folder)) throw new IOException("Install a verified ASI payload first."); AtomicWrite(path,System.Text.Encoding.ASCII.GetBytes(SharedWorldSwitches)); }
+        return true;
     }
     internal static void Configure(string folder,string ip,int port,string bind,string token,string nickname="") {
         if(!ValidNickname(nickname))throw new IOException("Invalid nickname.");

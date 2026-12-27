@@ -13,7 +13,7 @@ int main(){
  for(int m=0;m<6;++m){auto p=ok;if(m==0)p.guest=false;if(m==1)p.members=false;if(m==2)p.live=0;if(m==3)p.wanted_clear=false;if(m==4)p.host_fresh=false;if(m==5)p.host.x=NAN;assert(!g.wanted(p));}
  auto at=[&](float x){auto p=ok;p.host.x=x;return g.wanted(p);};
  assert(!at(110));
- g.finish(true,now,set);assert(calls==std::vector<float>{.3f}&&g.thinned());
+ g.finish(true,now,set);assert(calls==std::vector<float>{0.f}&&g.thinned());
  assert(at(110)&&!at(131)); // 100 m on, 130 m off
  g.finish(true,now+std::chrono::milliseconds(16),set);assert(calls.size()==1);
  g.finish(true,now+std::chrono::seconds(3),set);assert(calls.size()==2);

@@ -93,7 +93,7 @@ test("integrated dashboard uses only explicit native LAN Play/Install and never 
     play.click();
     await waitFor(()=>calls.some(x=>x.name==="lan_play"));
     assert.deepEqual(calls.find(x=>x.name==="lan_play").args,
-      {gamePath:"C:\\Games\\GTAIV",host:"192.168.10.3",port:27890,nickname:"Player",bindIp:"192.168.10.2",language:"en"});
+      {gamePath:"C:\\Games\\GTAIV",host:"192.168.10.3",port:27890,nickname:"Player",bindIp:"192.168.10.2",language:"en",sharedWorld:true});
     await waitFor(()=>button("GAME STARTING / ACTIVE"));
     assert.equal(button("GAME STARTING / ACTIVE").disabled,true);
     assert.ok(!calls.some(x=>x.name==="connect_server"));

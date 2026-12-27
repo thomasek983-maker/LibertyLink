@@ -57,9 +57,14 @@ func parseCargoProof(b []byte) (cargoProof, bool) {
 	}
 	return q, q.generation != 0 && cargoModelAllowed(q.model)
 }
-func jobCargoSample(p nativePeer, q cargoProof, now time.Time) (jobs.PositionSample, bool) {
+// The truck itself is the driver's vehicle now; clients before 0.5 reported it
+// as being on foot.
+func cargoDriverPose(p nativePeer, model uint32) bool {
 	car, owner, seat := vehicle(p.data[:])
-	if !cargoModelAllowed(q.model) || q.generation == 0 || p.id != q.id || p.seq != q.seq || car != 0 || owner != 0 || seat != 0 || p.seen.IsZero() || q.seen.IsZero() || now.Before(p.seen) || now.Before(q.seen) || now.Sub(p.seen) > cargoProofFresh || now.Sub(q.seen) > cargoProofFresh {
+	return car == 0 && owner == 0 && seat == 0 || model > 0xffff && car == model && owner == p.id && seat == 0
+}
+func jobCargoSample(p nativePeer, q cargoProof, now time.Time) (jobs.PositionSample, bool) {
+	if !cargoModelAllowed(q.model) || q.generation == 0 || p.id != q.id || p.seq != q.seq || !cargoDriverPose(p, q.model) || p.seen.IsZero() || q.seen.IsZero() || now.Before(p.seen) || now.Before(q.seen) || now.Sub(p.seen) > cargoProofFresh || now.Sub(q.seen) > cargoProofFresh {
 		return jobs.PositionSample{}, false
 	}
 	pos := jobs.Vec3{X: float64(math.Float32frombits(binary.BigEndian.Uint32(p.data[20:24]))), Y: float64(math.Float32frombits(binary.BigEndian.Uint32(p.data[24:28]))), Z: float64(math.Float32frombits(binary.BigEndian.Uint32(p.data[28:32])))}
@@ -78,8 +83,7 @@ func (m *onlineModules) applyCargoProof(h storyHost, peers map[string]nativePeer
 		return false
 	}
 	if q.model != 0 {
-		car, owner, seat := vehicle(p.data[:])
-		if car != 0 || owner != 0 || seat != 0 {
+		if !cargoDriverPose(p, q.model) {
 			return false
 		}
 	}

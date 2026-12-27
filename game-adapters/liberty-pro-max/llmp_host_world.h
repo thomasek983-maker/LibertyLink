@@ -152,9 +152,10 @@ inline const char* host_cut_name(HostCut c){
 // Guest population thinning. Without it a guest sees the host's people and cars
 // on top of its own. Only the engine's density multipliers change: nothing is
 // deleted, and every frame that does not prove the need restores 1.0.
-// Method, 0.3 density, 100/130 m hysteresis and 3 s reassert adapted from
+// Method, 100/130 m hysteresis and 3 s reassert adapted from
 // DanOSG/iv-coop src/sync/ambient_sync.cpp @ c81bc1e (MIT, (c) 2026 DanOSG and
-// contributors). Its off-screen deletion of local entities is not adopted.
+// contributors). It thins to 0.3 and also deletes; here new local traffic stops
+// completely (as in crmntt/gta-iv-coop world.inl) and what exists drives away.
 inline bool guest_population_enabled(){const char* v=std::getenv("LLMP_SYNC_THIN_GUEST_POPULATION");return v&&std::strcmp(v,"1")==0;}
 struct GuestPopulationProof {
  bool guest=false;        // connected guest, host in free roam, ped and vehicle replicas allowed
@@ -166,7 +167,7 @@ struct GuestPopulationProof {
 class GuestPopulation {
  bool thinned_=false;Clock::time_point asserted_{};
 public:
- static constexpr float density=.3f,on_m=100.f,off_m=130.f;
+ static constexpr float density=0.f,on_m=100.f,off_m=130.f;
  bool thinned()const{return thinned_;}
  bool wanted(const GuestPopulationProof& p)const{
   if(!p.guest||!p.members||!p.live||!p.wanted_clear||!p.host_fresh||!valid(p.own)||!valid(p.host))return false;

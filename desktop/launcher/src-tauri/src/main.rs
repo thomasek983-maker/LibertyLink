@@ -631,7 +631,7 @@ fn native_lan_active(slot:&mut Option<NativeLanSession>) -> Result<bool,String> 
 // verification, LLN3 diagnostics, verified save snapshot and game launch.
 #[tauri::command]
 async fn lan_play(app:AppHandle, game_path:String, host:String, port:u16,
-    nickname:String, bind_ip:String, language:String) -> Result<String,String> {
+    nickname:String, bind_ip:String, language:String, shared_world:Option<bool>) -> Result<String,String> {
     #[cfg(windows)] {
         tauri::async_runtime::spawn_blocking(move || {
             let ip=valid_local_ip(&host)?;
@@ -645,6 +645,7 @@ async fn lan_play(app:AppHandle, game_path:String, host:String, port:u16,
             let path=native_lan_path()?;
             let mut child=Command::new(path)
                 .args(["--tauri-lan-play",&game_path,&ip.to_string(),&port.to_string(),&bind,&nickname,&language])
+                .args(if shared_world==Some(true) {&["shared-world-test"][..]} else {&[]})
                 .stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::null())
                 .spawn().map_err(|e|e.to_string())?;
             let stdout=child.stdout.take().ok_or("Native launcher result pipe missing")?;
@@ -675,7 +676,7 @@ async fn lan_play(app:AppHandle, game_path:String, host:String, port:u16,
             Ok(result.message)
         }).await.map_err(|_|"Native LAN engine task failed.".to_string())?
     }
-    #[cfg(not(windows))] { let _=(app,game_path,host,port,nickname,bind_ip,language); Err("Only the integrated Windows engine supports this action.".into()) }
+    #[cfg(not(windows))] { let _=(app,game_path,host,port,nickname,bind_ip,language,shared_world); Err("Only the integrated Windows engine supports this action.".into()) }
 }
 
 #[tauri::command]

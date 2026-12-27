@@ -54,7 +54,7 @@ for platform,path,decl in [('Mac','game-adapters/liberty-pro-max/llmp_native_fra
  def part(a,b):
   i=frame.index(a);return frame[i:frame.index(b,i)]
  actual_avatar=part('struct Avatar {','static MissionActorReplicas')
- actual_begin=part('const auto appearance_scope=client.story(now);','std::array<bool,12> car_needed{};')
+ actual_begin=part('const auto appearance_scope=client.story(now);','std::vector<uint32_t> car_needed;')
  actual_swap=part('const bool replacing=a.ped&&a.model!=remote_model;','if(!a.ped||!ours(a))continue;')
  if platform=='Windows':actual_swap=actual_swap.replace('log::info(', 'fixture_log::info(')
  actual_finish=part('avatar_models.finish(','if(!menu.active()&&std::none_of')

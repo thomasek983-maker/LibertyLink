@@ -130,7 +130,7 @@ void test_ambient_parked_vehicle_visuals(){
  auto release=[&](uint32_t h,uint32_t){assert(h==100);++released;};
  WorldEntity parked{};parked.id=11;parked.owner=42;parked.kind=WorldVehicle;parked.op=WorldSpawn;parked.model=car_hash(1);parked.x=10;parked.seen=now;
  auto fake=parked;fake.id=12;fake.owner=99;
- auto bad=parked;bad.id=13;bad.model=0xdeadbeef;
+ auto bad=parked;bad.id=13;bad.model=13; // neither a listed vehicle nor a model hash
  visuals.tick(true,42,{parked,fake,bad},now,create,usable,move,release);
  assert(created==1&&moved==1&&visuals.uses(100));
  occupied=true;visuals.tick(true,42,{parked},now+std::chrono::milliseconds(20),create,usable,move,release);
@@ -170,7 +170,7 @@ void test_remote_motion_plan(){
  e.vx=1.5f;auto p=plan();assert(p.mode==RemoteMotion::Walk&&p.target.x>g.x&&p.target.z==g.z);
  e.vx=3.f;assert(plan().mode==RemoteMotion::Run);e.vx=8.f;p=plan();assert(p.mode==RemoteMotion::Sprint&&p.target.x<=g.x+2.01f);
  e.state=32;assert(plan().mode==RemoteMotion::Sprint);e.vx=0;assert(plan().mode==RemoteMotion::Aim&&plan(false).mode==RemoteMotion::Idle);
- e.vx=6.f;e.state=16;assert(!plan().follow_pose);e.state=64;assert(!plan().follow_pose);e.state=128;assert(!plan().follow_pose);
+ e.vx=6.f;e.state=16;assert(!plan().follow_pose);e.state=64;assert(plan().follow_pose&&plan().mode==RemoteMotion::Idle);e.state=128;assert(!plan().follow_pose);
  e.state=world_player_motion_stale;assert(plan().mode==RemoteMotion::Idle&&plan().follow_pose);
  e.state=0;e.vz=4.f;assert(!plan().follow_pose);e.vz=0;e.vx=13.f;assert(!plan().follow_pose);
  e.vx=3.f;e.x+=7;assert(plan().mode==RemoteMotion::Idle);e.x=g.x;e.seen=now-seconds(1);assert(plan().mode==RemoteMotion::Idle);

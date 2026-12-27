@@ -25,7 +25,7 @@ PURE=(
     'native_menu_layout_test','native_menu_layout_test_cs','trainer_ui_layout_test','trainer_ui_layout_test_cs','online_menu_controller_test','mac_draw_copy_guard_test',
     'trainer_permission_policy_test','moving_traffic_test','community_frame_bridge_test',
     'community_generation_replicas_test','community_pipe_codec_test','community_native_domain_test',
-    'community_menu_test','mac_community_frame_test','native_host_world_test','native_entity_pool_test','ambient_nearest_test','host_world_publisher_test','qa_flags_test','guest_population_test',
+    'community_menu_test','mac_community_frame_test','native_host_world_test','native_entity_pool_test','ambient_nearest_test','host_world_publisher_test','qa_flags_test','guest_population_test','remote_vehicle_wire_test',
 )
 NETWORK=(
     'relay_mission_cue_integration','relay_host_visual_ped_integration','relay_mission_route_integration',

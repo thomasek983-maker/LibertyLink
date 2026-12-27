@@ -24,7 +24,7 @@ type ServerRules = {
 };
 type Settings = {
   gamePath: string; nickname: string; host: string; port: number; bindIp: string; language: string;
-  reducedMotion: boolean; keybinds: Record<string, string>; serverRules: ServerRules;
+  reducedMotion: boolean; sharedWorldTest: boolean; keybinds: Record<string, string>; serverRules: ServerRules;
 };
 type GameInstallState = "missingGame" | "unsupportedGame" | "installRequired" | "updateRequired" | "current" | "repairRequired" | "bridgeUnavailable";
 type GameStatus = { state: GameInstallState; gameDetected: boolean; executableExists: boolean; multiplayerInstalled: boolean; details: string };
@@ -35,7 +35,7 @@ type NativeLanStatus = { active: boolean; messages: string[]; server: ServerStat
 
 const defaults: Settings = {
   gamePath: "", nickname: "Player", host: "127.0.0.1", port: 27890, bindIp: "", language: "cs",
-  reducedMotion: false,
+  reducedMotion: false, sharedWorldTest: true,
   keybinds: {
     "Control Center": "F4", "Quick Multiplayer Overlay": "F10", "Chat": "T",
     "Team Chat": "Y", "Push to Talk": "U", "Player List": "M",
@@ -339,7 +339,7 @@ function App() {
     try {
       const result = await invoke<string>("lan_play", {
         gamePath: settings.gamePath, host: settings.host, port: settings.port,
-        nickname: settings.nickname, bindIp: settings.bindIp, language: settings.language
+        nickname: settings.nickname, bindIp: settings.bindIp, language: settings.language, sharedWorld: settings.sharedWorldTest !== false
       });
       setNativeGameActive(true);
       log(result); notify(result);
@@ -564,7 +564,7 @@ function App() {
               </Panel>
               <Panel>
                 <PanelTitle title={tr("COMPONENT POLICY","PRAVIDLA MODULŮ")} detail={tr("SAFE INSTALLATION","BEZPEČNÁ INSTALACE")} />
-                <p className="body-copy">{tr("The redesigned launcher reuses the existing 0.4.0 install receipt and relay. It will not overwrite game files it does not own.","Nový launcher používá stávající instalační záznam a relay verze 0.4.0. Nepřepisuje soubory, které mu nepatří.")}</p>
+                <p className="body-copy">{tr("The redesigned launcher reuses the existing install receipt and relay. It will not overwrite game files it does not own.","Nový launcher používá stávající instalační záznam a relay verze a nepřepisuje soubory, které mu nepatří.")}</p>
                 <div className="notice-box"><AlertTriangle size={17} /><span>{tr("Full NPC, police, vehicle physics and story-event synchronization are not yet verified as complete.","Úplná synchronizace NPC, policie, fyziky vozidel a příběhu ještě není ověřena.")}</span></div>
               </Panel>
             </section>}
@@ -595,7 +595,7 @@ function App() {
             {page === "keybinds" && <Panel>
               <PanelTitle title={tr("CONTROL PROFILE","PROFIL OVLÁDÁNÍ")} detail={tr("SELECT A BINDING AND PRESS THE NEW KEY","VYBER PŘEDVOLBU A STISKNI KLÁVESU")} action={<button className="text-button" onClick={() => { const next = { ...settings, keybinds: defaults.keybinds }; void save(next); }}>{tr("RESET DEFAULTS","OBNOVIT VÝCHOZÍ")}</button>} />
               <div className="keybind-list">{Object.entries(settings.keybinds).map(([action, key]) => <div className="keybind-row" key={action}><div className="keybind-action"><Keyboard size={16} /><strong>{action}</strong></div><button className={"keybind-value " + (capture === action ? "capturing" : "")} onClick={() => setCapture(action)}>{capture === action ? tr("PRESS A KEY…","STISKNI KLÁVESU…") : key}<span>{capture === action ? <Activity size={14} /> : <Command size={13} />}</span></button></div>)}</div>
-              <div className="notice-box"><CircleHelp size={17} /><span>{tr("Keybind profiles are stored by the launcher. Full in-game remapping is not active; the current 0.4.0 game module retains its existing F4/F10 behavior.","Předvolby kláves se ukládají do launcheru. Změny kláves ve hře nejsou aktivní; modul 0.4.0 zachovává stávající F4/F10.")}</span></div>
+              <div className="notice-box"><CircleHelp size={17} /><span>{tr("Keybind profiles are stored by the launcher. Full in-game remapping is not active; the current game module retains its existing F4/F10 behavior.","Předvolby kláves se ukládají do launcheru. Změny kláves ve hře nejsou aktivní; současný modul zachovává stávající F4/F10.")}</span></div>
             </Panel>}
 
             {page === "settings" && <section className="two-column">
@@ -604,6 +604,7 @@ function App() {
                 <Field label={tr("NICKNAME","PŘEZDÍVKA")}><input value={settings.nickname} maxLength={24} onChange={e => patch({ nickname: e.target.value })} /></Field>
                 <Field label={tr("LANGUAGE","JAZYK")}><select value={settings.language} onChange={e => patch({ language: e.target.value })}><option value="cs">Čeština</option><option value="en">English</option></select></Field>
                 <ToggleRow title={tr("Reduced motion","Omezení animací")} detail={tr("Reduce animated transitions and movement.","Omez animované přechody a pohyb.")} value={settings.reducedMotion} onChange={value => patch({ reducedMotion: value })} />
+                <ToggleRow title={tr("Shared world (test)","Sdílený svět (test)")} detail={tr("People and cars come from the host. Keep it on for both players; F10 shows what is really shared.","Lidé a auta jsou od hostitele. Nechte zapnuté u obou hráčů; F10 ukáže, co se opravdu sdílí.")} value={settings.sharedWorldTest !== false} onChange={value => patch({ sharedWorldTest: value })} />
               </Panel>
               <Panel>
                 <PanelTitle title={tr("NETWORK DEFAULTS","VÝCHOZÍ SÍŤ")} detail={tr("CONNECTION PREFERENCES","PŘEDVOLBY PŘIPOJENÍ")} />

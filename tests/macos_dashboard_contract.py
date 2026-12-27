@@ -42,6 +42,13 @@ settings = section("private var settingsPage:", "private func unavailableNote(")
 for page in ("gameSetup", "community", "diagnostics", "keybinds"):
     assert "." + page in settings
 assert "model.autoResumeStory" in settings and "reducedMotion" in settings
+assert "$model.sharedWorldTest" in settings
+# Both launchers must turn on exactly the same shared world.
+mac_world = set(re.findall(r'"(LLMP_SYNC_[A-Z_]+)"', re.search(r"static let sharedWorldSwitches = \[(.*?)\]", installer).group(1)))
+win_world = set(re.findall(r"(LLMP_SYNC_[A-Z_]+)=1", re.search(r'SharedWorldSwitches = "(.*?)";', (root / "desktop/windows/GameInstall.cs").read_text(encoding="utf-8")).group(1)))
+assert mac_world == win_world and len(mac_world) == 9
+known = (root / "game-adapters/liberty-pro-max/llmp_qa_flags.h").read_text(encoding="utf-8")
+assert all(f'"{name}"' in known for name in win_world)
 account = ui.split("// BEGIN CommunityEntryV1", 1)[1]
 assert "model.play(" not in account and "model.choose(" not in account
 # An anonymous directory failure must not invalidate an authenticated account or

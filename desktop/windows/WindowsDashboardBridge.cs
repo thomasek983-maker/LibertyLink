@@ -11,12 +11,14 @@ internal static class WindowsDashboardBridge
 {
     internal const string Protocol="LibertyLink-LAN-Bridge/2";
     internal sealed record Command(string Action,string GameFolder,string Host="",int Port=0,
-        string Bind="",string Nickname="",string Language="en");
+        string Bind="",string Nickname="",string Language="en",bool SharedWorld=false);
     internal static Command Parse(string[] args)
     {
         if(args.Length==2&&args[0] is "--tauri-lan-install" or "--tauri-lan-status")
             return new(args[0]=="--tauri-lan-status"?"status":"install",LocalPath(args[1]));
-        if(args.Length!=7||args[0]!="--tauri-lan-play")throw new ArgumentException("Unsupported dashboard request.");
+        // The optional eighth word is the only accepted extension of the v2 command.
+        bool shared=args.Length==8&&args[7]=="shared-world-test";
+        if((args.Length!=7&&!shared)||args[0]!="--tauri-lan-play")throw new ArgumentException("Unsupported dashboard request.");
         string folder=LocalPath(args[1]);
         string host=TrustedAddress(args[2]),bind=TrustedAddress(args[4]);
         if(!int.TryParse(args[3],System.Globalization.NumberStyles.None,
@@ -24,7 +26,7 @@ internal static class WindowsDashboardBridge
             throw new ArgumentException("Invalid LAN port.");
         if(!GameInstall.ValidNickname(args[5])||args[6] is not ("en" or "cs"))
             throw new ArgumentException("Invalid nickname or language.");
-        return new("play",folder,host,port,bind,args[5],args[6]);
+        return new("play",folder,host,port,bind,args[5],args[6],shared);
     }
     private static string LocalPath(string path)
     {

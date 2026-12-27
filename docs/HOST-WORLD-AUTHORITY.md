@@ -254,14 +254,18 @@ Mac, launcher closed first:
     open -a LibertyLink --env LLMP_SYNC_HOST_WORLD=1 \
       --env LLMP_SYNC_AMBIENT_PEDS=1 --env LLMP_SYNC_AMBIENT_VEHICLES=1
 
+Both launchers now set these, the moving traffic pair and
+`LLMP_SYNC_ENVIRONMENT`/`LLMP_SYNC_WEATHER_TEST` by default. "Shared world" in the
+launcher turns them off. A hand-made switch file is left as it is.
+
 This is a source contract. No game run has confirmed it yet.
 
 ## Guest population thinning (`LLMP_SYNC_THIN_GUEST_POPULATION=1`)
 
 Adapted from iv-coop's joiner thinning. While a guest has a proven complete host
 cut, at least one verified replica, no wanted level and the host within 100 m
-(130 m to leave), its own ped/car density multipliers are 0.3. Nothing local is
-deleted. Any frame without that proof, including early returns, sets 1.0 again;
+(130 m to leave), its own ped/car density multipliers are 0: no new local traffic. Nothing local is
+deleted; what already exists drives or walks away. Any frame without that proof, including early returns, sets 1.0 again;
 if the natives are unavailable the restore is retried. The effect of the
 multipliers on both game versions has not been seen in the game yet.
 

@@ -83,7 +83,7 @@ int main(){[[maybe_unused]] HostCarGrants host_car_grants;
  Avatar a{};a.ped=2;a.id=22;a.model=100;a.current=here;
  Remote r{};r.id=22;r.goal=here;
  WorldEntity e{};e.id=e.owner=22;e.kind=WorldPlayer;e.op=WorldSpawn;e.model=100;e.x=here.x;e.y=here.y;e.z=here.z;e.health=180;e.vx=3;
- const auto* meta=&e;bool cars_ready=false;
+ const auto* meta=&e;bool cars_ready=false;const auto vehicle_here=[](uint32_t){return true;};
  [[maybe_unused]] bool safe_replica=false,full_replica=true;
  auto ours=[&](const Avatar& av){return owner&&av.ped==2&&!av.ped_retire.active&&!av.car_retire.active;};
  const auto start=Clock::time_point{}+seconds(10);

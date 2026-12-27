@@ -54,10 +54,14 @@ inline constexpr uint32_t stock_remote_avatar_model=0x879495E2u; // joaat("m_y_m
 inline constexpr bool ordinary_ped_model_allowed(uint32_t model){return model&&model!=protagonist_avatar_model;}
 inline constexpr uint32_t remote_avatar_model(uint32_t advertised){return advertised==protagonist_avatar_model?stock_remote_avatar_model:advertised;}
 inline uint32_t model_hash(const char* s){uint32_t h=0;for(;*s;++s){h+=static_cast<unsigned char>(*s);h+=h<<10;h^=h>>6;}h+=h<<3;h^=h>>11;h+=h<<15;return h;}
-inline uint32_t car_id(uint32_t hash){for(size_t i=0;i<car_models.size();++i)if(model_hash(car_models[i])==hash)return uint32_t(i+1);return 0;}
-inline uint32_t car_hash(uint32_t id){return id&&id<=car_models.size()?model_hash(car_models[id-1]):0;}
+// LLN3 vehicle field: 1..12 are the original short list; every other vehicle
+// travels as its model hash (always above 0xffff here). The receiver asks its
+// own game whether that model exists and is a vehicle before creating it.
+inline constexpr bool vehicle_wire_id(uint32_t id){return id<=car_models.size()||id>0xffffu;}
+inline uint32_t car_id(uint32_t hash){for(size_t i=0;i<car_models.size();++i)if(model_hash(car_models[i])==hash)return uint32_t(i+1);return hash>0xffffu?hash:0;}
+inline uint32_t car_hash(uint32_t id){return !id?0:id<=car_models.size()?model_hash(car_models[id-1]):id>0xffffu?id:0;}
 struct Pose {float x=0,y=0,z=0,h=0;uint32_t car=0;uint64_t owner=0;uint32_t seat=0;};
-inline bool valid(Pose p){return std::isfinite(p.x)&&std::isfinite(p.y)&&std::isfinite(p.z)&&std::isfinite(p.h)&&std::abs(p.x)<=10000&&std::abs(p.y)<=10000&&std::abs(p.z)<=10000&&std::abs(p.h)<=360&&p.car<=car_models.size()&&p.seat<=8&&(!p.car?(!p.owner&&!p.seat):(!p.seat||p.owner));}
+inline bool valid(Pose p){return std::isfinite(p.x)&&std::isfinite(p.y)&&std::isfinite(p.z)&&std::isfinite(p.h)&&std::abs(p.x)<=10000&&std::abs(p.y)<=10000&&std::abs(p.z)<=10000&&std::abs(p.h)<=360&&vehicle_wire_id(p.car)&&p.seat<=8&&(!p.car?(!p.owner&&!p.seat):(!p.seat||p.owner));}
 inline bool wire_valid(Pose p,uint64_t sender){return valid(p)&&(!p.car||(!p.seat?p.owner==sender:p.owner!=sender));}
 inline bool driving(Pose p){return p.car!=0&&p.seat==0;}
 // Existing replicas must be retired on option disable even if their remote pose
@@ -97,19 +101,22 @@ struct WorldEntity {
  // Target is a nonzero local vehicle instance generation, never a game handle.
  inline constexpr uint16_t world_driver_seat_map=0x8000;
  inline constexpr uint16_t world_participation_unavailable=0x2000;
+ // Four bits cannot hold a model hash: 15 means "the model of my LLN3 pose".
+ inline constexpr uint32_t world_seat_kind_from_pose=15;
  struct DriverSeatMap {uint32_t kind=0,serial=0;uint8_t count=0,blocked=0;};
  inline uint32_t seat_count_mask(unsigned n){return n<=8?(1u<<n)-1u:0;}
  inline bool valid_driver_seat_map(DriverSeatMap m){
-  return m.kind&&m.kind<=car_models.size()&&m.serial&&m.count<=8&&!(m.blocked&~seat_count_mask(m.count));
+  return m.kind&&vehicle_wire_id(m.kind)&&m.serial&&m.count<=8&&!(m.blocked&~seat_count_mask(m.count));
  }
  inline void add_driver_seat_map(WorldEntity& self,DriverSeatMap m){
   if(self.kind!=WorldPlayer||self.id!=self.owner||!valid_driver_seat_map(m))return;
-  self.state|=world_driver_seat_map;self.flags=uint16_t((m.kind<<12)|(m.count<<8)|m.blocked);self.target=m.serial;
+  self.state|=world_driver_seat_map;self.flags=uint16_t((std::min(m.kind,world_seat_kind_from_pose)<<12)|(m.count<<8)|m.blocked);self.target=m.serial;
  }
  inline DriverSeatMap driver_seat_map(const WorldEntity* meta,Pose goal,Clock::time_point now){
   if(!meta||meta->kind!=WorldPlayer||meta->op==WorldDespawn||meta->id!=meta->owner||!(meta->state&world_driver_seat_map)||
     meta->seen==Clock::time_point{}||now<meta->seen||now-meta->seen>std::chrono::seconds(1)||!driving(goal))return {};
   DriverSeatMap m{uint32_t(meta->flags>>12),meta->target,uint8_t((meta->flags>>8)&15),uint8_t(meta->flags&255)};
+  if(m.kind==world_seat_kind_from_pose)m.kind=goal.car>0xffffu?goal.car:0;
   return valid_driver_seat_map(m)&&m.kind==goal.car?m:DriverSeatMap{};
  }
  inline bool driver_seat_available(DriverSeatMap map,uint32_t seat,bool require_known){
@@ -130,7 +137,7 @@ struct WorldEntity {
  public:
   template<class Blocked>
   DriverSeatMap observe(uint32_t handle,uint32_t kind,unsigned count,Blocked blocked){
-   if(!handle||!kind||kind>car_models.size()||count>8){handle_=kind_=count_=0;return {};}
+   if(!handle||!kind||!vehicle_wire_id(kind)||count>8){handle_=kind_=count_=0;return {};}
    if(handle_!=handle||kind_!=kind||count_!=count){handle_=handle;kind_=kind;count_=count;if(++serial_==0)++serial_;}
    DriverSeatMap m{kind,serial_,uint8_t(count),0};
    for(unsigned seat=0;seat<count;++seat)if(blocked(seat))m.blocked|=uint8_t(1u<<seat);
@@ -281,6 +288,9 @@ struct RemoteHealthObservation {
 inline RemoteMotionPlan remote_motion_plan(Pose goal,const WorldEntity& meta,Clock::time_point pose_seen,Clock::time_point now,bool allow_aim,uint64_t expected_peer=0){
  RemoteMotionPlan plan{RemoteMotion::Idle,goal,valid(goal)&&!goal.car&&remote_pose_fresh(pose_seen,now)};
  if(!plan.follow_pose||!remote_body_fresh(goal,meta,expected_peer?expected_peer:meta.id,pose_seen,now))return plan;
+ // Riding in a vehicle this peer cannot name for us (for example a cab): the
+ // body still travels. Follow the position without any on-foot task.
+ if((meta.state&remote_body_inactive)==64)return plan;
  if(meta.state&remote_body_inactive){plan.follow_pose=false;return plan;}
  const float speed=std::hypot(meta.vx,meta.vy);
  if(!std::isfinite(speed)||!std::isfinite(meta.vz)||speed>12.f||std::abs(meta.vz)>3.f){plan.follow_pose=false;return plan;}
@@ -362,7 +372,13 @@ void dispatch_remote_foot(RemoteMotionPlan plan,Pose current,Clock::time_point n
  if(dx*dx+dy*dy+dz*dz>max_error*max_error)correct(current);
 }
 inline constexpr uint16_t world_host_moving_vehicle=2;
-inline bool civilian_traffic_model(uint32_t model){const auto id=car_id(model);return id&&id!=8&&id!=9;}
+// Shared as ordinary traffic: any vehicle except taxis and emergency services,
+// whose drivers the game scripts treat specially.
+inline bool civilian_traffic_model(uint32_t model){
+ if(!car_id(model))return false;
+ for(const char* name:{"taxi","taxi2","cabby","police","police2","polpatriot","noose","nstockade","pstockade","fbi","ambulance","firetruk","predator","polmav","annihilator"})if(model_hash(name)==model)return false;
+ return true;
+}
 inline bool moving_traffic_record(const WorldEntity& e){return e.kind==WorldVehicle&&e.flags==world_host_moving_vehicle;}
 inline bool valid_moving_traffic(const WorldEntity& e){return civilian_traffic_model(e.model)&&std::hypot(e.vx,e.vy)<=65.f&&std::abs(e.vz)<=10.f&&!e.health&&!e.state&&!e.animation&&!e.target;}
 inline constexpr size_t world_header_size=28,world_record_size=64,world_max_records=14,world_max_chunks=40;
@@ -691,6 +707,10 @@ inline bool parse_host_world_binding(const uint8_t* b,size_t n,uint64_t own,Host
  for(size_t i=0;i<count;++i){const uint64_t id=get64(b+host_world_binding_size+8*i);if(!id||(i&&id<=v.ids.back()))return false;v.ids.push_back(id);}
  out=std::move(v);return true;
 }
+// What the player can check in F10: is the world really shared, not merely the
+// connection acknowledged.
+struct SharedWorldStatus {bool enabled=false,host=false,guest=false,confirmed=false,thinned=false;const char* cut="idle";uint32_t sent_peds=0,sent_cars=0,offered=0,shown=0;Clock::time_point at{};};
+inline SharedWorldStatus& shared_world_status(){static SharedWorldStatus s;return s;}
 // LLV1: hand-over of a parked host car to one guest; see llmp_host_car.h and
 // dedicated-server/host_car_claim.go.
 inline constexpr uint8_t host_car_ask=1,host_car_give_up=2;
@@ -1073,7 +1093,7 @@ template<uint8_t Kind> class AmbientVisuals {
  struct Replica {uint32_t handle=0,model=0;Clock::time_point seen{},attempt{};unsigned failures=0;bool retired=false,verified=false;WorldEntity applied{};AmbientPoseFollower pose;AmbientFootMotion foot;AmbientVehicleWitness vehicle;};
  std::unordered_map<uint64_t,Replica> replicas;
  uint64_t authority=0;
- static constexpr size_t cap=9;
+ size_t cap=9;
  // The guest player's own position, if known this frame. With more host
  // records than the replica cap, the nearest ones win instead of map order.
  Pose focus_{};bool focus_known_=false;
@@ -1092,6 +1112,7 @@ public:
  // outside it are withdrawn at once instead of waiting for a tombstone/TTL.
  void members(std::optional<std::vector<uint64_t>> ids){members_=std::move(ids);}
  // Call once per frame before tick(); an invalid pose keeps legacy order.
+ void capacity(size_t n){cap=std::clamp<size_t>(n,1,40);}
  void focus(Pose p){focus_=p;focus_known_=valid(p);}
  const Stats& stats()const{return stats_;}
  // Network IDs of replicas verified in the latest tick (not merely held).
@@ -1219,6 +1240,11 @@ private:
 };
 using AmbientVehicleVisuals=AmbientVisuals<WorldVehicle>;
 using AmbientPedVisuals=AmbientVisuals<WorldPed>;
+// IS_INTERIOR_SCENE. The Mac 1.0.8.0 registry answers the first hash (as used by
+// liberty-pro-max); Windows Complete Edition 1.2.0.59 does not know it and lists
+// the second one (Zolika1351/iv-sdk NativeHashes.h). Requiring only the first
+// silently disabled time, weather, wanted and mission markers on Windows.
+template<class Has> uint32_t interior_scene_native(Has has){return has(0x01399789u)?0x01399789u:0x61DA102Eu;}
 inline bool environment_sync_enabled(){const char* v=std::getenv("LLMP_SYNC_ENVIRONMENT");return v&&std::strcmp(v,"1")==0;}
 inline bool environment_weather_test_enabled(){const char* v=std::getenv("LLMP_SYNC_WEATHER_TEST");return v&&std::strcmp(v,"1")==0;}
 inline int environment_clock_diff(unsigned h,unsigned m,unsigned target_h,unsigned target_m){
@@ -3196,6 +3222,34 @@ class PeerMapMarkers {
    }
   }
  }
+};
+// Packets arrive every 50-100 ms; easing towards the last one alone makes a
+// remote player or car speed up and brake with every packet. Carry the measured
+// velocity between packets (at most 250 ms, as in crmntt/gta-iv-coop
+// plugin/source/interp.h @ 74fae3e, GPL-3.0) and ease only the remaining error.
+class RemotePoseTrack {
+ Pose last_{};Clock::time_point seen_{},frame_{};float vx_=0,vy_=0,vz_=0;bool started_=false;
+public:
+ Pose step(Pose current,const Pose& goal,Clock::time_point seen,Clock::time_point now){
+  const auto far_apart=[](const Pose& a,const Pose& b,float d){const float x=a.x-b.x,y=a.y-b.y,z=a.z-b.z;return x*x+y*y+z*z>d*d;};
+  if(!started_||now<frame_||seen<seen_||goal.car!=last_.car){started_=true;last_=goal;seen_=seen;frame_=now;vx_=vy_=vz_=0;return far_apart(current,goal,25.f)?goal:approach(current,goal,1.f);}
+  if(seen!=seen_){
+   const float dt=std::chrono::duration<float>(seen-seen_).count();
+   if(dt>=.02f&&dt<=.6f&&!far_apart(goal,last_,90.f*dt+2.f)){
+    const float k=std::clamp(dt*8.f,.35f,1.f);
+    vx_+=((goal.x-last_.x)/dt-vx_)*k;vy_+=((goal.y-last_.y)/dt-vy_)*k;vz_+=((goal.z-last_.z)/dt-vz_)*k;
+   }else if(dt>=.02f)vx_=vy_=vz_=0;
+   if(dt>=.02f){last_=goal;seen_=seen;}
+  }
+  const float dt=std::clamp(std::chrono::duration<float>(now-frame_).count(),0.f,.1f);frame_=now;
+  const float ahead=std::clamp(std::chrono::duration<float>(now-seen_).count(),0.f,.25f);
+  Pose target=goal;target.x=last_.x+vx_*ahead;target.y=last_.y+vy_*ahead;target.z=last_.z+vz_*ahead;
+  if(!valid(target)||far_apart(current,target,15.f))return goal;
+  const bool moving=now-seen_<std::chrono::milliseconds(250);
+  Pose next=current;if(moving){next.x+=vx_*dt;next.y+=vy_*dt;next.z+=vz_*dt;}
+  next=approach(next,target,1.f-std::exp(-dt*10.f));return valid(next)?next:goal;
+ }
+ float speed()const{return std::sqrt(vx_*vx_+vy_*vy_+vz_*vz_);}
 };
 inline Pose approach(Pose a,Pose b,float t){t=std::clamp(t,0.0f,1.0f);float delta=std::remainder(b.h-a.h,360.f);return {a.x+(b.x-a.x)*t,a.y+(b.y-a.y)*t,a.z+(b.z-a.z)*t,std::remainder(a.h+delta*t,360.f),b.car,b.owner,b.seat};}
 }

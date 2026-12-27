@@ -84,7 +84,7 @@ int main(){
     n::Vehicle local_car=0;Pose own{};
 """ + block("  struct Avatar {", "  static MissionActorReplicas") + r"""
     AmbientVehicleVisuals parked_visuals;HostCarGrants host_car_grants;
-    std::array<bool,12> car_requested{},car_needed{};
+    std::vector<uint32_t> car_needed;const auto need_car=[&](uint32_t h){car_needed.push_back(h);};const auto vehicle_here=[](uint32_t){return true;};
     DriverSeatMap remote_seats{};remote_seats.serial=12;remote_seats.kind=1;
 """ + block("  auto ped_identity=", "  if(cars_ready&&local_car){") + block(
         "  auto occupied_car=", "  if(!scan_parked)") + block(
@@ -110,7 +110,7 @@ int main(){
 
     // --- driver replica -----------------------------------------------------
     reset(driving_goal);n::loaded=false;drive();
-    check(!a.car&&!n::creates&&car_needed[0],"streaming model is retained and creates nothing");
+    check(!a.car&&!n::creates&&car_needed.size()==1,"streaming model is retained and creates nothing");
     n::loaded=true;n::deny=true;now+=16ms;drive();
     check(a.car==20&&n::creates==1&&n::driverWarps==1&&!n::carWrites,"failed driver warp cannot move the empty car");
     now+=50ms;drive();

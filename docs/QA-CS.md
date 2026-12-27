@@ -16,6 +16,23 @@ ještě neznamenají, že jsou ověřené herní mise nebo veřejný Community s
   V `Nastavení hry` ověř herní soubory a modul. Pokud kontrola neprojde,
   zastav se; neobcházej ověření ani zabezpečení systému.
 
+## Opakování nepovedeného testu z 27. 12. (nejdřív toto)
+
+Sdílený svět je teď zapnutý sám u obou hráčů. Nic se nepíše do souborů.
+
+1. Oba nainstalujte balíčky ze stejného `QA-SOURCE.txt`. Na Macu je potřeba znovu
+   připravit nativní hru (Rebuild native game).
+2. Zůstaňte u sebe do 100 metrů, mimo misi. Dál od sebe si hra hosta zase vytváří
+   vlastní dopravu.
+3. V F10 → Relace přečtěte oba řádek **Sdílený svět**. Hostitel má mít
+   „posílám X lidí, Y aut“, host „zobrazeno X z Y, vlastní doprava stop“.
+   Cokoli jiného si opište: říká, co chybí.
+4. Každý ujede asi 1 km v autě, které si sám vybere. Druhý sleduje, jestli
+   auto jede plynule, jestli v něm řidič sedí a jestli z něj vystoupí.
+5. Hru nepřepínejte na pozadí. Pozastavená hra nic neposílá a po 3 s se odpojí;
+   po návratu se připojí sama.
+6. Pošlete logy z obou her. Každých 15 s je v nich řádek `LLMP shared world`.
+
 ## Nejkratší společný test
 
 1. Jeden tester otevře `Hostovat LAN`, zvolí dostupný soukromý adaptér a

@@ -106,7 +106,7 @@ int main(){
  setenv("LLMP_SYNC_AMBIENT_VEHICLES","1",1); // only this fake native fixture
  // Hand-over (LLV1) is off here; relay_host_car_handover_integration covers it.
  GuestCarTake guest_car;[[maybe_unused]]struct{uint32_t ped=1;}g;
- AmbientVehicleVisuals parked_visuals;bool car_natives=true,connected=true,parked_allowed=true;
+ AmbientVehicleVisuals parked_visuals;const auto vehicle_here=[](uint32_t){return true;};bool car_natives=true,connected=true,parked_allowed=true;
  HostStoryState parked_story{1,1,false,Clock::now()};
  const auto start=Clock::time_point{}+seconds(10);
  const '''+('uint32_t' if platform=='Mac' else 'n::Vehicle')+r''' local_car=0;

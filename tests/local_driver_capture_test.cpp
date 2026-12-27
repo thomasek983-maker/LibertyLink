@@ -25,15 +25,15 @@ static void proof_fixture(){
  assert(capture.handle==op.car&&capture.reportable&&driving(capture.pose)&&capture.pose.car==1&&capture.pose.seat==0&&capture.pose.owner==0);
  assert(capture.pose.x==500&&capture.pose.h==90&&op.pose_reads==1);
  op.hash=model_hash("unsupported_vehicle");capture=read_local_driver(true,op.me,op);
- assert(capture.handle==op.car&&!capture.reportable&&op.pose_reads==1); // local trainer proof independent of wire model whitelist
+ assert(capture.handle==op.car&&capture.reportable&&capture.pose.car==op.hash&&op.pose_reads==2); // every vehicle is reported by its model
  op.hash=model_hash("mule");capture=read_local_driver(true,op.me,op);
- assert(capture.handle==op.car&&capture.model==op.hash&&cargo_model_allowed(capture.model)&&!capture.reportable&&op.pose_reads==1);
+ assert(capture.handle==op.car&&capture.model==op.hash&&cargo_model_allowed(capture.model)&&capture.reportable&&op.pose_reads==3);
  op.driver_id=99;capture=read_local_driver(true,op.me,op);assert(!capture.handle&&!capture.model);
  op.driver_id=op.me;op.remote=true;capture=read_local_driver(true,op.me,op);assert(!capture.handle&&!capture.model);
  op.remote=false;op.hash=model_hash("admiral");op.driver_id=99;capture=read_local_driver(true,op.me,op);
- assert(!capture.handle&&!capture.reportable&&op.pose_reads==1); // passenger is never reported as a driver
+ assert(!capture.handle&&!capture.reportable&&op.pose_reads==3); // passenger is never reported as a driver
  op.driver_id=op.me;op.remote=true;capture=read_local_driver(true,op.me,op);
- assert(!capture.handle&&!capture.reportable&&op.pose_reads==1); // remote avatar/parked visual excluded
+ assert(!capture.handle&&!capture.reportable&&op.pose_reads==3); // remote avatar/parked visual excluded
  op.remote=false;op.seated=false;capture=read_local_driver(true,op.me,op);assert(!capture.handle);
  op.seated=true;op.position_value.x=std::numeric_limits<float>::infinity();capture=read_local_driver(true,op.me,op);
  assert(capture.handle==op.car&&!capture.reportable); // bad position never reaches relay

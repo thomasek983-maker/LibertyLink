@@ -19,6 +19,8 @@ foreach(var change in new (int Index,string Value)[]{(0,"--community"),(1,"relat
     Reject(()=>WindowsDashboardBridge.Parse(invalid),"invalid field "+change.Index);
 }
 Reject(()=>WindowsDashboardBridge.Parse(good.Concat(new[]{"secret"}).ToArray()),"extra argument");
+Check(!parsed.SharedWorld&&WindowsDashboardBridge.Parse(good.Concat(new[]{"shared-world-test"}).ToArray()).SharedWorld,"shared world choice");
+Reject(()=>WindowsDashboardBridge.Parse(good.Concat(new[]{"shared-world-test","x"}).ToArray()),"argument after shared world choice");
 Reject(()=>WindowsDashboardBridge.Parse(new[]{"--tauri-lan-install",folder,"--community"}),"extra install mode");
 string temp=Directory.CreateTempSubdirectory("ll-dashboard-manifest-").FullName;
 try{

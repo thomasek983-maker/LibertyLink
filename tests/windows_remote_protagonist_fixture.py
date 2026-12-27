@@ -29,7 +29,7 @@ def main(upstream):
     ):
         assert "ordinary_ped_model_allowed(" in part(entry,end)
     actual_avatar = part("struct Avatar {", "static MissionActorReplicas")
-    actual_begin = part("const auto appearance_scope=client.story(now);", "std::array<bool,12> car_needed{};")
+    actual_begin = part("const auto appearance_scope=client.story(now);", "std::vector<uint32_t> car_needed;")
     actual_model = part("const uint32_t remote_model=", "float dx=r.goal.x-own.x")
     actual_swap = part("const bool replacing=a.ped&&a.model!=remote_model;", "if(!a.ped||!ours(a))continue;").replace("log::info(", "fixture_log::info(")
     actual_finish = part("avatar_models.finish(", "if(!menu.active()&&std::none_of")

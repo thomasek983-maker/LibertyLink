@@ -412,6 +412,10 @@ internal sealed partial class Launcher:Form {
             string token=Guid.NewGuid().ToString("N");
             cancellationToken.ThrowIfCancellationRequested();
             GameInstall.Configure(folder,ip,n,localBind,token,playerName);
+            // On for both windows; the dashboard can turn it off.
+            bool sharedWorld=dashboardBridge?.SharedWorld??true;
+            if(!GameInstall.SetSharedWorld(folder,sharedWorld))Append("plugins/llmp-qa.txt was made by hand and is used as it is.");
+            else Append(sharedWorld?"Shared world is ON for this game start.":"Shared world is OFF for this game start.");
             try{Directory.CreateDirectory(Path.GetDirectoryName(nicknameFile)!);File.WriteAllText(nicknameFile,playerName);}catch(IOException){}
             requestToken=token;requestBind=localBind;requestPort=n;
             requestPath=Path.Combine(folder,"plugins","llmp-menu-request-"+token+".txt");
