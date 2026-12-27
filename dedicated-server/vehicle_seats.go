@@ -6,10 +6,12 @@ const worldDriverSeatMap uint16 = 0x8000
 const driverSeatTTL = time.Second
 
 // The driver's LLN3 vehicle is a model hash, which four bits cannot repeat.
+// The low half of the serial names that model instead, so a map is never
+// credited to another car while pose and metadata cross on the way.
 const seatKindFromPose uint32 = 15
 
 func (m driverSeatMap) describes(car uint32) bool {
-	return m.kind == car || m.kind == seatKindFromPose && car > 0xffff
+	return m.kind == car || m.kind == seatKindFromPose && car > 0xffff && m.serial&0xffff == (car>>16^car)&0xffff
 }
 
 type driverSeatMap struct {

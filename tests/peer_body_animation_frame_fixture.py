@@ -135,12 +135,18 @@ int main(){[[maybe_unused]] HostCarGrants host_car_grants;
  r.goal.car=1;r.goal.owner=22;e.state=64;tick(3900);assert(quiet());
  // A suspended frame loop is not a continuous standing observation.
  tick(4400);assert(quiet());tick(4600);assert(quiet());tick(4800);assert(corrected==1&&headed==1&&!moved&&!aimed);
+ // A driver whose car is still streaming, was not created or not mounted, and
+ // a passenger without a seat, are followed as well; a downed body is not.
+ cars_ready=true;tick(4910);assert(corrected==1&&headed==1&&!moved&&!aimed);
+ r.goal.seat=2;tick(5020);assert(corrected==1&&headed==1&&!moved);r.goal.seat=0;
+ seated=true;tick(5130);assert(!corrected&&!moved);seated=false;cars_ready=false;
+ tick(5140);assert(quiet());tick(5340);assert(quiet());tick(5540);assert(corrected==1);
 '''+(r'''
  // Windows safe transform-only path also waits for recovery and respects a
  // fresh owner downed state; it never becomes full/animated implicitly.
  r.goal.car=0;r.goal.owner=0;e.state=16;safe_replica=true;full_replica=false;
- tick(5000);assert(quiet());e.state=0;down=true;tick(5100);assert(quiet());down=false;
- tick(5200);assert(quiet());tick(5400);assert(quiet());tick(5600);assert(corrected==1&&headed==1&&!moved&&!aimed&&!weapons);
+ tick(5800);assert(quiet());e.state=0;down=true;tick(5900);assert(quiet());down=false;
+ tick(6000);assert(quiet());tick(6200);assert(quiet());tick(6400);assert(corrected==1&&headed==1&&!moved&&!aimed&&!weapons);
 ''' if platform=='Windows' else '')+r'''
  std::cout<<"actual peer animation recovery, fresh body and aim/weapon gate PASS\n";
 }

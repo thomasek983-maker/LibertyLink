@@ -1685,7 +1685,14 @@ void llmp_native_tick() {
     }
     if(r.goal.car){
       if(in_replica_car)a.motion.reset();
-      else if(body_ready&&foot_natives&&a.motion.due(RemoteMotion::Idle,now))n::ClearCharTasks(a.ped);
+      else if(body_ready&&foot_natives){
+        if(a.motion.due(RemoteMotion::Idle,now))n::ClearCharTasks(a.ped);
+        // Until the seat is really taken (model streaming, failed creation or
+        // mount, no such seat) the body follows the rider, never the kerb.
+        if(ours(a)&&remote_transform_due(a.current,r.seen,now,a.last_task)){
+          n::SetCharCoordinatesNoOffset(a.ped,{a.current.x,a.current.y,a.current.z});n::SetCharHeading(a.ped,a.current.h);a.last_task=now;
+        }
+      }
     }
     if(cars_ready&&driving(r.goal)&&fresh_remote_driver(r,a.id,r.goal.car,now)){
       const auto hash=car_hash(r.goal.car);

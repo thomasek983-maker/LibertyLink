@@ -101,7 +101,11 @@ struct WorldEntity {
  // Target is a nonzero local vehicle instance generation, never a game handle.
  inline constexpr uint16_t world_driver_seat_map=0x8000;
  inline constexpr uint16_t world_participation_unavailable=0x2000;
- // Four bits cannot hold a model hash: 15 means "the model of my LLN3 pose".
+ // Four bits cannot hold a model hash: 15 means "any other model", and the low
+ // half of the serial then names it. Pose and metadata have independent
+ // sequences, so a map must never be credited to a different car's pose. The
+ // counter stays in the high half; the relay orders serials by it.
+ inline constexpr uint32_t seat_model_tag(uint32_t model){return (model>>16^model)&0xffffu;}
  inline constexpr uint32_t world_seat_kind_from_pose=15;
  struct DriverSeatMap {uint32_t kind=0,serial=0;uint8_t count=0,blocked=0;};
  inline uint32_t seat_count_mask(unsigned n){return n<=8?(1u<<n)-1u:0;}
@@ -116,7 +120,7 @@ struct WorldEntity {
   if(!meta||meta->kind!=WorldPlayer||meta->op==WorldDespawn||meta->id!=meta->owner||!(meta->state&world_driver_seat_map)||
     meta->seen==Clock::time_point{}||now<meta->seen||now-meta->seen>std::chrono::seconds(1)||!driving(goal))return {};
   DriverSeatMap m{uint32_t(meta->flags>>12),meta->target,uint8_t((meta->flags>>8)&15),uint8_t(meta->flags&255)};
-  if(m.kind==world_seat_kind_from_pose)m.kind=goal.car>0xffffu?goal.car:0;
+  if(m.kind==world_seat_kind_from_pose)m.kind=goal.car>0xffffu&&(m.serial&0xffffu)==seat_model_tag(goal.car)?goal.car:0;
   return valid_driver_seat_map(m)&&m.kind==goal.car?m:DriverSeatMap{};
  }
  inline bool driver_seat_available(DriverSeatMap map,uint32_t seat,bool require_known){
@@ -133,12 +137,12 @@ struct WorldEntity {
   return true;
  }
  class DriverSeatPublisher {
-  uint32_t handle_=0,kind_=0,count_=0,serial_=0;
+  uint32_t handle_=0,kind_=0,count_=0,serial_=0,counter_=0;
  public:
   template<class Blocked>
   DriverSeatMap observe(uint32_t handle,uint32_t kind,unsigned count,Blocked blocked){
    if(!handle||!kind||!vehicle_wire_id(kind)||count>8){handle_=kind_=count_=0;return {};}
-   if(handle_!=handle||kind_!=kind||count_!=count){handle_=handle;kind_=kind;count_=count;if(++serial_==0)++serial_;}
+   if(handle_!=handle||kind_!=kind||count_!=count){handle_=handle;kind_=kind;count_=count;if((++counter_&0xffffu)==0)++counter_;serial_=counter_<<16|seat_model_tag(kind);}
    DriverSeatMap m{kind,serial_,uint8_t(count),0};
    for(unsigned seat=0;seat<count;++seat)if(blocked(seat))m.blocked|=uint8_t(1u<<seat);
    return m;
