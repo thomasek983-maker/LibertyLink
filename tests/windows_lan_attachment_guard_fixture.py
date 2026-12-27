@@ -12,6 +12,7 @@ def part(start,end):
  i=frame.index(start);return frame[i:frame.index(end,i)]
 source=r'''
 #include "llmp_native_net.h"
+#include "llmp_host_world.h"
 #include <cassert>
 #include <iostream>
 using namespace llmp_native;

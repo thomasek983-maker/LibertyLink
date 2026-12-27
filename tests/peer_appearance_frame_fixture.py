@@ -8,6 +8,7 @@ import os,subprocess,tempfile
 ROOT=Path(__file__).resolve().parents[1]
 common=r'''
 #include "llmp_native_net.h"
+#include "llmp_host_world.h"
 #include "llmp_zombie.h"
 #include <cassert>
 #include <iostream>
@@ -26,6 +27,9 @@ struct FakeClient{uint64_t id=11,host=11;uint32_t epoch=7;uint64_t identity()con
 struct FakeMenu{bool enabled=true;bool active()const{return enabled;}};
 '''
 mac=r'''
+struct AvatarPool{template<class R>bool unchanged(R,const EntityPoolCut&)const{return true;}};[[maybe_unused]] static AvatarPool avatar_ped_pool;
+[[maybe_unused]] static EntityPoolCut avatar_ped_cut(){EntityPoolCut c;c.failure=PoolFailure::None;for(const auto& x:live)c.handles.push_back(x.first);return c;}
+[[maybe_unused]] static bool LLMPGuestRead(uint32_t,uint8_t*,uint32_t){return false;}[[maybe_unused]] static Pose avatar_read_pose(uint32_t h){return live.at(h).pos;}[[maybe_unused]] static uint32_t avatar_read_model(uint32_t h){return live.at(h).model;}
 struct Ctx{};Ctx ctx;Ctx* g_c=&ctx;namespace natives{int Find(Ctx&,uint32_t){return native_ready;}}
 struct{uint32_t ped=1;}g;
 constexpr uint32_t coords=0x2B5C06E6,exists=0x46531797,create=0x4A673763,erase=0x0E3B49BF,freeze=0x20266A86,collision=0x2A7413EB,block=0x76247429,is_ped=0x0E2438E5,get_model=0x0A3D60CE;
@@ -37,6 +41,9 @@ bool B(uint32_t h,std::initializer_list<uint32_t> v){const auto a=*v.begin();if(
 void WarnF(const char*,...){}
 '''
 win=r'''
+struct AvatarPool{template<class R>bool unchanged(R,const EntityPoolCut&)const{return true;}};[[maybe_unused]] static AvatarPool avatar_ped_pool;
+[[maybe_unused]] static EntityPoolCut avatar_ped_cut(){EntityPoolCut c;c.failure=PoolFailure::None;for(const auto& x:live)c.handles.push_back(x.first);return c;}
+[[maybe_unused]] static bool windows_guest_read(uint32_t,uint8_t*,uint32_t){return false;}[[maybe_unused]] static Pose windows_ambient_sample_pose(int h,bool){return live.at(uint32_t(h)).pos;}
 namespace fixture_log{template<class... A>void info(const char*,A...){}}
 namespace n{
 using Ped=int;using Vehicle=int;struct Vector3{float x,y,z;};
@@ -110,6 +117,6 @@ int main(){
 '''
  with tempfile.TemporaryDirectory(prefix='ll-peer-appearance-',dir=os.environ.get('TMPDIR')) as tmp:
   d=Path(tmp);(d/'fixture.cpp').write_text(source);exe=d/'fixture'
-  subprocess.run([os.environ.get('CXX','c++'),'-std=c++20','-Wall','-Wextra','-Werror','-isystem',str(ROOT/'game-adapters/liberty-pro-max'),str(d/'fixture.cpp'),'-o',str(exe)],check=True)
+  subprocess.run([os.environ.get('CXX','c++'),'-std=c++20','-Wall','-Wextra','-Werror','-Wno-missing-field-initializers','-isystem',str(ROOT/'game-adapters/liberty-pro-max'),str(d/'fixture.cpp'),'-o',str(exe)],check=True)
   subprocess.run([str(exe)],check=True)
  print(platform,'PASS')

@@ -35,6 +35,7 @@ def main(upstream):
     actual_finish = part("avatar_models.finish(", "if(!menu.active()&&std::none_of")
     source = r'''
 #include "llmp_native_net.h"
+#include "llmp_host_world.h"
 #include "llmp_zombie.h"
 #include <cassert>
 #include <cstdio>
@@ -72,6 +73,9 @@ void invoke(uint32_t h,int type,uint32_t model,float,float,float,Ped* result,boo
 }
 struct FakeClient{uint64_t identity()const{return 11;}struct Scope{uint64_t id;uint32_t epoch;};Scope story(Clock::time_point)const{return{11,7};}};
 struct FakeMenu{bool active()const{return true;}};
+struct AvatarPool{template<class R>bool unchanged(R,const EntityPoolCut&)const{return true;}};[[maybe_unused]] static AvatarPool avatar_ped_pool;
+[[maybe_unused]] static EntityPoolCut avatar_ped_cut(){EntityPoolCut c;c.failure=PoolFailure::None;for(const auto& x:live)c.handles.push_back(x.first);return c;}
+[[maybe_unused]] static bool windows_guest_read(uint32_t,uint8_t*,uint32_t){return false;}[[maybe_unused]] static Pose windows_ambient_sample_pose(int,bool){return position;}
 int main(){
  FakeClient client;FakeMenu menu;bool connected=true;const int me=1;bool safe_replica=true,full_replica=false;
 ''' + actual_avatar + r'''
@@ -107,7 +111,7 @@ int main(){
     with tempfile.TemporaryDirectory(dir=os.environ.get("TMPDIR")) as d:
         tmp=Path(d);p=tmp/"fixture.cpp";exe=tmp/"fixture"
         p.write_text(source,encoding="utf-8")
-        subprocess.run([os.environ.get("CXX","c++"),"-std=c++20","-Wall","-Wextra","-Werror","-isystem",str(ROOT/"game-adapters/liberty-pro-max"),str(p),"-o",str(exe)],check=True)
+        subprocess.run([os.environ.get("CXX","c++"),"-std=c++20","-Wall","-Wextra","-Werror","-Wno-missing-field-initializers","-isystem",str(ROOT/"game-adapters/liberty-pro-max"),str(p),"-o",str(exe)],check=True)
         subprocess.run([str(exe)],check=True)
 
 
