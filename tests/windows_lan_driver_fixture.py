@@ -71,7 +71,7 @@ void DeleteCar(int& c){++deletes;vehicleAlive=false;carAllocated=false;c=0;}
 void DeleteChar(int& p){++pedDeletes;pedAlive=false;p=0;}
 template<class T> T invoke(unsigned,int p){return T(p==1);}
 void invoke(unsigned,uint32_t,float x,float y,float z,int* out,bool){++creates;vehicleAlive=true;carAllocated=true;createdPose={x,y,z,0};*out=20;}
-void invoke(unsigned hash,int c,int* out){if(hash==0x22457083u)*out=driverOf(c);}
+void invoke(unsigned hash,int c,int* out){if(hash==0x22457083u)*out=driverOf(c);else if(hash==0x21CC647Fu)*out=StoreCarCharIsInNoSave(c);}
 void invoke(unsigned hash,int,uint32_t* out){if(hash==0x554014F1u)*out=capacity;}
 void invoke(unsigned,int,float){}
 void invoke(unsigned,uint32_t){}

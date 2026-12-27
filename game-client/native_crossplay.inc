@@ -1951,15 +1951,20 @@ void llmp_native_tick() {
         }
       }
       if(car_ours(a)&&ours(a)){
-        if(!fresh_remote_driver(r,a.id,a.car_kind,now))continue;
-        const auto actual_driver=n::GetDriverOfCar(a.car);if(actual_driver&&actual_driver!=a.ped){if(release_car(a)&&n::IsCharInAnyCar(a.ped))remove(a);continue;}
-        const auto current=n::IsCharInAnyCar(a.ped)?n::StoreCarCharIsInNoSave(a.ped):0;
-        const auto occupant=n::GetDriverOfCar(a.car);
+        // The convenience getter prezeros unread output. Keep the sentinel
+        // for the raw read and do not treat it as an empty driver slot.
+        if(!fresh_remote_driver(r,a.id,a.car_kind,now)||!n::handler(0x22457083u)||!n::handler(0x71184DA3u)||!n::handler(0x21CC647Fu))continue;
+        const bool seated=n::IsCharInAnyCar(a.ped);n::Vehicle current=0;
+        if(seated){current=-1;n::invoke(0x21CC647Fu,a.ped,&current);if(current<=0||!n::DoesVehicleExist(current))continue;}
+        const auto read_driver=[&](){n::Ped d=-1;n::invoke(0x22457083u,a.car,&d);return d;};
+        const auto occupant=read_driver();if(occupant<0||!car_ours(a)||!ours(a)||!fresh_remote_driver(r,a.id,a.car_kind,now))continue;
+        if(occupant&&occupant!=a.ped){if(read_driver()!=occupant||!car_ours(a)||!ours(a))continue;if(release_car(a)&&n::IsCharInAnyCar(a.ped))remove(a);continue;}
         bool tracked_passenger=false;
         if(current&&seat_of(current,a.ped)){
           if(current==local_car&&driving(own)&&n::DoesVehicleExist(current)&&n::GetDriverOfCar(current)==me)tracked_passenger=true;
           for(const auto& d:avatars)if(d.car==current&&car_ours(d))tracked_passenger=true;
         }
+        if(read_driver()!=occupant||!car_ours(a)||!ours(a)||!fresh_remote_driver(r,a.id,a.car_kind,now))continue;
         const auto action=a.mount.action(true,a.car,a.ped,current,occupant,tracked_passenger,now);
         if(action==DriverMountAction::ExitTrackedPassenger)n::WarpCharFromCarToCoord(a.ped,{a.current.x,a.current.y,a.current.z});
         else if(action==DriverMountAction::Mount){seat_intents.mark(uint32_t(a.car),uint32_t(a.ped),now);n::FreezeCharPosition(a.ped,false);n::WarpCharIntoCar(a.ped,a.car);}
@@ -2175,8 +2180,9 @@ void llmp_native_tick() {
       }
       if(placed&&world_targets){
         // A target's own health is only a gauge; the host's says who lives.
-        n::SetCharCollision(h,true);n::SetCharInvincible(h,false);uint32_t gauge=0xffffffffu;n::invoke(0x4B6C2256u,h,&gauge);
-        guest_world_hits.placed(e.id,h,e.model,gauge,now,[&]{forget_world_hit(h);},[&](uint32_t health){n::SetCharHealth(h,health);});
+        n::SetCharCollision(h,true);n::SetCharInvincible(h,false);
+        guest_world_hits.placed(e.id,h,e.model,now,[&](){return witness.matches(read_guest_ped(h,e.model),now);},
+          [&](){uint32_t gauge=0xffffffffu;n::invoke(0x4B6C2256u,h,&gauge);return gauge;},[&]{forget_world_hit(h);},[&](uint32_t health){n::SetCharHealth(h,health);});
       }else if(world_damage_enabled()){n::SetCharCollision(h,false);n::SetCharInvincible(h,true);}
       if(placed&&ambient_ped_motion_safe&&!world_targets&&n::handler(0x4B6C2256u)&&n::handler(0x575E2880u)){
         witness.health(e.id,client.host_ped_health(e.id,e.model,now),now,[&](){return witness.matches(read_guest_ped(h,e.model),now);},

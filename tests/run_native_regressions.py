@@ -25,12 +25,12 @@ PURE=(
     'native_menu_layout_test','native_menu_layout_test_cs','trainer_ui_layout_test','trainer_ui_layout_test_cs','online_menu_controller_test','mac_draw_copy_guard_test',
     'trainer_permission_policy_test','moving_traffic_test','ambient_motion_test','host_car_return_wire_test','host_car_return_client_test','host_car_return_native_test','community_frame_bridge_test',
     'community_generation_replicas_test','community_pipe_codec_test','community_native_domain_test',
-    'community_menu_test','mac_community_frame_test','native_host_world_test','native_entity_pool_test','ambient_nearest_test','host_world_publisher_test','qa_flags_test','guest_population_test','moving_scene_seat_placement_test','remote_vehicle_wire_test','traffic_drivers_test','traffic_passengers_test','host_ped_vitality_test','llv2_exact_replica_regression','environment_verified_age_test','ambient_ped_health_witness_test','ambient_ped_quarantine_test','host_world_status_reorder_test','host_seat_roster_integrity_test',
+    'community_menu_test','mac_community_frame_test','native_host_world_test','native_mission_visual_continuity_test','native_entity_pool_test','ambient_nearest_test','host_world_publisher_test','qa_flags_test','guest_population_test','moving_scene_seat_placement_test','remote_vehicle_wire_test','traffic_drivers_test','traffic_passengers_test','host_ped_vitality_test','llv2_exact_replica_regression','environment_verified_age_test','ambient_ped_health_witness_test','ambient_ped_quarantine_test','host_world_status_reorder_test','host_seat_roster_integrity_test',
 )
 NETWORK=(
     "relay_shared_law_integration","relay_wanted_observation_integration",
     'relay_mission_cue_integration','relay_host_visual_ped_integration','relay_mission_route_integration','relay_mission_route_order_age_integration','relay_mission_checkpoint_reorder_integration','relay_mission_checkpoint_age_integration','relay_mission_coordinates_integration','relay_mission_coordinate_reorder_integration','relay_mission_coordinate_age_integration',
-    'relay_mission_result_integration','relay_mission_result_expiry_integration','relay_mission_actors_integration','relay_mission_actor_reorder_integration','relay_mission_actor_age_integration','relay_mission_vehicle_seats_integration',
+    'relay_mission_result_integration','relay_mission_result_expiry_integration','relay_mission_actors_integration','relay_mission_actor_reorder_integration','relay_mission_candidate_actor_rejoin_integration','relay_mission_actor_age_integration','relay_mission_vehicle_seats_integration',
     'relay_mission_hits_integration','relay_verified_mission_hits_integration','online_modules_client_test','host_permissions_client_test',
     'cops_robbers_client_test','relay_scene_camera_integration','relay_scene_camera_age_integration','vip_convoy_client_test',
     'lan_chat_client_test','lan_social_client_test','relay_terminal_lifecycle_integration',
@@ -38,7 +38,7 @@ NETWORK=(
     'zombie_preview_client_test','session_admin_client_test','relay_expanded_mission_coverage_integration',
     'taxi_job_client_test','f3_party_race_lifecycle','lan_menu_connection_test','online_minigame_config_relay_test',
     'relay_llv2_passenger_identity_integration_legacy','relay_llv2_passenger_identity_integration_named',
-    'relay_waypoint_lifecycle_integration','relay_waypoint_verified_age_integration','f10_permission_visibility_test','f10_permission_visibility_test_cs','relay_host_world_integration','relay_host_ped_vitality_integration','relay_host_ped_health_age_integration','relay_host_world_cut_integration','relay_host_world_close_traffic_integration','relay_host_car_handover_integration','relay_host_car_return_integration','relay_host_car_native_return_integration','relay_environment_late_join_integration',
+    'relay_waypoint_lifecycle_integration','relay_waypoint_verified_age_integration','f10_permission_visibility_test','f10_permission_visibility_test_cs','relay_host_world_integration','relay_host_ped_vitality_integration','relay_host_ped_health_age_integration','relay_host_world_cut_integration','relay_host_world_close_traffic_integration','relay_host_car_handover_integration','relay_host_car_return_integration','relay_host_car_native_return_integration','relay_host_car_return_slow_frame_integration','relay_environment_late_join_integration',
 )
 # The fault proxy uses POSIX sockets; on Windows it is not built (and not reported as passed).
 if os.name!='nt':
@@ -121,7 +121,7 @@ def test_fixture(name,compiler,relay,root):
                 if source_name=='relay_llv2_passenger_identity_integration': args.append(name.rsplit('_',1)[-1])
                 if name=='lan_menu_connection_test': args.append(str(folder/'menu-request.txt'))
             env=os.environ.copy()
-            if source_name in ('host_car_return_client_test','relay_host_car_return_integration','relay_host_car_native_return_integration','relay_host_car_return_paused_guest_integration','relay_host_car_return_paused_host_integration'):
+            if source_name in ('host_car_return_client_test','relay_host_car_return_integration','relay_host_car_native_return_integration','relay_host_car_return_slow_frame_integration','relay_host_car_return_paused_guest_integration','relay_host_car_return_paused_host_integration'):
                 # Explicit opt-in only for these disposable synthetic processes.
                 env['LLMP_SYNC_TAKE_HOST_CARS']='1'
                 env.pop('LLMP_SYNC_PED_VITALITY',None)

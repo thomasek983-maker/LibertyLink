@@ -1365,13 +1365,21 @@ void LLMPNativeFrame(bool trainer_toggle,bool phone_network=false) {
           if(car_ours(a)&&a.car!=local_car&&!parked_visuals.uses(a.car)&&!std::any_of(avatars.begin(),avatars.end(),[&](const auto& q){return &q!=&a&&q.car==a.car;})){const auto car_after=guest_vehicle_cut();const auto car_at=parked_vehicle_position(a.car);if(B(car_exists,{a.car})&&get_car_model(a.car)==hash&&guest_vehicle_unchanged(car_after))a.car_birth.birth(r.id,a.car,hash,a.car_serial,car_before,car_after,car_at,a.current,now);N(car_freeze,{a.car,1});N(car_collision,{a.car,0});N(SET_CAR_CAN_BE_DAMAGED,{a.car,0});N(freeze,{a.ped,0});a.mount.reset();WarnF("LLMP: remote driver replica created\n");}else{a.car=0;a.car_kind=0;a.car_serial=0;}
         }}
         if(car_ours(a)&&ours(a)){
-          const uint32_t current=ped_car(a.ped);Wr32(Out(5),0xffffffffu);N(driver,{a.car,Out(5)});const uint32_t occupant=OutVal(5);
-          if(occupant&&occupant!=a.ped){if(release_car(a)&&B(IS_CHAR_IN_ANY_CAR,{a.ped}))remove(a);continue;}
+          // A native that leaves the output untouched is not a foreign
+          // driver, nor an empty seat. A seated ped with an unread current
+          // car must likewise not be warped or relinquished.
+          if(!natives::Find(*g_c,driver)||!natives::Find(*g_c,uint32_t(IS_CHAR_IN_ANY_CAR))||!natives::Find(*g_c,uint32_t(GET_CAR_CHAR_IS_USING)))continue;
+          const bool seated=B(IS_CHAR_IN_ANY_CAR,{a.ped});uint32_t current=0;
+          if(seated){Wr32(Out(6),0xffffffffu);N(GET_CAR_CHAR_IS_USING,{a.ped,Out(6)});current=OutVal(6);if(!current||current==0xffffffffu||!B(car_exists,{current}))continue;}
+          const auto read_driver=[&](){Wr32(Out(5),0xffffffffu);N(driver,{a.car,Out(5)});return OutVal(5);};
+          const uint32_t occupant=read_driver();if(occupant==0xffffffffu||!car_ours(a)||!ours(a)||!fresh_remote_driver(r,a.id,a.car_kind,now))continue;
+          if(occupant&&occupant!=a.ped){if(read_driver()!=occupant||!car_ours(a)||!ours(a))continue;if(release_car(a)&&B(IS_CHAR_IN_ANY_CAR,{a.ped}))remove(a);continue;}
           bool tracked_passenger=false;
           if(current&&seat_of(current,a.ped)){
             if(current==local_car&&driving(own)&&B(car_exists,{current})){Wr32(Out(5),0);N(driver,{current,Out(5)});tracked_passenger=OutVal(5)==g.ped;}
             for(const auto& d:avatars)if(d.car==current&&car_ours(d))tracked_passenger=true;
           }
+          if(read_driver()!=occupant||!car_ours(a)||!ours(a)||!fresh_remote_driver(r,a.id,a.car_kind,now))continue;
           const auto action=a.mount.action(true,a.car,a.ped,current,occupant,tracked_passenger,now);
           if(action==DriverMountAction::ExitTrackedPassenger)exit_car(a.ped,a.current);
           else if(action==DriverMountAction::Mount){seat_intents.mark(a.car,a.ped,now);N(freeze,{a.ped,0});N(WARP_CHAR_INTO_CAR,{a.ped,a.car});}
@@ -1598,8 +1606,9 @@ void LLMPNativeFrame(bool trainer_toggle,bool phone_network=false) {
         }
         if(placed&&world_targets){
           // A target's own health is only a gauge; the host's says who lives.
-          N(collision,{h,1});N(SET_CHAR_INVINCIBLE,{h,0});Wr32(Out(5),0xffffffffu);N(0x4B6C2256u,{h,Out(5)});
-          guest_world_hits.placed(e.id,h,e.model,OutVal(5),now,[&]{forget_world_hit(h);},[&](uint32_t health){N(0x575E2880u,{h,health});});
+          N(collision,{h,1});N(SET_CHAR_INVINCIBLE,{h,0});
+          guest_world_hits.placed(e.id,h,e.model,now,[&](){return witness.matches(read_guest_ped(h,e.model),now);},
+            [&](){Wr32(Out(5),0xffffffffu);N(0x4B6C2256u,{h,Out(5)});return OutVal(5);},[&]{forget_world_hit(h);},[&](uint32_t health){N(0x575E2880u,{h,health});});
         }else if(world_damage_enabled()){N(collision,{h,0});N(SET_CHAR_INVINCIBLE,{h,1});}
         if(placed&&ambient_ped_motion_safe&&!world_targets&&natives::Find(*g_c,0x4B6C2256u)&&natives::Find(*g_c,0x575E2880u)){
           witness.health(e.id,client.host_ped_health(e.id,e.model,now),now,[&](){return witness.matches(read_guest_ped(h,e.model),now);},

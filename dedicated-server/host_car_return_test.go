@@ -161,6 +161,21 @@ func (f *returnFixture) ack(actor int, v carReturnMapWire, state byte) bool {
 	return f.s.ackReturn(f.peer(actor), f.h, f.peers, &f.w, carReturnAckWire{v, state}, 9, f.now)
 }
 
+// report runs the relay's real send; only a socket that took the whole receipt
+// makes a cut answerable.
+func (f *returnFixture) report(i int, open bool) {
+	f.t.Helper()
+	conn, err := net.ListenUDP("udp4", &net.UDPAddr{IP: net.IPv4(127, 0, 0, 1)})
+	if err != nil {
+		f.t.Fatal(err)
+	}
+	if !open {
+		conn.Close()
+	}
+	defer conn.Close()
+	f.s.reportReturn(conn, f.peers, f.h, &f.w, uint64(i+1), 9, f.now)
+}
+
 func TestHostCarReturnCapabilityAndMode(t *testing.T) {
 	f := newReturnFixture(t)
 	if f.cap(1, 1)[40] != 1 || f.ask(1, 1, 100, hostCarAsk) {
@@ -337,12 +352,214 @@ func TestHostCarReturnCurrentCutProof(t *testing.T) {
 	if f.bind(0, swapped) || f.ack(1, v, hostCarApplied) || !f.bind(0, v2) {
 		t.Fatal("nonimmutable or stale cut refresh")
 	}
+	f.report(1, true)
 	if f.ack(0, v2, hostCarApplied) || f.ack(2, v2, hostCarApplied) || !f.ack(1, v2, hostCarApplied) || !f.ack(1, v2, hostCarApplied) || f.ack(1, v2, hostCarFailed) || f.bind(0, v2) {
 		t.Fatal("terminal idempotence")
 	}
 	if got := f.s.returnPacket(1, 2, 9, f.h, &f.w, f.now); len(got) != 80 || got[78] != hostCarApplied {
 		t.Fatal("terminal mapping missing")
 	}
+}
+
+// lateReturn has one mapping bound to one cut and, if asked, really sent.
+func lateReturn(t *testing.T, sent bool) (*returnFixture, carReturnMapWire) {
+	t.Helper()
+	f := newReturnFixture(t)
+	f.allCaps()
+	f.take(1, 100)
+	f.pose(1, 0, 0, 0, 0, true, false)
+	f.commit(101, 102)
+	f.ackCut(0)
+	v := f.mapValue(1, 100, 102)
+	if !f.bind(0, v) {
+		t.Fatal("bind")
+	}
+	if sent {
+		f.report(1, true)
+	}
+	return f, v
+}
+
+// nextCut advances 200 ms of ordinary play: both sides keep their opt-in alive.
+func (f *returnFixture) nextCut(ids ...uint64) uint32 {
+	f.t.Helper()
+	f.step(200 * time.Millisecond)
+	for i := range f.keys {
+		if f.now.Sub(f.peer(i).returnCap.seen) >= time.Second {
+			f.cap(i, f.peer(i).returnCap.nonce+1)
+		}
+	}
+	f.commit(ids...)
+	f.ackCut(0)
+	return f.cut
+}
+func TestHostCarReturnLateAnswerWholeLease(t *testing.T) {
+	for _, rebind := range []bool{false, true} {
+		for _, result := range []byte{hostCarApplied, hostCarFailed} {
+			f, v := lateReturn(t, true)
+			// 24 cuts are 4.8 s: far beyond any pose or cut freshness.
+			for i := 0; i < 24; i++ {
+				next := v
+				next.cut = f.nextCut(101, 102)
+				if rebind {
+					if !f.bind(0, next) {
+						t.Fatal("rebind", i)
+					}
+					f.report(1, true)
+				}
+			}
+			before, pose := f.s.claims[2].returnProof, f.peer(1)
+			if !f.ack(1, v, result) || f.state(1) != result {
+				t.Fatal("answer to a sent cut refused inside the return limit", rebind, result)
+			}
+			after := f.s.claims[2].returnProof
+			if !after.proofAt.Equal(before.proofAt) || !after.returning.Equal(before.returning) || after.sent != before.sent || after.cut != v.cut {
+				t.Fatal("late answer renewed or rewrote a proof")
+			}
+			if got := f.peer(1); !got.seen.Equal(pose.seen) || got.seq != pose.seq || got.data != pose.data || got.returnPose != pose.returnPose {
+				t.Fatal("late answer touched the pose or its age")
+			}
+			if f.s.returnPacket(2, 2, 9, f.h, &f.w, f.now) != nil {
+				t.Fatal("receipt of an overtaken cut was given a new age")
+			}
+			if b := f.s.packet(2, 2, 9); len(b) != 64 || b[56] != result {
+				t.Fatal("guest is not told the result")
+			}
+			if !f.ack(1, v, result) || f.ack(1, v, hostCarApplied+hostCarFailed-result) {
+				t.Fatal("repeat or contradiction of a decision")
+			}
+		}
+	}
+	f, v := lateReturn(t, true)
+	for i := 0; i < 24; i++ {
+		f.nextCut(101, 102)
+	}
+	f.step(200 * time.Millisecond)
+	if f.s.claims[2].state != hostCarBound {
+		t.Fatal("limit reached early")
+	}
+	c := f.s.claims[2]
+	f.now = f.now.Add(time.Millisecond) // 5.001 s, before any sync can fail the claim
+	f.h.seen = f.now
+	f.commit(101, 102)
+	if f.ack(1, v, hostCarApplied) || f.s.claims[2].state != c.state {
+		t.Fatal("answer accepted after the original return limit")
+	}
+}
+func TestHostCarReturnUnsentCutHasNoAuthority(t *testing.T) {
+	f, v := lateReturn(t, false)
+	if f.ack(1, v, hostCarApplied) {
+		t.Fatal("bound but never sent")
+	}
+	f.report(1, false)
+	if f.ack(1, v, hostCarApplied) {
+		t.Fatal("failed send counted")
+	}
+	f.report(1, true)
+	next := v
+	next.cut = f.nextCut(101, 102)
+	if f.ack(1, next, hostCarApplied) {
+		t.Fatal("committed but never bound")
+	}
+	if !f.bind(0, next) || f.ack(1, next, hostCarApplied) {
+		t.Fatal("rebound but not yet sent")
+	}
+	for _, cut := range []uint32{0, 1, v.cut - 1, next.cut + 1, 0xffffffff} {
+		bad := v
+		bad.cut = cut
+		if f.ack(1, bad, hostCarApplied) {
+			t.Fatal("unknown cut", cut)
+		}
+	}
+	first := f.s.claims[2].returnProof.sent
+	f.report(1, true)
+	f.report(1, true)
+	if q := f.s.claims[2].returnProof; q.sentCount != 2 || q.sent[0] != first[0] || q.sent[1].cut != next.cut {
+		t.Fatal("repeat send rewrote history")
+	}
+	if !f.ack(1, v, hostCarApplied) {
+		t.Fatal("sent cut refused")
+	}
+	// A full history loses its oldest cut and must then refuse it.
+	var q hostCarReturnProof
+	for cut := uint32(1); cut <= hostCarReturnSentCuts+1; cut++ {
+		q.noteSent(cut, 1, 1)
+	}
+	_, oldest := q.sentCut(1)
+	_, second := q.sentCut(2)
+	_, last := q.sentCut(hostCarReturnSentCuts + 1)
+	if oldest || !second || !last {
+		t.Fatal("history bound")
+	}
+}
+func TestHostCarReturnLateAnswerExactIdentity(t *testing.T) {
+	f, v := lateReturn(t, true)
+	f.nextCut(101, 102)
+	for name, change := range map[string]func(*carReturnMapWire){
+		"incarnation": func(q *carReturnMapWire) { q.inc++ }, "host": func(q *carReturnMapWire) { q.host = 3 }, "epoch": func(q *carReturnMapWire) { q.epoch++ },
+		"guest": func(q *carReturnMapWire) { q.guest = 3 }, "claim": func(q *carReturnMapWire) { q.seq++ }, "old car": func(q *carReturnMapWire) { q.oldEntity-- },
+		"new car": func(q *carReturnMapWire) { q.newEntity++ }, "other live car": func(q *carReturnMapWire) { q.newEntity = 101 }, "model": func(q *carReturnMapWire) { q.model++ }, "instance": func(q *carReturnMapWire) { q.instance++ },
+	} {
+		bad := v
+		change(&bad)
+		if f.ack(1, bad, hostCarApplied) || f.state(1) != hostCarBound {
+			t.Fatal("foreign identity accepted:", name)
+		}
+	}
+	if f.ack(0, v, hostCarApplied) || f.ack(2, v, hostCarApplied) {
+		t.Fatal("foreign sender")
+	}
+	moved := f.peer(1)
+	moved.address = &net.UDPAddr{IP: net.IPv4(127, 0, 0, 1), Port: 2999}
+	if f.s.ackReturn(moved, f.h, f.peers, &f.w, carReturnAckWire{v, hostCarApplied}, 9, f.now) {
+		t.Fatal("same guest from another endpoint")
+	}
+	// Either opt-in registered anew: an earlier nonce, or another host scope.
+	for _, i := range []int{0, 1} {
+		keep := f.peer(i)
+		for name, change := range map[string]func(*hostCarReturnCapability){
+			"nonce": func(q *hostCarReturnCapability) { q.nonce = 0xffffffff }, "no nonce": func(q *hostCarReturnCapability) { q.nonce = 0 },
+			"scope host": func(q *hostCarReturnCapability) { q.host = 3 }, "scope epoch": func(q *hostCarReturnCapability) { q.epoch++ }, "expired": func(q *hostCarReturnCapability) { q.seen = f.now.Add(-hostCarReturnCapTTL - 1) },
+		} {
+			bad := keep
+			change(&bad.returnCap)
+			f.peers[f.keys[i]] = bad
+			if f.ack(1, v, hostCarApplied) {
+				t.Fatal("opt-in accepted:", name, i)
+			}
+		}
+		f.peers[f.keys[i]] = keep
+	}
+	if !f.ack(1, v, hostCarApplied) {
+		t.Fatal("control refused")
+	}
+}
+func TestHostCarReturnLateAnswerNeedsCurrentWorldAndPose(t *testing.T) {
+	f, v := lateReturn(t, true)
+	f.nextCut(101)
+	if f.ack(1, v, hostCarApplied) {
+		t.Fatal("the returned car is gone from the current world")
+	}
+	f, v = lateReturn(t, true)
+	f.step(601 * time.Millisecond)
+	if f.ack(1, v, hostCarApplied) {
+		t.Fatal("unknown current world counted as unchanged")
+	}
+	f, v = lateReturn(t, true)
+	f.nextCut(101, 102)
+	p := f.peer(1)
+	p.seen = f.now.Add(-601 * time.Millisecond)
+	f.peers[f.keys[1]] = p
+	if f.ack(1, v, hostCarApplied) || !f.peer(1).seen.Equal(p.seen) {
+		t.Fatal("stale pose accepted or renewed")
+	}
+	f, v = lateReturn(t, true)
+	f.nextCut(101, 102)
+	f.pose(1, 5, 2, 0, 41, true, false)
+	if f.ack(1, v, hostCarApplied) || f.state(1) != hostCarFailed {
+		t.Fatal("guest is in a car again")
+	}
+	// An old ID cannot return: the relay refuses such a cut outright.
 }
 func TestHostCarReturnExpiryConcurrentAndWire(t *testing.T) {
 	f := newReturnFixture(t)
@@ -575,7 +792,27 @@ func TestHostCarReturnActualUDP(t *testing.T) {
 	if b := read(h, hostCarReturnReceipt, func(b []byte) bool { return b[78] == hostCarApplied }, 30*time.Millisecond); b != nil {
 		t.Fatal("spoofed guest ack")
 	}
+	// Four newer host cuts, 800 ms, overtake the answer to the sent cut 2.
+	for cut := uint32(3); cut <= 6; cut++ {
+		time.Sleep(200 * time.Millisecond)
+		send(h, story)
+		send(h, hostWorldWire(1, inc, epoch, cut, hostWorldVehicle, 0, 1, []WorldEntity{car(101), car(102)}))
+		if b := poll(cut); b[50] != 1 || binary.BigEndian.Uint32(b[40:44]) != cut {
+			t.Fatal("newer cut", cut)
+		}
+		pose(h, 1, cut, 0, 0, 0, 0)
+		pose(g, 2, cut+1, 0, 0, 0, 0)
+	}
+	applied := func(b []byte) bool { return len(b) == 64 && b[56] == hostCarApplied }
+	unsent, foreign := v, v
+	unsent.cut = 6
+	foreign.inc++
+	send(g, returnAckWire(unsent, hostCarApplied))
+	send(g, returnAckWire(foreign, hostCarApplied))
+	if b := read(g, hostCarReturnState, applied, 100*time.Millisecond); b != nil {
+		t.Fatal("unsent cut or foreign incarnation accepted")
+	}
 	send(g, returnAckWire(v, hostCarApplied))
-	want(h, hostCarReturnReceipt, func(b []byte) bool { return b[78] == hostCarApplied })
+	state(h, hostCarApplied)
 	state(g, hostCarApplied)
 }

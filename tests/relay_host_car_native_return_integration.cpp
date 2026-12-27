@@ -29,6 +29,9 @@ struct Game{
 // 1: the guest, 2: the host opens the pause menu between leaving the car and the
 // return. Client::keep_alive then holds its last pose, which stays fresh on the
 // wire although no game looked at anything: it must never pass for a proof.
+#ifndef LL_FRAME_MS
+#define LL_FRAME_MS 8
+#endif
 #ifndef LL_PAUSE_SIDE
 #define LL_PAUSE_SIDE 0
 #endif
@@ -93,7 +96,7 @@ int main(int argc,char** argv){
    [&](uint32_t h,uint32_t m,const AmbientVehicleWitness&){if(G.free(h,m)){G.cars.erase(h);++G.deleted;}G.allocation.abandon(h);});
   const auto n=take.tick(guest,visuals,G,true,key,local,local!=0,gp,now);key=false;if(n!=N::None)notice=n;
  };
- auto until=[&](auto condition,int ms=5000){const auto stop=Clock::now()+std::chrono::milliseconds(ms);while(Clock::now()<stop){const auto n=Clock::now();frame(n);if(condition(n))return true;std::this_thread::sleep_for(8ms);}return false;};
+ auto until=[&](auto condition,int ms=5000){const auto stop=Clock::now()+std::chrono::milliseconds(ms);while(Clock::now()<stop){const auto n=Clock::now();frame(n);if(condition(n))return true;std::this_thread::sleep_for(std::chrono::milliseconds(LL_FRAME_MS));}return false;};
  assert(until([&](auto t){return host.connected(t)&&host.story(t).id==host.identity()&&host.host_world_status(t).incarnation;}));
  guest_on=true;
  assert(until([&](auto t){return host.host_car_return_capable(t)&&guest.host_car_return_capable(t)&&host.host_world_status(t).observation&&visuals.nearest_parked(gp,5).has_value()&&G.cars.size()==2;}));

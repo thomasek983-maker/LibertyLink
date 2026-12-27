@@ -98,5 +98,19 @@ int main(){
  proof=HostWorldPublisher::PublishedVehicleProof{12,9,11,3,21,77,futo,pool,foot,t+50ms};
  observe(t+60ms);assert(c.maps==1&&c.binding->new_id==12&&c.binding->cut==21&&c.binding->driver_instance==44);
  proof->id=13;observe(t+70ms);assert(c.maps==1);proof->id=12;observe(t+80ms);assert(c.maps==1);
+ {
+  // A repeat of one cut waits 200 ms; a newly acknowledged cut does not.
+  Wire w;w.self=9;w.claim={11,9,7,3,1,10,host_car_pending,t,true};HostCarGrants g;obs={true,true,false,false,true,pool,0,1};proof.reset();
+  auto step=[&](Clock::time_point n){g.observe_return(w,true,n,[&](uint64_t,uint32_t,uint32_t){return obs;},[&](uint32_t){return proof;});g.tick(w,true,n,find,[](const auto&){return true;},[](uint64_t,uint32_t){});};
+  step(t);assert(g.adopt(7,futo,[](uint32_t){return true;})==77);
+  w.claim.state=host_car_granted;obs={true,false,true,true,false,pool,44,2,true};step(t+10ms);
+  w.claim.state=host_car_taken;step(t+20ms);w.claim.state=host_car_returning;step(t+30ms);
+  obs={true,true,false,false,true,pool,0,3};
+  proof=HostWorldPublisher::PublishedVehicleProof{12,9,11,3,21,77,futo,pool,foot,t+40ms};
+  step(t+40ms);assert(w.maps==1&&w.binding->cut==21);
+  step(t+100ms);assert(w.maps==1);
+  proof->upload=22;step(t+110ms);assert(w.maps==2&&w.binding->cut==22&&w.binding->new_id==12);
+  step(t+300ms);assert(w.maps==2);step(t+320ms);assert(w.maps==3);
+ }
  std::puts("LLV3 native guest reorder/scope/instance/occupied/one-shot and host actual driver/return/ID continuity PASS");
 }

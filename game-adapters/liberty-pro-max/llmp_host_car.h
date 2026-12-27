@@ -153,7 +153,7 @@ public:
 class HostCarGrants {
  struct Grant {
   uint64_t guest=0,entity=0,inc=0,host=0,new_id=0;
-  uint32_t seq=0,handle=0,model=0,epoch=0,instance=0,driver_seq=0;
+  uint32_t seq=0,handle=0,model=0,epoch=0,instance=0,driver_seq=0,map_cut=0;
   Clock::time_point since{},seen{},proof_at{},map_sent{},exit_at{};
   EntityPoolLayout pool{};bool adopted=false,mode=false,valid_return=false,driver_proven=false,at_wheel_now=false,exited=false;uint8_t state=0;
  };
@@ -230,11 +230,14 @@ public:
    if(!p||p->pool!=g.pool||p->host!=g.host||p->inc!=g.inc||p->epoch!=g.epoch||p->model!=g.model||p->id<=g.entity||!p->upload)continue;
    if(g.new_id&&g.new_id!=p->id){g.valid_return=false;continue;}
    g.new_id=p->id;
-   if(g.map_sent!=Clock::time_point{}&&now>=g.map_sent&&now-g.map_sent<std::chrono::milliseconds(200))continue;
+   // Only a repeat of the same cut waits. Host cuts have this same 200 ms
+   // period, so a mapping timed from the previous one can lock in step with
+   // them and always reach the relay just after the next cut replaced its own.
+   if(g.map_cut==p->upload&&g.map_sent!=Clock::time_point{}&&now>=g.map_sent&&now-g.map_sent<std::chrono::milliseconds(200))continue;
    if constexpr(requires{client.host_car_return_binding(g.entity,g.seq,now);}){
     using Binding=typename decltype(client.host_car_return_binding(g.entity,g.seq,now))::value_type;
     Binding b{};b.inc=g.inc;b.host=g.host;b.guest=g.guest;b.old_id=g.entity;b.new_id=p->id;b.epoch=g.epoch;b.seq=g.seq;b.cut=p->upload;b.model=g.model;b.driver_instance=g.instance;
-    if(client.send_host_car_return(b,now))g.map_sent=now;
+    if(client.send_host_car_return(b,now)){g.map_sent=now;g.map_cut=p->upload;}
    }
   }
  }

@@ -21,14 +21,14 @@ int main(){
   const auto person=[](uint32_t p)->std::optional<uint32_t>{if(p==70)return 0x111111u;if(p==72)return 0u;return std::nullopt;};
   const auto r=read_passengers(8,free,who,person);assert(r&&r->size()==5&&asked);
   assert((*r)[0].seat==1&&(*r)[0].state==St::Person&&(*r)[0].ped==70&&(*r)[0].model==0x111111u);
-  assert((*r)[1].seat==3&&(*r)[1].state==St::Withheld&&!(*r)[1].ped);          // there, but not ours to show
-  assert((*r)[2].seat==4&&(*r)[2].state==St::Unknown&&(*r)[3].seat==5&&(*r)[3].state==St::Unknown&&(*r)[4].seat==6&&(*r)[4].state==St::Unknown);
+  assert((*r)[1].seat==3&&(*r)[1].state==St::Withheld&&(*r)[1].ped==72);          // there, but not ours to show
+  assert((*r)[2].seat==4&&(*r)[2].state==St::Unknown&&(*r)[2].ped==73&&(*r)[3].seat==5&&(*r)[3].state==St::Unknown&&(*r)[4].seat==6&&(*r)[4].state==St::Unknown);
   assert(!read_passengers(9,free,who,person)&&!read_passengers(0xffffffffu,free,who,person)&&read_passengers(0,free,who,person)->empty());
   // Changes under the read, and one handle in two seats, are not known seats.
   uint32_t turn=50;const auto swap=read_passengers(1,[](uint32_t)->std::optional<bool>{return false;},[&](uint32_t){return ++turn;},[](uint32_t)->std::optional<uint32_t>{return 0x111111u;});
   assert(swap->at(0).state==St::Unknown);
   const auto twin=read_passengers(3,[](uint32_t s)->std::optional<bool>{return s==1;},[](uint32_t){return 60u;},[](uint32_t)->std::optional<uint32_t>{return 0x111111u;});
-  assert(twin->size()==2&&twin->at(0).state==St::Unknown&&twin->at(1).state==St::Unknown);}
+  assert(twin->size()==2&&twin->at(0).state==St::Unknown&&twin->at(1).state==St::Unknown&&twin->at(0).ped==60&&twin->at(1).ped==60);}
  // Wire: states cannot be confused with people.
  {assert(valid_host_seat({5,1,0x20000,3,host_seat_person})&&valid_host_seat({5,0,0,3,host_seat_withheld})&&valid_host_seat({5,0,0,host_seat_all_passengers,host_seat_unknown})&&valid_host_seat({5,0,0,host_seat_all_passengers,host_seat_complete}));
   for(const HostSeat& bad:{HostSeat{5,0,0,3,0},HostSeat{5,1,0x20000,3,1},HostSeat{5,1,0x20000,15,0},HostSeat{5,0,0,15,1},HostSeat{5,0,0,0,2},HostSeat{5,0,0,3,4},HostSeat{5,0,0,3,3},HostSeat{5,1,0x20000,15,3},HostSeat{0,1,0x20000,3,0}})assert(!valid_host_seat(bad));}

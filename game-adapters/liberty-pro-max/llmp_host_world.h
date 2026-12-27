@@ -97,7 +97,8 @@ private:
  // Drivers named by read_entity() for this cut, and the host's own number for
  // each person: a pool handle carries its slot generation.
  struct Person {uint32_t serial=0,model=0;bool kept=false;};
- std::unordered_map<uint32_t,Person> people_;std::unordered_map<uint32_t,uint32_t> drivers_;std::vector<uint32_t> driver_members_;uint32_t next_person_=0;
+ struct Driver{uint32_t ped=0,model=0;};
+ std::unordered_map<uint32_t,Person> people_;std::unordered_map<uint32_t,Driver> drivers_;std::vector<uint32_t> driver_members_;uint32_t next_person_=0;
  std::unordered_map<uint32_t,std::optional<std::vector<SeatRead>>> passengers_;
  uint32_t person(uint32_t ped,uint32_t model){auto& p=people_[ped];if(!p.serial||p.model!=model){if(!++next_person_)++next_person_;p={next_person_,model,false};}return p.serial;}
  EntityPoolLayout ped_layout_{};Clock::time_point ped_cut_at_{};
@@ -143,7 +144,7 @@ public:
  bool driver_member(uint32_t ped)const{return ped&&std::binary_search(driver_members_.begin(),driver_members_.end(),ped);}
  // Called by read_entity() for a moving vehicle: its proven ordinary driver.
  void driver(uint32_t car,uint32_t ped,uint32_t model){
-  if(!car||!driver_member(ped)||model<=0xffffu)return;person(ped,model);drivers_[car]=ped;
+  if(!car||!driver_member(ped)||model<=0xffffu)return;drivers_[car]={ped,model};
  }
  // Called by read_entity() for the same vehicle: read_passengers(...).
  void passengers(uint32_t car,std::optional<std::vector<SeatRead>> seats){if(car)passengers_[car]=std::move(seats);}
@@ -258,6 +259,21 @@ public:
   stats_.radius=cut_radius;
   std::vector<WorldEntity> records;records.reserve(count);std::vector<PublishedVehicleProof> parked;std::vector<HostSeat> seats;std::vector<std::pair<uint64_t,std::vector<HostSeat>>> rider_groups;
   for(auto& p:people_)p.second.kept=false;
+  // The final settled cut may observe one raw ped in more than one seat
+  // during a transition. Count all moving cars, including those outside the
+  // transmitted radius, before allocating any wire identity. An unknown or
+  // withheld passenger observation can still contradict a named driver.
+  std::unordered_map<uint32_t,unsigned> observed_seats;
+  for(const auto& c:eligible)if(moving_traffic_record(c.record)){
+   const auto at=drivers_.find(c.handle);if(at!=drivers_.end()&&driver_member(at->second.ped))++observed_seats[at->second.ped];
+   const auto in=passengers_.find(c.handle);if(in!=passengers_.end()&&in->second)
+    for(const auto& r:*in->second)if(driver_member(r.ped))++observed_seats[r.ped];
+  }
+  const auto unique_person=[&](uint32_t ped){const auto it=observed_seats.find(ped);return it!=observed_seats.end()&&it->second==1;};
+  // Keep a previous identity during a brief ambiguous observation while the
+  // final pool proves its generation. No wire name or omission exemption is
+  // awarded until it is uniquely witnessed again.
+  for(auto& [ped,p]:people_)if(driver_member(ped)&&observed_seats.count(ped)&&observed_seats.at(ped)>1)p.kept=true;
   for(auto& item:tracks_)item.second.kept=false;
   stats_.peds=stats_.cars=0;
   for(const auto& c:eligible){
@@ -282,15 +298,15 @@ public:
    if(moving_traffic_record(e)){
     // A person counts only while the final, settled ped pool still holds that
     // handle (slot and generation); otherwise the seat is unknown, not empty.
-    const auto at=drivers_.find(c.handle);if(at!=drivers_.end()&&driver_member(at->second)){auto& p=people_[at->second];p.kept=true;seats.push_back({e.id,p.serial,p.model,0});}
+    const auto at=drivers_.find(c.handle);if(at!=drivers_.end()&&driver_member(at->second.ped)&&unique_person(at->second.ped)){person(at->second.ped,at->second.model);auto& p=people_[at->second.ped];p.kept=true;seats.push_back({e.id,p.serial,p.model,0});}
     else ++stats_.omitted; // car pose can be shown; driver outside witnessed contract
     const auto in=passengers_.find(c.handle);std::vector<HostSeat> riders;
     if(in==passengers_.end()||!in->second){riders.push_back({e.id,0,0,host_seat_all_passengers,host_seat_unknown});++stats_.omitted;}
     else{
      riders.push_back({e.id,0,0,host_seat_all_passengers,host_seat_complete});
      for(const auto& r:*in->second){
-      if(r.state==SeatRead::State::Person&&driver_member(r.ped)){person(r.ped,r.model);auto& p=people_[r.ped];p.kept=true;riders.push_back({e.id,p.serial,p.model,r.seat});}
-      else{riders.push_back({e.id,0,0,r.seat,r.state==SeatRead::State::Withheld?host_seat_withheld:host_seat_unknown});++stats_.omitted;}
+      if(r.state==SeatRead::State::Person&&driver_member(r.ped)&&unique_person(r.ped)){person(r.ped,r.model);auto& p=people_[r.ped];p.kept=true;riders.push_back({e.id,p.serial,p.model,r.seat});}
+      else{riders.push_back({e.id,0,0,r.seat,r.state==SeatRead::State::Withheld&&(!r.ped||unique_person(r.ped))?host_seat_withheld:host_seat_unknown});++stats_.omitted;}
      }
     }
     rider_groups.push_back({e.id,std::move(riders)});
@@ -363,7 +379,7 @@ enum class MirrorBlock:uint8_t {None,Guest,Busy,Wanted,HostQuiet,NoScene,HostLef
 inline const char* mirror_block_name(MirrorBlock b){switch(b){case MirrorBlock::None:return "nothing";case MirrorBlock::Guest:return "not a free-roam guest";case MirrorBlock::Busy:return "guest not freely playing";case MirrorBlock::Wanted:return "guest wanted";case MirrorBlock::HostQuiet:return "host silent";case MirrorBlock::NoScene:return "no whole host scene";case MirrorBlock::HostLeftOut:return "host left entities out";case MirrorBlock::TooSmall:return "host scene too small or too far";case MirrorBlock::NotShown:return "entities not on screen";default:return "car occupants not confirmed";}}
 struct MirrorVerdict {MirrorBlock block=MirrorBlock::None;unsigned count=0;uint32_t model=0;uint8_t kind=0;float away=0;};
 class GuestPopulation {
- bool thinned_=false;Clock::time_point asserted_{},proven_{};
+ bool thinned_=false,restore_pending_=false;Clock::time_point asserted_{},proven_{};
 public:
  // The host must cover the guest's surroundings to needed_m, 5 m more to
  // begin. A lost packet may leave one gap of at most hold; then local people
@@ -409,9 +425,16 @@ public:
  // restore keeps the obligation and is retried on the next frame.
  template<class Set> void finish(bool want,Clock::time_point now,Set&& set){
   if(want){
-   // The obligation exists before the call, also if only part of it succeeds.
-   if(!thinned_||now<asserted_||now-asserted_>=std::chrono::seconds(3)){thinned_=true;asserted_=now;(void)set(density);}
-  }else if(thinned_&&set(1.f)){thinned_=false;asserted_={};}
+   // A partial/failed activation still owes a restore, but cannot certify
+   // thinning, start its assertion timer, or bridge a packet gap.
+   if(!thinned_||now<asserted_||now-asserted_>=std::chrono::seconds(3)){
+    restore_pending_=true;
+    if(set(density)){thinned_=true;asserted_=now;}
+    else{thinned_=false;asserted_=proven_={};}
+   }
+  }else if(restore_pending_){
+   proven_={};if(set(1.f)){restore_pending_=thinned_=false;asserted_={};}
+  }
  }
 };
 // People and cars the guest's own game made before thinning began would stay

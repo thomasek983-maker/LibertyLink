@@ -152,5 +152,21 @@ int main(){
  assert(releases==released_before+1&&occupied.uses_ped(77));
  occupied.tick(false,current,a.pose,current.seen+milliseconds(300),gc,use_state,gm,gr,gl);
  assert(releases==released_before+1&&!occupied.uses_ped(77));
+ // One pending actor must not starve other visible actors in a current snapshot.
+ MissionActorReplicas fair;MissionActor pending=a,unsupported=a,valid_actor=a;pending.serial=31;pending.model=51;unsupported.serial=32;unsupported.model=52;valid_actor.serial=33;valid_actor.model=53;
+ auto scope=current;scope.actors={pending,unsupported,valid_actor};scope.seen=t+seconds(20);
+ std::vector<uint32_t> attempts,model_release,actor_remove,moved_handle;
+ auto fc=[&](const MissionActor& v,bool& is_pending){attempts.push_back(v.serial);is_pending=v.model==51;return v.model==53?uint32_t(533):0u;};
+ auto fu=[](uint8_t,uint32_t h,uint32_t m){return h==533&&m==53;};
+ auto fm=[&](uint32_t h,const MissionActor&){moved_handle.push_back(h);};
+ auto fr=[&](uint8_t,uint32_t h,uint32_t){actor_remove.push_back(h);};
+ auto fl=[&](uint32_t m){model_release.push_back(m);};
+ auto step=[&](int dt){scope.seen+=milliseconds(dt);++scope.revision;fair.tick(true,scope,a.pose,scope.seen,fc,fu,fm,fr,fl);};
+ step(0);assert((attempts==std::vector<uint32_t>{31}));step(249);assert(attempts.size()==1);
+ step(1);assert((attempts==std::vector<uint32_t>{31,32}));step(250);assert((attempts==std::vector<uint32_t>{31,32,33})&&fair.uses_ped(533));
+ assert((model_release==std::vector<uint32_t>{53})&&moved_handle.size()==1);step(250);assert(attempts.back()==31&&attempts.size()==4);
+ step(250);assert(attempts.back()==32);scope.actors={valid_actor};step(10);assert((model_release==std::vector<uint32_t>{53,51})&&fair.uses_ped(533));
+ ++scope.candidate_revision;step(239);assert(attempts.size()==5&&!fair.uses_ped(533)&&actor_remove==std::vector<uint32_t>{533});
+ step(1);assert(attempts.size()==6&&attempts.back()==33&&fair.uses_ped(533));
  std::cout<<"GUEST VISUAL scene/interior/gap, verified route replay/wrap, typed marker reuse and candidate-bound actor retirement PASS\n";
 }

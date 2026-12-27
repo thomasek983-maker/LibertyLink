@@ -29,7 +29,7 @@ std::optional<std::vector<SeatRead>> read_passengers(uint32_t capacity,Free free
   SeatRead r{uint8_t(s+1),SeatRead::State::Unknown,0,0};
   if(empty){
    const uint32_t ped=occupant(s);
-   if(ped){const std::optional<uint32_t> model=person(ped);
+   if(ped&&ped!=0xffffffffu){r.ped=ped;const std::optional<uint32_t> model=person(ped);
     // The seat must still be taken by the very same person after the reads.
     const std::optional<bool> still=free(s);
     if(model&&still&&!*still&&occupant(s)==ped){
@@ -39,8 +39,10 @@ std::optional<std::vector<SeatRead>> read_passengers(uint32_t capacity,Free free
   }
   out.push_back(r);
  }
- // One person cannot sit twice: then neither seat is known.
- for(size_t i=0;i<out.size();++i)for(size_t j=i+1;j<out.size();++j)if(out[i].ped&&out[i].ped==out[j].ped){const auto same=out[i].ped;for(auto& r:out)if(r.ped==same)r={r.seat,SeatRead::State::Unknown,0,0};}
+ // One person cannot sit twice: then neither seat is known. Keep the
+ // private raw observation for the publisher to detect cross-seat conflicts;
+ // only confirmed Person rows can ever acquire a wire serial/model.
+ for(size_t i=0;i<out.size();++i)for(size_t j=i+1;j<out.size();++j)if(out[i].ped&&out[i].ped==out[j].ped){const auto same=out[i].ped;for(auto& r:out)if(r.ped==same)r={r.seat,SeatRead::State::Unknown,same,0};}
  return out;
 }
 // A native seat read alone may be stale during a seat transition. Before a

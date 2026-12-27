@@ -17,7 +17,7 @@ int main(int argc,char** argv){if(argc!=2)return 2;const unsigned port=unsigned(
  { // rules without a network
   GuestWorldHits g;auto t=Clock::now()+milliseconds(5000);HostStoryState h{9,4,false,t};unsigned forgets=0,health=1000;std::vector<WorldHit> out;bool dead=false,mine=true,proven=true;
   auto step=[&](std::optional<WorldHit> r={},bool allowed=true){t+=milliseconds(130);g.inspect(allowed,t,[&](uint32_t,uint32_t)->std::optional<GuestWorldHits::Seen>{if(!proven)return std::nullopt;return GuestWorldHits::Seen{health,dead,mine};},[&](uint32_t){++forgets;});
-   g.pump(5,h,r,t,[&](const WorldHit& x){out.push_back(x);});if(!dead)g.placed(70,1,2,health,t,[&]{++forgets;},[&](uint32_t v){health=v;});};
+   g.pump(5,h,r,t,[&](const WorldHit& x){out.push_back(x);});if(!dead)g.placed(70,1,2,t,[&]{return proven;},[&]{return health;},[&]{++forgets;},[&](uint32_t v){health=v;});};
   step();assert(out.empty()&&health==1000);health=970;step();assert(out.size()==1&&out[0].damage==30&&out[0].entity==70&&out[0].model==2&&health==1000);
   health=990;step();health=980;step();assert(out.back().seq==out[0].seq); // later shots wait
   auto r=out[0];r.result=1;step(r);assert(out.back().seq!=out[0].seq&&out.back().damage==30&&g.applied==1);
@@ -30,6 +30,16 @@ int main(int argc,char** argv){if(argc!=2)return 2;const unsigned port=unsigned(
   auto serve=[&](WorldHit x,bool ok=true,bool works=true){host.tick(ok,9,mineh,{x},[&](const WorldHit&){++applies;return works;},[&](const WorldHit& a){answers.push_back(a.result);});};
   serve(w,false);assert(!applies&&answers.empty());serve(w);serve(w);assert(applies==1&&answers==(std::vector<uint8_t>{1,1}));
   auto old=w;old.seq=9;serve(old);old=w;old.damage=99;serve(old);assert(applies==1&&answers.size()==2);w.seq=11;serve(w,true,false);serve(w);assert(applies==2&&answers.back()==2);
+ }
+ { // Failed or clamped restore must never establish a synthetic full gauge.
+  GuestWorldHits g;auto t=Clock::now();HostStoryState host{9,4,false,t};uint32_t health=100;bool proven=true,write_effect=false;unsigned sends=0,writes=0,damage=0;uint32_t clamp=0;
+  auto place=[&](){g.placed(70,1,2,t,[&]{return proven;},[&]{return health;},[]{},[&](uint32_t h){++writes;if(write_effect)health=clamp?clamp:h;});};
+  auto inspect=[&](){t+=milliseconds(10);g.inspect(true,t,[&](uint32_t,uint32_t)->std::optional<GuestWorldHits::Seen>{return GuestWorldHits::Seen{health,false,true};},[](uint32_t){});g.pump(5,host,std::nullopt,t,[&](const WorldHit& h){++sends;damage=h.damage;});};
+  place();inspect();assert(!sends&&writes==1&&health==100);
+  write_effect=true;clamp=900;place();inspect();assert(!sends&&writes==2&&health==900);
+  proven=false;place();inspect();assert(!sends&&writes==2);
+  clamp=0;proven=true;place();inspect();assert(!sends&&writes==3&&health==1000);
+  health=950;inspect();assert(sends==1&&damage==50);
  }
  const int front=socket(AF_INET,SOCK_DGRAM,0),back=socket(AF_INET,SOCK_DGRAM,0);sockaddr_in any{};any.sin_family=AF_INET;any.sin_addr.s_addr=htonl(INADDR_LOOPBACK);
  assert(!bind(front,reinterpret_cast<sockaddr*>(&any),sizeof(any))&&!bind(back,reinterpret_cast<sockaddr*>(&any),sizeof(any)));sockaddr_in f{};socklen_t len=sizeof(f);assert(!getsockname(front,reinterpret_cast<sockaddr*>(&f),&len));const unsigned proxy=ntohs(f.sin_port);
@@ -49,7 +59,7 @@ int main(int argc,char** argv){if(argc!=2)return 2;const unsigned port=unsigned(
   hits.inspect(guest.relay_carries_world_hits(now),now,[&](uint32_t h,uint32_t)->std::optional<GuestWorldHits::Seen>{for(const auto& c:copies)if(c.second.handle==h)return GuestWorldHits::Seen{c.second.health,false,true};return std::nullopt;},[](uint32_t){});
   hits.pump(guest.identity(),guest.story(now),guest.world_hit_receipt(),now,[&](const WorldHit& x){if(!last_frame_due)report_sent_nondue=true;guest.send_world_hit(x,now);});
   std::map<uint64_t,Copy> shown;for(const auto& e:guest.world_entities)if(e.kind==WorldPed&&e.op!=WorldDespawn&&e.owner==host.identity()){auto it=copies.find(e.id);shown[e.id]=it==copies.end()?Copy{next++}:it->second;}copies=shown;
-  for(auto& c:copies)hits.placed(c.first,c.second.handle,model,c.second.health,now,[]{},[&](uint32_t v){c.second.health=v;});
+  for(auto& c:copies)hits.placed(c.first,c.second.handle,model,now,[]{return true;},[&]{return c.second.health;},[]{},[&](uint32_t v){c.second.health=v;});
   std::this_thread::sleep_for(milliseconds(10));};
  auto until=[&](auto ok,int ms){const auto end=Clock::now()+milliseconds(ms);while(Clock::now()<end){frame();if(ok())return true;}return false;};
  auto copy=[&](uint32_t h)->Copy*{for(auto& c:copies){const auto p=pub.published_ped(c.first);if(p&&p->handle==h)return &c.second;}return nullptr;};

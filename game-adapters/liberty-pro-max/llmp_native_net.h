@@ -2560,7 +2560,7 @@ struct ACLWrite {
  }
  enum class MissionActorContinuity:uint8_t {Unproven,Blocked,Ready};
  class MissionActorReplicas {
-  struct Replica {uint32_t handle=0,model=0;uint8_t kind=0;bool pending=false,retired=false,combat=false;uint16_t baseline=0;Clock::time_point moved{};Pose expected{};bool expected_known=false;};
+  struct Replica {uint32_t handle=0,model=0;uint8_t kind=0;bool pending=false,retired=false,combat=false;uint16_t baseline=0;Clock::time_point moved{},create_attempt{};Pose expected{};bool expected_known=false;};
   uint64_t authority_=0;uint32_t epoch_=0,candidate_revision_=0,snapshot_revision_=0;
   Clock::time_point attempt_{},snapshot_seen_{};
   std::unordered_map<uint32_t,Replica> replicas_;
@@ -2605,6 +2605,17 @@ struct ACLWrite {
     if(!allowed||found==snapshot.actors.end()){discard(it->second);it=replicas_.erase(it);}else ++it;
    }
    if(!allowed||!snapshot.id)return;
+   // Existing replicas are refreshed first. Select at most one eligible
+   // allocation by oldest attempt (unattempted first), so an unavailable
+   // model cannot consume every global creation slot.
+   const MissionActor* next=nullptr;
+   const bool creation_due=attempt_==Clock::time_point{}||now-attempt_>=std::chrono::milliseconds(250);
+   auto move_current=[&](Replica& r,const MissionActor& a){
+    if(r.handle&&(r.moved==Clock::time_point{}||now-r.moved>=std::chrono::milliseconds(100))){
+     if constexpr(continuity){if(!proven(r)){if(!r.retired)retire_unproven(r);return;}}
+     move(r.handle,a);r.expected=a.pose;r.expected_known=true;r.moved=now;
+    }
+   };
    for(const auto& a:snapshot.actors)if(visible(a)){
     if(!replicas_.contains(a.serial)&&replicas_.size()>=mission_actor_cap)continue;
     auto& r=replicas_[a.serial];const bool combat=(a.flags&ActorCombat)!=0;
@@ -2613,18 +2624,18 @@ struct ACLWrite {
     r.model=a.model;r.kind=a.kind;r.combat=combat;
     if(r.retired)continue;
     if(r.handle&&!proven(r)){if(!r.retired)retire_unproven(r);continue;}
-    if(!r.handle&&(attempt_==Clock::time_point{}||now-attempt_>=std::chrono::milliseconds(250))){
-     attempt_=now;bool invalid=false;
-     if constexpr(requires{create(a,r.pending,invalid);})r.handle=create(a,r.pending,invalid);
-     else r.handle=create(a,r.pending);
-     if(r.handle){r.expected=a.pose;r.expected_known=true;release_model(a.model);r.pending=false;}
-     if(invalid){retire_unproven(r);continue;}
-     if(r.handle&&!proven(r)){if(!r.retired)retire_unproven(r);continue;}
-    }
-    if(r.handle&&(r.moved==Clock::time_point{}||now-r.moved>=std::chrono::milliseconds(100))){
-     if constexpr(continuity){if(!proven(r)){if(!r.retired)retire_unproven(r);continue;}}
-     move(r.handle,a);r.expected=a.pose;r.expected_known=true;r.moved=now;
-    }
+    if(!r.handle){
+     if(creation_due&&(!next||r.create_attempt<replicas_.at(next->serial).create_attempt))next=&a;
+    }else move_current(r,a);
+   }
+   if(next){
+    const auto& a=*next;auto& r=replicas_.at(a.serial);attempt_=r.create_attempt=now;bool invalid=false;
+    if constexpr(requires{create(a,r.pending,invalid);})r.handle=create(a,r.pending,invalid);
+    else r.handle=create(a,r.pending);
+    if(r.handle){r.expected=a.pose;r.expected_known=true;release_model(a.model);r.pending=false;}
+    if(invalid){retire_unproven(r);return;}
+    if(r.handle&&!proven(r)){if(!r.retired)retire_unproven(r);return;}
+    move_current(r,a);
    }
   }
   template<class Inspect>
@@ -2937,12 +2948,18 @@ public:
  struct Seen {uint32_t health=0;bool dead=false,mine=false;};
  unsigned applied=0,refused=0,lost=0;
  const WorldHit& flight()const{return flight_;}
- // Called with a replica verified in this very frame. set() restores the full
- // health of a target: only the host decides how hurt the person is.
- template<class Forget,class Set> void placed(uint64_t id,uint32_t h,uint32_t model,uint32_t health,Clock::time_point now,Forget forget,Set set){
-  if(!id||!h||!model||!health||health>65535u){targets_.erase(id);return;}
-  auto& t=targets_[id];if(t.handle!=h||t.model!=model)forget();
-  t={h,model,now};if(health!=world_target_health)set(world_target_health);
+ // Only a full health gauge witnessed on the same live replica can be a
+ // baseline. Restoring health is a request, not proof the native succeeded.
+ // Remove an old baseline before any uncertain read, including a failed reset.
+ template<class Identify,class Read,class Forget,class Set> void placed(uint64_t id,uint32_t h,uint32_t model,Clock::time_point now,Identify identify,Read read,Forget forget,Set set){
+  const auto old=targets_.find(id);const bool changed=old==targets_.end()||old->second.handle!=h||old->second.model!=model;
+  targets_.erase(id);
+  if(!id||!h||!model||!identify())return;
+  const uint32_t health=read();if(!health||health>65535u||!identify())return;
+  if(changed){forget();if(!identify())return;}
+  if(health!=world_target_health){set(world_target_health);if(!identify())return;}
+  const uint32_t actual=read();if(actual!=world_target_health||!identify())return;
+  targets_[id]={h,model,now};
  }
  // Before any replica is moved. read(): nullopt when the handle is not proven
  // to be the same replica; then the target is simply dropped.

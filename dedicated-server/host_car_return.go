@@ -32,6 +32,8 @@ const (
 	hostCarReturnFresh           = 600 * time.Millisecond
 	hostCarReturnLimit           = 5 * time.Second
 	hostCarReturnReportInterval  = 250 * time.Millisecond
+	// One host cut per 200 ms over the whole return limit, with some reserve.
+	hostCarReturnSentCuts = 32
 )
 
 type rawCarReturnPose struct {
@@ -52,6 +54,15 @@ type hostCarReturnProof struct {
 	returning, proofAt, lastReport time.Time
 	newEntity                      uint64
 	cut                            uint32
+	sent                           [hostCarReturnSentCuts]sentReturnCut
+	sentCount                      uint32
+}
+
+// One binding this relay really handed to the socket for the claim's guest
+// endpoint. It is never changed or renewed: the claim's own return limit bounds
+// it. The nonces are the opt-ins of both sides at that send.
+type sentReturnCut struct {
+	cut, guestNonce, hostNonce uint32
 }
 type carReturnMapWire struct {
 	host, inc, guest, oldEntity, newEntity uint64
@@ -333,9 +344,6 @@ func (s *hostCarClaims) bindReturn(p nativePeer, h storyHost, peers map[string]n
 	s.claims[v.guest] = c
 	return true
 }
-func sameReturnBinding(c hostCarClaim, v carReturnMapWire) bool {
-	return sameReturnClaim(c, v) && c.returnProof.newEntity == v.newEntity && c.returnProof.cut == v.cut
-}
 func currentBoundProof(c hostCarClaim, h storyHost, w *hostWorldAuthority, now time.Time) bool {
 	q := c.returnProof
 	if q.newEntity == 0 || !freshReturnTime(q.returning, now, hostCarReturnLimit) || !freshReturnTime(q.proofAt, now, hostCarReturnFresh) || !returnWorldCurrent(w, h, now, hostCarReturnFresh) || w.committed != q.cut || w.seen != q.proofAt {
@@ -347,21 +355,69 @@ func currentBoundProof(c hostCarClaim, h storyHost, w *hostWorldAuthority, now t
 	e, live := w.active[q.newEntity]
 	return live && e.ID == q.newEntity && e.Kind == worldVehicle && e.Owner == h.id && e.Model == q.model && e.Op == worldSpawn && !movingTraffic(e) && e.Seen == q.proofAt
 }
+
+// Only a complete successful send of a bound receipt to the claim's own guest
+// endpoint counts. A repeat of a known cut leaves the first record untouched;
+// a full history forgets its oldest cut and so refuses, never accepts, more.
+func (q *hostCarReturnProof) noteSent(cut, guestNonce, hostNonce uint32) {
+	if _, known := q.sentCut(cut); known || cut == 0 || guestNonce == 0 || hostNonce == 0 {
+		return
+	}
+	q.sent[q.sentCount%hostCarReturnSentCuts] = sentReturnCut{cut, guestNonce, hostNonce}
+	q.sentCount++
+}
+func (q *hostCarReturnProof) sentCut(cut uint32) (sentReturnCut, bool) {
+	for _, r := range q.sent {
+		if cut != 0 && r.cut == cut {
+			return r, true
+		}
+	}
+	return sentReturnCut{}, false
+}
+
+// Opt-in nonces advance about every second, so a later one is the same
+// uninterrupted opt-in. A lower one is an endpoint that registered again.
+func sameReturnOptIn(current, sent uint32) bool {
+	return current == sent || nativeNewer(current, sent)
+}
+
+// The current accepted host world must itself still show the mapping, whatever
+// cut the guest answered: new car present and parked, old ID gone.
+func returnMappingCurrent(c hostCarClaim, h storyHost, w *hostWorldAuthority, now time.Time) bool {
+	q := c.returnProof
+	if q.newEntity == 0 || !returnWorldCurrent(w, h, now, hostCarReturnFresh) {
+		return false
+	}
+	if _, live := w.active[c.entity]; live {
+		return false
+	}
+	e, live := w.active[q.newEntity]
+	return live && e.ID == q.newEntity && e.Kind == worldVehicle && e.Owner == h.id && e.Model == q.model && e.Op == worldSpawn && !movingTraffic(e) && e.Seen == w.seen
+}
+
+// The host commits a new cut about every 200 ms, so an honest answer is often
+// overtaken. Its authority is the exact cut this relay sent and the original
+// return limit. Pose and world freshness are separate, current requirements.
 func (s *hostCarClaims) ackReturn(p nativePeer, h storyHost, peers map[string]nativePeer, w *hostWorldAuthority, v carReturnAckWire, inc uint64, now time.Time) bool {
 	if !validReturnMap(v.carReturnMapWire) || v.disposition != hostCarApplied && v.disposition != hostCarFailed || v.inc != inc || v.host != h.id || v.epoch != h.epoch || s.owner != h.id || s.epoch != h.epoch || p.id != v.guest || !mutuallyReturning(peers, h, v.guest, now) {
 		return false
 	}
 	c, ok := s.claims[v.guest]
-	if !ok || !sameReturnBinding(c, v.carReturnMapWire) || !returnClaimEndpoints(c, p, h) {
+	if !ok || !sameReturnClaim(c, v.carReturnMapWire) || c.returnProof.newEntity != v.newEntity || !returnClaimEndpoints(c, p, h) {
 		return false
 	}
 	if c.state == hostCarApplied || c.state == hostCarFailed {
-		return c.state == v.disposition
+		return c.returnProof.cut == v.cut && c.state == v.disposition
 	}
-	if c.state != hostCarBound || !currentBoundProof(c, h, w, now) || !nativeNewer(p.seq, c.returnProof.takenSeq) || !rawReturnFoot(p, now) {
+	sent, known := c.returnProof.sentCut(v.cut)
+	owner, present := returnPeer(peers, h.id)
+	if c.state != hostCarBound || !known || !present || !sameReturnOptIn(p.returnCap.nonce, sent.guestNonce) || !sameReturnOptIn(owner.returnCap.nonce, sent.hostNonce) || !freshReturnTime(c.returnProof.returning, now, hostCarReturnLimit) || !returnMappingCurrent(c, h, w, now) || !nativeNewer(p.seq, c.returnProof.takenSeq) || !rawReturnFoot(p, now) {
 		return false
 	}
 	c.state, c.since = v.disposition, now
+	// Remember which cut was answered. Its proof time stays as it was, so a
+	// receipt for an overtaken cut is never re-aged; LLV3ST00 tells the result.
+	c.returnProof.cut = v.cut
 	c.returnProof.lastReport = time.Time{}
 	s.claims[v.guest] = c
 	return true
@@ -408,7 +464,10 @@ func (s *hostCarClaims) reportReturn(conn *net.UDPConn, peers map[string]nativeP
 			}
 			if mutuallyReturning(peers, h, guest, now) {
 				if b := s.returnPacket(p.id, guest, inc, h, w, now); b != nil {
-					_, _ = conn.WriteToUDP(b, p.address)
+					sent, err := conn.WriteToUDP(b, p.address)
+					if owner, ok := returnPeer(peers, h.id); ok && err == nil && sent == len(b) && p.id == guest && c.state == hostCarBound {
+						c.returnProof.noteSent(c.returnProof.cut, p.returnCap.nonce, owner.returnCap.nonce)
+					}
 				}
 			}
 		}
