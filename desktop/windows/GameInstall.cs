@@ -240,19 +240,53 @@ internal static class GameInstall
     // this fixed list; without the file the shared world stays off.
     internal const string SharedWorldPath = "plugins/llmp-qa.txt";
     internal const string SharedWorldSwitches = "LLMP_SYNC_ENVIRONMENT=1\r\nLLMP_SYNC_WEATHER_TEST=1\r\nLLMP_SYNC_HOST_WORLD=1\r\nLLMP_SYNC_AMBIENT_PEDS=1\r\nLLMP_SYNC_AMBIENT_VEHICLES=1\r\nLLMP_SYNC_MOVING_TRAFFIC=1\r\nLLMP_SYNC_MOVING_TRAFFIC_VISUAL_TEST=1\r\nLLMP_WINDOWS_REPLICA_MODE=full\r\n";
-    // Written by build 01a64225. Ours too: replace it, do not take it for a
-    // hand-made file and keep its two now separate switches on.
+    // Written by build 01a64225. Ours too: migrate only its exact bytes;
+    // the two now separate switches must no longer stay on by default.
     const string PreviousSharedWorldSwitches = "LLMP_SYNC_ENVIRONMENT=1\r\nLLMP_SYNC_WEATHER_TEST=1\r\nLLMP_SYNC_HOST_WORLD=1\r\nLLMP_SYNC_AMBIENT_PEDS=1\r\nLLMP_SYNC_AMBIENT_VEHICLES=1\r\nLLMP_SYNC_MOVING_TRAFFIC=1\r\nLLMP_SYNC_MOVING_TRAFFIC_VISUAL_TEST=1\r\nLLMP_SYNC_THIN_GUEST_POPULATION=1\r\nLLMP_SYNC_TAKE_HOST_CARS=1\r\nLLMP_WINDOWS_REPLICA_MODE=full\r\n";
     // Returns false if a hand-made file is there: it is left alone, and it decides.
     internal static bool SetSharedWorld(string folder,bool on) {
         folder=Normalize(folder);
         string path=Path.Combine(folder,SharedWorldPath);
-        if(Path.Exists(path)) {
-            if(!File.Exists(path)||(File.GetAttributes(path)&FileAttributes.ReparsePoint)!=0||File.ReadAllText(path) is not (SharedWorldSwitches or PreviousSharedWorldSwitches)) return false;
-            if(!on) File.Delete(path);
+        string parent=Path.GetDirectoryName(path)!;
+        byte[] current=System.Text.Encoding.ASCII.GetBytes(SharedWorldSwitches);
+        byte[] previous=System.Text.Encoding.ASCII.GetBytes(PreviousSharedWorldSwitches);
+        // GetAttributes (unlike File.Exists) also detects dangling links.
+        static FileAttributes? ExistingAttributes(string file) {
+            try { return File.GetAttributes(file); }
+            catch(FileNotFoundException) { return null; }
+            catch(DirectoryNotFoundException) { return null; }
+        }
+        bool SafeParent() => ExistingAttributes(parent) is not FileAttributes flags ||
+            (flags&(FileAttributes.Directory|FileAttributes.ReparsePoint))==FileAttributes.Directory;
+        byte[]? ManagedBytes() {
+            if(!SafeParent()||ExistingAttributes(path) is not FileAttributes flags||
+               (flags&(FileAttributes.Directory|FileAttributes.ReparsePoint))!=0) return null;
+            long length=new FileInfo(path).Length;
+            if(length!=current.Length&&length!=previous.Length) return null;
+            byte[] bytes=File.ReadAllBytes(path);
+            return bytes.SequenceEqual(current)||bytes.SequenceEqual(previous)?bytes:null;
+        }
+        if(!SafeParent()) return false;
+        if(ExistingAttributes(path) is not null) {
+            byte[]? owned=ManagedBytes();
+            if(owned is null) return false;
+            if(!on) {
+                if(ManagedBytes() is not byte[] confirmed||!confirmed.SequenceEqual(owned)) return false;
+                File.Delete(path);
+            } else if(owned.SequenceEqual(previous)) {
+                if(!Installed(folder)) throw new IOException("Install a verified ASI payload first.");
+                // Verify ownership again after the installation check; a
+                // hand-edited, missing, or redirected file is never migrated.
+                if(ManagedBytes() is not byte[] confirmed||!confirmed.SequenceEqual(previous)) return false;
+                AtomicWrite(path,current,true);
+            }
             return true;
         }
-        if(on) { if(!Installed(folder)) throw new IOException("Install a verified ASI payload first."); AtomicWrite(path,System.Text.Encoding.ASCII.GetBytes(SharedWorldSwitches)); }
+        if(on) {
+            if(!Installed(folder)) throw new IOException("Install a verified ASI payload first.");
+            if(!SafeParent()||ExistingAttributes(path) is not null) return false;
+            AtomicWrite(path,current);
+        }
         return true;
     }
     internal static void Configure(string folder,string ip,int port,string bind,string token,string nickname="") {

@@ -88,6 +88,30 @@ import Foundation
         reject({_ = try MacSaveProtection.ordinaryGameEnvironment(["XDG_DATA_HOME":communityAlias.path])}, "No ordinary launch using aliased Community data")
         let ordinary = try MacSaveProtection.ordinaryGameEnvironment(["HOME":source.path,"XDG_DATA_HOME":source.path,"GTAIV_GFX":"metal","LLMP_COMMUNITY_OTHER":"wrong","LL_COMMUNITY_ORIGIN":"https://fixture.invalid","ll_community_token":"fake"])
         expect(ordinary == ["HOME":source.path,"XDG_DATA_HOME":source.path,"GTAIV_GFX":"metal"], "Ordinary game inherits no Community environment")
+        // Ordinary app launch must apply its saved preference, never stale
+        // inherited QA flags. Direct native launches do not call this helper.
+        let managedWorld = ["LLMP_SYNC_ENVIRONMENT","LLMP_SYNC_WEATHER_TEST","LLMP_SYNC_HOST_WORLD",
+                            "LLMP_SYNC_AMBIENT_PEDS","LLMP_SYNC_AMBIENT_VEHICLES","LLMP_SYNC_MOVING_TRAFFIC",
+                            "LLMP_SYNC_MOVING_TRAFFIC_VISUAL_TEST"]
+        let separateWorld = ["LLMP_SYNC_THIN_GUEST_POPULATION","LLMP_SYNC_TAKE_HOST_CARS"]
+        let controlledWorld = managedWorld + separateWorld
+        var oldEnvironment = ["HOME":source.path,"XDG_DATA_HOME":source.path,
+                              "GTAIV_GFX":"metal","LLMP_UNRELATED_QA":"preserve"]
+        for flag in controlledWorld {
+            oldEnvironment[flag] = "stale"
+            oldEnvironment[flag.lowercased()] = "stale-case"
+        }
+        let directEnvironment = try MacSaveProtection.ordinaryGameEnvironment(oldEnvironment)
+        expect(directEnvironment == oldEnvironment, "The existing environment helper does not alter explicit direct QA flags")
+        for (offline,enabled) in [(false,false),(true,false),(true,true),(false,true)] {
+            let launch = MacSaveProtection.launcherSharedWorldEnvironment(directEnvironment,offline:offline,enabled:enabled)
+            var expected = ["HOME":source.path,"XDG_DATA_HOME":source.path,
+                            "GTAIV_GFX":"metal","LLMP_UNRELATED_QA":"preserve"]
+            if !offline && enabled {
+                for flag in managedWorld { expected[flag] = "1" }
+            }
+            expect(launch == expected, "Ordinary offline/off and LAN/on shared-world environment must match preference exactly")
+        }
         let dataPath = try MacSaveProtection.dataHome(environment: ["XDG_DATA_HOME": source.path], home: root)
         expect(dataPath.path == source.path, "Explicit data home")
         print("Mac save protection fixtures passed")
