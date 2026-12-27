@@ -44,11 +44,11 @@ public:
    if(answer!=host_car_granted){poll();return Notice::None;}
    handle_=visuals.detach(car_.id);
    if(!handle_||!n.free(handle_,car_.model)){
-    if(handle_&&!visuals.attach(car_.id,handle_,n.position(handle_)))n.forget(handle_);
+    if(handle_&&n.identity(handle_,car_.model)&&!visuals.attach(car_.id,handle_,n.position(handle_)))n.forget(handle_);
     handle_=0;client.send_host_car(car_.id,seq_,host_car_give_up,now);to(State::Idle,now);return Notice::Refused;}
    n.open(handle_);n.enter(handle_);to(State::Entering,now);poll();return Notice::Granted;}
   case State::Entering:{
-   if(local_car==handle_&&driving){to(State::Driving,now);poll();return Notice::None;}
+   if(local_car==handle_&&driving){if(!n.identity(handle_,car_.model)){handle_=0;to(State::Idle,now);return Notice::None;}to(State::Driving,now);poll();return Notice::None;}
    const bool late=older(now,std::chrono::milliseconds(7000));
    if(allowed&&!lost&&!late&&n.identity(handle_,car_.model)){poll();return Notice::None;}
    n.stop();client.send_host_car(car_.id,seq_,host_car_give_up,now);
@@ -60,8 +60,8 @@ public:
    if(!client.connected(now)){handle_=0;to(State::Idle,now);return Notice::None;} // the player keeps the car
    if(answer==host_car_taken)confirmed_=true;
    if(!confirmed_&&!older(now,std::chrono::milliseconds(5000)))poll();
-   if(local_car==handle_)return Notice::None;
    if(!n.identity(handle_,car_.model)){handle_=0;to(State::Idle,now);return Notice::None;}
+   if(local_car==handle_)return Notice::None;
    n.lock(handle_,true);to(State::Returning,now);return Notice::None;}
   case State::Returning:{
    if(!n.identity(handle_,car_.model)){handle_=0;to(State::Idle,now);return Notice::None;}

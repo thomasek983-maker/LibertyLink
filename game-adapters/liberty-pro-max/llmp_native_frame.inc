@@ -366,6 +366,11 @@ void LLMPNativeFrame(bool trainer_toggle,bool phone_network=false) {
     auto ped_car=[&](uint32_t ped){if(!B(IS_CHAR_IN_ANY_CAR,{ped}))return uint32_t(0);Wr32(Out(6),0);N(GET_CAR_CHAR_IS_USING,{ped,Out(6)});return OutVal(6);};
     auto exit_car=[&](uint32_t ped,Pose p){N(0x6A77506A,{ped,Bits(p.x),Bits(p.y),Bits(p.z)});};
     auto car_position=[&](uint32_t car){for(int j=0;j<4;j++)Wr32(Out(j),0);N(car_coords,{car,Out(0),Out(1),Out(2)});N(car_heading,{car,Out(3)});return Pose{Float(OutVal(0)),Float(OutVal(1)),Float(OutVal(2)),Float(OutVal(3))};};
+    static EntityPoolReader guest_vehicle_pool{entity_pools_1080.vehicles};
+    static AmbientVehicleAllocations guest_vehicle_allocations;
+    const auto guest_vehicle_cut=[&](){return guest_vehicle_pool.allocation_cut(LLMPGuestRead);};
+    const auto guest_vehicle_unchanged=[&](const EntityPoolCut& cut){return guest_vehicle_pool.unchanged(LLMPGuestRead,cut);};
+    guest_vehicle_allocations.prune(guest_vehicle_cut());
     auto parked_vehicle_position=[&](uint32_t h){
       if(!natives::Find(*g_c,car_coords)||!natives::Find(*g_c,car_heading))return Pose{Float(0x7fc00000u),0,0,0};
       for(int j=0;j<4;++j)Wr32(Out(j),0x7fc00000u);
@@ -374,7 +379,7 @@ void LLMPNativeFrame(bool trainer_toggle,bool phone_network=false) {
     };
     struct {std::function<bool()> natives;std::function<uint64_t(uint32_t)> scope;std::function<std::optional<uint32_t>(uint32_t)> driver;std::function<uint32_t(uint32_t,uint32_t)> make;std::function<bool(uint32_t)> streaming;std::function<uint32_t(uint32_t,uint32_t)> model;std::function<void(uint32_t)> prepare,drop;} traffic_driver_ops{
       []{for(uint32_t h:{0x2702274Du,0x22457083u,0x46531797u,0x0A3D60CEu,0x37C85316u,0x6A6B4F18u,uint32_t(IS_CHAR_IN_ANY_CAR),uint32_t(GET_CAR_CHAR_IS_USING),0x76247429u,uint32_t(SET_CHAR_INVINCIBLE),0x0E3B49BFu,0x67A42263u,0x5FF84497u})if(!natives::Find(*g_c,h))return false;return true;},
-      [&](uint32_t car)->uint64_t{if(!natives::Find(*g_c,car_exists)||!natives::Find(*g_c,car_model)||!B(car_exists,{car}))return 0;return parked_visuals.vehicle_scope(car,get_car_model(car),parked_vehicle_position(car));},
+      [&](uint32_t car)->uint64_t{if(!natives::Find(*g_c,car_exists)||!natives::Find(*g_c,car_model)||!B(car_exists,{car}))return 0;const auto model=get_car_model(car);const auto cut=guest_vehicle_cut();if(!guest_vehicle_allocations.verify(car,model,cut,now)||!guest_vehicle_unchanged(cut)){guest_vehicle_allocations.abandon(car);return 0;}const auto at=parked_vehicle_position(car);if(!guest_vehicle_unchanged(cut)){guest_vehicle_allocations.abandon(car);return 0;}return parked_visuals.vehicle_scope(car,model,at);},
       [](uint32_t car)->std::optional<uint32_t>{if(!natives::Find(*g_c,0x22457083u))return std::nullopt;Wr32(Out(6),0xffffffffu);N(0x22457083u,{car,Out(6)});const uint32_t d=OutVal(6);if(d==0xffffffffu)return std::nullopt;return d;},
       [](uint32_t car,uint32_t model)->uint32_t{
         if(!ordinary_ped_model_allowed(model)||!natives::Find(*g_c,is_ped)||!B(IS_MODEL_IN_CDIMAGE,{model})||!B(is_ped,{model}))return 0;
@@ -1377,36 +1382,56 @@ void LLMPNativeFrame(bool trainer_toggle,bool phone_network=false) {
       if(occupant==0xffffffffu||capacity>8u)return AmbientVehicleOccupancy::Unknown;
       return !occupant&&all_passenger_seats_free(capacity,[&](uint32_t seat){if(seat_free(h,seat))return true;const auto who=traffic_passenger_ops.occupant(h,uint8_t(seat+1));return who&&traffic_passengers.is(h,uint8_t(seat+1),*who,now,traffic_passenger_ops);})?AmbientVehicleOccupancy::Empty:AmbientVehicleOccupancy::Occupied;
     };
-    auto parked_vehicle_identity=[&](uint32_t h,uint32_t model){
+    auto parked_vehicle_raw_identity=[&](uint32_t h,uint32_t model){
       return h&&natives::Find(*g_c,car_exists)&&natives::Find(*g_c,car_model)&&B(car_exists,{h})&&get_car_model(h)==model&&
         !objective_visuals.uses_vehicle(h)&&!std::any_of(avatars.begin(),avatars.end(),[&](const auto& a){return a.car==h;});
+    };
+    auto parked_vehicle_identity=[&](uint32_t h,uint32_t model){
+      if(!parked_vehicle_raw_identity(h,model)){guest_vehicle_allocations.abandon(h);return false;}
+      const auto cut=guest_vehicle_cut();
+      if(!guest_vehicle_allocations.verify(h,model,cut,now)||!parked_vehicle_raw_identity(h,model)||!guest_vehicle_unchanged(cut)){guest_vehicle_allocations.abandon(h);return false;}
+      return true;
     };
     auto parked_vehicle_free=[&](uint32_t h,uint32_t model){
       return parked_vehicle_identity(h,model)&&natives::Find(*g_c,uint32_t(IS_CHAR_IN_ANY_CAR))&&natives::Find(*g_c,uint32_t(GET_CAR_CHAR_IS_USING))&&
         h!=local_car&&h!=CurrentCar()&&parked_vehicle_occupancy(h)==AmbientVehicleOccupancy::Empty;
     };
+    const auto borrowed_car_proven=[&](uint32_t h){return parked_vehicle_identity(h,guest_vehicle_allocations.model(h));};
     struct {std::function<bool(uint32_t,uint32_t)> identity,free;std::function<Pose(uint32_t)> position;std::function<void(uint32_t)> open,close,enter,forget;std::function<void()> stop;std::function<void(uint32_t,bool)> lock;std::function<void(uint32_t,Pose)> place;} guest_car_native{
       parked_vehicle_identity,parked_vehicle_free,parked_vehicle_position,
-      [&](uint32_t h){N(car_freeze,{h,0});N(car_collision,{h,1});N(SET_CAR_CAN_BE_DAMAGED,{h,1});if(natives::Find(*g_c,0x6702757Cu))N(0x6702757Cu,{h,1});},
-      [&](uint32_t h){N(car_freeze,{h,1});N(car_collision,{h,0});N(SET_CAR_CAN_BE_DAMAGED,{h,0});},
-      [&](uint32_t h){N(0x5BF03315u,{g.ped,h,6000});},
-      [&](uint32_t h){N(car_freeze,{h,0});N(car_collision,{h,1});N(SET_CAR_CAN_BE_DAMAGED,{h,1});if(natives::Find(*g_c,0x20C76FD1u)){Wr32(Out(4),h);N(0x20C76FD1u,{Out(4)});}},
+      [&](uint32_t h){if(!borrowed_car_proven(h))return;N(car_freeze,{h,0});if(!borrowed_car_proven(h))return;N(car_collision,{h,1});if(!borrowed_car_proven(h))return;N(SET_CAR_CAN_BE_DAMAGED,{h,1});if(!borrowed_car_proven(h))return;if(natives::Find(*g_c,0x6702757Cu))N(0x6702757Cu,{h,1});},
+      [&](uint32_t h){if(!parked_vehicle_free(h,guest_vehicle_allocations.model(h)))return;N(car_freeze,{h,1});if(!borrowed_car_proven(h))return;N(car_collision,{h,0});if(!borrowed_car_proven(h))return;N(SET_CAR_CAN_BE_DAMAGED,{h,0});},
+      [&](uint32_t h){if(!borrowed_car_proven(h))return;N(0x5BF03315u,{g.ped,h,6000});},
+      [&](uint32_t h){if(!borrowed_car_proven(h))return;N(car_freeze,{h,0});if(!borrowed_car_proven(h))return;N(car_collision,{h,1});if(!borrowed_car_proven(h))return;N(SET_CAR_CAN_BE_DAMAGED,{h,1});if(!borrowed_car_proven(h))return;if(natives::Find(*g_c,0x20C76FD1u)){Wr32(Out(4),h);N(0x20C76FD1u,{Out(4)});}guest_vehicle_allocations.abandon(h);},
       [&](){N(0x4AB470F3u,{g.ped});},
-      [&](uint32_t h,bool on){if(natives::Find(*g_c,0x6702757Cu))N(0x6702757Cu,{h,on?2u:1u});},
-      [&](uint32_t h,Pose p){N(car_move,{h,Bits(p.x),Bits(p.y),Bits(p.z)});N(SET_CAR_HEADING,{h,Bits(p.h)});}};
+      [&](uint32_t h,bool on){if(!borrowed_car_proven(h))return;if(!borrowed_car_proven(h))return;if(natives::Find(*g_c,0x6702757Cu))N(0x6702757Cu,{h,on?2u:1u});},
+      [&](uint32_t h,Pose p){if(!parked_vehicle_free(h,guest_vehicle_allocations.model(h)))return;N(car_move,{h,Bits(p.x),Bits(p.y),Bits(p.z)});if(!borrowed_car_proven(h))return;N(SET_CAR_HEADING,{h,Bits(p.h)});}};
     if(car_natives)parked_visuals.tick(ambient_vehicle_guest_allowed(parked_allowed&&connected,client.identity(),parked_story),parked_story.id,client.world_entities,now,
       [&](const WorldEntity& e)->AmbientVehicleAllocation{
         if(!vehicle_here(e.model))return {};
         if(!moving_traffic_record(e)&&!ambient_vehicle_sync_enabled())return {};
-        if(guest_car.waiting_for(e,guest_car_native))return {guest_car.readmit(e,guest_car_native),false};
+        if(guest_car.waiting_for(e,guest_car_native)){
+        const auto pending=guest_car.handle();if(guest_vehicle_allocations.blocked(e.id,pending))return {};
+        const auto h=guest_car.readmit(e,guest_car_native);if(!h)return {};
+        const auto cut=guest_vehicle_cut();if(!guest_vehicle_allocations.rebind(h,e.id,e.model,cut,now)||!guest_vehicle_unchanged(cut)){guest_vehicle_allocations.abandon(h);return {0,true};}
+        return {h,false};
+      }
+      if(!guest_vehicle_allocations.room()||guest_vehicle_allocations.blocked(e.id))return {};
         // A car of the guest's own traffic nearby does not block the host's: the
         // new handle is proven below, never taken from an area query.
         N(REQUEST_MODEL,{e.model});if(!B(HAS_MODEL_LOADED,{e.model}))return {};
+        const auto before=guest_vehicle_cut();if(!before.complete())return {};
         Wr32(Out(4),0);N(CREATE_CAR,{e.model,Bits(e.x),Bits(e.y),Bits(e.z),Out(4),replica_register_with_gta_network});const uint32_t h=OutVal(4);
         N(MARK_MODEL_AS_NO_LONGER_NEEDED,{e.model});
         if(!h)return {};
-        if(parked_visuals.uses(h)||!parked_vehicle_free(h,e.model)||!AmbientVehicleWitness::allocation_matches({e.x,e.y,e.z,e.heading},parked_vehicle_position(h))||!parked_vehicle_free(h,e.model))return {0,true};
-        N(car_freeze,{h,1});N(car_collision,{h,0});N(SET_CAR_CAN_BE_DAMAGED,{h,0});return {h,false};
+        const auto after=guest_vehicle_cut();
+        if(parked_visuals.uses(h)||!parked_vehicle_raw_identity(h,e.model)||!AmbientVehicleWitness::allocation_matches({e.x,e.y,e.z,e.heading},parked_vehicle_position(h))||
+          !guest_vehicle_unchanged(after)||!guest_vehicle_allocations.birth(e.id,h,e.model,before,after,now)){
+          guest_vehicle_allocations.uncertain_birth(e.id,h,before,after);return {0,true};}
+        if(!parked_vehicle_free(h,e.model)){guest_vehicle_allocations.abandon(h);return {0,true};}
+        N(car_freeze,{h,1});if(!parked_vehicle_free(h,e.model)){guest_vehicle_allocations.abandon(h);return {0,true};}
+        N(car_collision,{h,0});if(!parked_vehicle_free(h,e.model)){guest_vehicle_allocations.abandon(h);return {0,true};}
+        N(SET_CAR_CAN_BE_DAMAGED,{h,0});if(!parked_vehicle_free(h,e.model)){guest_vehicle_allocations.abandon(h);return {0,true};}return {h,false};
       },
       [&](uint32_t h,uint32_t model,AmbientVehicleWitness& witness){
         if(!parked_vehicle_identity(h,model)||!witness.matches(parked_vehicle_position(h))||!parked_vehicle_identity(h,model)){witness.abandon();return false;}
@@ -1424,7 +1449,9 @@ void LLMPNativeFrame(bool trainer_toggle,bool phone_network=false) {
           [&](uint32_t primary,uint32_t secondary){N(0x06441EAFu,{h,primary,secondary});},
           [&](float dirt){N(0x02A57428u,{h,Bits(dirt)});});
         if(!still_owned()){witness.abandon();return false;}
-        N(car_move,{h,Bits(e.x),Bits(e.y),Bits(e.z)});N(SET_CAR_HEADING,{h,Bits(e.heading)});
+        N(car_move,{h,Bits(e.x),Bits(e.y),Bits(e.z)});
+        if(!parked_vehicle_identity(h,e.model)||!witness.observe_move({e.x,e.y,e.z,e.heading},parked_vehicle_position(h))||!parked_vehicle_free(h,e.model)){witness.abandon();return false;}
+        N(SET_CAR_HEADING,{h,Bits(e.heading)});
         if(!parked_vehicle_identity(h,e.model)){witness.abandon();return false;}
         const bool here=witness.observe_move({e.x,e.y,e.z,e.heading},parked_vehicle_position(h));
         if(!here||!parked_vehicle_free(h,e.model)){witness.abandon();return false;}
@@ -1435,10 +1462,10 @@ void LLMPNativeFrame(bool trainer_toggle,bool phone_network=false) {
         return here; // credited only with readback at the record
       },
       [&](uint32_t h,uint32_t model,const AmbientVehicleWitness& witness){
-        TrafficDriverRelease release_driver{traffic_drivers,h};TrafficPassengerRelease release_passengers{traffic_passengers,h};
+        AmbientVehicleReleaseGuard release_vehicle{guest_vehicle_allocations,h};TrafficDriverRelease release_driver{traffic_drivers,h};TrafficPassengerRelease release_passengers{traffic_passengers,h};
         if(!parked_vehicle_identity(h,model)||!witness.matches(parked_vehicle_position(h))||!parked_vehicle_identity(h,model))return;
         const auto occupancy=parked_vehicle_occupancy(h);if(occupancy==AmbientVehicleOccupancy::Unknown||!parked_vehicle_identity(h,model))return;
-        if(occupancy==AmbientVehicleOccupancy::Occupied){N(car_freeze,{h,0});N(car_collision,{h,1});N(SET_CAR_CAN_BE_DAMAGED,{h,1});return;}
+        if(occupancy==AmbientVehicleOccupancy::Occupied){const auto same=[&](){return parked_vehicle_identity(h,model)&&witness.matches(parked_vehicle_position(h));};if(!same())return;N(car_freeze,{h,0});if(!same())return;N(car_collision,{h,1});if(!same())return;N(SET_CAR_CAN_BE_DAMAGED,{h,1});return;}
         traffic_passengers.leave(h,now,traffic_passenger_ops);traffic_drivers.leave(h,now,traffic_driver_ops);
         if(!parked_vehicle_free(h,model)||!witness.matches(parked_vehicle_position(h)))return;
         Wr32(Out(4),h);N(delete_car,{Out(4)});

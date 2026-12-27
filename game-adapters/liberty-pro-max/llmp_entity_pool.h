@@ -83,12 +83,17 @@ public:
  // Read-only membership for a newly allocated guest ped. This does not claim
  // all slots pass native existence: caller validates only the independently
  // returned local witness and target, and rechecks the full cut afterwards.
- template<class Read> EntityPoolCut memory_cut(Read read,uint32_t witness)const{
+ // Unwitnessed before-allocation cut, usable only as one half of a birth
+ // proof paired with the independently returned, native-validated new handle.
+ template<class Read> EntityPoolCut allocation_cut(Read read)const{
   EntityPoolCut c;c.failure=load(read,variable_,c);if(!c.complete())return c;
   const auto fail=[&](PoolFailure f){c.failure=f;c.handles.clear();return c;};
   for(uint32_t slot=0;slot<c.count;++slot){const uint8_t flag=c.slots[slot];if(flag&0x80)continue;if(!flag)return fail(PoolFailure::Generation);c.handles.push_back(slot<<8|flag);}
   if(c.handles.size()!=c.used)return fail(PoolFailure::UsedCount);
-  if(!witness||witness==0xffffffffu||!c.contains(witness))return fail(PoolFailure::WitnessMissing);
+  return c;
+ }
+ template<class Read> EntityPoolCut memory_cut(Read read,uint32_t witness)const{
+  auto c=allocation_cut(read);if(c.complete()&&(!witness||witness==0xffffffffu||!c.contains(witness))){c.failure=PoolFailure::WitnessMissing;c.handles.clear();}
   return c;
  }
  static EntityPoolLayout identity(const EntityPoolCut& c){return c.complete()?layout(c):EntityPoolLayout{};}

@@ -28,7 +28,7 @@ PURE=(
     'community_menu_test','mac_community_frame_test','native_host_world_test','native_entity_pool_test','ambient_nearest_test','host_world_publisher_test','qa_flags_test','guest_population_test','remote_vehicle_wire_test','traffic_drivers_test','traffic_passengers_test','host_ped_vitality_test','llv2_exact_replica_regression','environment_verified_age_test','ambient_ped_health_witness_test','ambient_ped_quarantine_test','host_world_status_reorder_test','host_seat_roster_integrity_test',
 )
 NETWORK=(
-    'relay_mission_cue_integration','relay_host_visual_ped_integration','relay_mission_route_integration','relay_mission_checkpoint_reorder_integration','relay_mission_coordinates_integration','relay_mission_coordinate_reorder_integration','relay_mission_coordinate_age_integration',
+    'relay_mission_cue_integration','relay_host_visual_ped_integration','relay_mission_route_integration','relay_mission_route_order_age_integration','relay_mission_checkpoint_reorder_integration','relay_mission_coordinates_integration','relay_mission_coordinate_reorder_integration','relay_mission_coordinate_age_integration',
     'relay_mission_result_integration','relay_mission_result_expiry_integration','relay_mission_actors_integration','relay_mission_actor_reorder_integration','relay_mission_actor_age_integration','relay_mission_vehicle_seats_integration',
     'relay_mission_hits_integration','relay_verified_mission_hits_integration','online_modules_client_test','host_permissions_client_test',
     'cops_robbers_client_test','relay_scene_camera_integration','relay_scene_camera_age_integration','vip_convoy_client_test',
@@ -157,10 +157,17 @@ def main():
             subprocess.run(['go','build','-trimpath','-o',str(relay),'.'],cwd=ROOT/'dedicated-server',check=True,timeout=180)
         results=[]
         with concurrent.futures.ThreadPoolExecutor(max_workers=args.jobs) as pool:
-            futures=[pool.submit(test_fixture,case,compiler,relay,work) for case in cases if case!='native_named_discovery_test']
+            futures=[pool.submit(test_fixture,case,compiler,relay,work) for case in cases if case!='native_named_discovery_test' and not case.endswith('_age_integration')]
             for future in concurrent.futures.as_completed(futures):
                 result=future.result();results.append(result)
                 print(('PASS' if result['passed'] else 'FAIL'),result['name'],flush=True)
+                if not result['passed']:print(result['error'],result['log'],flush=True)
+        # These measure ages against peer leases of three seconds. Compilers running
+        # beside them stretched their sleeps past that on a hosted Mac.
+        for case in cases:
+            if case.endswith('_age_integration'):
+                result=test_fixture(case,compiler,relay,work);results.append(result)
+                print(('PASS' if result['passed'] else 'FAIL'),case,flush=True)
                 if not result['passed']:print(result['error'],result['log'],flush=True)
         # The named Browser cross-language test uses the real discovery port.
         # Run it after the parallel native fixtures to avoid cross-test UDP traffic.

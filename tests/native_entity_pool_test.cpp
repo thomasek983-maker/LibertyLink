@@ -69,6 +69,30 @@ int main(){
  }
  // An object range that would wrap the 32-bit space is not a pool.
  p.objects=0xfffff000u;p.sync();assert(reader.enumerate(read,all,{me}).failure==PoolFailure::Header);p.objects=0x03000000;p.sync();
+ // An empty before-cut is only allocation evidence after a newly returned
+ // native handle is proved in the same layout. A pre-existing same handle
+ // is never a birth, even if its model and pose happen to match.
+ {Pool v;v.sync();auto vread=[&](uint32_t x,uint8_t* out,uint32_t n){return v.mem.read(x,out,n);};
+  EntityPoolReader vr(v.var);AmbientVehicleAllocations registry;const auto t=Clock::now();
+  const auto empty=vr.allocation_cut(vread);assert(empty.complete()&&empty.handles.empty());
+  assert(vr.memory_cut(vread,0).failure==PoolFailure::WitnessMissing);
+  const auto original=v.live(2,7);auto current=vr.memory_cut(vread,original);assert(current.complete());
+  assert(registry.birth(1,original,123,empty,current,t));
+  assert(!registry.birth(2,original,123,current,current,t));
+  registry.uncertain_birth(2,original,current,current);assert(registry.blocked(2)&&registry.model(original)==123);
+  assert(registry.verify(original,123,current,t+std::chrono::milliseconds(100)));
+  // A different network record intentionally readmitted on the same live
+  // generation replaces its record identity (never creates another car).
+  assert(registry.rebind(original,3,123,current,t+std::chrono::milliseconds(150)));
+  assert(!registry.blocked(1)&&registry.blocked(3)&&registry.blocked(2));
+  assert(!registry.verify(original,123,current,t+std::chrono::milliseconds(500)));
+  assert(!registry.verify(original,123,current,t+std::chrono::milliseconds(501)));
+  assert(registry.blocked(3));v.free(2);auto absent=vr.allocation_cut(vread);registry.prune(absent);
+  assert(!registry.blocked(2)&&!registry.blocked(3)&&!registry.model(original));
+  const auto next=v.live(2,8);auto after=vr.memory_cut(vread,next);assert(registry.birth(4,next,123,absent,after,t+std::chrono::milliseconds(600)));
+  v.header=0x06000000;v.sync();const auto replaced=vr.memory_cut(vread,next);assert(!registry.verify(next,123,replaced,t+std::chrono::milliseconds(650)));
+  registry.prune(replaced);assert(!registry.blocked(4));
+ }
  for(auto f:{PoolFailure::None,PoolFailure::Changed})assert(pool_failure_name(f)[0]);
  std::puts("Engine pool enumeration: completeness, witness, generation, recheck and fail-closed cases PASS");
 }

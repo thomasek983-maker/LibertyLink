@@ -17,6 +17,7 @@ type routeSample struct {
 	verified          bool
 	candidate         byte
 	candidateRevision uint32
+	ageReply bool
 }
 type hostMissionRoute struct {
 	routeSample
@@ -27,7 +28,8 @@ type hostMissionRoute struct {
 
 func parseMissionRoute(b []byte) (routeSample, bool) {
 	var s routeSample
-	verified := len(b) == missionRouteVerifiedSize && string(b[:8]) == "LLS6UP01"
+	s.ageReply = len(b) == missionRouteVerifiedSize && string(b[:8]) == "LLS6UP02"
+	verified := s.ageReply || len(b) == missionRouteVerifiedSize && string(b[:8]) == "LLS6UP01"
 	if !verified && (len(b) != missionRouteSize || string(b[:8]) != "LLS6UP00") {
 		return s, false
 	}
@@ -94,13 +96,26 @@ func applyMissionRoute(r *hostMissionRoute, h storyHost, p nativePeer, s routeSa
 }
 func applyVerifiedMissionRoute(r *hostMissionRoute, h storyHost, m hostMissionCandidate, p nativePeer, s routeSample, now time.Time) bool {
 	syncVerifiedMissionRoute(r, h, m, now)
-	if !h.active || h.id == 0 || h.id != p.id || s.id != p.id || s.epoch != h.epoch || p.address == nil || p.address.String() != h.endpoint || now.Sub(h.seen) > nativeTTL || now.Sub(p.seen) > nativeTTL {
+	if !h.active || h.id == 0 || h.id != p.id || s.id != p.id || s.epoch != h.epoch || p.address == nil || p.address.String() != h.endpoint || now.Before(h.seen) || now.Before(p.seen) || now.Sub(h.seen) > nativeTTL || now.Sub(p.seen) > nativeTTL {
 		return false
 	}
-	if (r.verified && !s.verified) || (r.sequenceSeen && (!nativeNewer(s.seq, r.seq) || now.Sub(r.seen) < 250*time.Millisecond)) {
-		return false
-	}
+	// Validate before consuming a sequence, including direct callers.
+	if s.verified && (s.seq == 0 || s.candidate > maxMissionCandidate || (s.present && (s.candidate == 0 || s.candidateRevision == 0)) || (!s.present && (s.candidate != 0 || s.candidateRevision != 0))) { return false }
+	for _,v:=range s.xyz { if math.IsNaN(float64(v))||math.IsInf(float64(v),0)||math.Abs(float64(v))>10000||(!s.present&&v!=0){return false} }
+	if (r.verified && !s.verified) || (r.sequenceSeen && !nativeNewer(s.seq, r.seq)) { return false }
 	matches := routeCandidateMatches(s, h, m, now)
+	if r.sequenceSeen && now.Sub(r.seen)<250*time.Millisecond {
+		if !s.verified { return false } // retain old legacy throttling/ordering behavior
+		// A validated newer verified observation is the watermark even if
+		// publication is throttled. Retire changed/cleared destinations now;
+		// an unchanged heartbeat must not refresh the original source age.
+		r.seq=s.seq
+		upgrade:=!r.verified
+		if upgrade || (r.present&&(!matches||!s.present||s.xyz!=r.xyz||s.candidate!=r.candidate||s.candidateRevision!=r.candidateRevision)) {
+			r.verified=true;r.present=false;r.xyz=[3]float32{};r.candidate=0;r.candidateRevision=0;r.advance()
+		}
+		return false
+	}
 	if !matches {
 		s.present = false
 		s.xyz = [3]float32{}
@@ -147,4 +162,20 @@ func verifiedMissionRoutePacket(r hostMissionRoute) []byte {
 		binary.BigEndian.PutUint32(b[40:44], r.candidateRevision)
 	}
 	return b
+}
+
+// UP02 preserves the verified uplink. DN02 echoes member/sequence and
+// includes ceil age of the relay's last accepted verified observation.
+// Aged route guides use the same 1500ms bound as the native marker.
+func agedMissionRoutePacket(r hostMissionRoute,requester uint64,request uint32,now time.Time)[]byte{
+ age:=uint16(0)
+ if r.present{
+  elapsed:=now.Sub(r.seen)
+  if !r.verified||r.seen.IsZero()||elapsed<0||elapsed>=1500*time.Millisecond{r.present=false;r.xyz=[3]float32{};r.candidate=0;r.candidateRevision=0}else{
+   age=uint16((elapsed+time.Millisecond-1)/time.Millisecond)
+   if age>=1500{r.present=false;r.xyz=[3]float32{};r.candidate=0;r.candidateRevision=0;age=0}
+  }
+ }
+ verified:=verifiedMissionRoutePacket(r);b:=make([]byte,len(verified)+12);copy(b[:44],verified);copy(b,"LLS6DN02")
+ binary.BigEndian.PutUint16(b[26:28],age);binary.BigEndian.PutUint32(b[44:48],request);binary.BigEndian.PutUint64(b[48:56],requester);return b
 }

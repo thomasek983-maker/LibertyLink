@@ -11,13 +11,17 @@
 using namespace llmp_native;
 struct Car {uint32_t model;Pose p;uint32_t driver=0;bool frozen=false,locked=false;};
 struct Game {std::map<uint32_t,Car> cars;uint32_t next=1000;unsigned made=0,deleted=0;
- bool identity(uint32_t h,uint32_t m){return cars.count(h)&&cars[h].model==m;}
+ AmbientVehicleAllocations allocation;Clock::time_point now{};bool guarded=false;
+ EntityPoolCut cut()const{EntityPoolCut c{};c.failure=PoolFailure::None;c.pool=0x10000;c.objects=0x20000;c.flags=0x30000;c.count=100;c.entry=256;for(auto& it:cars)c.handles.push_back(it.first);c.used=uint32_t(c.handles.size());return c;}
+ void frame(Clock::time_point t){now=t;allocation.prune(cut());}
+ bool identity(uint32_t h,uint32_t m){return cars.count(h)&&cars[h].model==m&&(!guarded||allocation.verify(h,m,cut(),now));}
+ void authorized(uint32_t h){if(guarded)assert(identity(h,cars.at(h).model));}
  bool free(uint32_t h,uint32_t m){return identity(h,m)&&!cars[h].driver;}
  Pose position(uint32_t h){return cars.at(h).p;}
- void open(uint32_t h){cars[h].frozen=cars[h].locked=false;}void close(uint32_t h){cars[h].frozen=true;}
- uint32_t entering=0;void enter(uint32_t h){entering=h;}void stop(){entering=0;}
- void lock(uint32_t h,bool on){cars[h].locked=on;}void place(uint32_t h,Pose p){cars[h].p=p;}
- unsigned forgotten=0;void forget(uint32_t h){cars[h].frozen=false;++forgotten;}
+ void open(uint32_t h){authorized(h);cars[h].frozen=cars[h].locked=false;}void close(uint32_t h){authorized(h);cars[h].frozen=true;}
+ uint32_t entering=0;void enter(uint32_t h){authorized(h);entering=h;}void stop(){entering=0;}
+ void lock(uint32_t h,bool on){authorized(h);cars[h].locked=on;}void place(uint32_t h,Pose p){authorized(h);cars[h].p=p;}
+ unsigned forgotten=0;void forget(uint32_t h){authorized(h);cars[h].frozen=false;allocation.abandon(h);++forgotten;}
 };
 int main(int argc,char** argv){if(argc!=2)return 2;const unsigned port=unsigned(std::strtoul(argv[1],nullptr,10));if(port<1024||port==27890)return 2;
 #ifndef _WIN32
@@ -27,7 +31,7 @@ int main(int argc,char** argv){if(argc!=2)return 2;const unsigned port=unsigned(
 #endif
  const uint32_t futo=model_hash("futo"),kind=car_id(futo),me=1,body=2; // body: guest's ped in the host's game
  assert(kind);
- Client host,guest;Game H,G;HostWorldPublisher pub;HostCarGrants grants;GuestCarTake take;AmbientVehicleVisuals visuals;
+ Client host,guest;Game H,G;G.guarded=true;HostWorldPublisher pub;HostCarGrants grants;GuestCarTake take;AmbientVehicleVisuals visuals;
  Pose hp{100,100,5,0},gp{104,100,5,0};uint32_t local_car=0,given=0;bool key=false,net=true,host_available=true;unsigned host_made=0;
  H.cars[7]={futo,{106,101,5,90}};H.cars[8]={futo,{160,101,5,90}};
  GuestCarTake::Notice said{},last{};unsigned boards=0;
@@ -45,14 +49,19 @@ int main(int argc,char** argv){if(argc!=2)return 2;const unsigned port=unsigned(
    if(given)H.cars[given].p={r->goal.x,r->goal.y,r->goal.z,r->goal.h};
   }else if(given&&(!r||!r->goal.car)){H.cars[given].driver=0;given=0;} // borrowed: left standing, never deleted
   if(!net)return;
+  G.frame(now);
   Pose pose=gp;if(local_car){pose=G.cars[local_car].p;pose.car=kind;pose.owner=guest.identity();}
   guest.tick(pose,now,"127.0.0.1",port);guest.send_story_sample(false,now);
   visuals.focus(gp);visuals.members(guest.host_world_members(now));
   visuals.tick(guest.connected(now),host.identity(),guest.world_entities,now,
-   [&](const WorldEntity& e)->AmbientVehicleAllocation{if(take.waiting_for(e,G))return {take.readmit(e,G),false};const auto h=++G.next;G.cars[h]={e.model,{e.x,e.y,e.z,e.heading}};++G.made;return {h,false};},
+   [&](const WorldEntity& e)->AmbientVehicleAllocation{
+     if(take.waiting_for(e,G)){const auto h=take.readmit(e,G);if(!h)return {};assert(G.allocation.rebind(h,e.id,e.model,G.cut(),now));return {h,false};}
+     if(G.allocation.blocked(e.id))return {};
+     const auto before=G.cut();const auto h=++G.next;G.cars[h]={e.model,{e.x,e.y,e.z,e.heading}};++G.made;
+     assert(G.allocation.birth(e.id,h,e.model,before,G.cut(),now));return {h,false};},
    [&](uint32_t h,uint32_t m,AmbientVehicleWitness& w){return G.free(h,m)&&w.matches(G.position(h));},
    [&](uint32_t h,const WorldEntity& e,AmbientVehicleWitness& w)->bool{G.place(h,{e.x,e.y,e.z,e.heading});return w.observe_move({e.x,e.y,e.z,e.heading},G.position(h));},
-   [&](uint32_t h,uint32_t m,const AmbientVehicleWitness&){if(G.free(h,m)){G.cars.erase(h);++G.deleted;}});
+   [&](uint32_t h,uint32_t m,const AmbientVehicleWitness&){if(G.free(h,m)){G.cars.erase(h);++G.deleted;}G.allocation.abandon(h);});
   last=take.tick(guest,visuals,G,guest.connected(now),key,local_car,local_car!=0,gp,now);key=false;if(last!=GuestCarTake::Notice::None)said=last;
  };
  auto until=[&](auto ok,int ms=6000){const auto end=Clock::now()+std::chrono::milliseconds(ms);while(Clock::now()<end){frame(Clock::now());if(ok())return true;std::this_thread::sleep_for(std::chrono::milliseconds(8));}return false;};
