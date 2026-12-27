@@ -182,6 +182,22 @@ void LLMPPeerRadarRetryClear(){
  if(!LLMPPeerRadarProofReady()){peer_radar_reset_pending=radar.pending_clear();return;}
  radar.retry_clear(LLMPPeerRadarRemove,LLMPPeerRadarExists,LLMPPeerRadarMatches);peer_radar_reset_pending=radar.pending_clear();if(radar.empty())LLMPPeerRadarTypes().clear();
 }
+// Pause menu or cutscene, called where natives can be read (g_c is set).
+void LLMPSessionKeepAlive(){
+ if(!llmp_native::enabled())return;
+ const auto now=llmp_native::Clock::now();std::optional<bool> mission;
+ if(natives::Find(*g_c,0x2BC64736u))mission=B(0x2BC64736u,{});
+ LLMPNativeClient().keep_alive(mission,mission&&*mission?llmp_native::mission_observation().candidate(true,now):0,now);
+}
+// RunTrainer leaves before its own guest stack frame while a cutscene plays.
+// Same registers, scratch area and conditions, for the two reads above only.
+void LLMPCutsceneKeepAlive(Ctx& c){
+ if(!llmp_native::enabled()||!Strings())return;
+ const uint32_t eax=c.eax,ebx=c.ebx,ecx=c.ecx,edx=c.edx,esi=c.esi,edi=c.edi,ebp=c.ebp,esp=c.esp;
+ c.esp-=kSize+0x40;const uint32_t base=uint32_t(c.esp)&~0xFu;c.esp=base;g_c=&c;g_base=base;
+ LLMPSessionKeepAlive();
+ c.eax=eax;c.ebx=ebx;c.ecx=ecx;c.edx=edx;c.esi=esi;c.edi=edi;c.ebp=ebp;c.esp=esp;
+}
 void LLMPEnvironmentSuspend(){
  llmp_native::guest_mission_visual_gate().suspend();
  if(!llmp_native::enabled())return;

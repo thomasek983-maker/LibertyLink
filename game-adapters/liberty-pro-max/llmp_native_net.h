@@ -3228,7 +3228,7 @@ class Client {
  WorldChunkWindow snapshot_window;Clock::time_point parked_appearance_cap_seen{};bool parked_appearance_cap_batch=false;
  HostStoryState host_story{};StorySampleQueue story_samples_{};RelayIncarnation relay_incarnation_{};
  HostWorldObservation host_world_{};uint32_t host_world_request_=0,host_world_upload_seq_=0;Clock::time_point host_world_polled_{},host_world_uploaded_{};
- Clock::time_point vehicle_identity_{},vehicle_identity_asked_{};uint32_t relay_features_=0;
+ Pose held_pose_{std::nanf(""),0,0,0};Clock::time_point vehicle_identity_{},vehicle_identity_asked_{};uint32_t relay_features_=0;
  HostWorldReceipts host_world_receipts_{};Clock::time_point host_world_acked_{};uint32_t host_world_ack_seq_=0;
  std::array<HostCarClaim,8> host_cars_{};uint32_t host_car_seq_=0;
  // Complete LLW1 snapshots (every chunk received) and their relay bindings,
@@ -3914,9 +3914,20 @@ public:
   }
   world_sent=now;
  }
+ // The game is running but not playing: pause menu or cutscene. Holds a live
+ // session at the last real position and passes on the mission state read just
+ // now, so the host does not vanish and its attempt keeps its epoch. Nothing
+ // observed about bodies, people, vehicles or objectives is sent; their own
+ // short lifetimes end as before. Never opens or reopens a connection.
+ void keep_alive(std::optional<bool> mission,uint8_t candidate,Clock::time_point now){
+  if(fd==invalid||!own||!connected(now)||!valid(held_pose_))return;
+  observe_mission_participation(false,now);tick(held_pose_,now);
+  if(mission){send_story_sample(*mission,now);send_mission_candidate(*mission?candidate:0,now);}
+ }
  void tick(Pose p,Clock::time_point now=Clock::now(),const char* host=nullptr,unsigned explicit_port=0){
   using namespace std::chrono;
   if(kicked_)return;
+  if(valid(p))held_pose_=p;
   chat_.expire(now);social_.expire(now);
   restrict_mission_actor_candidate(host_actors,story(now),host_mission_candidate,now);
   for(auto& q:peers)if(q.id&&now-q.seen>seconds(3))q={};

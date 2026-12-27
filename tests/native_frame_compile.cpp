@@ -10,7 +10,8 @@
 #include <string>
 namespace recomp {std::atomic<int> g_key_down[256];}
 namespace llmp_community {bool requested(){return false;}}
-struct Ctx{};
+struct Ctx{uint32_t eax=1,ebx=2,ecx=3,edx=4,esi=5,edi=6,ebp=7,esp=0x10000;bool operator==(const Ctx&)const=default;};
+uint32_t g_base=0;constexpr uint32_t kSize=0x400;bool Strings(){return true;}
 Ctx ctx;Ctx* g_c=&ctx;
 #include "../game-adapters/liberty-pro-max/llmp_host_car.h"
 struct {uint32_t ped=0,player=0;bool menu=false;int weather=-1;std::string loading;} g;
@@ -32,4 +33,6 @@ void Rect(float,float,float,float,unsigned,unsigned,unsigned,unsigned){}
 void Text(float,float,const std::string&,float,unsigned,unsigned,unsigned){}
 enum:uint32_t {GET_CHAR_HEADING=1,IS_MODEL_IN_CDIMAGE,REQUEST_MODEL,HAS_MODEL_LOADED,MARK_MODEL_AS_NO_LONGER_NEEDED,SET_CHAR_INVINCIBLE,CREATE_CAR,SET_CAR_HEADING,WARP_CHAR_INTO_CAR,SET_CAR_CAN_BE_DAMAGED,IS_CHAR_IN_ANY_CAR,GET_CAR_CHAR_IS_USING,GET_PLAYER_CHAR=0x511454A9u};
 #include "../game-adapters/liberty-pro-max/llmp_native_frame.inc"
-int main(){LLMPNativeFrame(false);LLMPNativeFrame(true);}
+int main(){LLMPNativeFrame(false);LLMPNativeFrame(true);
+ // A cutscene leaves every guest register as it was.
+ const Ctx before=ctx;LLMPCutsceneKeepAlive(ctx);LLMPSessionKeepAlive();return ctx==before?0:1;}

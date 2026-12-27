@@ -736,6 +736,14 @@ static llmp_native::EntityPoolAddresses windows_entity_pools(){
   return value;
 }
 
+static llmp_native::Client*& session_client(){static llmp_native::Client* client=nullptr;return client;}
+// The pause menu is open. If the engine still runs main's WAIT there, the
+// session stays; otherwise nothing calls this and it expires as before.
+void llmp_native_keep_alive(){
+  using namespace llmp_native;auto* client=session_client();if(!client||llmp_community_requested())return;
+  const auto now=Clock::now();std::optional<bool> mission;if(n::handler(0x2BC64736u))mission=n::invoke<bool>(0x2BC64736u);
+  client->keep_alive(mission,mission&&*mission?mission_observation().candidate(true,now):0,now);
+}
 void llmp_native_tick() {
   using namespace llmp_native;
   static MirrorRehearsal mirror_rehearsal;
@@ -759,7 +767,7 @@ void llmp_native_tick() {
   static bool armed=false, direct_key=true;
   static unsigned playable_frames=0;
   static Menu menu;
-  static Client client;
+  static Client client;session_client()=&client;
   static PeerPlayerMarkers peer_map;
   static bool peer_radar_pending=false;
   auto proof_ready=[](){return n::available()&&n::handler(0x590A6FF4u)&&n::handler(0x59B425DAu)&&n::handler(0x4C1E75DBu)&&n::handler(0x7BBF3625u)&&n::handler(0x6A9E5CE5u)&&n::handler(0x1B731C3Fu);};

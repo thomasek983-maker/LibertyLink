@@ -227,7 +227,7 @@ void f_00625750(Ctx& c) {''')
         s=once(s,'if (Pressed(VK_'+key+'))','if ('+key.lower()+')')
     s=once(s,'if (!g.ped) return;\n  MenuFrame();\n  if (!g.menu) QuickKeys();','if (!g.ped) { LLMPEnvironmentSuspend(); llmp_native::suspend_minigames(); return; }\n  const bool trainer_toggle=Pressed(VK_F4);\n  bool multiplayer_open=false;\n  if (llmp_native::enabled()) { LLMPNativeFrame(trainer_toggle,phone_network); multiplayer_open=llmp_native::multiplayer_menu_open; } else { llmp_native::trainer_network_active=false; LLMPMiniGamesOfflineFrame(trainer_toggle); }\n  multiplayer_open=multiplayer_open||llmp_native::minigame_menu_open||llmp_native::minigame_input_owned;\n  MenuFrame(trainer_toggle,!multiplayer_open);\n  QuickKeys(!g.menu&&!multiplayer_open&&!trainer_toggle);\n  if (multiplayer_open) return;')
     s=once(s,'if (!CallGuest(c, kFindPlayerPed, {})) return;','if (!CallGuest(c, kFindPlayerPed, {})) { LLMPEnvironmentSuspend(); llmp_native::suspend_minigames(); return; }')
-    s=once(s,'if (CallGuest(c, natives::kCutsceneRunning, {}) & 0xFF) return;','if (CallGuest(c, natives::kCutsceneRunning, {}) & 0xFF) { LLMPEnvironmentSuspend(); llmp_native::suspend_minigames(); return; }')
+    s=once(s,'if (CallGuest(c, natives::kCutsceneRunning, {}) & 0xFF) return;','if (CallGuest(c, natives::kCutsceneRunning, {}) & 0xFF) { LLMPEnvironmentSuspend(); LLMPCutsceneKeepAlive(c); llmp_native::suspend_minigames(); return; }')
     s=once(s,'if (!Strings()) return;','if (!Strings()) { LLMPEnvironmentSuspend(); return; }')
     s=once(s,'if (!B(IS_PAUSE_MENU_ACTIVE, {})) Frame();','if (!B(IS_PAUSE_MENU_ACTIVE, {})) Frame(); else LLMPEnvironmentSuspend();')
     s=once(s,'PutString(at, s, kLineSize);','PutString(at, llmp_native::ui_text(s), kLineSize);')
@@ -360,7 +360,7 @@ def transform_community_frame(source):
     source=once(source,'if (!CallGuest(c, kFindPlayerPed, {})) {','if (!CallGuest(c, kFindPlayerPed, {})) { if(llmp_community::requested()){llmp_community::mailbox().suspend();return;}')
     source=once(source,'if (CallGuest(c, natives::kCutsceneRunning, {}) & 0xFF) {','if (CallGuest(c, natives::kCutsceneRunning, {}) & 0xFF) { if(llmp_community::requested()){llmp_community::mailbox().suspend();return;}')
     source=once(source,'if (!Strings()) {','if (!Strings()) { if(llmp_community::requested()){llmp_community::mailbox().suspend();return;}')
-    source=once(source,'else LLMPEnvironmentSuspend();','else { if(llmp_community::requested())llmp_community::mailbox().suspend();else LLMPEnvironmentSuspend(); }')
+    source=once(source,'else LLMPEnvironmentSuspend();','else { if(llmp_community::requested())llmp_community::mailbox().suspend();else { LLMPEnvironmentSuspend();LLMPSessionKeepAlive(); } }')
     source=once(source,"if (On() && g.menu) Wr32(Rd32(ctx), 0);","if (!llmp_community::requested() && On() && g.menu) Wr32(Rd32(ctx), 0);")
     return source
 

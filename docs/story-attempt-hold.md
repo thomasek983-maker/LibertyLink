@@ -28,3 +28,26 @@ Not covered: a mission reloaded from a save, scripts outside the audited
 catalogue, and whether the real game keeps the same blips through its own
 pause and cutscenes. That needs the story test described in
 `STORY-QA-PREFLIGHT.md`; no switch or launcher default changed.
+
+# The session outlives the pause menu and cutscenes
+
+On the Mac the game hook returned before any network work while a cutscene
+played or the pause menu was open. After three seconds the relay dropped the
+player: the host vanished, the story got a new epoch and the shared world ended.
+Mission cutscenes are much longer than that.
+
+`Client::keep_alive` now holds an already connected session at the last real
+position. It sends the mission flag read in that very frame and the candidate
+the script hook still reports, so a mission that really ends or restarts inside
+a cutscene is passed on. If the flag cannot be read, nothing is claimed and the
+host's authority expires as before. No body, people, vehicles, seats, objectives,
+camera or environment are sent; each ends after its own short lifetime, the body
+is marked stale by the relay, and hits and pickups are refused. It never opens
+or reopens a connection.
+
+Mac calls it in both states; Windows never stopped during cutscenes and calls it
+in the pause menu, which only helps if the engine still runs main's WAIT there –
+unverified. A loading screen without a player ped, a minimised game that stops
+its frames, and a crash still disconnect after three seconds.
+`tests/session_keep_alive_integration.cpp` holds the state for five seconds with
+real clients and relay.
