@@ -20,7 +20,7 @@ int main(int argc,char** argv){
   auto frame=[&](std::chrono::milliseconds d){t+=d;const auto a=at.frame(true,local,terminal,m.launch_witness());const bool ok=online&&local&&!terminal;
    o.frame(7,h,ok,cand,rev,t,a);shown_route=route.frame(ok,h,cand,rev,t,a);point.frame(ok,h,cand,rev,t,a);got=o.snapshot(cand,actor);people=got.size();points=point.snapshot(read).size();};
   auto all=[&]{return people==2&&points==1&&shown_route==31;};auto none=[&]{return !people&&!points&&!shown_route;};
-  auto make=[&](uint32_t thread){const auto w=m.launch_witness();o.observe("roman1",ActorPed,10,20,t,w,thread);o.observe("ROMAN1",ActorCar,11,21,t,w,thread);point.observe("roman1",30,{50,60,5,0},t,w);route.observe("roman1",31,true,t,w);};
+  auto make=[&](uint32_t thread){const auto w=m.launch_witness();o.observe("roman1",ActorPed,10,20,t,w,thread);o.observe("ROMAN1",ActorCar,11,21,t,w,thread);point.observe("roman1",30,{50,60,5,0},t,w,thread);route.observe("roman1",31,true,t,w,thread);};
   frame(10ms);assert(m.launched("main","roman1",8,t));make(8);frame(10ms);assert(none());
   // Created long before the relay confirms the attempt: visual only.
   local=true;frame(4000ms);h={7,10,true,t};cand=1;frame(4000ms);assert(none());rev=5;frame(10ms);assert(all()&&!o.reference(got[0].serial,1,t).entity);
@@ -32,10 +32,17 @@ int main(int argc,char** argv){
   online=true;h.epoch=12;rev=9;frame(5000ms);assert(people==2&&points==1&&shown_route==31);
   // Not the mission's own thread, another script, or a recycled blip.
   o.observe("roman1",ActorPed,13,23,t+900ms,m.launch_witness(),9);o.observe("other",ActorPed,14,22,t,m.launch_witness(),8);frame(16ms);assert(people==1);
-  route.observe("other",40,true,t,m.launch_witness());frame(16ms);assert(!shown_route);
+  route.observe("other",40,true,t,m.launch_witness(),8);frame(16ms);assert(!shown_route);
+  // The same script name is not proof of the launched thread; unknown caller
+  // identity similarly cannot add to a held attempt, even under live authority.
+  auto w=m.launch_witness();o.observe("roman1",ActorPed,15,24,t,w,0);point.observe("roman1",32,{50,60,5,0},t,w,0);frame(16ms);assert(people==1&&points==1);
+  online=false;frame(16ms);assert(none());o.observe("roman1",ActorPed,16,25,t,w,9);point.observe("roman1",33,{50,60,5,0},t,w,9);route.observe("roman1",41,true,t,w,9);
+  online=true;frame(16ms);assert(people==1&&points==1&&!shown_route);
+  // Exact same native handle reused by a different thread removes identity.
+  point.observe("roman1",30,{50,60,5,0},t,w,9);frame(16ms);assert(!points);
   // Same script again: a retry owns nothing of the previous attempt, even
   // when no frame ever saw the mission end.
-  assert(m.launched("main","roman1",15,t));frame(16ms);assert(none());make(8);frame(16ms);assert(!people);make(15);frame(16ms);assert(all());
+  assert(m.launched("main","roman1",15,t));frame(16ms);assert(none());make(8);frame(16ms);assert(none());make(15);frame(16ms);assert(all());
   terminal=true;frame(16ms);assert(none());make(15);frame(16ms);assert(none());terminal=false;frame(16ms);assert(none()); // passed or failed: over for good
   assert(m.launched("main","roman1",16,t));make(16);frame(16ms);assert(all());local=false;frame(16ms);local=true;frame(16ms);assert(none()); // ended
   // Without a witnessed launch nothing outlives a gap, as before.
