@@ -16,8 +16,86 @@ static string MakeGame(string prefix, string folder) {
     File.Copy(Assembly.GetExecutingAssembly().Location, Path.Combine(game, "GTAIV.exe"));
     return game;
 }
+static void SharedWorldMigration(string workspace) {
+    // All files here are synthetic, including the versioned fixture assembly
+    // copied as GTAIV.exe. No game install, profile, process or real save.
+    string folder=Directory.CreateDirectory(Path.Combine(workspace,"shared-world")).FullName;
+    string plugins=Directory.CreateDirectory(Path.Combine(folder,"plugins")).FullName;
+    string exe=Path.Combine(folder,"GTAIV.exe");
+    File.Copy(Assembly.GetExecutingAssembly().Location,exe);
+    string asi=Path.Combine(plugins,"iv-coop.asi"),loader=Path.Combine(folder,"dinput8.dll");
+    File.WriteAllText(asi,"synthetic ASI"); File.WriteAllText(loader,"synthetic loader");
+    string receipt=Path.Combine(folder,GameInstall.ReceiptPath);
+    File.WriteAllText(receipt,System.Text.Json.JsonSerializer.Serialize(new GameInstall.Receipt(
+        GameInstall.Hash(exe),new(){new("plugins/iv-coop.asi",GameInstall.Hash(asi)),new("dinput8.dll",GameInstall.Hash(loader))})));
+    Require(GameInstall.Installed(folder),"Synthetic installation receipt failed verification.");
+    string path=Path.Combine(folder,GameInstall.SharedWorldPath);
+    const string previous="LLMP_SYNC_ENVIRONMENT=1\r\nLLMP_SYNC_WEATHER_TEST=1\r\nLLMP_SYNC_HOST_WORLD=1\r\nLLMP_SYNC_AMBIENT_PEDS=1\r\nLLMP_SYNC_AMBIENT_VEHICLES=1\r\nLLMP_SYNC_MOVING_TRAFFIC=1\r\nLLMP_SYNC_MOVING_TRAFFIC_VISUAL_TEST=1\r\nLLMP_SYNC_THIN_GUEST_POPULATION=1\r\nLLMP_SYNC_TAKE_HOST_CARS=1\r\nLLMP_WINDOWS_REPLICA_MODE=full\r\n";
+    byte[] legacy=System.Text.Encoding.ASCII.GetBytes(previous);
+    byte[] current=System.Text.Encoding.ASCII.GetBytes(GameInstall.SharedWorldSwitches);
+    File.WriteAllBytes(path,legacy);
+    Require(GameInstall.SetSharedWorld(folder,true)&&File.ReadAllBytes(path).SequenceEqual(current),
+        "Enabling shared world left the previous managed guest-thinning or take-car switches on.");
+    var timestamp=new DateTime(2020,1,1,0,0,0,DateTimeKind.Utc);
+    File.SetLastWriteTimeUtc(path,timestamp);
+    Require(GameInstall.SetSharedWorld(folder,true)&&File.GetLastWriteTimeUtc(path)==timestamp,
+        "An exact current managed file was unnecessarily rewritten.");
+    Require(GameInstall.SetSharedWorld(folder,false)&&!File.Exists(path),"Current managed disable failed.");
+    File.WriteAllBytes(path,legacy);
+    Require(GameInstall.SetSharedWorld(folder,false)&&!File.Exists(path),"Previous managed disable failed.");
+
+    File.WriteAllBytes(path,legacy);
+    File.WriteAllText(asi,"receipt mismatch");
+    ExpectFailure(()=>GameInstall.SetSharedWorld(folder,true),"Migration without verified installation must refuse.");
+    Require(File.ReadAllBytes(path).SequenceEqual(legacy),"Refused migration changed the old configuration.");
+    Require(GameInstall.SetSharedWorld(folder,false)&&!File.Exists(path),"Disable should still work without installed module.");
+    File.WriteAllText(asi,"synthetic ASI");
+    Require(GameInstall.Installed(folder),"Synthetic module restore failed.");
+
+    foreach(byte[] handmade in new[]{System.Text.Encoding.ASCII.GetBytes("LLMP_SYNC_HOST_WORLD=1\r\n"),
+        System.Text.Encoding.ASCII.GetBytes(previous+"# custom\r\n"),
+        new byte[]{0xef,0xbb,0xbf}.Concat(legacy).ToArray()}) {
+        File.WriteAllBytes(path,handmade);
+        Require(!GameInstall.SetSharedWorld(folder,true)&&!GameInstall.SetSharedWorld(folder,false)&&
+            File.ReadAllBytes(path).SequenceEqual(handmade),"Hand-made or non-byte-exact configuration changed.");
+    }
+    File.Delete(path);
+    Directory.CreateDirectory(path);
+    Require(!GameInstall.SetSharedWorld(folder,true)&&!GameInstall.SetSharedWorld(folder,false)&&Directory.Exists(path),
+        "Config directory was not preserved.");
+    Directory.Delete(path);
+    if(!OperatingSystem.IsWindows()) {
+        // Windows CI might not enable symlink creation; actual Unix reparse
+        // paths still exercise File.GetAttributes(ReparsePoint).
+        string outside=Path.Combine(workspace,"shared-world-canary");
+        File.WriteAllBytes(outside,legacy);
+        File.CreateSymbolicLink(path,outside);
+        Require(!GameInstall.SetSharedWorld(folder,true)&&!GameInstall.SetSharedWorld(folder,false)&&
+            (File.GetAttributes(path)&FileAttributes.ReparsePoint)!=0&&File.ReadAllBytes(outside).SequenceEqual(legacy),
+            "Reparse config or its target was changed.");
+        File.Delete(path);
+        string missing=Path.Combine(workspace,"missing-target");
+        File.CreateSymbolicLink(path,missing);
+        Require(!GameInstall.SetSharedWorld(folder,true)&&!GameInstall.SetSharedWorld(folder,false)&&
+            (File.GetAttributes(path)&FileAttributes.ReparsePoint)!=0&&!File.Exists(missing),
+            "Dangling config link was not preserved.");
+        File.Delete(path);
+        string redirected=Directory.CreateDirectory(Path.Combine(workspace,"redirected-plugins")).FullName;
+        File.WriteAllBytes(Path.Combine(redirected,"llmp-qa.txt"),legacy);
+        string dummy=Directory.CreateDirectory(Path.Combine(workspace,"redirected-game")).FullName;
+        Directory.CreateSymbolicLink(Path.Combine(dummy,"plugins"),redirected);
+        Require(!GameInstall.SetSharedWorld(dummy,true)&&!GameInstall.SetSharedWorld(dummy,false)&&
+            File.ReadAllBytes(Path.Combine(redirected,"llmp-qa.txt")).SequenceEqual(legacy),
+            "Redirected config folder was not preserved.");
+    }
+    Require(GameInstall.SetSharedWorld(folder,true)&&File.ReadAllBytes(path).SequenceEqual(current),"Fresh managed enable failed.");
+    Require(!Directory.EnumerateFiles(plugins,"*.tmp").Any(),"Atomic operation left temporary files.");
+    Console.WriteLine("Shared-world managed byte migration, current/no-op, disable, verified receipt and reparse refusal passed.");
+}
 var workspace = Directory.CreateTempSubdirectory("libertylink-install-").FullName;
 try {
+    SharedWorldMigration(workspace);
+    if(args.SequenceEqual(new[]{"--shared-world-only"}))return;
     var root = Path.Combine(workspace, "Steam");
     var library = Path.Combine(workspace, "Second Library");
     var fallback = MakeGame(root, "Grand Theft Auto IV");

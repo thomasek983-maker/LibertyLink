@@ -1149,32 +1149,54 @@ class AmbientVehicleWitness {
   return identify()&&after.valid()&&after.primary==desired.primary&&after.secondary==desired.secondary&&close_dirt(after.dirt)?ParkedAppearanceEffect::Confirmed:ParkedAppearanceEffect::Unconfirmed;
  }
 };
-// Visible drivers of moving host traffic. The game picks the person; the wire
-// does not name the host's own driver, so this is not presented as identity. A
-// driver belongs to exactly one replica car and goes with it. ops: natives()
-// ready; make(car)->ped seated as its driver or 0; driver(car)->occupant or
-// nullopt when unreadable; ours(ped) exists; drop(ped) deletes it.
+// Visible local drivers are generic game visuals, not host identities. Keep
+// ownership bound to a tracked network car generation and current native
+// model/seat/pose readback. A gap or uncertainty loses authority permanently
+// for that allocation; an occupied unproven seat is never masked as empty.
 class TrafficDrivers {
- struct Entry{uint32_t ped=0;Clock::time_point attempt{};};
+ struct Entry{uint64_t scope=0;uint32_t ped=0,model=0;Clock::time_point attempt{},verified{};};
  std::unordered_map<uint32_t,Entry> cars_;
-public:
- bool is(uint32_t car,uint32_t ped)const{const auto it=cars_.find(car);return ped&&it!=cars_.end()&&it->second.ped==ped;}
- bool uses(uint32_t ped)const{return ped&&std::any_of(cars_.begin(),cars_.end(),[&](const auto& c){return c.second.ped==ped;});}
- size_t count()const{return size_t(std::count_if(cars_.begin(),cars_.end(),[](const auto& c){return c.second.ped!=0;}));}
- template<class Ops> void seat(uint32_t car,Clock::time_point now,Ops&& ops){
-  if(!car||!ops.natives())return;auto& e=cars_[car];if(e.ped)return;
-  if(e.attempt!=Clock::time_point{}&&now>=e.attempt&&now-e.attempt<std::chrono::seconds(2))return;
-  e.attempt=now;const auto before=ops.driver(car);if(!before||*before)return;
-  const uint32_t ped=ops.make(car);if(!ped)return;
-  const auto after=ops.driver(car);
-  if(after&&*after==ped)e.ped=ped;else if(ops.ours(ped))ops.drop(ped); // never leave a stray person behind
+ static constexpr auto continuity=std::chrono::milliseconds(250);
+ template<class Ops> bool check(uint32_t car,Entry& e,Clock::time_point now,Ops& ops){
+  if(!e.ped||!e.model||!e.scope||!ops.natives()||e.verified==Clock::time_point{}||now<e.verified||now-e.verified>continuity||ops.scope(car)!=e.scope)return false;
+  const auto seat=ops.driver(car);if(!seat||*seat!=e.ped||ops.model(car,e.ped)!=e.model)return false;
+  const auto again=ops.driver(car);if(!again||*again!=e.ped||ops.scope(car)!=e.scope)return false;
+  e.verified=now;return true;
  }
- // Before the car itself is released or deleted.
- template<class Ops> void leave(uint32_t car,Ops&& ops){
-  const auto it=cars_.find(car);if(it==cars_.end())return;const uint32_t ped=it->second.ped;
-  if(ped){const auto at=ops.driver(car);if(at&&*at==ped&&ops.ours(ped))ops.drop(ped);}cars_.erase(it);
+ static void clear_ped(Entry& e){e.ped=e.model=0;e.verified={};}
+public:
+ void forget(uint32_t car){cars_.erase(car);}
+ template<class Ops> bool is(uint32_t car,uint32_t ped,Clock::time_point now,Ops& ops){
+  const auto it=cars_.find(car);if(!ped||it==cars_.end()||it->second.ped!=ped)return false;
+  if(check(car,it->second,now,ops))return true;clear_ped(it->second);return false;
+ }
+ template<class Ops> bool uses(uint32_t ped,Clock::time_point now,Ops& ops){
+  if(!ped)return false;for(auto& item:cars_)if(item.second.ped==ped)return is(item.first,ped,now,ops);return false;
+ }
+ size_t count()const{return size_t(std::count_if(cars_.begin(),cars_.end(),[](const auto& c){return c.second.ped!=0;}));}
+ template<class Ops> void seat(uint32_t car,Clock::time_point now,Ops& ops){
+  const auto scope=car&&ops.natives()?ops.scope(car):0;if(!scope){forget(car);return;}
+  auto& e=cars_[car];if(e.scope!=scope)e={};e.scope=scope;
+  if(e.ped){if(check(car,e,now,ops))return;clear_ped(e);}
+  if(e.attempt!=Clock::time_point{}&&now>=e.attempt&&now-e.attempt<std::chrono::seconds(2))return;
+  e.attempt=now;const auto before=ops.driver(car);if(!before||*before||ops.scope(car)!=scope)return;
+  const uint32_t ped=ops.make(car);if(!ped)return;
+  const auto after=ops.driver(car);const uint32_t model=after&&*after==ped?ops.model(car,ped):0;
+  // An unproven/misplaced returned handle is abandoned, never deleted or
+  // mutated merely because it exists. Recheck scope and seat before prepare.
+  const auto again=ops.driver(car);if(!model||!again||*again!=ped||ops.scope(car)!=scope)return;
+  e.ped=ped;e.model=model;e.verified=now;
+  if(!check(car,e,now,ops)){clear_ped(e);return;}ops.prepare(ped);
+  if(!check(car,e,now,ops))clear_ped(e);
+ }
+ // Before the car itself is released or deleted. Uncertain identity is
+ // abandoned without native deletion; always erase bookkeeping.
+ template<class Ops> void leave(uint32_t car,Clock::time_point now,Ops& ops){
+  const auto it=cars_.find(car);if(it==cars_.end())return;
+  if(check(car,it->second,now,ops))ops.drop(it->second.ped);forget(car);
  }
 };
+struct TrafficDriverRelease{TrafficDrivers& state;uint32_t car;~TrafficDriverRelease(){state.forget(car);}};
 template<uint8_t Kind> class AmbientVisuals {
  // verified: in the latest tick the handle passed the identity check and the
  // mover read it back at its record. Held is not applied.
@@ -1196,6 +1218,12 @@ template<uint8_t Kind> class AmbientVisuals {
 public:
  struct Stats {size_t candidates=0,live=0,evicted=0;};
  bool uses(uint32_t handle)const{for(const auto& item:replicas)if(item.second.handle==handle&&handle)return true;return false;}
+ // A raw local handle is not an identity: expose scope only while the same
+ // network record, model and verified vehicle allocation still match.
+ uint64_t vehicle_scope(uint32_t handle,uint32_t model,Pose actual)const{
+  if constexpr(Kind==WorldVehicle)for(const auto& item:replicas)if(handle&&item.second.handle==handle&&!item.second.retired&&item.second.model==model&&item.second.vehicle.matches(actual))return item.first;
+  return 0;
+ }
  // Exact membership of the current host cut, if proven this frame. Records
  // outside it are withdrawn at once instead of waiting for a tombstone/TTL.
  void members(std::optional<std::vector<uint64_t>> ids){members_=std::move(ids);}

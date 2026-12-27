@@ -36,7 +36,7 @@ NETWORK=(
     'relay_host_terminal_reconnect_integration',
     'zombie_preview_client_test','session_admin_client_test','relay_expanded_mission_coverage_integration',
     'taxi_job_client_test','f3_party_race_lifecycle','lan_menu_connection_test','online_minigame_config_relay_test',
-    'relay_waypoint_lifecycle_integration','f10_permission_visibility_test','f10_permission_visibility_test_cs','relay_host_world_integration','relay_host_world_cut_integration','relay_host_world_close_traffic_integration','relay_host_car_handover_integration','relay_environment_late_join_integration',
+    'relay_waypoint_lifecycle_integration','f10_permission_visibility_test','f10_permission_visibility_test_cs','relay_host_world_integration','relay_host_world_cut_integration','relay_host_world_close_traffic_integration','relay_host_car_handover_integration','relay_environment_late_join_integration','relay_llv2_passenger_identity_integration_legacy','relay_llv2_passenger_identity_integration_named',
 )
 # The fault proxy uses POSIX sockets; on Windows it is not built (and not reported as passed).
 if os.name!='nt':
@@ -104,6 +104,8 @@ def test_fixture(name,compiler,relay,root):
     try:
         with logpath.open('wb') as log:
             source_name=name.removesuffix('_cs') if name in ('native_menu_layout_test_cs','f10_permission_visibility_test_cs','trainer_ui_layout_test_cs') else name
+            if name in ('relay_llv2_passenger_identity_integration_legacy','relay_llv2_passenger_identity_integration_named'):
+                source_name='relay_llv2_passenger_identity_integration'
             compile_fixture(compiler,ROOT/'tests'/f'{source_name}.cpp',exe,folder,log)
             args=[str(exe)]
             if name in RESTART:
@@ -111,6 +113,7 @@ def test_fixture(name,compiler,relay,root):
                 args=[sys.executable,str(ROOT/'tests'/harness),str(relay),str(exe)]
             elif name in NETWORK:
                 child,port=start_relay(relay,folder);args.append(str(port))
+                if source_name=='relay_llv2_passenger_identity_integration': args.append(name.rsplit('_',1)[-1])
                 if name=='lan_menu_connection_test': args.append(str(folder/'menu-request.txt'))
             env=os.environ.copy()
             if source_name in ('native_menu_layout_test','f10_permission_visibility_test','trainer_ui_layout_test'):

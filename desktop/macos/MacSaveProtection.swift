@@ -79,6 +79,24 @@ enum MacSaveProtection {
         }
     }
 
+    // Only the ordinary LibertyLink launcher owns these managed choices.
+    // An explicit direct native QA launch still controls its own environment.
+    private static let launcherSharedWorldSwitches = [
+        "LLMP_SYNC_ENVIRONMENT","LLMP_SYNC_WEATHER_TEST","LLMP_SYNC_HOST_WORLD",
+        "LLMP_SYNC_AMBIENT_PEDS","LLMP_SYNC_AMBIENT_VEHICLES","LLMP_SYNC_MOVING_TRAFFIC",
+        "LLMP_SYNC_MOVING_TRAFFIC_VISUAL_TEST"
+    ]
+    static func launcherSharedWorldEnvironment(_ inherited: [String:String], offline: Bool, enabled: Bool) -> [String:String] {
+        let controlled = Set(launcherSharedWorldSwitches + ["LLMP_SYNC_THIN_GUEST_POPULATION","LLMP_SYNC_TAKE_HOST_CARS"])
+        // Never inherit an old launcher/QA environment into this choice. The
+        // now-separate thinning/take-car experiments are not enabled here.
+        var result = inherited.filter { !controlled.contains($0.key.uppercased()) }
+        if !offline && enabled {
+            for name in launcherSharedWorldSwitches { result[name] = "1" }
+        }
+        return result
+    }
+
     private static func overlaps(_ a: URL, _ b: URL) -> Bool {
         let lhs = a.path, rhs = b.path
         return lhs == rhs || lhs.hasPrefix(rhs + "/") || rhs.hasPrefix(lhs + "/")

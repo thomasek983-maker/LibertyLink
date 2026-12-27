@@ -292,7 +292,6 @@ struct NetworkDiagnostic: Decodable {
         return nickname.utf8.allSatisfy { (65...90).contains($0) || (97...122).contains($0) || (48...57).contains($0) || [32,45,95].contains($0) }
     }
     // Shared-world test: the fixed list the Windows launcher writes, as environment.
-    static let sharedWorldSwitches = ["LLMP_SYNC_ENVIRONMENT","LLMP_SYNC_WEATHER_TEST","LLMP_SYNC_HOST_WORLD","LLMP_SYNC_AMBIENT_PEDS","LLMP_SYNC_AMBIENT_VEHICLES","LLMP_SYNC_MOVING_TRAFFIC","LLMP_SYNC_MOVING_TRAFFIC_VISUAL_TEST"]
     @Published var sharedWorldTest = UserDefaults.standard.object(forKey: "sharedWorldTest") as? Bool ?? true {
         didSet { UserDefaults.standard.set(sharedWorldTest, forKey: "sharedWorldTest") }
     }
@@ -812,6 +811,7 @@ struct NetworkDiagnostic: Decodable {
                 p.executableURL = app.appendingPathComponent("Contents/MacOS/gtaiv")
                 p.arguments = ["--no-launcher", "--game-dir", launchGame]
                 var env = try MacSaveProtection.ordinaryGameEnvironment(ProcessInfo.processInfo.environment)
+                env = MacSaveProtection.launcherSharedWorldEnvironment(env, offline: offline, enabled: launchSharedWorld)
                 env["LLMP_NICKNAME"] = launchNickname
                 env["GTAIV_TRAINER"] = "1"
                 // --no-launcher skips Liberty Pro Max's renderer selection.
@@ -856,7 +856,6 @@ struct NetworkDiagnostic: Decodable {
                     env["LLMP_NATIVE_PORT"] = launchPort
                     env["LLMP_NATIVE_VEHICLES"] = "1"
                     env["LLMP_AUTO_JOIN"] = "1"
-                    if launchSharedWorld { for name in Self.sharedWorldSwitches { env[name] = "1" } }
                     // The native --no-launcher path does not otherwise continue the latest save.
                     // If there is no save, the game keeps its normal story chooser.
                     env["GTAIV_CONTINUE"] = launchAutoResume ? "1" : "0"

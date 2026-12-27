@@ -135,6 +135,18 @@ func rejectReservedPassenger(p *nativePeer, peers map[string]nativePeer, world m
 		clear(p.data[36:52])
 		return
 	}
+	// A genuine legacy donor cannot authenticate a nonzero car incarnation.
+	// Refuse this claim rather than reserve a seat which native clients cannot
+	// attach to the donor's unnamed car. A first-time gen=0 retry remains valid.
+	if p.identified && p.instance != 0 {
+		for _, donor := range peers {
+			if donor.id == owner && !donor.identified {
+				p.instance = 0
+				clear(p.data[36:52])
+				return
+			}
+		}
+	}
 	m, ok := availableDriverSeats(owner, car, peers, world, now)
 	if !ok {
 		// A story host requires current generation/occupancy proof even
