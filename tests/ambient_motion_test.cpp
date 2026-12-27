@@ -40,5 +40,13 @@ int main(){
   [&](uint32_t,const WorldEntity&,AmbientFootMotion&){++frames;},[&](uint32_t,uint32_t){++releases;});};
  auto foreign=ped;foreign.owner=7;foreign.id=9;frame(true,5,{foreign,ped},now);assert(creates==1&&frames==1&&peds.uses(101));
  frame(false,5,{ped},now+milliseconds(1));assert(releases==1&&!peds.uses(101));
+ // The strict same-handle suspension retains the replica for safe resume.
+ // It must not retain an already sent, opposite direction locomotion task.
+ {AmbientPedVisuals v;unsigned sent=0,stopped=0,allocated=0;Pose here{10,0,0,0},last{};auto at=now;WorldEntity e=ped;e.x=10;e.heading=0;e.vx=2;e.seen=at;
+  auto render=[&](uint32_t,const WorldEntity& value,AmbientFootMotion& m,AmbientPedWitness&){m.tick(true,value,at,[](bool){},[&](Pose p,uint32_t,uint32_t){++sent;last=p;},[&](){++stopped;},[&](){return here;},[&](float h){here.h=h;},[&](Pose p){here=p;});return true;};
+  auto frame=[&](bool enabled){v.tick(enabled,5,{e},at,[&](const WorldEntity&){++allocated;return uint32_t(101);},[](uint32_t,uint32_t,AmbientPedWitness&){return true;},render,[](uint32_t,uint32_t,AmbientPedWitness&,bool suspend){return suspend?AmbientPedRetirement::Resume:AmbientPedRetirement::Gone;});};
+  frame(true);assert(sent==1&&last.x>10);at+=milliseconds(10);frame(false);assert(v.stats().quarantined==1);at+=milliseconds(10);e.seen=at;e.vx=-2;frame(true);assert(allocated==1&&sent==2&&last.x<10&&stopped==1);
+ }
+ assert(ambient_heading_matches(360,0)&&ambient_heading_matches(179.99f,-180.f)&&!ambient_heading_matches(90,0)&&!ambient_heading_matches(std::nanf(""),0)&&!ambient_heading_matches(720,0));
  std::cout<<"Ambient world interpolation, bounded locomotion and stale/host guard PASS\n";
 }
