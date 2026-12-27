@@ -1743,17 +1743,31 @@ void llmp_native_tick() {
     }
   }
   const auto current_ped_model=[&](uint32_t h,uint32_t model){return h&&h!=uint32_t(me)&&n::DoesCharExist(h)&&n::handler(0x37C85316u)&&!n::invoke<bool>(0x37C85316u,h)&&n::GetCharModel(h)==model;};
+  // A reused same-model numeric ped handle is not an allocation witness.
+  // Match the last local command and exclude the other replica namespaces.
+  auto actor_ped_identity=[&](uint32_t h,uint32_t model,Pose expected,bool known){
+    if(!known||!n::handler(0x2B5C06E6u)||!n::handler(0x0A3D60CEu)||!n::handler(0x71184DA3u)||
+       !current_ped_model(h,model)||ambient_peds.uses(h)||online_zombie_wave().owns(h)||
+       std::any_of(avatars.begin(),avatars.end(),[&](const auto& a){return uint32_t(a.ped)==h;}))return false;
+    const float nan=std::numeric_limits<float>::quiet_NaN();n::Vector3 v{nan,nan,nan};n::invoke(0x2B5C06E6u,h,&v.x,&v.y,&v.z);
+    return mission_replica_position_matches(expected,{v.x,v.y,v.z,0})&&current_ped_model(h,model);
+  };
+  auto actor_ped_usable=[&](uint32_t h,uint32_t model,Pose expected,bool known){
+    if(!actor_ped_identity(h,model,expected,known))return MissionActorContinuity::Unproven;
+    return n::IsCharInAnyCar(h)?MissionActorContinuity::Blocked:MissionActorContinuity::Ready;
+  };
   // Safe/player-tasks replica modes receive objective markers without creating
   // additional native peds or cars. Full visual replication remains opt-in.
   const bool combat_guest=combat_participation_ready&&objective_guest&&full_replica&&mission_combat_enabled()&&guest_mission_gate().confirmed_guest()&&!n::IsCharInAnyCar(me)&&
     n::handler(0x1DD624A0u)&&n::handler(0x0AB9317Bu)&&n::handler(0x440D0A91u)&&n::handler(0x6A6B4F18u);
   auto combat_snapshot=objective_snapshot;if(!combat_guest)for(auto& actor:combat_snapshot.actors)actor.flags&=uint8_t(~ActorCombat);
   if(guest_cleanup_ready)objective_visuals.tick(objective_guest&&full_replica,combat_snapshot,own,now,
-    [&](const MissionActor& a,bool& requested)->uint32_t{
+    [&](const MissionActor& a,bool& requested,bool& invalid)->uint32_t{
       if(!n::IsModelInCdimage(a.model)||(a.kind==ActorPed?(!ordinary_ped_model_allowed(a.model)||!n::IsThisModelAPed(a.model)):(!cars_ready||!n::handler(0x6EA92FD5u)||!n::invoke<bool>(0x6EA92FD5u,a.model))))return 0;
       n::RequestModel(a.model);requested=true;if(!n::HasModelLoaded(a.model))return 0;
       if(a.kind==ActorPed){n::Ped h=0;n::invoke(0x4A673763,n::kPedTypeCivMale,a.model,a.pose.x,a.pose.y,a.pose.z,&h,replica_register_with_gta_network);
-        if(!current_ped_model(h,a.model))return 0;
+        if(h&&(objective_visuals.uses_ped(h)||actor_ped_usable(h,a.model,a.pose,true)!=MissionActorContinuity::Ready)){invalid=true;return h;}
+        if(!h)return 0;
         n::SetBlockingOfNonTemporaryEvents(h,true);n::FreezeCharPosition(h,true);n::SetCharCollision(h,false);n::SetCharInvincible(h,true);
         if(combat_guest&&(a.flags&ActorCombat)){n::SetCharHealth(h,1000);n::invoke(0x440D0A91u,h,true);n::ClearCharLastDamageEntity(h);n::SetCharCollision(h,true);n::SetCharInvincible(h,false);}
         return h;}
@@ -1761,16 +1775,20 @@ void llmp_native_tick() {
       if(!h||!n::DoesVehicleExist(h)||n::GetCarModel(h)!=a.model)return 0;
       n::FreezeCarPosition(h,true);n::SetCarCollision(h,false);n::SetCarCanBeDamaged(h,false);return h;
     },
-    [&](uint8_t kind,uint32_t h,uint32_t model){return kind==ActorPed?(current_ped_model(h,model)&&!n::IsCharInAnyCar(h)):(cars_ready&&n::DoesVehicleExist(h)&&n::GetCarModel(h)==model&&!occupied_car(h));},
-    [&](uint32_t h,const MissionActor& a){if(a.kind==ActorPed){n::SetCharCoordinatesNoOffset(h,{a.pose.x,a.pose.y,a.pose.z});n::SetCharHeading(h,a.pose.h);}
+    [&](uint8_t kind,uint32_t h,uint32_t model,Pose expected,bool known){
+      if(kind==ActorPed)return actor_ped_usable(h,model,expected,known);
+      // Preserve the existing objective-vehicle eligibility and discard path.
+      return cars_ready&&n::DoesVehicleExist(h)&&n::GetCarModel(h)==model&&!occupied_car(h)?MissionActorContinuity::Ready:MissionActorContinuity::Blocked;
+    },
+    [&](uint32_t h,const MissionActor& a){if(a.kind==ActorPed){n::SetCharCoordinatesNoOffset(h,{a.pose.x,a.pose.y,a.pose.z});
+        if(actor_ped_usable(h,a.model,a.pose,true)==MissionActorContinuity::Ready)n::SetCharHeading(h,a.pose.h);}
       else{n::SetCarCoordinatesNoOffset(h,{a.pose.x,a.pose.y,a.pose.z});n::invoke(0x75E40528,h,a.pose.h);}},
     [&](uint8_t kind,uint32_t h,uint32_t model,Pose expected,bool expected_known){
       if(!expected_known||!h||!valid(expected))return;
       if(kind==ActorPed){
-        if(!current_ped_model(h,model))return;
-        const float nan=std::numeric_limits<float>::quiet_NaN();n::Vector3 v{nan,nan,nan};n::invoke(0x2B5C06E6u,h,&v);
-        if(!mission_replica_position_matches(expected,{v.x,v.y,v.z,0}))return;
-        if(n::IsCharInAnyCar(h)){n::FreezeCharPosition(h,false);n::SetCharCollision(h,true);n::SetCharInvincible(h,false);return;}n::Ped handle=h;n::DeleteChar(handle);return;
+        if(!actor_ped_identity(h,model,expected,expected_known))return;
+        const bool seated=n::IsCharInAnyCar(h);if(!actor_ped_identity(h,model,expected,expected_known))return;
+        if(seated){n::FreezeCharPosition(h,false);n::SetCharCollision(h,true);n::SetCharInvincible(h,false);return;}n::Ped handle=h;n::DeleteChar(handle);return;
       }
       if(!car_natives||!n::DoesVehicleExist(h)||n::GetCarModel(h)!=model)return;
       const float nan=std::numeric_limits<float>::quiet_NaN();n::Vector3 v{nan,nan,nan};n::invoke(0x2D432EABu,h,&v);
@@ -1778,16 +1796,20 @@ void llmp_native_tick() {
       if(occupied_car(h)){n::FreezeCarPosition(h,false);n::SetCarCollision(h,true);n::SetCarCanBeDamaged(h,true);return;}n::Vehicle handle=h;n::DeleteCar(handle);
     },
     [&](uint32_t model){if(model)n::MarkModelAsNoLongerNeeded(model);});
-  if(combat_guest)objective_visuals.inspect_combat(combat_snapshot,[&](uint32_t h,const MissionActor& a,uint16_t& baseline){
-    if(!current_ped_model(h,a.model))return;
-    if(!n::handler(0x4B6C2256u))return;
-    uint32_t observed_health=0xffffffffu;n::invoke(0x4B6C2256u,h,&observed_health);if(observed_health>65535u)return;const uint16_t health=uint16_t(observed_health);
-    if(!baseline){baseline=health;n::ClearCharLastDamageEntity(h);return;}
+  if(combat_guest)objective_visuals.inspect_combat(combat_snapshot,[&](uint32_t h,const MissionActor& a,uint16_t& baseline,Pose expected,bool known){
+    auto owns=[&](){return actor_ped_usable(h,a.model,expected,known)==MissionActorContinuity::Ready;};
+    if(!owns())return false;
+    if(!n::handler(0x4B6C2256u))return true;
+    uint32_t observed_health=0xffffffffu;n::invoke(0x4B6C2256u,h,&observed_health);if(observed_health>65535u)return true;const uint16_t health=uint16_t(observed_health);
+    if(!owns())return false;
+    if(!baseline){baseline=health;n::ClearCharLastDamageEntity(h);return true;}
     if(health<baseline){
       const auto damage=observed_mission_hit(baseline,health,n::HasCharBeenDamagedByChar(h,me));
+      if(!owns())return false;
       if(damage)client.queue_verified_mission_hit(a,damage,now);
-      n::ClearCharLastDamageEntity(h);if(!n::IsCharDead(h))n::SetCharHealth(h,baseline);else baseline=0;
+      n::ClearCharLastDamageEntity(h);if(!n::IsCharDead(h)){if(!owns())return false;n::SetCharHealth(h,baseline);}else baseline=0;
     }
+    return true;
   });
   if(mission_combat_enabled()&&menu.active())client.pump_mission_hits(now,[&](const MissionHit& hit){
     const auto story=client.story(now);
