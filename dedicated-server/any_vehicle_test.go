@@ -77,3 +77,39 @@ func TestIdentifiedPoseOnlyForPeersThatSpeakIt(t *testing.T) {
 		t.Fatal("cleared claim still names a car")
 	}
 }
+
+// A passenger's very first claim can be late: the driver has already changed to
+// another car of the same model. Without the car's number it looked valid.
+func TestFirstPassengerClaimNamesTheCar(t *testing.T) {
+	const model uint32 = 0x9b909c94
+	now := time.Now()
+	driver := nativePeer{id: 1, seen: now, instance: 8, identified: true}
+	binary.BigEndian.PutUint32(driver.data[36:], model)
+	binary.BigEndian.PutUint64(driver.data[40:], 1)
+	peers := map[string]nativePeer{"driver": driver}
+	world := map[uint64]WorldEntity{1: {ID: 1, Owner: 1, Kind: worldPlayer, Op: worldSpawn, Model: 5, State: worldDriverSeatMap, Flags: 15<<12 | 3<<8, Target: 8, Seen: now}}
+	claim := func(instance, seat uint32, identified bool) (nativePeer, bool) {
+		p := nativePeer{id: 2, seen: now, instance: instance, identified: identified}
+		binary.BigEndian.PutUint32(p.data[36:], model)
+		binary.BigEndian.PutUint64(p.data[40:], 1)
+		binary.BigEndian.PutUint32(p.data[48:], seat)
+		rejectReservedPassenger(&p, peers, world, storyHost{}, now)
+		car, _, got := vehicle(p.data[:])
+		return p, car == model && got == seat
+	}
+	if p, ok := claim(7, 1, true); ok || p.seatResetRequired {
+		t.Fatal("claim for the previous car accepted, or the passenger locked out")
+	}
+	if _, ok := claim(0, 1, true); ok {
+		t.Fatal("unnamed claim accepted")
+	}
+	if _, ok := claim(8, 4, true); ok {
+		t.Fatal("seat the car does not have accepted")
+	}
+	if _, ok := claim(8, 2, true); !ok {
+		t.Fatal("right car and seat refused")
+	}
+	if _, ok := claim(0, 2, false); !ok {
+		t.Fatal("older passenger client refused")
+	}
+}

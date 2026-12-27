@@ -41,7 +41,7 @@ func availableDriverSeats(owner uint64, kind uint32, peers map[string]nativePeer
 			continue
 		}
 		qc, qo, qs := vehicle(q.data[:])
-		if qc != kind || qo != owner || qs != 0 {
+		if qc != kind || qo != owner || qs != 0 || q.identified && q.instance == 0 {
 			return driverSeatMap{}, false
 		}
 		e, ok := world[owner]
@@ -65,6 +65,9 @@ func stripDriverSeatMap(e *WorldEntity) {
 }
 
 func retireDriverSeatOnPose(p *nativePeer, old nativePeer, world map[uint64]WorldEntity) {
+	// A later legacy-format packet cannot erase negotiated identity support for
+	// this same peer. An unnamed pose temporarily withholds all seat proof.
+	p.identified = p.identified || old.identified
 	oldCar, oldOwner, oldSeat := vehicle(old.data[:])
 	car, owner, seat := vehicle(p.data[:])
 	if oldCar == 0 || oldOwner != p.id || oldSeat != 0 || (car == oldCar && owner == p.id && seat == 0 && p.instance == old.instance) {
@@ -88,7 +91,7 @@ func applyPeerSeatWorldEntity(world map[uint64]WorldEntity, e WorldEntity, p *na
 	if e.Kind == worldPlayer && e.State&worldDriverSeatMap != 0 {
 		m, valid := parseDriverSeatMap(e)
 		car, owner, seat := vehicle(p.data[:])
-		if !valid || e.Op == worldDespawn || !m.describes(car, p.instance) || owner != p.id || seat != 0 ||
+		if !valid || e.Op == worldDespawn || p.identified && p.instance == 0 || !m.describes(car, p.instance) || owner != p.id || seat != 0 ||
 			(p.instance == 0 && p.driverSeatSerial != 0 && !nativeNewer(m.serial, p.driverSeatSerial) && (p.driverSeatRetired || m.serial != p.driverSeatSerial)) {
 			stripDriverSeatMap(&e)
 		} else {
@@ -107,6 +110,14 @@ func applyPeerSeatWorldEntity(world map[uint64]WorldEntity, e WorldEntity, p *na
 // Reserve NPC/scripted seats according to the actual registered driver's own
 // current metadata. On a vehicle-instance change, require a real on-foot
 // packet before the old passenger can claim another seat in that owner's car.
+func namesCar(driver uint64, peers map[string]nativePeer) bool {
+	for _, q := range peers {
+		if q.id == driver {
+			return q.identified && q.instance != 0
+		}
+	}
+	return false
+}
 func rejectReservedPassenger(p *nativePeer, peers map[string]nativePeer, world map[uint64]WorldEntity, host storyHost, now time.Time) {
 	car, owner, seat := vehicle(p.data[:])
 	if car == 0 || seat == 0 {
@@ -129,10 +140,27 @@ func rejectReservedPassenger(p *nativePeer, peers map[string]nativePeer, world m
 		// A story host requires current generation/occupancy proof even
 		// on a delayed or rejoining passenger packet. Free roam retains
 		// compatibility with peers that do not publish the seat extension.
-		if host.active && host.id == owner {
+		namedDriver := false
+		for _, q := range peers {
+			if q.id == owner && q.identified {
+				namedDriver = true
+				break
+			}
+		}
+		// Once the driver names physical cars, a missing matching map is
+		// never evidence that an old same-model passenger can stay seated.
+		if namedDriver || host.active && host.id == owner {
 			p.seatResetRequired = true
 			clear(p.data[36:52])
 		}
+		return
+	}
+	// Both name physical cars: the claim must be for the very car the driver is
+	// in now. A delayed claim, even the first one from this passenger, for the
+	// previous car is refused; the next claim for the right one is not.
+	if p.identified && p.instance != m.serial && namesCar(owner, peers) {
+		p.instance = 0
+		clear(p.data[36:52])
 		return
 	}
 	if (p.seatGeneration != 0 && p.seatGeneration != m.serial) || seat > uint32(m.count) || (m.blocked&(1<<(seat-1))) != 0 {

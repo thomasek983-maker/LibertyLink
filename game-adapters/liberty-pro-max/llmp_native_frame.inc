@@ -338,7 +338,10 @@ void LLMPNativeFrame(bool trainer_toggle,bool phone_network=false) {
       uint32_t seat=seat_of(local_car,g.ped);if(seat){own=car_position(local_car);own.car=a.car_kind;own.owner=a.id;own.seat=seat;}break;
     }
     if(own.seat){if(riding!=own.owner||riding_seat!=own.seat){riding=own.owner;riding_seat=own.seat;ride_since=now;}}else{riding=0;riding_seat=0;}
-    own.vehicle=driver_seats.enter(driving(own)?local_car:0u,own.car);
+    {const uint32_t driven=driver_seats.enter(driving(own)?local_car:0u,own.car);
+     // A passenger names the car it sits in, and only while its driver still does.
+     if(!own.seat)own.vehicle=driven;
+     else for(const auto& a:avatars)if(a.id==own.owner&&a.car==local_car)for(const auto& peer:client.peers)if(peer.id==a.id&&peer.goal.vehicle&&peer.goal.vehicle==a.car_serial)own.vehicle=a.car_serial;}
     if(menu.active())client.tick(own,now,menu.target().ip.c_str(),menu.target().port);
     guest_mission_gate().frame(host_story_guard_enabled(),menu.active(),client.connected(now),client.identity(),client.story(now));
     if(menu.active()&&natives::Find(*g_c,0x2BC64736u)){const bool active=B(0x2BC64736u,{});guest_mission_gate().observe_local_story(true,active);client.send_story_sample(active,now);client.send_mission_candidate(mission_observation().candidate(active,now),now);}
@@ -678,7 +681,8 @@ void LLMPNativeFrame(bool trainer_toggle,bool phone_network=false) {
             return host_car_pool.enumerate(LLMPGuestRead,[&](uint32_t h){return B(car_exists,{h});},witness);},
           [&](uint8_t kind,uint32_t h,WorldEntity& e)->HostRead{
           if(kind==WorldPed){
-            if(h==g.ped||known_ped(h)||B(0x6A6B4F18u,{h})||B(IS_CHAR_IN_ANY_CAR,{h})||B(0x05801768u,{h})||B(0x37C85316u,{h}))return HostRead::Excluded;
+            if(h==g.ped)return HostRead::LocalPlayer;
+            if(known_ped(h)||B(0x6A6B4F18u,{h})||B(IS_CHAR_IN_ANY_CAR,{h})||B(0x05801768u,{h})||B(0x37C85316u,{h}))return HostRead::Excluded;
             Wr32(Out(5),0);N(get_model,{h,Out(5)});e.model=OutVal(5);if(!e.model)return HostRead::Unreadable;if(!ordinary_ped_model_allowed(e.model))return HostRead::Excluded;
             read_pose(coords,uint32_t(GET_CHAR_HEADING),h,e);
             for(int j=0;j<3;++j)Wr32(Out(j),0x7fc00000u);N(0x3B977FD4,{h,Out(0),Out(1),Out(2)});e.vx=Float(OutVal(0));e.vy=Float(OutVal(1));e.vz=Float(OutVal(2));
@@ -915,7 +919,7 @@ void LLMPNativeFrame(bool trainer_toggle,bool phone_network=false) {
       if(a.ped&&!ours(a)&&!remove(a))continue;
       const auto remote_seats=driver_seat_map(meta,r.goal,now);
       if(a.car&&(retire_vehicle_replica(cars_ready,r.goal,a.car_kind,car_ours(a))||
-        (a.car_serial&&remote_seats.serial&&a.car_serial!=remote_seats.serial))){
+        driver_replica_generation_changed(r.goal,remote_seats,a.car_serial)||(r.named_vehicle_seen&&driving(r.goal)&&!r.goal.vehicle))){
         // Our own body must leave its car first, or neither could ever be
         // retired. Climbing out gets 1.5 s, then it is placed beside the car.
         if(a.ped&&!a.car_retire.active&&!a.ped_retire.active&&ped_identity(a)==ReplicaIdentity::Owned&&ped_car(a.ped)==a.car&&a.car){
@@ -927,7 +931,7 @@ void LLMPNativeFrame(bool trainer_toggle,bool phone_network=false) {
         if(!release_car(a))continue;
         if(a.ped&&natives::Find(*g_c,uint32_t(IS_CHAR_IN_ANY_CAR))&&B(IS_CHAR_IN_ANY_CAR,{a.ped})&&!remove(a))continue;
       }
-      if(a.car&&remote_seats.serial)a.car_serial=remote_seats.serial;
+      if(a.car&&driver_replica_serial(r.goal,remote_seats))a.car_serial=driver_replica_serial(r.goal,remote_seats);
       const bool replacing=a.ped&&a.model!=remote_model;
       auto replace_ready=[&](){return replacing&&appearance_active&&appearance_natives&&a.id==r.id&&ours(a)&&!avatar_human(a.ped)&&!a.car&&avatar_foot(a.ped)&&
         remote_avatar_replace_safe(r.goal,*meta,r.id,r.seen,now,true,true,true,avatar_position(a.ped),a.current,a.applied);};
@@ -1024,7 +1028,7 @@ void LLMPNativeFrame(bool trainer_toggle,bool phone_network=false) {
       }
       if(cars_ready&&driving(r.goal)&&fresh_remote_driver(r,a.id,r.goal.car,now)){uint32_t hash=car_hash(r.goal.car);
         if(!a.car&&!host_car_grants.holds(r.id)&&vehicle_here(hash)){need_car(hash);N(REQUEST_MODEL,{hash});if(B(HAS_MODEL_LOADED,{hash})){
-          Wr32(Out(4),0);N(CREATE_CAR,{hash,Bits(a.current.x),Bits(a.current.y),Bits(a.current.z),Out(4),replica_register_with_gta_network});a.car=OutVal(4);a.car_kind=r.goal.car;a.car_serial=remote_seats.serial;
+          Wr32(Out(4),0);N(CREATE_CAR,{hash,Bits(a.current.x),Bits(a.current.y),Bits(a.current.z),Out(4),replica_register_with_gta_network});a.car=OutVal(4);a.car_kind=r.goal.car;a.car_serial=driver_replica_serial(r.goal,remote_seats);
           if(car_ours(a)&&a.car!=local_car&&!parked_visuals.uses(a.car)&&!std::any_of(avatars.begin(),avatars.end(),[&](const auto& q){return &q!=&a&&q.car==a.car;})){N(car_freeze,{a.car,1});N(car_collision,{a.car,0});N(SET_CAR_CAN_BE_DAMAGED,{a.car,0});N(freeze,{a.ped,0});a.mount.reset();WarnF("LLMP: remote driver replica created\n");}else{a.car=0;a.car_kind=0;a.car_serial=0;}
         }}
         if(car_ours(a)&&ours(a)){
@@ -1153,22 +1157,26 @@ void LLMPNativeFrame(bool trainer_toggle,bool phone_network=false) {
     });
     if(mission_combat_enabled()&&menu.active())client.pump_mission_hits(now,[&](const MissionHit& hit){
       const auto story=client.story(now);
-      for(uint32_t hash:{0x2BC64736u,0x590A6FF4u,0x5FD47B45u,0x59B425DAu,0x05801768u,0x37C85316u,0x6A6B4F18u,0x6045426Eu,0x1B731C3Fu,0x4B6C2256u,0x71184DA3u})if(!natives::Find(*g_c,hash))return;
+      for(uint32_t hash:{0x2BC64736u,0x590A6FF4u,0x5FD47B45u,0x59B425DAu,0x05801768u,0x37C85316u,0x6A6B4F18u,0x6045426Eu,0x1B731C3Fu,0x4B6C2256u,0x71184DA3u,0x0A3D60CEu,0x2B5C06E6u})if(!natives::Find(*g_c,hash))return;
       if(!combat_participation_ready||B(IS_CHAR_IN_ANY_CAR,{g.ped})||client.route_candidate_revision(hit.candidate,now)!=hit.candidate_revision||story.id!=client.identity()||!story.active||story.epoch!=hit.epoch||!B(0x2BC64736u,{})||
          mission_observation().candidate(true,now)!=hit.candidate)return;
+      const auto actor=verified_actor_hit_target(hit,client.verified_mission_actors(now),now);
       const auto ref=mission_actor_observation().reference(hit.serial,hit.candidate,now);const uint32_t h=ref.entity;
-      if(!h||h==g.ped||ref.kind!=ActorPed||!B(0x590A6FF4u,{ref.blip})||N(0x5FD47B45u,{ref.blip})!=h||
-         !B(exists,{h})||B(0x6A6B4F18u,{h})||B(IS_CHAR_IN_ANY_CAR,{h})||!B(0x05801768u,{h})||B(0x37C85316u,{h}))return;
-      for(const auto& a:avatars)if(a.ped==h)return;
-      if(N(0x1B731C3Fu,{ref.blip})!=2)return;
-      Wr32(Out(5),0xffffffffu);N(0x59B425DAu,{ref.blip,Out(5)});if(OutVal(5)!=1)return;
+      auto witness=[&](bool before){
+        const auto current=mission_actor_observation().reference(hit.serial,hit.candidate,now);
+        if(!actor.serial||!h||h==g.ped||ref.kind!=ActorPed||current.entity!=h||current.blip!=ref.blip||current.kind!=ref.kind||
+           !B(0x590A6FF4u,{ref.blip})||N(0x5FD47B45u,{ref.blip})!=h||N(0x1B731C3Fu,{ref.blip})!=2||
+           B(0x37C85316u,{h})||!actor_ped_identity(h,actor.model,actor.pose,true)||!B(0x05801768u,{h})||B(IS_CHAR_IN_ANY_CAR,{h})||(before&&B(0x6A6B4F18u,{h})))return false;
+        Wr32(Out(5),0xffffffffu);N(0x59B425DAu,{ref.blip,Out(5)});return OutVal(5)==1;
+      };
+      if(!witness(true))return;
       for(int i=0;i<3;i++)Wr32(Out(i),0x7fc00000u);N(coords,{h,Out(0),Out(1),Out(2)});
       const Pose target{Float(OutVal(0)),Float(OutVal(1)),Float(OutVal(2)),0};
       bool hitSenderNear=false;for(const auto& r:client.peers)if(r.id==hit.sender&&now>=r.seen&&now-r.seen<std::chrono::milliseconds(750)&&hit_near_actor(r.goal,target)){
         const auto* meta=client.world_entity(r.id);hitSenderNear=meta&&meta->kind==WorldPlayer&&meta->health&&now>=meta->seen&&now-meta->seen<std::chrono::milliseconds(750)&&!(meta->state&(16|64|128|world_participation_unavailable|world_player_motion_stale));break;
       }
       if(!hitSenderNear)return;
-      const auto effect=apply_observed_mission_hit(hit.damage,[&](){Wr32(Out(5),0xffffffffu);N(0x4B6C2256u,{h,Out(5)});return OutVal(5);},[&](uint8_t damage){N(0x6045426Eu,{h,damage,1});});
+      const auto effect=apply_guarded_mission_hit(hit.damage,witness,[&](){Wr32(Out(5),0xffffffffu);N(0x4B6C2256u,{h,Out(5)});return OutVal(5);},[&](uint8_t damage){N(0x6045426Eu,{h,damage,1});});
       WarnF("LLMP: verified objective hit readback=%s\n",mission_hit_effect_label(effect.effect));
     },true);
     const bool ambient_ped_guest=ambient_vehicle_guest_allowed(peds_allowed&&connected,client.identity(),parked_story);
@@ -1291,7 +1299,7 @@ void LLMPNativeFrame(bool trainer_toggle,bool phone_network=false) {
     if(guest_population_enabled()||host_car_sync_enabled()){const auto host_state=client.story(now);GuestPopulationProof proof{};proof.own=own;
      proof.guest=ambient_ped_guest&&ambient_vehicle_guest_allowed(parked_allowed&&connected,client.identity(),parked_story);
      proof.playable=guest_cleanup_ready&&participation_ready&&LLMPMiniAccess(false)==MiniAccess::Ready;
-     proof.cover=client.host_world_coverage(now);proof.proven=ambient_peds.placed_ids();const auto placed_cars=parked_visuals.placed_ids();proof.proven.insert(proof.proven.end(),placed_cars.begin(),placed_cars.end());
+     proof.cover=client.host_world_coverage(now);proof.proven=ambient_peds.verified_records();const auto placed_cars=parked_visuals.verified_records();proof.proven.insert(proof.proven.end(),placed_cars.begin(),placed_cars.end());
      for(const auto& r:client.peers)if(host_state.id&&r.id==host_state.id)proof.host_fresh=remote_pose_fresh(r.seen,now);
      if(natives::Find(*g_c,0x62E319C6u)&&natives::Find(*g_c,0x12AA6D71u)){const uint32_t local_player=N(0x62E319C6u,{});Wr32(Out(0),0xffffffffu);N(0x12AA6D71u,{local_player,Out(0)});proof.wanted_clear=OutVal(0)==0;}
      const bool wanted=guest_population.wanted(proof,now);host_scene_complete=wanted&&guest_population.complete(proof);
@@ -1319,13 +1327,13 @@ void LLMPNativeFrame(bool trainer_toggle,bool phone_network=false) {
         auto& a=avatars[i];const auto& r=client.peers[i];
         if(!a.id||a.id!=r.id||!ours(a)||!r.goal.seat||!remote_pose_fresh(r.seen,now))continue;
         uint32_t target=0;
-        if(r.goal.owner==client.identity()&&local_car&&driving(own)&&own.car==r.goal.car&&B(car_exists,{local_car})){
+        if(r.goal.owner==client.identity()&&local_car&&driving(own)&&own.car==r.goal.car&&(!r.goal.vehicle||r.goal.vehicle==own.vehicle)&&B(car_exists,{local_car})){
           Wr32(Out(5),0);N(driver,{local_car,Out(5)});if(OutVal(5)==g.ped)target=local_car;
         }
         else{
-          const Remote* donor=nullptr;for(const auto& p:client.peers)if(fresh_remote_driver(p,r.goal.owner,r.goal.car,now)){donor=&p;break;}
+          const Remote* donor=nullptr;for(const auto& p:client.peers)if(fresh_remote_driver(p,r.goal.owner,r.goal.car,now)&&(!r.goal.vehicle||r.goal.vehicle==p.goal.vehicle)){donor=&p;break;}
           if(!donor)continue; // a stale donor must not cause a new seat transition
-          for(const auto& d:avatars)if(d.id==donor->id&&car_ours(d)&&ours(d)&&d.car_kind==r.goal.car){
+          for(const auto& d:avatars)if(d.id==donor->id&&car_ours(d)&&ours(d)&&d.car_kind==r.goal.car&&driver_replica_matches(donor->goal,d.car_serial)){
             Wr32(Out(5),0);N(driver,{d.car,Out(5)});if(OutVal(5)==d.ped&&ped_car(d.ped)==d.car)target=d.car;
           }
         }
@@ -1351,15 +1359,15 @@ void LLMPNativeFrame(bool trainer_toggle,bool phone_network=false) {
       if(ride_pressed){
         if(own.seat){Pose p=own;p.x+=2.5f;p.z+=.2f;exit_car(g.ped,p);}
         else if(!local_car)for(const auto& d:avatars)if(car_ours(d)&&ours(d)){
-          bool fresh_donor=false;for(const auto& p:client.peers)if(fresh_remote_driver(p,d.id,d.car_kind,now)){fresh_donor=true;break;}
+          const Remote* fresh_donor=nullptr;for(const auto& p:client.peers)if(fresh_remote_driver(p,d.id,d.car_kind,now)&&driver_replica_matches(p.goal,d.car_serial)){fresh_donor=&p;break;}
           Wr32(Out(5),0);N(driver,{d.car,Out(5)});if(!fresh_donor||OutVal(5)!=d.ped||ped_car(d.ped)!=d.car)continue;
           Pose p=car_position(d.car);float dx=p.x-own.x,dy=p.y-own.y,dz=p.z-own.z;
           if(dx*dx+dy*dy+dz*dz>25.f)continue;
-          const auto* meta=client.world_entity(d.id);Pose remote_car{};remote_car.car=d.car_kind;
+          const auto* meta=client.world_entity(d.id);const Pose remote_car=fresh_donor->goal;
           const auto map=driver_seat_map(meta,remote_car,now);const auto story=client.story(now);
-          const bool require_known=story.active&&story.id==d.id;
+          const bool require_known=remote_car.vehicle||(story.active&&story.id==d.id);
           bool entered=false;for(uint32_t seat=0;seat<max_seats(d.car);++seat)if(driver_seat_available(map,seat,require_known)&&seat_free(d.car,seat)){seat_intents.mark(d.car,g.ped,now);N(0x172376FE,{g.ped,d.car,seat});entered=true;break;}
-          if(!entered&&require_known)WarnF("LLMP: host mission vehicle has no confirmed free passenger seat\n");
+          if(!entered&&require_known)WarnF("LLMP: vehicle has no confirmed free passenger seat\n");
           if(entered)break;
         }
       }
@@ -1385,7 +1393,7 @@ void LLMPNativeFrame(bool trainer_toggle,bool phone_network=false) {
       if(!host_cars_ready||!host_car_grants.holds(r.id)||!ours(a)||!fresh_remote_driver(r,a.id,r.goal.car,now))continue;
       const auto hash=car_hash(r.goal.car);const auto remote_seats=driver_seat_map(client.world_entity(r.id),r.goal,now);
         if(!a.car){const uint32_t given=host_car_grants.adopt(r.id,hash,[&](uint32_t h){return granted_car_usable(h,hash,a.ped);});
-          if(given){a.car=given;a.car_kind=r.goal.car;a.car_serial=remote_seats.serial;a.car_borrowed=true;
+          if(given){a.car=given;a.car_kind=r.goal.car;a.car_serial=driver_replica_serial(r.goal,remote_seats);a.car_borrowed=true;
             if(car_ours(a)){if(natives::Find(*g_c,0x210A33B2u))N(0x210A33B2u,{a.car});N(car_freeze,{a.car,1});N(car_collision,{a.car,0});N(SET_CAR_CAN_BE_DAMAGED,{a.car,0});N(freeze,{a.ped,0});a.mount.reset();}
             else{a.car=0;a.car_kind=0;a.car_serial=0;a.car_borrowed=false;}}}
     }

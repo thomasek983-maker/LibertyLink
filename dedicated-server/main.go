@@ -673,7 +673,7 @@ func nativeServeCount(c *net.UDPConn,count *atomic.Int32)error{
   var instance uint32;identified:=false
   if n==identifiedPoseSize&&string(buf[:8])==identifiedUp{
    instance=binary.BigEndian.Uint32(buf[nativePacket:n]);identified=true;copy(buf[:8],nativeUp);n=nativePacket
-   if car,_,seat:=vehicle(buf[:n]);(car==0||seat!=0)&&instance!=0{continue}
+   if car,_,_:=vehicle(buf[:n]);car==0&&instance!=0{continue}
   }
   if !validNativePacket(buf[:n],nativeUp){continue}
   key:=a.String()

@@ -62,7 +62,8 @@ inline constexpr bool vehicle_wire_id(uint32_t id){return id<=car_models.size()|
 inline uint32_t car_id(uint32_t hash){for(size_t i=0;i<car_models.size();++i)if(model_hash(car_models[i])==hash)return uint32_t(i+1);return hash>0xffffu?hash:0;}
 inline uint32_t car_hash(uint32_t id){return !id?0:id<=car_models.size()?model_hash(car_models[id-1]):id>0xffffu?id:0;}
 // vehicle: which physical car of the driver this is (0 = not stated). Sent only
-// between peers that negotiated LLV2; LLN3 itself stays byte-identical.
+// between peers that negotiated LLV2; LLN3 itself stays byte-identical. A
+// passenger repeats the number of the car it really boarded.
 struct Pose {float x=0,y=0,z=0,h=0;uint32_t car=0;uint64_t owner=0;uint32_t seat=0;uint32_t vehicle=0;};
 inline bool valid(Pose p){return std::isfinite(p.x)&&std::isfinite(p.y)&&std::isfinite(p.z)&&std::isfinite(p.h)&&std::abs(p.x)<=10000&&std::abs(p.y)<=10000&&std::abs(p.z)<=10000&&std::abs(p.h)<=360&&vehicle_wire_id(p.car)&&p.seat<=8&&(!p.car?(!p.owner&&!p.seat):(!p.seat||p.owner));}
 inline bool wire_valid(Pose p,uint64_t sender){return valid(p)&&(!p.car||(!p.seat?p.owner==sender:p.owner!=sender));}
@@ -129,6 +130,13 @@ struct WorldEntity {
   if(m.kind==world_seat_kind_from_pose)m.kind=goal.vehicle&&goal.car>0xffffu?goal.car:0;
   return valid_driver_seat_map(m)&&m.kind==goal.car?m:DriverSeatMap{};
  }
+ // LLV2 pose is the vehicle identity; LLW1 is only its independent seat map.
+ inline uint32_t driver_replica_serial(Pose goal,DriverSeatMap map){return goal.vehicle?goal.vehicle:map.serial;}
+ inline bool driver_replica_generation_changed(Pose goal,DriverSeatMap map,uint32_t stored){
+  const auto serial=driver_replica_serial(goal,map);
+  return serial&&serial!=stored&&(goal.vehicle||stored);
+ }
+ inline bool driver_replica_matches(Pose goal,uint32_t stored){return !goal.vehicle||goal.vehicle==stored;}
  inline bool driver_seat_available(DriverSeatMap map,uint32_t seat,bool require_known){
   if(!valid_driver_seat_map(map))return !require_known&&seat<8;
   return seat<map.count&&!(map.blocked&(1u<<seat));
@@ -513,7 +521,7 @@ struct RemotePassengerHold {
   waiting=next;
  }
 };
-struct Remote {uint64_t id=0;uint32_t seq=0;Pose goal{};Clock::time_point seen{};std::string nickname;Clock::time_point named_at{};};
+struct Remote {uint64_t id=0;uint32_t seq=0;Pose goal{};Clock::time_point seen{};std::string nickname;Clock::time_point named_at{};bool named_vehicle_seen=false;};
 inline bool fresh_peer_visual(const Remote& p,Clock::time_point now){return p.id&&valid(p.goal)&&remote_pose_fresh(p.seen,now);}
 inline std::string fresh_peer_name(const Remote& p,Clock::time_point now){
  return p.id&&valid(p.goal)&&p.seen!=Clock::time_point{}&&now>=p.seen&&now-p.seen<std::chrono::seconds(3)&&
@@ -538,7 +546,7 @@ inline bool passenger_revocation(Pose prior,Pose next){
   fbits(prior.x)==fbits(next.x)&&fbits(prior.y)==fbits(next.y)&&fbits(prior.z)==fbits(next.z)&&fbits(prior.h)==fbits(next.h);
 }
 inline bool fresh_remote_driver(const Remote& r,uint64_t id,uint32_t kind,Clock::time_point now){
- return id&&r.id==id&&valid(r.goal)&&driving(r.goal)&&r.goal.owner==id&&r.goal.car==kind&&remote_pose_fresh(r.seen,now);
+ return id&&r.id==id&&valid(r.goal)&&driving(r.goal)&&(!r.named_vehicle_seen||r.goal.vehicle)&&r.goal.owner==id&&r.goal.car==kind&&remote_pose_fresh(r.seen,now);
 }
 enum class DriverMountAction : uint8_t {None,ExitTrackedPassenger,Mount};
 // A native warp can fail. Retry only on an already-owned replica with a free
@@ -2241,9 +2249,12 @@ struct ACLWrite {
  inline bool verified_hit_poll_matches(const MissionHit& hit,uint32_t nonce,Clock::time_point sent,Clock::time_point now){
   return nonce&&hit.poll_nonce==nonce&&sent!=Clock::time_point{}&&now>=sent&&now-sent<=std::chrono::milliseconds(250);
  }
- inline bool verified_actor_hit_matches(const MissionHit& hit,const MissionActorSnapshot& v,Clock::time_point now){
-  return hit.candidate_revision&&v.id==hit.host&&v.epoch==hit.epoch&&v.candidate_revision==hit.candidate_revision&&v.seen!=Clock::time_point{}&&now>=v.seen&&now-v.seen<=std::chrono::milliseconds(750)&&std::any_of(v.actors.begin(),v.actors.end(),[&](const auto& a){return a.serial==hit.serial&&a.candidate==hit.candidate&&a.kind==ActorPed&&a.health&&(a.flags&(ActorAlive|ActorVisual|ActorCombat))==(ActorAlive|ActorVisual|ActorCombat);});
+ inline MissionActor verified_actor_hit_target(const MissionHit& hit,const MissionActorSnapshot& v,Clock::time_point now){
+  if(!hit.candidate_revision||v.id!=hit.host||v.epoch!=hit.epoch||v.candidate_revision!=hit.candidate_revision||v.seen==Clock::time_point{}||now<v.seen||now-v.seen>std::chrono::milliseconds(750))return {};
+  for(const auto& a:v.actors)if(a.serial==hit.serial&&a.candidate==hit.candidate&&a.kind==ActorPed&&a.health&&(a.flags&(ActorAlive|ActorVisual|ActorCombat))==(ActorAlive|ActorVisual|ActorCombat))return a;
+  return {};
  }
+ inline bool verified_actor_hit_matches(const MissionHit& hit,const MissionActorSnapshot& v,Clock::time_point now){return verified_actor_hit_target(hit,v,now).serial!=0;}
  enum class MissionHitEffect {NoAttempt,ObservedDecrease,NoObservedDecrease,ReadbackUnavailable};
  struct MissionHitReadback {MissionHitEffect effect=MissionHitEffect::NoAttempt;uint32_t before=0,after=0;};
  inline const char* mission_hit_effect_label(MissionHitEffect v){switch(v){case MissionHitEffect::ObservedDecrease:return "health_decreased_during_call";case MissionHitEffect::NoObservedDecrease:return "no_immediate_health_decrease";case MissionHitEffect::ReadbackUnavailable:return "post_readback_unavailable";default:return "not_attempted";}}
@@ -2251,6 +2262,16 @@ struct ACLWrite {
   if(!damage||damage>mission_hit_max)return {};
   const uint32_t before=read();if(!before||before>65535)return {};
   apply(damage);const uint32_t after=read();if(after>65535)return {MissionHitEffect::ReadbackUnavailable,before,0};
+  return {after<before?MissionHitEffect::ObservedDecrease:MissionHitEffect::NoObservedDecrease,before,after};
+ }
+ // Native target proof is checked again after the pre-health read and before
+ // the single damage call. An uncertain target cannot produce a success claim.
+ template<class Witness,class Read,class Apply> MissionHitReadback apply_guarded_mission_hit(uint8_t damage,Witness witness,Read read,Apply apply){
+  if(!damage||damage>mission_hit_max||!witness(true))return {};
+  const uint32_t before=read();if(!before||before>65535||!witness(true))return {};
+  apply(damage);
+  if(!witness(false))return {MissionHitEffect::ReadbackUnavailable,before,0};
+  const uint32_t after=read();if(after>65535||!witness(false))return {MissionHitEffect::ReadbackUnavailable,before,0};
   return {after<before?MissionHitEffect::ObservedDecrease:MissionHitEffect::NoObservedDecrease,before,after};
  }
  inline bool same_mission_hit(const MissionHit& a,const MissionHit& b){return a.sender==b.sender&&a.host==b.host&&a.epoch==b.epoch&&a.seq==b.seq&&a.serial==b.serial&&a.damage==b.damage&&a.candidate==b.candidate&&a.candidate_revision==b.candidate_revision&&a.poll_nonce==b.poll_nonce;}
@@ -2893,8 +2914,9 @@ class Client {
   fd=s;return true;
  }
  bool connected(Clock::time_point now)const{return ack!=Clock::time_point{}&&now-ack<std::chrono::seconds(3);}
- // The relay answered for this very lifetime within the last seconds.
- bool vehicle_identity_ready(Clock::time_point now)const{return connected(now)&&vehicle_identity_!=Clock::time_point{}&&now>=vehicle_identity_&&now-vehicle_identity_<=std::chrono::seconds(4);}
+ // The negotiated pose format remains valid for this connection/incarnation.
+ // A missing feature heartbeat must not erase the identity of a moving car.
+ bool vehicle_identity_ready(Clock::time_point now)const{return connected(now)&&vehicle_identity_!=Clock::time_point{}&&now>=vehicle_identity_;}
  HostWorldObservation host_world_status(Clock::time_point now=Clock::now())const{return connected(now)&&host_world_scope(host_world_,story(now),own,relay_incarnation_.value(),now)?host_world_:HostWorldObservation{};}
  // Deliberately not invoked by legacy local scanners. A platform adapter must
  // supply a complete, verified host observation rather than infer it from flags.
@@ -3081,7 +3103,7 @@ public:
   if(fd==invalid){if(attempt!=Clock::time_point{}&&now-attempt<seconds(2))return;attempt=now;unsigned port=explicit_port?explicit_port:27890;const char* s=std::getenv("LLMP_NATIVE_PORT");if(!explicit_port&&s&&*s){char* end=nullptr;auto v=std::strtoul(s,&end,10);if(*end||v<1024||v>65535)return;port=unsigned(v);}if(!open(host?host:std::getenv("LLMP_NATIVE_HOST"),port))return;}
   if(valid(p)&&(sent==Clock::time_point{}||now-sent>=milliseconds(50))){const auto legacy=packet(own,++seq,p);history[seq%history.size()]={seq,now};
    const bool named=vehicle_identity_ready(now);std::array<uint8_t,identified_pose_size> b{};std::copy(legacy.begin(),legacy.end(),b.begin());
-   if(named){std::memcpy(b.data(),"LLN3UP01",8);host_world_put32(b.data()+legacy.size(),driving(p)?p.vehicle:0);}
+   if(named){std::memcpy(b.data(),"LLN3UP01",8);host_world_put32(b.data()+legacy.size(),p.car?p.vehicle:0);}
    (void)send(fd,reinterpret_cast<const char*>(b.data()),static_cast<int>(named?b.size():legacy.size()),0);sent=now;}
   // Only an acknowledged LLN3 gameplay identity may negotiate chat. This
   // is the same connected UDP socket, never a second endpoint or recipient.
@@ -3246,9 +3268,9 @@ public:
    if(id(b)==own){auto q=get32(b,16);const auto next=pose(b);if(int32_t(q-seq)<=0&&(ack==Clock::time_point{}||int32_t(q-ack_seq)>0)){ack=now;ack_seq=q;acknowledged=next;acknowledged_at=now;seat_revoked_at={};const auto& stamp=history[q%history.size()];if(stamp.seq==q&&stamp.at!=Clock::time_point{})rtt=static_cast<int>(duration_cast<milliseconds>(now-stamp.at).count());}else if(ack!=Clock::time_point{}&&q==ack_seq&&passenger_revocation(acknowledged,next)){acknowledged=next;seat_revoked_at=now;}continue;}
    if(kick_confirmed(id(b),now))continue;
    Remote* q=nullptr;for(auto& x:peers)if(x.id==id(b)){q=&x;break;}if(!q)for(auto& x:peers)if(!x.id){q=&x;break;}if(!q)continue;
-   auto nseq=get32(b,16);auto next=pose(b);if(driving(next))next.vehicle=vehicle;
+   auto nseq=get32(b,16);auto next=pose(b);if(next.car)next.vehicle=vehicle;
    if(q->id&&int32_t(nseq-q->seq)<=0){if(nseq==q->seq&&passenger_revocation(q->goal,next))q->goal=next;continue;}
-   if(!q->id)*q={};q->id=id(b);q->seq=nseq;q->goal=next;q->seen=now;
+   if(!q->id)*q={};q->id=id(b);q->seq=nseq;q->goal=next;q->seen=now;q->named_vehicle_seen=q->named_vehicle_seen||next.vehicle!=0;
   }
  }
 };

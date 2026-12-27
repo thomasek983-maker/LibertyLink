@@ -34,7 +34,7 @@ func posePacket(q nativePeer, identified bool) []byte {
 	copy(b, q.data[:])
 	copy(b, identifiedDown)
 	// The relay may have cleared a refused seat claim; never name its car.
-	if car, _, seat := vehicle(q.data[:]); car != 0 && seat == 0 {
+	if car, _, _ := vehicle(q.data[:]); car != 0 {
 		binary.BigEndian.PutUint32(b[nativePacket:], q.instance)
 	}
 	return b

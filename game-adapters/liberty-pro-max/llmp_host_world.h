@@ -14,7 +14,7 @@ namespace llmp_native {
 inline bool host_world_cut_enabled(){const char* v=std::getenv("LLMP_SYNC_HOST_WORLD");return v&&std::strcmp(v,"1")==0;}
 // Excluded: positively read, and outside the LLW2 contract (player, replica,
 // mission, dead, seated, unsupported). Unreadable: unknown, so no cut at all.
-enum class HostRead:uint8_t {Excluded,Eligible,Unreadable};
+enum class HostRead:uint8_t {Excluded,Eligible,Unreadable,LocalPlayer};
 enum class HostCut:uint8_t {Idle,Sent,PoolRefused,EntityUnreadable,PoolChanged,NotSent,NoStatus};
 struct HostWorldStats {
  HostCut last=HostCut::Idle;PoolFailure pool=PoolFailure::None;uint8_t kind=0;
@@ -119,6 +119,7 @@ public:
   for(const auto& k:kinds)if(scope&k.flag)for(uint32_t handle:k.cut.handles){
    const auto& v=verdicts.at(key(k.kind,handle));
    if(v.read==HostRead::Unreadable){stats_.kind=k.kind;return finish(HostCut::EntityUnreadable);}
+   if(v.read==HostRead::LocalPlayer)continue; // local human, not an ambient entity
    if(v.read==HostRead::Excluded){++stats_.omitted;continue;}
    const float x=v.record.x-centre.x,y=v.record.y-centre.y,z=v.record.z-centre.z;
    eligible.push_back({std::sqrt(x*x+y*y+z*z),k.kind,handle,v.record});
@@ -194,7 +195,7 @@ struct GuestPopulationProof {
  bool host_fresh=false;
  Pose own{};
  std::optional<HostWorldCoverage> cover; // newest bound cut, or nothing
- std::vector<uint64_t> proven;           // replicas read back at their place this frame
+ std::vector<WorldEntity> proven;        // replicas read back against their received record this frame
 };
 class GuestPopulation {
  bool thinned_=false;Clock::time_point asserted_{},proven_{};
@@ -208,15 +209,16 @@ public:
  // Complete scene: both categories, a region that contains the guest's
  // surroundings, and every member of the newest cut inside them on screen.
  bool complete(const GuestPopulationProof& p)const{
-  if(!p.cover||p.cover->flags!=host_world_all||!valid(p.own)||!(p.cover->region.radius>0))return false;
+  if(!p.cover||p.cover->flags!=host_world_all||p.cover->region.omitted||!valid(p.own)||!(p.cover->region.radius>0))return false;
   const auto away=[&](float x,float y,float z){return std::sqrt((x-p.own.x)*(x-p.own.x)+(y-p.own.y)*(y-p.own.y)+(z-p.own.z)*(z-p.own.z));};
   const auto& r=p.cover->region;
   if(!(away(r.x,r.y,r.z)+needed_m+(thinned_?0.f:enter_margin_m)<=r.radius))return false;
-  for(const auto& e:p.cover->records)if(away(e.x,e.y,e.z)<=needed_m&&std::find(p.proven.begin(),p.proven.end(),e.id)==p.proven.end())return false;
+  for(const auto& e:p.cover->records)if(away(e.x,e.y,e.z)<=needed_m&&std::none_of(p.proven.begin(),p.proven.end(),[&](const WorldEntity& got){return got.id==e.id&&got.owner==e.owner&&got.kind==e.kind&&got.model==e.model&&got.flags==e.flags&&got.x==e.x&&got.y==e.y&&got.z==e.z;}))return false;
   return true;
  }
  bool wanted(const GuestPopulationProof& p,Clock::time_point now){
   if(!p.guest||!p.playable||!p.wanted_clear||!p.host_fresh){proven_={};return false;}
+  if(p.cover&&p.cover->region.omitted){proven_={};return false;}
   if(complete(p)){proven_=now;return true;}
   return thinned_&&proven_!=Clock::time_point{}&&now>=proven_&&now-proven_<=hold;
  }

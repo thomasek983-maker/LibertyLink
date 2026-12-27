@@ -81,7 +81,7 @@ void invoke(uint32_t hash,Vehicle h,float* out){assert(has(hash));auto& c=cars.a
 void invoke(uint32_t hash,Vehicle h,float* x,float* y,float* z){assert(hash==0x2D432EABu);if(!unknown_position){auto p=cars.at(uint32_t(h)).pose;*x=p.x;*y=p.y;*z=p.z;}}
 void invoke(uint32_t hash,Vehicle h,float value){if(hash==0x02A57428u)dirt(uint32_t(h),value);else if(hash==0x75E40528u){assert(h==50);cars.at(uint32_t(h)).pose.h=value;}else assert(false);}
 void invoke(uint32_t,Vehicle,unsigned){assert(false);}void invoke(uint32_t,Vehicle*){assert(false);}void invoke(uint32_t,int,Vehicle,unsigned){assert(false);}
-void ClearCharTasks(int){assert(false);}
+void ClearCharTasks(int){assert(false);}bool DoesCharExist(int){assert(false);return false;}void DeleteChar(int&){assert(false);}void SetBlockingOfNonTemporaryEvents(int,bool){assert(false);}void SetCharInvincible(int,bool){assert(false);}
 void invoke(uint32_t hash,uint32_t model,float x,float y,float z,Vehicle* h,bool network){assert(hash==0x2F1D6843u&&!network);*h=Vehicle(spawn(model,{x,y,z,4}));}
 void invoke(uint32_t hash,float,float,float,float,unsigned,bool,Vehicle* v){assert(hash==0x0A7E36E5u);*v=0;}
 }
@@ -106,7 +106,7 @@ int main(){
  setenv("LLMP_SYNC_AMBIENT_VEHICLES","1",1); // only this fake native fixture
  // Hand-over (LLV1) is off here; relay_host_car_handover_integration covers it.
  GuestCarTake guest_car;[[maybe_unused]]struct{uint32_t ped=1;}g;
- AmbientVehicleVisuals parked_visuals;const auto vehicle_here=[](uint32_t){return true;};bool car_natives=true,connected=true,parked_allowed=true;
+ AmbientVehicleVisuals parked_visuals;TrafficDrivers traffic_drivers;[[maybe_unused]] const uint32_t block=0,SET_CHAR_INVINCIBLE=0;[[maybe_unused]] const auto avatar_erase=[](uint32_t){assert(false);};const auto vehicle_here=[](uint32_t){return true;};bool car_natives=true,connected=true,parked_allowed=true;
  HostStoryState parked_story{1,1,false,Clock::now()};
  const auto start=Clock::time_point{}+seconds(10);
  const '''+('uint32_t' if platform=='Mac' else 'n::Vehicle')+r''' local_car=0;

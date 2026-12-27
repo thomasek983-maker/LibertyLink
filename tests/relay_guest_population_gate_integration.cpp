@@ -42,7 +42,7 @@ int main(int argc,char** argv){if(argc!=2)return 2;const unsigned port=unsigned(
   pub.publish(host,hp,scope,now,pool(peds),pool(cars),read,[](uint8_t,const EntityPoolCut&){return true;});
   GuestPopulationProof p{};p.guest=p.playable=p.wanted_clear=p.host_fresh=true;p.own=gp;p.cover=guest.host_world_coverage(now);
   if(!region&&p.cover)p.cover->region={};
-  for(const auto& e:guest.world_entities)if(e.owner==host.identity()&&e.op!=WorldDespawn&&(e.kind==WorldPed||e.kind==WorldVehicle)&&p.proven.size()<shown_limit)p.proven.push_back(e.id);
+  for(const auto& e:guest.world_entities)if(e.owner==host.identity()&&e.op!=WorldDespawn&&(e.kind==WorldPed||e.kind==WorldVehicle)&&p.proven.size()<shown_limit)p.proven.push_back(e);
   want=population.wanted(p,now);population.finish(want,now,[&](float d){density.push_back(d);return true;});};
  auto until=[&](auto predicate,int ms){const auto end=Clock::now()+std::chrono::milliseconds(ms);while(Clock::now()<end){const auto now=Clock::now();frame(now);if(predicate(now))return true;std::this_thread::sleep_for(std::chrono::milliseconds(10));}return false;};
  {const auto end=Clock::now()+std::chrono::seconds(8);bool ok=false;while(Clock::now()<end&&!ok){const auto now=Clock::now();host.tick(hp,now,"127.0.0.1",port);host.send_story_sample(false,now);ok=host.connected(now)&&host.story(now).id==host.identity()&&host.host_world_status(now).incarnation;std::this_thread::sleep_for(std::chrono::milliseconds(20));}assert(ok);}

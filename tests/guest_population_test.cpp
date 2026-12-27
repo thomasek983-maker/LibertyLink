@@ -10,7 +10,7 @@ int main(){
  auto set=[&](float d){if(!natives)return false;calls.push_back(d);return true;};
  GuestPopulationProof ok{};ok.guest=ok.playable=ok.wanted_clear=ok.host_fresh=true;
  HostWorldCoverage c{};c.flags=host_world_all;c.region.radius=110;c.region.x=40;
- for(uint64_t i=1;i<=6;++i){WorldEntity e{};e.id=i;e.kind=i<4?WorldPed:WorldVehicle;e.x=float(i*9);c.records.push_back(e);ok.proven.push_back(i);}
+ for(uint64_t i=1;i<=6;++i){WorldEntity e{};e.id=i;e.kind=i<4?WorldPed:WorldVehicle;e.x=float(i*9);c.records.push_back(e);ok.proven.push_back(e);}
  {WorldEntity away{};away.id=99;away.kind=WorldPed;away.x=61;c.records.push_back(away);} // outside the needed surroundings
  ok.cover=c;
  g.finish(false,now,set);assert(calls.empty()); // never touches the game unless it thinned it
@@ -19,7 +19,9 @@ int main(){
  for(int m=0;m<10;++m){auto p=ok;if(m==0)p.guest=false;if(m==1)p.playable=false;if(m==2)p.wanted_clear=false;if(m==3)p.host_fresh=false;
   if(m==4)p.cover.reset();if(m==5)p.cover->flags=host_world_peds;if(m==6)p.proven.pop_back();if(m==7)p.cover->region.radius=30;if(m==8)p.cover->region.x=60;if(m==9)p.own.x=NAN;
   GuestPopulation fresh;assert(!fresh.wanted(p,now));}
- {auto p=ok;p.proven={1};GuestPopulation fresh;assert(!fresh.wanted(p,now));} // the reported case: one of many
+ {auto p=ok;p.proven={p.proven.front()};GuestPopulation fresh;assert(!fresh.wanted(p,now));} // the reported case: one of many
+ {auto p=ok;p.cover->region.omitted=2;GuestPopulation fresh;assert(!fresh.wanted(p,now));}
+ {auto p=ok;p.proven.front().x+=10;GuestPopulation fresh;assert(!fresh.wanted(p,now));}
  // An empty but fully covered neighbourhood is complete too.
  {auto p=ok;p.cover->records.clear();p.proven.clear();GuestPopulation fresh;assert(fresh.wanted(p,now));}
  g.finish(true,now,set);assert(calls==std::vector<float>{0.f}&&g.thinned());
