@@ -23,7 +23,7 @@ PURE=(
     'native_frame_compile','zombie_mode_test','minigame_menu_test',
     'online_minigame_view_test','cops_target_cue_test','local_driver_capture_test','native_menu_test','native_named_discovery_test',
     'native_menu_layout_test','native_menu_layout_test_cs','trainer_ui_layout_test','trainer_ui_layout_test_cs','online_menu_controller_test','mac_draw_copy_guard_test',
-    'trainer_permission_policy_test','moving_traffic_test','ambient_motion_test','community_frame_bridge_test',
+    'trainer_permission_policy_test','moving_traffic_test','ambient_motion_test','host_car_return_wire_test','host_car_return_client_test','host_car_return_native_test','community_frame_bridge_test',
     'community_generation_replicas_test','community_pipe_codec_test','community_native_domain_test',
     'community_menu_test','mac_community_frame_test','native_host_world_test','native_entity_pool_test','ambient_nearest_test','host_world_publisher_test','qa_flags_test','guest_population_test','moving_scene_seat_placement_test','remote_vehicle_wire_test','traffic_drivers_test','traffic_passengers_test','host_ped_vitality_test','llv2_exact_replica_regression','environment_verified_age_test','ambient_ped_health_witness_test','ambient_ped_quarantine_test','host_world_status_reorder_test','host_seat_roster_integrity_test',
 )
@@ -38,12 +38,12 @@ NETWORK=(
     'zombie_preview_client_test','session_admin_client_test','relay_expanded_mission_coverage_integration',
     'taxi_job_client_test','f3_party_race_lifecycle','lan_menu_connection_test','online_minigame_config_relay_test',
     'relay_llv2_passenger_identity_integration_legacy','relay_llv2_passenger_identity_integration_named',
-    'relay_waypoint_lifecycle_integration','relay_waypoint_verified_age_integration','f10_permission_visibility_test','f10_permission_visibility_test_cs','relay_host_world_integration','relay_host_ped_vitality_integration','relay_host_ped_health_age_integration','relay_host_world_cut_integration','relay_host_world_close_traffic_integration','relay_host_car_handover_integration','relay_environment_late_join_integration',
+    'relay_waypoint_lifecycle_integration','relay_waypoint_verified_age_integration','f10_permission_visibility_test','f10_permission_visibility_test_cs','relay_host_world_integration','relay_host_ped_vitality_integration','relay_host_ped_health_age_integration','relay_host_world_cut_integration','relay_host_world_close_traffic_integration','relay_host_car_handover_integration','relay_host_car_return_integration','relay_host_car_native_return_integration','relay_environment_late_join_integration',
 )
 # The fault proxy uses POSIX sockets; on Windows it is not built (and not reported as passed).
 if os.name!='nt':
     PURE+=('guest_population_placement_guard_test','llv2_capability_lifetime_test')
-    NETWORK+=("session_keep_alive_integration","mission_attempt_hold_integration",'relay_world_hits_integration','relay_host_world_status_loss_integration','relay_host_world_snapshot_loss_integration','relay_guest_population_gate_integration','relay_host_world_omission_guard_integration')
+    NETWORK+=("session_keep_alive_integration","relay_host_car_return_paused_guest_integration","relay_host_car_return_paused_host_integration","mission_attempt_hold_integration",'relay_world_hits_integration','relay_host_world_status_loss_integration','relay_host_world_snapshot_loss_integration','relay_guest_population_gate_integration','relay_host_world_omission_guard_integration')
 RESTART=("relay_acl_restart_integration","relay_acl_epoch_recovery_integration")
 FAULT=("relay_host_seat_current_cut_integration",) if os.name!="nt" else ()
 TESTS=PURE+NETWORK+RESTART+FAULT
@@ -121,6 +121,10 @@ def test_fixture(name,compiler,relay,root):
                 if source_name=='relay_llv2_passenger_identity_integration': args.append(name.rsplit('_',1)[-1])
                 if name=='lan_menu_connection_test': args.append(str(folder/'menu-request.txt'))
             env=os.environ.copy()
+            if source_name in ('host_car_return_client_test','relay_host_car_return_integration','relay_host_car_native_return_integration','relay_host_car_return_paused_guest_integration','relay_host_car_return_paused_host_integration'):
+                # Explicit opt-in only for these disposable synthetic processes.
+                env['LLMP_SYNC_TAKE_HOST_CARS']='1'
+                env.pop('LLMP_SYNC_PED_VITALITY',None)
             if source_name in ('native_menu_layout_test','f10_permission_visibility_test','trainer_ui_layout_test'):
                 env['LLMP_UI_LANGUAGE']='cs' if name.endswith('_cs') else 'en'
             subprocess.run(args,cwd=folder,stdout=log,stderr=subprocess.STDOUT,check=True,env=env,

@@ -60,7 +60,7 @@ tail=r'''
 for path in ('game-adapters/liberty-pro-max/llmp_native_frame.inc','game-client/native_crossplay.inc'):
     text=(ROOT/path).read_text()
     first=text.index('const auto borrowed_car_empty=')
-    last=text.index('if(car_natives)parked_visuals.tick',first)
+    last=text.index('const auto car_return_ready=',first)
     cleanup=text[text.index('const auto replica_car='):].split('\n',1)[0]
     with tempfile.TemporaryDirectory() as name:
         cpp=Path(name)/'actual.cpp';exe=cpp.with_suffix('.exe')

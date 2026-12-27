@@ -133,7 +133,7 @@ int main(int argc,char** argv){if(argc!=2)return 2;const unsigned port=unsigned(
  const Pose returned_position=G.cars[mine].p;
  G.cars[mine].driver=0;local_car=0;said=N::None;
  assert(until([&]{return take.state()==S::Idle&&!given;}));
- assert(said==N::ReturnUnproven&&!GuestCarTake::authoritative_return_supported);
+ assert(said==N::ReturnUnproven&&!GuestCarTake::legacy_return_supported);
  assert(until([&]{const auto e=visuals.nearest_parked(gp,5.f);return e&&!visuals.uses(mine);}));
  assert(G.made==made+1&&G.deleted==0&&G.cars.size()==3&&!G.cars[mine].frozen&&!G.cars[mine].locked&&!H.cars[7].driver&&G.forgotten==1);
  assert(G.cars[mine].p.x==returned_position.x&&G.cars[mine].p.y==returned_position.y&&G.cars[mine].p.z==returned_position.z);

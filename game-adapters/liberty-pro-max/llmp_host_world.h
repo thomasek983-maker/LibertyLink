@@ -79,6 +79,11 @@ struct HostWorldStats {
 // host_world_status(now), reserve_entity_id(), send_host_world(scope,records,now)
 // and host_world_upload_sequence().
 class HostWorldPublisher {
+public:
+ struct PublishedVehicleProof {uint64_t id=0,host=0,inc=0;uint32_t epoch=0,upload=0,handle=0,model=0;EntityPoolLayout pool{};Pose pose{};Clock::time_point at{};};
+private:
+ struct VehiclePublication {uint32_t upload=0;std::vector<PublishedVehicleProof> records;};
+ std::array<VehiclePublication,4> parked_publications_{};
  struct Track {uint64_t id=0;uint32_t model=0;uint16_t flags=0;bool kept=false;Pose last{};Clock::time_point at{};bool terminal=false;};
  std::unordered_map<uint64_t,Track> tracks_;
  std::unordered_map<uint32_t,uint32_t> terminal_peds_;
@@ -99,7 +104,7 @@ class HostWorldPublisher {
  Clock::time_point attempt_{},complete_{};float radius_=max_radius;HostWorldStats stats_{};
  static uint64_t key(uint8_t kind,uint32_t handle){return uint64_t(kind)<<32|handle;}
  HostCut finish(HostCut value){stats_.last=value;return value;}
- void renew_ids(){tracks_.clear();people_.clear();drivers_.clear();passengers_.clear();driver_members_.clear();ids_first_seq_=last_sent_seq_=0;ids_since_=confirmed_={};}
+ void renew_ids(){parked_publications_={};tracks_.clear();people_.clear();drivers_.clear();passengers_.clear();driver_members_.clear();ids_first_seq_=last_sent_seq_=0;ids_since_=confirmed_={};}
 public:
  static constexpr unsigned max_rounds=5;
  static constexpr float max_radius=110.f,exit_margin=15.f,radius_step=5.f;
@@ -115,6 +120,16 @@ public:
  std::optional<Published> published_ped(uint64_t id)const{
   for(const auto& t:tracks_)if(id&&t.second.id==id&&(t.first>>32)==WorldPed&&!t.second.terminal)return Published{uint32_t(t.first),t.second.model};
   return std::nullopt;
+ }
+ // LLV3: a successful local upload is not yet a relay commit. Callers must
+ // supply the exact current acknowledged commit; the bounded cache remembers
+ // only parked observations from that settled upload, never historical guesses.
+ std::optional<PublishedVehicleProof> parked_proof(uint64_t id,uint32_t handle,uint64_t host,uint64_t inc,uint32_t epoch,uint32_t committed,Clock::time_point now)const{
+  if(!host||!inc||!epoch||!committed||(!id&&!handle)||host!=own_||inc!=incarnation_||epoch!=epoch_)return {};
+  const auto& publication=parked_publications_[committed%parked_publications_.size()];
+  if(publication.upload!=committed)return {};
+  for(const auto& p:publication.records)if((!id||p.id==id)&&(!handle||p.handle==handle)&&p.host==host&&p.inc==inc&&p.epoch==epoch&&p.upload==committed&&p.at!=Clock::time_point{}&&now>=p.at&&now-p.at<std::chrono::milliseconds(600))return p;
+  return {};
  }
  // Native damage requires a current successful, settled ped publication,
  // not merely a historical raw handle from the display/lookup registry.
@@ -241,7 +256,7 @@ public:
    count=size_t(std::count_if(eligible.begin(),eligible.end(),[&](const auto& c){return wanted(c,false);}));
   }
   stats_.radius=cut_radius;
-  std::vector<WorldEntity> records;records.reserve(count);std::vector<HostSeat> seats;std::vector<std::pair<uint64_t,std::vector<HostSeat>>> rider_groups;
+  std::vector<WorldEntity> records;records.reserve(count);std::vector<PublishedVehicleProof> parked;std::vector<HostSeat> seats;std::vector<std::pair<uint64_t,std::vector<HostSeat>>> rider_groups;
   for(auto& p:people_)p.second.kept=false;
   for(auto& item:tracks_)item.second.kept=false;
   stats_.peds=stats_.cars=0;
@@ -280,6 +295,8 @@ public:
     }
     rider_groups.push_back({e.id,std::move(riders)});
    }
+   if(c.kind==WorldVehicle&&!e.flags&&cars.complete()&&cars.contains(c.handle)&&EntityPoolReader::identity(cars).pool)
+    parked.push_back({e.id,own,status.incarnation,story.epoch,0,c.handle,e.model,EntityPoolReader::identity(cars),{e.x,e.y,e.z,e.heading},now});
    records.push_back(e);++(c.kind==WorldPed?stats_.peds:stats_.cars);
   }
   for(auto it=tracks_.begin();it!=tracks_.end();){
@@ -310,6 +327,7 @@ public:
   HostWorldRegion region{};region.x=centre.x;region.y=centre.y;region.z=centre.z;region.radius=cut_radius;region.omitted=uint16_t(std::min(stats_.omitted,65535u));
   if(!client.send_host_world(scope,records,now,region))return finish(HostCut::NotSent);
   last_sent_seq_=stats_.sent_seq=client.host_world_upload_sequence();
+  if(last_sent_seq_){for(auto& p:parked)p.upload=last_sent_seq_;parked_publications_[last_sent_seq_%parked_publications_.size()]={last_sent_seq_,std::move(parked)};}
   if(ids_since_==Clock::time_point{}){ids_since_=now;ids_first_seq_=last_sent_seq_;}
   return finish(HostCut::Sent);
  }
