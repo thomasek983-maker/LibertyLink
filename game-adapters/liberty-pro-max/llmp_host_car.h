@@ -14,17 +14,20 @@ namespace llmp_native {
 inline bool host_car_sync_enabled(){const char* v=std::getenv("LLMP_SYNC_TAKE_HOST_CARS");return v&&std::strcmp(v,"1")==0;}
 
 // Guest. Native: identity(h,model) free(h,model) position(h) open(h) close(h)
-// enter(h) stop() lock(h,bool) place(h,pose) forget(h).
+// enter(h) stop() forget(h) abandon(h: bookkeeping only).
 class GuestCarTake {
 public:
- enum class State:uint8_t {Idle,Asking,Entering,Driving,Returning};
- enum class Notice:uint8_t {None,Asked,Granted,Refused,NoCar,TimedOut,Returned,LeftBehind};
+ enum class State:uint8_t {Idle,Asking,Entering,Driving};
+ enum class Notice:uint8_t {None,Asked,Granted,Refused,NoCar,TimedOut,ReturnUnproven};
 private:
  State state_=State::Idle;WorldEntity car_{};uint32_t handle_=0,seq_=0;Clock::time_point since_{},sent_{};bool confirmed_=false;
  void to(State s,Clock::time_point now){state_=s;since_=now;}
  bool older(Clock::time_point now,std::chrono::milliseconds d)const{return now<since_||now-since_>d;}
 public:
- static constexpr float reach=5.f,readopt=6.f;
+ static constexpr float reach=5.f;
+ // LLV1 has no capability/packet binding the original claim to a newly
+ // published parked entity. Never infer that relation from model or position.
+ static constexpr bool authoritative_return_supported=false;
  State state()const{return state_;}
  uint32_t handle()const{return handle_;}
  // local_car: the car the player sits in now (0 on foot); driving: at its wheel.
@@ -44,47 +47,38 @@ public:
    if(answer!=host_car_granted){poll();return Notice::None;}
    handle_=visuals.detach(car_.id);
    if(!handle_||!n.free(handle_,car_.model)){
-    if(handle_&&n.identity(handle_,car_.model)&&!visuals.attach(car_.id,handle_,n.position(handle_)))n.forget(handle_);
+    if(handle_)n.abandon(handle_);
     handle_=0;client.send_host_car(car_.id,seq_,host_car_give_up,now);to(State::Idle,now);return Notice::Refused;}
    n.open(handle_);n.enter(handle_);to(State::Entering,now);poll();return Notice::Granted;}
   case State::Entering:{
-   if(local_car==handle_&&driving){if(!n.identity(handle_,car_.model)){handle_=0;to(State::Idle,now);return Notice::None;}to(State::Driving,now);poll();return Notice::None;}
+   if(local_car==handle_&&driving){if(!n.identity(handle_,car_.model)){n.abandon(handle_);handle_=0;to(State::Idle,now);return Notice::None;}to(State::Driving,now);poll();return Notice::None;}
    const bool late=older(now,std::chrono::milliseconds(7000));
    if(allowed&&!lost&&!late&&n.identity(handle_,car_.model)){poll();return Notice::None;}
    n.stop();client.send_host_car(car_.id,seq_,host_car_give_up,now);
    // Back under the host's record, exactly as before, or left to the game.
-   if(n.identity(handle_,car_.model)){
-    if(n.free(handle_,car_.model)&&visuals.attach(car_.id,handle_,n.position(handle_)))n.close(handle_);else n.forget(handle_);}
+   if(n.free(handle_,car_.model)){
+    const auto at=n.position(handle_);
+    if(n.free(handle_,car_.model)){
+     if(visuals.attach(car_.id,handle_,at))n.close(handle_);else n.forget(handle_);
+    }else n.abandon(handle_);
+   }else n.abandon(handle_);
    handle_=0;to(State::Idle,now);return late?Notice::TimedOut:Notice::Refused;}
   case State::Driving:{
-   if(!client.connected(now)){handle_=0;to(State::Idle,now);return Notice::None;} // the player keeps the car
+   if(!client.connected(now)){n.abandon(handle_);handle_=0;to(State::Idle,now);return Notice::None;} // the player keeps the car
    if(answer==host_car_taken)confirmed_=true;
    if(!confirmed_&&!older(now,std::chrono::milliseconds(5000)))poll();
-   if(!n.identity(handle_,car_.model)){handle_=0;to(State::Idle,now);return Notice::None;}
+   if(!n.identity(handle_,car_.model)){n.abandon(handle_);handle_=0;to(State::Idle,now);return Notice::None;}
    if(local_car==handle_)return Notice::None;
-   n.lock(handle_,true);to(State::Returning,now);return Notice::None;}
-  case State::Returning:{
-   if(!n.identity(handle_,car_.model)){handle_=0;to(State::Idle,now);return Notice::None;}
-   if(local_car==handle_){n.lock(handle_,false);to(State::Driving,now);return Notice::None;}
-   // The host still has the car; its next cut names it again (readmit). If
-   // that never comes, unlock it and let the game treat it as ordinary.
-   if(!allowed||older(now,std::chrono::milliseconds(10000))){n.lock(handle_,false);n.forget(handle_);handle_=0;to(State::Idle,now);return Notice::LeftBehind;}
-   return Notice::None;}
+   // The original host ID retires from its cut while borrowed. The same
+   // model nearby (even the only one) is not proof of the returned identity.
+   // Keep the car ordinary; only an exact, currently empty local allocation
+   // may release native ownership. Occupied or unknown cars are untouched.
+   if(n.free(handle_,car_.model))n.forget(handle_);else n.abandon(handle_);
+   handle_=0;to(State::Idle,now);return Notice::ReturnUnproven;}
   }
   return Notice::None;
  }
- // While a returned car waits, is this new host record that same car?
- template<class Native> bool waiting_for(const WorldEntity& e,Native& n)const{
-  if(state_!=State::Returning||moving_traffic_record(e)||e.model!=car_.model||!n.identity(handle_,car_.model))return false;
-  const auto p=n.position(handle_);return valid(p)&&std::hypot(p.x-e.x,p.y-e.y,p.z-e.z)<=readopt;
- }
- // Reuse the returned car as that record's replica instead of making another.
- template<class Native> uint32_t readmit(const WorldEntity& e,Native& n){
-  if(!waiting_for(e,n)||!n.free(handle_,car_.model))return 0;
-  const Pose target{e.x,e.y,e.z,e.heading};n.place(handle_,target);
-  if(!n.free(handle_,car_.model)||!AmbientVehicleWitness::allocation_matches(target,n.position(handle_)))return 0;
-  n.close(handle_);n.lock(handle_,false);const auto h=handle_;handle_=0;state_=State::Idle;return h;
- }
+
 };
 
 // Host. Grants only what its own native readback proves free, and gives the

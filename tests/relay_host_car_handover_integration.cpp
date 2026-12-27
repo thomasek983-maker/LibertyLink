@@ -21,9 +21,60 @@ struct Game {std::map<uint32_t,Car> cars;uint32_t next=1000;unsigned made=0,dele
  void open(uint32_t h){authorized(h);cars[h].frozen=cars[h].locked=false;}void close(uint32_t h){authorized(h);cars[h].frozen=true;}
  uint32_t entering=0;void enter(uint32_t h){authorized(h);entering=h;}void stop(){entering=0;}
  void lock(uint32_t h,bool on){authorized(h);cars[h].locked=on;}void place(uint32_t h,Pose p){authorized(h);cars[h].p=p;}
+ unsigned abandoned=0;void abandon(uint32_t h){allocation.abandon(h);++abandoned;}
  unsigned forgotten=0;void forget(uint32_t h){authorized(h);cars[h].frozen=false;allocation.abandon(h);++forgotten;}
 };
-int main(int argc,char** argv){if(argc!=2)return 2;const unsigned port=unsigned(std::strtoul(argv[1],nullptr,10));if(port<1024||port==27890)return 2;
+// Production GuestCarTake must not touch an occupied/disconnected or
+// identity-uncertain allocation just because two same-model cars are nearby.
+void return_safety(){
+ using S=GuestCarTake::State;using N=GuestCarTake::Notice;using namespace std::chrono_literals;
+ struct Claim {uint8_t answer=0;bool live=true;uint32_t next_host_car_seq(){return 1;}
+  uint8_t host_car_answer(uint64_t,uint32_t,Clock::time_point){return answer;}
+  bool send_host_car(uint64_t,uint32_t,uint8_t,Clock::time_point){return true;}
+  bool connected(Clock::time_point){return live;}} c;
+ struct Visuals {WorldEntity e{};std::optional<WorldEntity> nearest_parked(Pose,float){return e;}
+  uint32_t detach(uint64_t id){assert(id==e.id);return 77;}
+  bool attach(uint64_t,uint32_t,Pose){return true;}} v;
+ v.e.id=10;v.e.owner=99;v.e.kind=WorldVehicle;v.e.model=123;v.e.x=100;v.e.y=100;v.e.z=5;
+ for(int scenario=0;scenario<4;++scenario){
+  c={};Game g;GuestCarTake take;const Pose pos{100,100,5,0};g.cars[77]={123,pos};auto t=Clock::now();
+  assert(take.tick(c,v,g,true,true,0,false,pos,t)==N::Asked);
+  c.answer=host_car_granted;assert(take.tick(c,v,g,true,false,0,false,pos,t+1ms)==N::Granted);
+  c.answer=host_car_taken;g.cars[77].driver=1;take.tick(c,v,g,true,false,77,true,pos,t+2ms);
+  assert(take.state()==S::Driving);
+  if(scenario==0)g.cars[77].driver=0;
+  if(scenario==1)g.cars[77].driver=33;
+  if(scenario==2)c.live=false;
+  if(scenario==3){g.cars[77].driver=0;g.cars[77].model=456;}
+  // Actual same-model nearby records are not a return binding, regardless
+  // of their order. No return-identity/native movement API is called.
+  g.cars[78]={123,{101,100,5,0}};g.cars[79]={123,pos};
+  const auto notice=take.tick(c,v,g,true,false,scenario==2?77:0,false,pos,t+3ms);
+  assert(take.state()==S::Idle&&take.handle()==0&&!g.cars[77].locked&&!g.cars[77].frozen);
+  assert(g.cars[77].p.x==100&&g.cars[78].p.x==101&&g.cars[79].p.x==100&&g.deleted==0);
+  if(scenario==0)assert(notice==N::ReturnUnproven&&g.forgotten==1&&!g.abandoned);
+  else if(scenario==1)assert(notice==N::ReturnUnproven&&g.cars[77].driver==33&&!g.forgotten&&g.abandoned==1);
+  else assert(notice==N::None&&!g.forgotten&&g.abandoned==1);
+ }
+ // Foreign occupant arrives while Asking (before detach/free proof), or
+ // while Entering (after guest opened it but before mission/claim failure).
+ for(int scenario=0;scenario<3;++scenario){
+  c={};Game g;GuestCarTake take;const Pose pos{100,100,5,0};g.cars[77]={123,pos};auto t=Clock::now();
+  assert(take.tick(c,v,g,true,true,0,false,pos,t)==N::Asked);
+  c.answer=host_car_granted;
+  if(scenario==0)g.cars[77].driver=33;
+  const auto granted=take.tick(c,v,g,true,false,0,false,pos,t+1ms);
+  if(scenario==0){assert(granted==N::Refused&&g.abandoned==1&&!g.forgotten&&g.cars[77].driver==33);continue;}
+  assert(granted==N::Granted&&take.state()==S::Entering);
+  if(scenario==1)g.cars[77].driver=33;else g.cars[77].model=456;
+  c.answer=host_car_ended;
+  assert(take.tick(c,v,g,false,false,0,false,pos,t+2ms)==N::Refused);
+  assert(g.abandoned==1&&!g.forgotten&&!g.cars[77].frozen);
+  if(scenario==1)assert(g.cars[77].driver==33);
+ }
+}
+int main(int argc,char** argv){if(argc!=2)return 2;const unsigned port=unsigned(std::strtoul(argv[1],nullptr,10));if(port<1024||port==27890||port==27891)return 2;
+ return_safety();
 #ifndef _WIN32
  setenv("LLMP_SYNC_AMBIENT_VEHICLES","1",1);
 #else
@@ -55,7 +106,6 @@ int main(int argc,char** argv){if(argc!=2)return 2;const unsigned port=unsigned(
   visuals.focus(gp);visuals.members(guest.host_world_members(now));
   visuals.tick(guest.connected(now),host.identity(),guest.world_entities,now,
    [&](const WorldEntity& e)->AmbientVehicleAllocation{
-     if(take.waiting_for(e,G)){const auto h=take.readmit(e,G);if(!h)return {};assert(G.allocation.rebind(h,e.id,e.model,G.cut(),now));return {h,false};}
      if(G.allocation.blocked(e.id))return {};
      const auto before=G.cut();const auto h=++G.next;G.cars[h]={e.model,{e.x,e.y,e.z,e.heading}};++G.made;
      assert(G.allocation.birth(e.id,h,e.model,before,G.cut(),now));return {h,false};},
@@ -79,11 +129,14 @@ int main(int argc,char** argv){if(argc!=2)return 2;const unsigned port=unsigned(
  assert(until([&]{return std::abs(H.cars[7].p.x-G.cars[mine].p.x)<.5f;}));
  run(1800); // several cuts later: still one car on each side, nothing made or deleted
  assert(G.made==made&&G.deleted==0&&H.cars.size()==2&&G.cars.size()==2&&host_made==0&&take.state()==S::Driving);
- // Getting out: the host's cut names the car again and the guest's own copy is reused.
- G.cars[mine].driver=0;local_car=0;
+ // Getting out: no authoritative return ID exists in LLV1.
+ const Pose returned_position=G.cars[mine].p;
+ G.cars[mine].driver=0;local_car=0;said=N::None;
  assert(until([&]{return take.state()==S::Idle&&!given;}));
- assert(until([&]{const auto e=visuals.nearest_parked(gp,5.f);return e&&visuals.uses(mine);}));
- assert(G.made==made&&G.deleted==0&&G.cars.size()==2&&G.cars[mine].frozen&&!G.cars[mine].locked&&!H.cars[7].driver&&G.forgotten==0);
+ assert(said==N::ReturnUnproven&&!GuestCarTake::authoritative_return_supported);
+ assert(until([&]{const auto e=visuals.nearest_parked(gp,5.f);return e&&!visuals.uses(mine);}));
+ assert(G.made==made+1&&G.deleted==0&&G.cars.size()==3&&!G.cars[mine].frozen&&!G.cars[mine].locked&&!H.cars[7].driver&&G.forgotten==1);
+ assert(G.cars[mine].p.x==returned_position.x&&G.cars[mine].p.y==returned_position.y&&G.cars[mine].p.z==returned_position.z);
  // The host sits down first: refused, and the replica stays a replica.
  run(300);H.cars[7].driver=99;said=N::None;key=true;
  assert(until([&]{return said==N::Refused||said==N::NoCar;}));run(300);assert(take.state()==S::Idle&&!given);
@@ -91,12 +144,12 @@ int main(int argc,char** argv){if(argc!=2)return 2;const unsigned port=unsigned(
  // Granted but never entered: everything goes back, same handle.
  run(300);key=true;assert(until([&]{return take.state()==S::Entering;}));const auto held=take.handle();
  host_available=false;assert(until([&]{return take.state()==S::Idle;},9000));host_available=true;
- assert(G.cars.count(held)&&G.forgotten==0&&!H.cars[7].driver&&host_made==0);
+ assert(G.cars.count(held)&&G.forgotten==1&&!H.cars[7].driver&&host_made==0);
  // Connection lost at the wheel: the guest keeps the car, the host gets its own back.
  assert(until([&]{return visuals.nearest_parked(gp,5.f).has_value();}));run(2300);key=true;
  assert(until([&]{return take.state()==S::Entering;}));const auto taken=take.handle();local_car=taken;G.cars[taken].driver=me;
  assert(until([&]{return given!=0;}));const auto lent=given;
  net=false;assert(until([&]{return !given;},12000));assert(H.cars.count(lent)&&!H.cars[lent].driver&&H.cars.size()==2&&H.deleted==0);
  net=true;run(1500);assert(G.cars.count(taken)&&G.cars[taken].driver==me); // rejoin never removes the player's car
- std::puts("LLV1 parked car hand-over: same car both sides, no duplicate, refusal, give-back, loss and rejoin PASS");
+ std::puts("LLV1 parked car hand-over: grant/drive same car, unproven return left ordinary, refusal, loss and rejoin PASS");
 }

@@ -1365,15 +1365,23 @@ public:
 // Only the existing locally allocated, collision-free ambient ped replica is
 // animated. The host's pedestrian/task tree is never mutated. Unsupported or
 // untrusted movement falls back to the existing frozen visual transform.
+// Same circular angular precision as the existing AmbientPoseFollower snap.
+// This is readback of commanded stationary transform, not animation proof.
+inline bool ambient_heading_matches(float actual,float expected){return std::isfinite(actual)&&std::isfinite(expected)&&std::abs(actual)<=360.f&&std::abs(expected)<=360.f&&std::abs(std::remainder(actual-expected,360.f))<=.1f;}
 class AmbientFootMotion {
- RemoteTaskCadence cadence_;Clock::time_point last_visual_{};bool moving_=false;
+ RemoteTaskCadence cadence_;Clock::time_point last_visual_{};bool moving_=false,restart_=false;
 public:
+ // The same proven allocation may resume. Do not retain its last task or
+ // cadence across the suspension boundary; no writes while suspended.
+ void suspend(){restart_=moving_;cadence_.reset();last_visual_={};}
+ bool heading_required()const{return !moving_;}
  template<class Freeze,class MoveTask,class ClearTask,class ReadPose,class Heading,class Correct>
  void tick(bool tasks_ready,const WorldEntity& e,Clock::time_point now,Freeze freeze,MoveTask move_task,ClearTask clear_task,ReadPose read_pose,Heading set_heading,Correct correct){
   const Pose current{e.x,e.y,e.z,e.heading};
   const float speed=std::hypot(e.vx,e.vy);
   const bool playable=tasks_ready&&e.kind==WorldPed&&e.flags==world_host_visual_ped&&e.op!=WorldDespawn&&valid_world(e)&&
     remote_pose_fresh(e.seen,now)&&std::isfinite(speed)&&speed>.25f&&speed<=12.f&&std::abs(e.vz)<=3.f;
+  if(restart_){clear_task();if(!playable)freeze(true);moving_=false;restart_=false;cadence_.reset();last_visual_={};}
   if(!playable){
    if(moving_){clear_task();freeze(true);moving_=false;cadence_.reset();last_visual_={};}
    if(valid(current)){correct(current);set_heading(current.h);}return;
@@ -1406,6 +1414,14 @@ public:
   for(auto it=uncertain_ids_.begin();it!=uncertain_ids_.end();)if(it->second.pool!=pool||!cut.contains(it->second.handle))it=uncertain_ids_.erase(it);else ++it;}
  bool room()const{return entries_.size()+uncertain_ids_.size()<limit;}
  bool blocked(uint64_t id,uint32_t except=0)const{if(uncertain_ids_.count(id))return true;for(const auto& item:entries_)if(item.first!=except&&item.second.id==id)return true;return false;}
+ // Scene cleanup cannot assume a relinquished or uncertain raw allocation
+ // is ordinary. Keep it excluded until a complete cut proves disappearance
+ // (or a new pool layout invalidates the old tracking).
+ bool protects_handle(uint32_t h)const{
+  if(!h)return false;
+  if(entries_.count(h))return true;
+  return std::any_of(uncertain_ids_.begin(),uncertain_ids_.end(),[&](const auto& item){return item.second.handle==h;});
+ }
  uint32_t model(uint32_t h)const{const auto it=entries_.find(h);return it==entries_.end()?0:it->second.model;}
  bool birth(uint64_t id,uint32_t h,uint32_t model,const EntityPoolCut& before,const EntityPoolCut& after,Clock::time_point now){
   if(!id||!h||h==0xffffffffu||!model||!room()||blocked(id)||entries_.count(h)||!before.complete()||!after.complete()||
@@ -1638,7 +1654,7 @@ public:
   const auto discard=[&](uint64_t id,Replica& r,bool suspend=false){if(r.handle){
    if constexpr(strict_ped){
     const auto result=release(r.handle,r.model,r.ped,suspend);
-    if(result!=AmbientPedRetirement::Gone){r.verified=r.placed=false;quarantined_.try_emplace(id,Quarantine{r,authority,suspend});}
+    if(result!=AmbientPedRetirement::Gone){if(suspend)r.foot.suspend();r.verified=r.placed=false;quarantined_.try_emplace(id,Quarantine{r,authority,suspend});}
    }else if constexpr(Kind==WorldVehicle&&requires{release(r.handle,r.model,r.vehicle);})release(r.handle,r.model,r.vehicle);
    else if constexpr(Kind==WorldPed&&requires{release(r.handle,r.model,r.ped);})release(r.handle,r.model,r.ped);
    else release(r.handle,r.model);
@@ -1738,7 +1754,7 @@ public:
     // The mover proves the interpolated frame; the receipt names the record.
     // While the follower is still travelling the record is not yet applied.
     const float lag=std::hypot(frame.x-e.x,frame.y-e.y,frame.z-e.z);
-    const bool here=placed&&checked(replica);replica.placed=here&&lag<=(moving_traffic_record(e)?12.f:record_tolerance);replica.verified=here&&lag<=record_tolerance;if(replica.verified)replica.applied=e; // the received record it was verified at
+    const bool here=placed&&checked(replica);const bool heading_aligned=!strict_ped||!replica.foot.heading_required()||ambient_heading_matches(frame.heading,e.heading);replica.placed=here&&lag<=(moving_traffic_record(e)?12.f:record_tolerance);replica.verified=here&&lag<=record_tolerance&&heading_aligned;if(replica.verified)replica.applied=e; // the received record it was verified at
    }
   }
   for(auto it=replicas.begin();it!=replicas.end();){

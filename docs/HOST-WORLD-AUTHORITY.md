@@ -361,8 +361,33 @@ never decides that a car is free. The host grants only after native readback
 into) and starts the climb-in on the guest's body. When the guest really drives,
 the host's own car becomes that body's car and leaves the cut; the guest's own
 replica becomes its car. Neither is recreated. On leaving, disconnect or loss
-the host's car is handed back, never deleted; the guest's copy is reused when the
-next cut names the car again, or unlocked and left to the game after 10 s.
+the host's car is handed back, never deleted. LLV1 has no authoritative
+binding from the original claim to a new parked record ID: the original ID is
+retired while borrowed. The guest therefore leaves its proven car ordinary,
+without moving, locking, freezing or rebinding it to any same-model nearby
+record. A later host snapshot can create a separate ordinary visual replica;
+the shared scene is incomplete and duplicate-looking cars are possible.
+Same-handle return is unavailable until an explicit, versioned host/relay
+return binding is implemented and verified. Taking remains opt-in only.
+A future compatible return contract must:
+- retain the original claim's guest, host, relay incarnation, story epoch,
+  sequence, model and host pool allocation/generation through adoption;
+  invalidate it on any unknown/changed allocation, ownership or session;
+- observe the same host allocation becoming parked, then identify its newly
+  reserved entity ID in an accepted complete world cut (never revive a retired
+  ID), with the immutable committed cut revision and exact model;
+- send a separate versioned host return-binding message and relay receipt,
+  capability-gated on both peers, bound to the original taken claim and the
+  fresh parked ID in that exact current cut. Reject duplicates with conflicting
+  fields, old claim/epoch/relay/process and unknown or expired membership;
+- on the guest, preflight the exact original local allocation and free seats,
+  check that the new ID is not already owned, then bind only the proven new ID.
+  Recheck identity before each native effect and confirm readback; on uncertain
+  outcome abandon tracking rather than retrying a guessed mutation.
+- prove nearby same-model cars, changed/reused handle, missing packet/cut,
+  reconnect, packet reorder and duplicate acknowledgements in matched relay
+  and native fixtures before enabling this feature. Real two-screen play and
+  ordinary-car cleanup still require separate gameplay validation.
 Occupied cars are refused; riding along with a remote driver is the existing F12
 passenger path. Request/OK/taken from crmntt/gta-iv-coop `vehicles.inl` @
 `74fae3e` (GPL-3.0); boarding event from iv-coop `puppet.cpp` @ `c81bc1e` (MIT).
