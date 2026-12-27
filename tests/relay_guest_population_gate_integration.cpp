@@ -36,10 +36,11 @@ int main(int argc,char** argv){if(argc!=2)return 2;const unsigned port=unsigned(
  uint16_t scope=host_world_all;size_t shown_limit=0;bool region=true;
  auto pool=[](const std::map<uint32_t,Pose>& m){return [&m]{EntityPoolCut c;c.failure=PoolFailure::None;for(const auto& x:m)c.handles.push_back(x.first);return c;};};
  const std::vector<uint32_t>* traffic=nullptr;std::map<uint32_t,std::pair<uint32_t,uint32_t>> driver_of; // car -> ped handle, model
- auto read=[&](uint8_t kind,uint32_t h,WorldEntity& e){const Pose p=kind==WorldPed?peds.at(h):cars.at(h);e.model=kind==WorldPed?0x22222222u:futo;e.x=p.x;e.y=p.y;e.z=p.z;e.flags=kind==WorldPed?world_host_visual_ped:0;if(traffic&&kind==WorldVehicle){e.model=traffic->at((h>>8)-1);e.flags=world_host_moving_vehicle;const auto d=driver_of.find(h);if(d!=driver_of.end())pub.driver(h,d->second.first,d->second.second);}return HostRead::Eligible;};
+ std::map<uint32_t,std::optional<std::vector<SeatRead>>> riders_of;std::map<uint32_t,Pose> seated; // people in cars are in the ped pool too
+ auto read=[&](uint8_t kind,uint32_t h,WorldEntity& e){if(kind==WorldPed&&seated.count(h))return HostRead::Excluded;const Pose p=kind==WorldPed?peds.at(h):cars.at(h);e.model=kind==WorldPed?0x22222222u:futo;e.x=p.x;e.y=p.y;e.z=p.z;e.flags=kind==WorldPed?world_host_visual_ped:0;if(traffic&&kind==WorldVehicle){e.model=traffic->at((h>>8)-1);e.flags=world_host_moving_vehicle;const auto d=driver_of.find(h);if(d!=driver_of.end())pub.driver(h,d->second.first,d->second.second);const auto r=riders_of.find(h);if(r!=riders_of.end())pub.passengers(h,r->second);}return HostRead::Eligible;};
  bool want=false;
  auto frame=[&](Clock::time_point now){host.tick(hp,now,"127.0.0.1",port);host.send_story_sample(false,now);guest.tick(gp,now,"127.0.0.1",proxy_port);guest.send_story_sample(false,now);
-  pub.publish(host,hp,scope,now,pool(peds),pool(cars),read,[](uint8_t,const EntityPoolCut&){return true;});
+  pub.publish(host,hp,scope,now,[&]{auto c=pool(peds)();for(const auto& x:seated)c.handles.push_back(x.first);std::sort(c.handles.begin(),c.handles.end());return c;},pool(cars),read,[](uint8_t,const EntityPoolCut&){return true;});
   GuestPopulationProof p{};p.guest=p.playable=p.wanted_clear=p.host_fresh=true;p.own=gp;p.cover=guest.host_world_coverage(now);
   if(!region&&p.cover)p.cover->region={};
   for(const auto& e:guest.world_entities)if(e.owner==host.identity()&&e.op!=WorldDespawn&&(e.kind==WorldPed||e.kind==WorldVehicle)&&p.proven.size()<shown_limit)p.proven.push_back(e);
@@ -79,14 +80,35 @@ int main(int argc,char** argv){if(argc!=2)return 2;const unsigned port=unsigned(
  const auto street=guest.host_world_coverage(Clock::now());assert(street);for(const auto& e:street->records)assert(moving_traffic_record(e));
  // Who drives them: every guest car gets the host's own person, two packets
  // long, and exactly the one car whose driver changed gets another.
- for(const auto& x:cars)if((x.first>>8)%10)driver_of[x.first]={0x900000u|x.first,0x10000u+x.first};
+ for(const auto& x:cars)if((x.first>>8)%10){driver_of[x.first]={0x900000u|x.first,0x10000u+x.first};seated[0x900000u|x.first]={};}
  auto drivers=[&](auto now){std::map<uint64_t,HostSeat> m;const auto c=guest.host_world_coverage(now);if(c)for(const auto& e:c->records)if(const auto d=guest.host_seat(e.id,0,now))m[e.id]=*d;return m;};
  std::map<uint64_t,HostSeat> first;
  assert(until([&](auto now){first=drivers(now);return first.size()==models.size()&&size_t(std::count_if(first.begin(),first.end(),[](const auto& d){return d.second.serial!=0;}))==driver_of.size();},5000));
  {std::map<uint32_t,int> people;for(const auto& d:first)if(d.second.serial){++people[d.second.serial];assert(d.second.model>0x10000u);}assert(people.size()==driver_of.size());}
- driver_of.begin()->second={0xA00001u,0x77777u};
+ driver_of.begin()->second={0xA00001u,0x77777u};seated[0xA00001u]={};
  assert(until([&](auto now){const auto next=drivers(now);if(next.size()!=first.size())return false;int changed=0;bool right=false;for(const auto& d:next)if(!(d.second==first.at(d.first))){++changed;right=d.second.model==0x77777u;}return changed==1&&right;},5000));
  assert(!guest.host_seat(123456,0).value_or(HostSeat{}).serial);
+ // Passengers, 270 of them with 90 drivers: beyond one packet and one half of
+ // the list. Named, withheld, unread and empty seats stay four different things.
+ using St=SeatRead::State;const uint32_t odd=cars.begin()->first,blind=std::next(cars.begin())->first,gone=std::next(cars.begin(),2)->first;
+ for(const auto& x:cars){std::vector<SeatRead> v;for(uint8_t seat=1;seat<=3;++seat){const uint32_t ped=0xB00000u+(x.first>>8)*0x1000u+seat*0x100u+1;v.push_back({seat,St::Person,ped,0x20000u+x.first+seat});seated[ped]={};}riders_of[x.first]=v;}
+ riders_of[odd]=std::vector<SeatRead>{{1,St::Withheld,0,0},{2,St::Unknown,0,0},{3,St::Person,0xB00000u+(odd>>8)*0x1000u+0x301u,0x20000u+odd+3}};
+ riders_of[blind]=std::nullopt;seated.erase(0xB00000u+(gone>>8)*0x1000u+0x101u); // read, but no longer in the settled pool
+ auto where=[&](auto now,uint32_t h)->uint64_t{const auto c=guest.host_world_coverage(now);if(c)for(const auto& e:c->records)if(e.x==cars.at(h).x&&e.y==cars.at(h).y)return e.id;return 0;};
+ assert(until([&](auto now){std::map<uint32_t,int> people;size_t named=0;const auto c=guest.host_world_coverage(now);if(!c||c->records.size()!=cars.size())return false;
+  for(const auto& e:c->records)for(uint8_t seat=1;seat<=3;++seat)if(const auto r=guest.host_passenger(e.id,seat,now);r&&r->serial){++named;++people[r->serial];}
+  return named==(cars.size()-2)*3-1+1&&people.size()==named;},6000));
+ {const auto now=Clock::now();frame(now);const auto o=where(now,odd),b=where(now,blind),g=where(now,gone);assert(o&&b&&g);
+  const auto held=guest.host_passenger(o,1,now);assert(held&&!held->serial&&held->state==host_seat_withheld);assert(!guest.host_passenger(o,2,now));
+  const auto third=guest.host_passenger(o,3,now);assert(third&&third->model==0x20000u+odd+3);
+  const auto fourth=guest.host_passenger(o,4,now);assert(fourth&&!fourth->serial&&fourth->state==host_seat_person); // proven empty
+  for(uint8_t seat=1;seat<=8;++seat)assert(!guest.host_passenger(b,seat,now));assert(!guest.host_passenger(g,1,now)&&guest.host_passenger(g,2,now)->serial);}
+ // More people than the list holds: the farthest vehicles become unknown,
+ // never empty, and every driver is still there.
+ for(const auto& x:cars){std::vector<SeatRead> v;for(uint8_t seat=1;seat<=8;++seat){const uint32_t ped=0x4000000u+(x.first>>8)*0x1000u+seat*0x100u+1;v.push_back({seat,St::Person,ped,0x20000u+x.first+seat});seated[ped]={};}riders_of[x.first]=v;}
+ assert(until([&](auto now){size_t full=0,unknown=0,drivers_seen=0;const auto c=guest.host_world_coverage(now);if(!c||c->records.size()!=cars.size())return false;
+  for(const auto& e:c->records){const auto d=guest.host_seat(e.id,0,now);drivers_seen+=d&&d->serial;const auto p=guest.host_passenger(e.id,8,now);if(!p)++unknown;else if(p->serial)++full;else return false;}
+  return drivers_seen==driver_of.size()&&full+unknown==cars.size()&&full>=30&&unknown>=30;},6000));
  run=false;up.join();down.join();close(front);close(back);
  std::printf("Own population yields only to the complete newest host scene; restored %lld ms after loss; named cars PASS\n",static_cast<long long>(took));
 }

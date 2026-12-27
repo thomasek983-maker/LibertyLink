@@ -8,6 +8,7 @@ with tempfile.TemporaryDirectory() as tmp:
   s=(root/path).read_text();i=s.index('auto parked_vehicle_occupancy=');j=s.index('auto parked_vehicle_identity=',i);occupancy=s[i:j];i=s.index('[&](uint32_t h,uint32_t model,const AmbientVehicleWitness& witness){',j);j=s.index('\n      });' if mac else '\n    });',i);release=s[i:j]+('\n      }' if mac else '\n    }')
   mock=r'''
 #include "llmp_native_net.h"
+#include "llmp_traffic_passengers.h"
 #include <cassert>
 #include <cstdio>
 using namespace llmp_native;using namespace std::chrono_literals;
@@ -20,6 +21,7 @@ struct Mock {uint32_t ped=0,model_id=99,next=100;bool exists=true,known=true,for
  bool ours(uint32_t p)const{return p==ped;}void prepare(uint32_t){}
  void drop(uint32_t p){assert(p==ped);++dropped;if(foreign)++foreign_dropped;ped=0;}
 } traffic_driver_ops;
+TrafficPassengers traffic_passengers;struct{bool natives(){return true;}uint64_t scope(uint32_t){return 0;}bool streaming(uint32_t){return false;}uint32_t model(uint32_t,uint32_t){return 0;}std::optional<uint32_t> occupant(uint32_t,uint8_t){return std::nullopt;}uint32_t make(uint32_t,uint8_t,uint32_t){assert(false);return 0;}void prepare(uint32_t){assert(false);}void drop(uint32_t){assert(false);}} traffic_passenger_ops;
 uint32_t out=0;
 ''' +(r'''
 constexpr uint32_t car_exists=1,driver=2,delete_car=3,car_freeze=4,car_collision=5,SET_CAR_CAN_BE_DAMAGED=6;

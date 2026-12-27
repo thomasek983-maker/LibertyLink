@@ -378,9 +378,9 @@ def patch(repo,commit):
     if (repo/'src/llmp_draw_guard.h').exists() or 'src/crt_math.cpp' not in cm:
         raise ValueError('Unsupported Mac CRT draw-copy adapter layout')
     if 'src/trainer.cpp' not in cm:raise ValueError('Trainer not linked by this upstream build')
-    for name in ['llmp_native_net.h','llmp_entity_pool.h','llmp_host_world.h','llmp_host_car.h','llmp_chat.h','llmp_social.h','llmp_menu.h','llmp_zombie.h','llmp_online_menu.h','llmp_minigames.h','llmp_trainer_ui.h','llmp_trainer_policy.h','llmp_native_frame.inc','llmp_community_profile.h','llmp_community_frame.h','llmp_community_frame.inc','llmp_community_mailbox_pump.h']:
+    for name in ['llmp_native_net.h','llmp_entity_pool.h','llmp_traffic_passengers.h','llmp_host_world.h','llmp_host_car.h','llmp_chat.h','llmp_social.h','llmp_menu.h','llmp_zombie.h','llmp_online_menu.h','llmp_minigames.h','llmp_trainer_ui.h','llmp_trainer_policy.h','llmp_native_frame.inc','llmp_community_profile.h','llmp_community_frame.h','llmp_community_frame.inc','llmp_community_mailbox_pump.h']:
         if (repo/'src'/name).exists():raise ValueError('Adapter already exists')
-    for name in ['llmp_native_net.h','llmp_entity_pool.h','llmp_host_world.h','llmp_host_car.h','llmp_chat.h','llmp_social.h','llmp_menu.h','llmp_zombie.h','llmp_online_menu.h','llmp_minigames.h','llmp_trainer_ui.h','llmp_trainer_policy.h','llmp_native_frame.inc','llmp_community_profile.h','llmp_community_frame.h','llmp_community_frame.inc','llmp_community_mailbox_pump.h']:
+    for name in ['llmp_native_net.h','llmp_entity_pool.h','llmp_traffic_passengers.h','llmp_host_world.h','llmp_host_car.h','llmp_chat.h','llmp_social.h','llmp_menu.h','llmp_zombie.h','llmp_online_menu.h','llmp_minigames.h','llmp_trainer_ui.h','llmp_trainer_policy.h','llmp_native_frame.inc','llmp_community_profile.h','llmp_community_frame.h','llmp_community_frame.inc','llmp_community_mailbox_pump.h']:
         (repo/'src'/name).write_text((ADAPTER/name).read_text())
     manifest=repo/'manifest/gtaiv.manifest'
     data=manifest.read_text()

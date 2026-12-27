@@ -5,6 +5,7 @@
 // never creates, moves or deletes a game entity.
 #include "llmp_native_net.h"
 #include "llmp_entity_pool.h"
+#include "llmp_traffic_passengers.h"
 #include <algorithm>
 #include <cmath>
 #include <optional>
@@ -48,6 +49,8 @@ class HostWorldPublisher {
  // each person: a pool handle carries its slot generation.
  struct Person {uint32_t serial=0,model=0;bool kept=false;};
  std::unordered_map<uint32_t,Person> people_;std::unordered_map<uint32_t,uint32_t> drivers_;uint32_t next_person_=0;
+ std::unordered_map<uint32_t,std::optional<std::vector<SeatRead>>> passengers_;
+ uint32_t person(uint32_t ped,uint32_t model){auto& p=people_[ped];if(!p.serial||p.model!=model){if(!++next_person_)++next_person_;p={next_person_,model,false};}return p.serial;}
  Clock::time_point attempt_{},complete_{};float radius_=max_radius;HostWorldStats stats_{};
  static uint64_t key(uint8_t kind,uint32_t handle){return uint64_t(kind)<<32|handle;}
  HostCut finish(HostCut value){stats_.last=value;return value;}
@@ -66,9 +69,10 @@ public:
  }
  // Called by read_entity() for a moving vehicle: its proven ordinary driver.
  void driver(uint32_t car,uint32_t ped,uint32_t model){
-  if(!car||!ped||model<=0xffffu)return;auto& p=people_[ped];
-  if(!p.serial||p.model!=model){if(!++next_person_)++next_person_;p={next_person_,model,false};}drivers_[car]=ped;
+  if(!car||!ped||model<=0xffffu)return;person(ped,model);drivers_[car]=ped;
  }
+ // Called by read_entity() for the same vehicle: read_passengers(...).
+ void passengers(uint32_t car,std::optional<std::vector<SeatRead>> seats){if(car)passengers_[car]=std::move(seats);}
  // IDs from a lost/ceded/expired authority are terminal at the relay.
  void reset(){renew_ids();terminal_peds_.clear();complete_={};own_=incarnation_=0;epoch_=0;}
  // peds()/cars() -> EntityPoolCut are called only after the authority and
@@ -103,7 +107,7 @@ public:
   // its members was read. A handle carries its slot generation, so what was
   // read of a surviving handle stays valid; new ones are read in the next
   // pass and vanished ones are dropped. Not settling is still no cut at all.
-  std::unordered_map<uint64_t,Verdict> verdicts;bool settled=false;drivers_.clear();
+  std::unordered_map<uint64_t,Verdict> verdicts;bool settled=false;drivers_.clear();passengers_.clear();
   while(!settled&&stats_.rounds<max_rounds){
    ++stats_.rounds;
    peds=(scope&host_world_peds)?peds_cut():empty;cars=(scope&host_world_vehicles)?cars_cut():empty;
@@ -156,7 +160,7 @@ public:
    count=size_t(std::count_if(eligible.begin(),eligible.end(),[&](const auto& c){return wanted(c,false);}));
   }
   stats_.radius=cut_radius;
-  std::vector<WorldEntity> records;records.reserve(count);std::vector<HostSeat> seats;
+  std::vector<WorldEntity> records;records.reserve(count);std::vector<HostSeat> seats;std::vector<std::pair<uint64_t,std::vector<HostSeat>>> rider_groups;
   for(auto& p:people_)p.second.kept=false;
   for(auto& item:tracks_)item.second.kept=false;
   stats_.peds=stats_.cars=0;
@@ -178,7 +182,19 @@ public:
     if(!valid_moving_traffic(e)){e.vx=e.vy=e.vz=0;}
     track.last={e.x,e.y,e.z,e.heading};track.at=now;
    }
-   if(moving_traffic_record(e))if(const auto at=drivers_.find(c.handle);at!=drivers_.end()){auto& p=people_[at->second];p.kept=true;seats.push_back({e.id,p.serial,p.model,0});}
+   if(moving_traffic_record(e)){
+    // A person counts only while the final, settled ped pool still holds that
+    // handle (slot and generation); otherwise the seat is unknown, not empty.
+    const auto present=[&](uint32_t ped){return !(scope&host_world_peds)||peds.contains(ped);};
+    if(const auto at=drivers_.find(c.handle);at!=drivers_.end()&&present(at->second)){auto& p=people_[at->second];p.kept=true;seats.push_back({e.id,p.serial,p.model,0});}
+    const auto in=passengers_.find(c.handle);std::vector<HostSeat> riders;
+    if(in==passengers_.end()||!in->second)riders.push_back({e.id,0,0,host_seat_all_passengers,host_seat_unknown});
+    else for(const auto& r:*in->second){
+     if(r.state==SeatRead::State::Person&&present(r.ped)){person(r.ped,r.model);auto& p=people_[r.ped];p.kept=true;riders.push_back({e.id,p.serial,p.model,r.seat});}
+     else riders.push_back({e.id,0,0,r.seat,r.state==SeatRead::State::Withheld?host_seat_withheld:host_seat_unknown});
+    }
+    rider_groups.push_back({e.id,std::move(riders)});
+   }
    records.push_back(e);++(c.kind==WorldPed?stats_.peds:stats_.cars);
   }
   for(auto it=tracks_.begin();it!=tracks_.end();){
@@ -186,6 +202,11 @@ public:
    const bool ped=(it->first>>32)==WorldPed;const auto& cut=ped?peds:cars;
    ++(cut.complete()&&!cut.contains(uint32_t(it->first))?stats_.left_pool:stats_.withdrawn);it=tracks_.erase(it);
   }
+  // Nearest vehicles first. What does not fit is announced as unknown: one
+  // record per remaining vehicle is always reserved, nothing is cut silently.
+  for(size_t i=0;i<rider_groups.size();++i){auto& g=rider_groups[i];const size_t rest=rider_groups.size()-i-1;
+   if(seats.size()+g.second.size()+rest<=host_seat_max)seats.insert(seats.end(),g.second.begin(),g.second.end());
+   else seats.push_back({g.first,0,0,host_seat_all_passengers,host_seat_unknown});}
   std::erase_if(people_,[](const auto& p){return !p.second.kept;});
   if constexpr(requires{client.host_seats(seats);})client.host_seats(std::move(seats));
   complete_=now;

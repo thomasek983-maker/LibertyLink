@@ -6,6 +6,7 @@ import os,subprocess,tempfile
 ROOT=Path(__file__).resolve().parents[1]
 common=r'''
 #include "llmp_native_net.h"
+#include "llmp_traffic_passengers.h"
 #include "llmp_host_car.h"
 #include <cassert>
 #include <iostream>
@@ -26,7 +27,7 @@ static bool occupied_car(uint32_t h){return !exists_car(h)||cars.at(h).unknown||
 static uint32_t spawn(uint32_t model,Pose pos){++creates;if(returned&&!exists_car(returned)){Car c;c.model=model;c.pose=pos;cars[returned]=c;}return returned;}
 static void paint(uint32_t h,uint32_t p,uint32_t s){assert(h==50);++paints;if(!paint_fails){cars.at(h).primary=p;cars.at(h).secondary=s;}}
 static void dirt(uint32_t h,float d){assert(h==50);++dirts;cars.at(h).dirt=d;}
-struct ClientMock{bool cap=true;std::vector<WorldEntity> world_entities;uint64_t identity()const{return 2;}std::optional<HostSeat> host_seat(uint64_t,uint8_t,Clock::time_point)const{assert(false);return std::nullopt;}bool parked_appearance_capable(Clock::time_point)const{return cap;}} client;
+struct ClientMock{bool cap=true;std::vector<WorldEntity> world_entities;uint64_t identity()const{return 2;}std::optional<HostSeat> host_seat(uint64_t,uint8_t,Clock::time_point)const{assert(false);return std::nullopt;}std::optional<HostSeat> host_passenger(uint64_t,uint8_t,Clock::time_point)const{assert(false);return std::nullopt;}bool parked_appearance_capable(Clock::time_point)const{return cap;}} client;
 struct Avatar{uint32_t car=0;};static std::array<Avatar,3> avatars{};
 struct Objective{bool uses_vehicle(uint32_t h)const{return h!=0&&h==mission_handle;}} objective_visuals;
 '''
@@ -106,7 +107,7 @@ int main(){
  setenv("LLMP_SYNC_AMBIENT_VEHICLES","1",1); // only this fake native fixture
  // Hand-over (LLV1) is off here; relay_host_car_handover_integration covers it.
  GuestCarTake guest_car;[[maybe_unused]]struct{uint32_t ped=1;}g;
- AmbientVehicleVisuals parked_visuals;TrafficDrivers traffic_drivers;struct{bool natives()const{return true;}uint64_t scope(uint32_t)const{return 0;}std::optional<uint32_t> driver(uint32_t)const{return std::nullopt;}bool streaming(uint32_t)const{return false;}uint32_t make(uint32_t,uint32_t)const{assert(false);return 0;}uint32_t model(uint32_t,uint32_t)const{return 0;}void prepare(uint32_t)const{assert(false);}void drop(uint32_t)const{assert(false);}} traffic_driver_ops;[[maybe_unused]] const uint32_t block=0,SET_CHAR_INVINCIBLE=0;[[maybe_unused]] const auto avatar_erase=[](uint32_t){assert(false);};const auto vehicle_here=[](uint32_t){return true;};bool car_natives=true,connected=true,parked_allowed=true;
+ AmbientVehicleVisuals parked_visuals;TrafficDrivers traffic_drivers;TrafficPassengers traffic_passengers;struct{bool natives(){return true;}uint64_t scope(uint32_t){return 0;}bool streaming(uint32_t){return false;}uint32_t model(uint32_t,uint32_t){return 0;}std::optional<uint32_t> occupant(uint32_t,uint8_t){return std::nullopt;}uint32_t make(uint32_t,uint8_t,uint32_t){assert(false);return 0;}void prepare(uint32_t){assert(false);}void drop(uint32_t){assert(false);}} traffic_passenger_ops;struct{bool natives()const{return true;}uint64_t scope(uint32_t)const{return 0;}std::optional<uint32_t> driver(uint32_t)const{return std::nullopt;}bool streaming(uint32_t)const{return false;}uint32_t make(uint32_t,uint32_t)const{assert(false);return 0;}uint32_t model(uint32_t,uint32_t)const{return 0;}void prepare(uint32_t)const{assert(false);}void drop(uint32_t)const{assert(false);}} traffic_driver_ops;[[maybe_unused]] const uint32_t block=0,SET_CHAR_INVINCIBLE=0;[[maybe_unused]] const auto avatar_erase=[](uint32_t){assert(false);};const auto vehicle_here=[](uint32_t){return true;};bool car_natives=true,connected=true,parked_allowed=true;
  HostStoryState parked_story{1,1,false,Clock::now()};
  const auto start=Clock::time_point{}+seconds(10);
  const '''+('uint32_t' if platform=='Mac' else 'n::Vehicle')+r''' local_car=0;

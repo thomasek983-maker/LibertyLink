@@ -30,7 +30,7 @@ const (
 	hostSeatDownHeader      = 44
 	hostSeatRecord          = 20
 	hostSeatPerPacket       = 56
-	hostSeatMaxChunks       = 4
+	hostSeatMaxChunks       = 8
 )
 
 func posePacket(q nativePeer, identified bool) []byte {
@@ -61,6 +61,25 @@ type hostSeats struct {
 	parts  [hostSeatMaxChunks][]byte
 }
 
+// state 0 names a person; 1 is a seat taken by someone not shared, 2 one that
+// could not be read (seat 15: all passenger seats of that vehicle).
+func validHostSeat(r []byte) bool {
+	serial, model, seat, state := binary.BigEndian.Uint32(r[8:]), binary.BigEndian.Uint32(r[12:]), r[16], r[17]
+	if binary.BigEndian.Uint64(r) == 0 || r[18] != 0 || r[19] != 0 {
+		return false
+	}
+	passenger := seat >= 1 && seat <= 8
+	switch state {
+	case 0:
+		return serial != 0 && model > 0xffff && seat <= 8
+	case 1:
+		return serial == 0 && model == 0 && passenger
+	case 2:
+		return serial == 0 && model == 0 && (passenger || seat == 15)
+	}
+	return false
+}
+
 func (s *hostWorldAuthority) observeSeats(p nativePeer, h storyHost, b []byte, inc uint64, now time.Time) bool {
 	if len(b) < hostSeatUpHeader || h.id == 0 || h.active || p.id != h.id || p.address == nil || p.address.String() != h.endpoint || now.Sub(p.seen) > nativeTTL ||
 		s.owner != h.id || s.epoch != h.epoch || s.endpoint != h.endpoint ||
@@ -73,7 +92,7 @@ func (s *hostWorldAuthority) observeSeats(p nativePeer, h storyHost, b []byte, i
 	}
 	for i := 0; i < count; i++ {
 		r := b[hostSeatUpHeader+i*hostSeatRecord:]
-		if binary.BigEndian.Uint64(r) == 0 || binary.BigEndian.Uint32(r[8:]) == 0 || binary.BigEndian.Uint32(r[12:]) <= 0xffff || r[16] > 8 || r[17] != 0 || r[18] != 0 || r[19] != 0 {
+		if !validHostSeat(r[:hostSeatRecord]) {
 			return false
 		}
 	}
@@ -100,6 +119,11 @@ func (s *hostWorldAuthority) seatPackets(recipient, inc uint64, h storyHost, now
 			continue
 		}
 		var out [][]byte
+		type place struct {
+			vehicle uint64
+			seat    byte
+		}
+		taken, people := map[place]bool{}, map[uint32]bool{}
 		for i := uint8(0); i < q.chunks; i++ {
 			part := q.parts[i]
 			if part == nil {
@@ -109,6 +133,12 @@ func (s *hostWorldAuthority) seatPackets(recipient, inc uint64, h storyHost, now
 				if e, ok := s.active[binary.BigEndian.Uint64(part[o:])]; !ok || e.Kind != worldVehicle {
 					return nil
 				}
+				// One occupant per seat and one seat per person, or none of it.
+				at, serial := place{binary.BigEndian.Uint64(part[o:]), part[o+16]}, binary.BigEndian.Uint32(part[o+8:])
+				if taken[at] || serial != 0 && people[serial] {
+					return nil
+				}
+				taken[at], people[serial] = true, true
 			}
 			b := make([]byte, hostSeatDownHeader, hostSeatDownHeader+len(part))
 			copy(b, hostSeatsDown)

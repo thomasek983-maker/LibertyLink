@@ -732,17 +732,24 @@ inline bool parse_host_world_region(const uint8_t* b,size_t n,uint64_t own,HostW
 // vehicle is the stable network ID of that same cut, serial the host's number
 // for this very person, model their exact appearance, seat 0 the driver. A
 // vehicle that is not listed has nobody the host may show, not "unknown".
-struct HostSeat{uint64_t vehicle=0;uint32_t serial=0,model=0;uint8_t seat=0;friend bool operator==(const HostSeat&,const HostSeat&)=default;};
-inline constexpr size_t host_seat_up_header=36,host_seat_down_header=44,host_seat_record=20,host_seat_per_packet=56,host_seat_max=224;
-struct HostSeatRoster{uint64_t inc=0,host=0;uint32_t epoch=0,commit=0;uint8_t chunks=0,mask=0;std::array<std::vector<HostSeat>,4> parts{};Clock::time_point seen{};
+// state 0: this person. 1: taken by someone the host does not share. 2: could
+// not be read; with seat 15 that holds for every passenger seat of the vehicle.
+struct HostSeat{uint64_t vehicle=0;uint32_t serial=0,model=0;uint8_t seat=0,state=0;friend bool operator==(const HostSeat&,const HostSeat&)=default;};
+inline constexpr size_t host_seat_up_header=36,host_seat_down_header=44,host_seat_record=20,host_seat_per_packet=56,host_seat_max=448;
+inline constexpr uint8_t host_seat_person=0,host_seat_withheld=1,host_seat_unknown=2,host_seat_all_passengers=15;
+struct HostSeatRoster{uint64_t inc=0,host=0;uint32_t epoch=0,commit=0;uint8_t chunks=0,mask=0;std::array<std::vector<HostSeat>,8> parts{};Clock::time_point seen{};
  bool complete()const{return chunks&&mask==uint8_t((1u<<chunks)-1u);}};
-inline bool valid_host_seat(const HostSeat& s){return s.vehicle&&s.serial&&s.model>0xffffu&&s.seat<=8;}
+inline bool valid_host_seat(const HostSeat& s){
+ if(!s.vehicle)return false;
+ if(s.state==host_seat_person)return s.serial&&s.model>0xffffu&&s.seat<=8;
+ return !s.serial&&!s.model&&((s.state==host_seat_withheld&&s.seat>=1&&s.seat<=8)||(s.state==host_seat_unknown&&((s.seat>=1&&s.seat<=8)||s.seat==host_seat_all_passengers)));
+}
 inline std::vector<std::vector<uint8_t>> host_seat_upload(uint64_t host,uint64_t inc,uint32_t epoch,uint32_t seq,const std::vector<HostSeat>& seats){
  if(!host||!inc||!epoch||!seq||seats.size()>host_seat_max||!std::all_of(seats.begin(),seats.end(),valid_host_seat))return {};
  const size_t chunks=std::max<size_t>(1,(seats.size()+host_seat_per_packet-1)/host_seat_per_packet);std::vector<std::vector<uint8_t>> out;
  for(size_t c=0;c<chunks;++c){const size_t first=c*host_seat_per_packet,last=std::min(first+host_seat_per_packet,seats.size());std::vector<uint8_t> b(host_seat_up_header+(last-first)*host_seat_record);
   std::memcpy(b.data(),"LLW2ST00",8);put64(b.data()+8,host);put64(b.data()+16,inc);host_world_put32(b.data()+24,epoch);host_world_put32(b.data()+28,seq);put16(b.data()+32,uint16_t(last-first));b[34]=uint8_t(c);b[35]=uint8_t(chunks);
-  for(size_t i=first;i<last;++i){auto* r=b.data()+host_seat_up_header+(i-first)*host_seat_record;put64(r,seats[i].vehicle);host_world_put32(r+8,seats[i].serial);host_world_put32(r+12,seats[i].model);r[16]=seats[i].seat;}
+  for(size_t i=first;i<last;++i){auto* r=b.data()+host_seat_up_header+(i-first)*host_seat_record;put64(r,seats[i].vehicle);host_world_put32(r+8,seats[i].serial);host_world_put32(r+12,seats[i].model);r[16]=seats[i].seat;r[17]=seats[i].state;}
   out.push_back(std::move(b));}
  return out;
 }
@@ -750,8 +757,8 @@ struct HostSeatPart{uint64_t inc=0,host=0;uint32_t epoch=0,commit=0;uint8_t inde
 inline bool parse_host_seats(const uint8_t* b,size_t n,uint64_t own,HostSeatPart& out){
  if(n<host_seat_down_header||std::memcmp(b,"LLW2SD00",8)||!own||get64(b+8)!=own||(n-host_seat_down_header)%host_seat_record)return false;
  HostSeatPart p{};p.inc=get64(b+16);p.host=get64(b+24);p.epoch=host_world_u32(b+32);p.commit=host_world_u32(b+36);const size_t count=get16(b+40);p.index=b[42];p.chunks=b[43];
- if(!p.inc||!p.host||p.host==own||!p.epoch||!p.commit||!p.chunks||p.chunks>4||p.index>=p.chunks||count!=(n-host_seat_down_header)/host_seat_record||count>host_seat_per_packet)return false;
- for(size_t i=0;i<count;++i){const auto* r=b+host_seat_down_header+i*host_seat_record;HostSeat s{get64(r),host_world_u32(r+8),host_world_u32(r+12),r[16]};if(!valid_host_seat(s)||r[17]||r[18]||r[19])return false;p.seats.push_back(s);}
+ if(!p.inc||!p.host||p.host==own||!p.epoch||!p.commit||!p.chunks||p.chunks>8||p.index>=p.chunks||count!=(n-host_seat_down_header)/host_seat_record||count>host_seat_per_packet)return false;
+ for(size_t i=0;i<count;++i){const auto* r=b+host_seat_down_header+i*host_seat_record;HostSeat s{get64(r),host_world_u32(r+8),host_world_u32(r+12),r[16],r[17]};if(!valid_host_seat(s)||r[18]||r[19])return false;p.seats.push_back(s);}
  out=std::move(p);return true;
 }
 // Guest: the newest host cut it holds completely, with the region it covers.
@@ -3067,6 +3074,12 @@ class Client {
   if(!best)return std::nullopt;
   for(const auto& part:best->parts)for(const auto& s:part)if(s.vehicle==vehicle&&s.seat==seat)return s;
   return HostSeat{vehicle,0,0,seat};
+ }
+ // Guest, passenger seats 1..8: like host_seat(), and also unknown when the host
+ // itself could not read the seat. A withheld seat answers "nobody to show".
+ std::optional<HostSeat> host_passenger(uint64_t vehicle,uint8_t seat,Clock::time_point now=Clock::now())const{
+  const auto all=host_seat(vehicle,host_seat_all_passengers,now);if(!all||all->state==host_seat_unknown)return std::nullopt;
+  const auto s=host_seat(vehicle,seat,now);if(!s||s->state==host_seat_unknown)return std::nullopt;return s;
  }
  // Deliberately not invoked by legacy local scanners. A platform adapter must
  // supply a complete, verified host observation rather than infer it from flags.

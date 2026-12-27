@@ -61,4 +61,46 @@ func TestHostSeatsBelongToOneCut(t *testing.T) {
 	if guest() != 0 || len(s.seatPackets(1, 77, h, now)) != 0 {
 		t.Fatal("old roster or the host itself answered")
 	}
+	// Four kinds of seat, and nothing contradictory.
+	record := func(vehicle uint64, serial, model uint32, seat, state byte) []byte {
+		r := make([]byte, hostSeatRecord)
+		binary.BigEndian.PutUint64(r, vehicle)
+		binary.BigEndian.PutUint32(r[8:], serial)
+		binary.BigEndian.PutUint32(r[12:], model)
+		r[16], r[17] = seat, state
+		return r
+	}
+	for _, r := range [][]byte{record(50, 1, 0x20000, 8, 0), record(50, 0, 0, 1, 1), record(50, 0, 0, 3, 2), record(50, 0, 0, 15, 2)} {
+		if !validHostSeat(r) {
+			t.Fatal("valid seat refused", r)
+		}
+	}
+	for _, r := range [][]byte{record(50, 0, 0, 1, 0), record(50, 1, 0x20000, 1, 1), record(50, 0, 0, 0, 1), record(50, 0, 0, 15, 1), record(50, 0, 0, 0, 2), record(50, 0, 0, 1, 3), record(0, 1, 0x20000, 1, 0)} {
+		if validHostSeat(r) {
+			t.Fatal("contradictory seat accepted", r)
+		}
+	}
+	roster := func(seq uint32, records ...[]byte) []byte {
+		b := packet(seq, 0, 1)
+		binary.BigEndian.PutUint16(b[32:], uint16(len(records)))
+		for _, r := range records {
+			b = append(b, r...)
+		}
+		return b
+	}
+	for i, c := range []struct {
+		ok      bool
+		records [][]byte
+	}{{true, [][]byte{record(50, 1, 0x20000, 0, 0), record(50, 2, 0x20000, 1, 0), record(51, 0, 0, 15, 2)}},
+		{false, [][]byte{record(50, 1, 0x20000, 1, 0), record(50, 2, 0x20000, 1, 0)}},
+		{false, [][]byte{record(50, 1, 0x20000, 1, 0), record(51, 1, 0x20000, 1, 0)}}} {
+		seq := uint32(20 + i)
+		if !s.observeSeats(p, h, roster(seq, c.records...), 77, now) {
+			t.Fatal("roster refused")
+		}
+		s.committed = seq
+		if (guest() == 1) != c.ok {
+			t.Fatal("two people in a seat or one person in two", i)
+		}
+	}
 }
