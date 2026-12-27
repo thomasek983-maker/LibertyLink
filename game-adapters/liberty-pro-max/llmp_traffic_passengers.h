@@ -73,6 +73,12 @@ public:
  template<class Ops> bool uses(uint32_t ped,Clock::time_point now,Ops& ops){
   if(!ped)return false;for(auto& s:seats_)if(s.second.ped==ped)return is(uint32_t(s.first>>8),uint8_t(s.first),ped,now,ops);return false;
  }
+ template<class Ops> bool matches(uint32_t car,const HostSeat& who,Clock::time_point now,Ops& ops){
+  if(!who.seat||who.seat>8||!valid_host_seat(who)||who.state!=host_seat_person)return false;
+  const auto it=seats_.find(key(car,who.seat));if(it==seats_.end())return false;
+  auto& e=it->second;if(e.scope!=who.vehicle||e.model!=who.model||e.serial!=who.serial)return false;
+  if(check(car,who.seat,e,now,ops))return true;clear_ped(e);return false;
+ }
  // who: nullopt = not known now, keep; serial 0 = empty or not shared: nobody.
  template<class Ops> void seat(uint32_t car,uint8_t seat,const std::optional<HostSeat>& who,Clock::time_point now,Ops& ops){
   if(!car||!seat||seat>8)return;
@@ -103,6 +109,25 @@ public:
   forget(car);
  }
 };
+// A moving car being placed is not proof of its occupants. Both named
+// characters and empty local seats must agree with the exact current host
+// roster. Absent/withheld/unknown roster evidence never means an empty seat.
+// This helper reads only; it cannot spawn, prepare or delete a native object.
+template<class D,class P,class Capacity,class DriverRecord,class PassengerRecord>
+bool moving_seats_verified(const WorldEntity& e,uint32_t car,Clock::time_point now,TrafficDrivers& drivers,TrafficPassengers& passengers,D& driver_ops,P& passenger_ops,Capacity capacity,DriverRecord driver_record,PassengerRecord passenger_record){
+ if(!moving_traffic_record(e)||!e.id||!car||!driver_ops.natives()||!passenger_ops.natives()||driver_ops.scope(car)!=e.id||passenger_ops.scope(car)!=e.id)return false;
+ const uint32_t count=capacity(car);if(count>8)return false;
+ const auto driver=driver_record(e.id);if(!driver||driver->vehicle!=e.id||!drivers.matches(car,*driver,now,driver_ops))return false;
+ std::array<HostSeat,8> expected{};
+ for(uint8_t seat=1;seat<=8;++seat){const auto who=passenger_record(e.id,seat);if(!who||who->vehicle!=e.id||who->seat!=seat||who->state!=host_seat_person)return false;if(who->serial){if(seat>count||!valid_host_seat(*who))return false;}else if(who->model)return false;expected[seat-1]=*who;}
+ // Repeat the independent readbacks once: a later seat native may change an
+ // earlier observation. Actual ownership keeps its existing continuity guard.
+ for(unsigned pass=0;pass<2;++pass){
+  if(capacity(car)!=count||!drivers.matches(car,*driver,now,driver_ops))return false;
+  for(uint8_t seat=1;seat<=count;++seat){const auto& who=expected[seat-1];if(who.serial){if(!passengers.matches(car,who,now,passenger_ops))return false;}else{const auto actual=passenger_ops.occupant(car,seat);if(!actual||*actual!=0)return false;}}
+ }
+ return capacity(car)==count&&driver_ops.scope(car)==e.id&&passenger_ops.scope(car)==e.id;
+}
 struct TrafficPassengerRelease{TrafficPassengers& state;uint32_t car;~TrafficPassengerRelease(){state.forget(car);}};
 // The driver's operations plus seat-specific reads, birth and pool proof.
 template<class Driver,class Occupant,class Make,class Proof> struct TrafficPassengerOps {

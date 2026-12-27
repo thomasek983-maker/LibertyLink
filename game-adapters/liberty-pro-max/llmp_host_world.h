@@ -299,6 +299,7 @@ inline const char* host_cut_name(HostCut c){
 inline bool guest_population_enabled(){const char* v=std::getenv("LLMP_SYNC_THIN_GUEST_POPULATION");return v&&std::strcmp(v,"1")==0;}
 // One frame's evidence that the guest already shows the host's whole scene
 // around itself. Every field is read this frame; anything unknown is false.
+struct MovingSeatPlacement {uint64_t vehicle=0,host=0,inc=0;uint32_t epoch=0,commit=0;friend bool operator==(const MovingSeatPlacement&,const MovingSeatPlacement&)=default;};
 struct GuestPopulationProof {
  bool guest=false;        // connected guest, host in free roam, ped and vehicle replicas allowed
  bool playable=false;     // exterior, no cutscene/loading/mission/minigame, player controllable
@@ -307,10 +308,11 @@ struct GuestPopulationProof {
  Pose own{};
  std::optional<HostWorldCoverage> cover; // newest bound cut, or nothing
  std::vector<WorldEntity> proven;        // replicas read back against their received record this frame
+ std::vector<MovingSeatPlacement> moving_seats; // separate current-cut exact occupants/empty seats
 };
 // Why the guest's surroundings are not yet proven to be the host's.
-enum class MirrorBlock:uint8_t {None,Guest,Busy,Wanted,HostQuiet,NoScene,HostLeftOut,TooSmall,NotShown};
-inline const char* mirror_block_name(MirrorBlock b){switch(b){case MirrorBlock::None:return "nothing";case MirrorBlock::Guest:return "not a free-roam guest";case MirrorBlock::Busy:return "guest not freely playing";case MirrorBlock::Wanted:return "guest wanted";case MirrorBlock::HostQuiet:return "host silent";case MirrorBlock::NoScene:return "no whole host scene";case MirrorBlock::HostLeftOut:return "host left entities out";case MirrorBlock::TooSmall:return "host scene too small or too far";default:return "entities not on screen";}}
+enum class MirrorBlock:uint8_t {None,Guest,Busy,Wanted,HostQuiet,NoScene,HostLeftOut,TooSmall,NotShown,Seats};
+inline const char* mirror_block_name(MirrorBlock b){switch(b){case MirrorBlock::None:return "nothing";case MirrorBlock::Guest:return "not a free-roam guest";case MirrorBlock::Busy:return "guest not freely playing";case MirrorBlock::Wanted:return "guest wanted";case MirrorBlock::HostQuiet:return "host silent";case MirrorBlock::NoScene:return "no whole host scene";case MirrorBlock::HostLeftOut:return "host left entities out";case MirrorBlock::TooSmall:return "host scene too small or too far";case MirrorBlock::NotShown:return "entities not on screen";default:return "car occupants not confirmed";}}
 struct MirrorVerdict {MirrorBlock block=MirrorBlock::None;unsigned count=0;uint32_t model=0;uint8_t kind=0;float away=0;};
 class GuestPopulation {
  bool thinned_=false;Clock::time_point asserted_{},proven_{};
@@ -321,6 +323,17 @@ public:
  static constexpr float density=0.f,needed_m=60.f,enter_margin_m=5.f;
  static constexpr auto hold=std::chrono::milliseconds(500);
  bool thinned()const{return thinned_;}
+ // Known current moving cars also need a complete, locally verified seat
+ // roster from this very cut. Unlike a missing packet, a present cover with
+ // unverified people must not keep density suppressed during the grace period.
+ bool seats_complete(const GuestPopulationProof& p)const{
+  if(!p.cover||!valid(p.own))return true; // no cover is the existing short packet-gap case
+  const auto& c=*p.cover;
+  for(const auto& e:c.records)if(moving_traffic_record(e)&&std::hypot(e.x-p.own.x,e.y-p.own.y,e.z-p.own.z)<=needed_m){
+   if(!c.commit||c.region.commit!=c.commit||!c.region.inc||!c.region.epoch||!c.region.host||e.owner!=c.region.host||std::find(p.moving_seats.begin(),p.moving_seats.end(),MovingSeatPlacement{e.id,e.owner,c.region.inc,c.region.epoch,c.commit})==p.moving_seats.end())return false;
+  }
+  return true;
+ }
  // Complete scene: both categories, a region that contains the guest's
  // surroundings, and every member of the newest cut inside them on screen.
  bool complete(const GuestPopulationProof& p)const{return scene(p).block==MirrorBlock::None;}
@@ -332,14 +345,15 @@ public:
   const auto& r=p.cover->region;
   if(!(away(r.x,r.y,r.z)+needed_m+(thinned_?0.f:enter_margin_m)<=r.radius))return {MirrorBlock::TooSmall,unsigned(r.radius)};
   MirrorVerdict v;for(const auto& e:p.cover->records)if(away(e.x,e.y,e.z)<=needed_m&&std::none_of(p.proven.begin(),p.proven.end(),[&](const WorldEntity& got){return got.id==e.id&&got.owner==e.owner&&got.kind==e.kind&&got.model==e.model&&got.flags==e.flags&&got.x==e.x&&got.y==e.y&&got.z==e.z;})){++v.count;if(!v.model||(e.kind==WorldPed&&v.kind!=WorldPed)){v.model=e.model;v.kind=e.kind;v.away=away(e.x,e.y,e.z);}}
-  if(v.count)v.block=MirrorBlock::NotShown;return v;
+  if(v.count){v.block=MirrorBlock::NotShown;return v;}
+  if(!seats_complete(p))v.block=MirrorBlock::Seats;return v;
  }
  MirrorVerdict verdict(const GuestPopulationProof& p)const{
   if(!p.guest)return {MirrorBlock::Guest};if(!p.playable)return {MirrorBlock::Busy};if(!p.host_fresh)return {MirrorBlock::HostQuiet};if(!p.wanted_clear)return {MirrorBlock::Wanted};return scene(p);
  }
  bool wanted(const GuestPopulationProof& p,Clock::time_point now){
   if(!p.guest||!p.playable||!p.wanted_clear||!p.host_fresh){proven_={};return false;}
-  if(p.cover&&p.cover->region.omitted){proven_={};return false;}
+  if(p.cover&&(p.cover->region.omitted||!seats_complete(p))){proven_={};return false;}
   if(complete(p)){proven_=now;return true;}
   return thinned_&&proven_!=Clock::time_point{}&&now>=proven_&&now-proven_<=hold;
  }
@@ -401,7 +415,7 @@ public:
 // Every few seconds one line says how often, the longest interruption (the real
 // thing bridges only GuestPopulation::hold) and what stood in the way.
 class MirrorRehearsal {
- Clock::time_point begun_{},last_{},good_{};unsigned frames_=0,ready_=0;std::chrono::milliseconds gap_{};std::array<unsigned,9> blocks_{};std::array<MirrorVerdict,9> sample_{};
+ Clock::time_point begun_{},last_{},good_{};unsigned frames_=0,ready_=0;std::chrono::milliseconds gap_{};std::array<unsigned,10> blocks_{};std::array<MirrorVerdict,10> sample_{};
  void restart(Clock::time_point now){begun_=last_=good_=now;frames_=ready_=0;gap_={};blocks_={};sample_={};}
 public:
  static constexpr std::chrono::seconds period{5};

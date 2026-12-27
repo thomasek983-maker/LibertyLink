@@ -54,7 +54,19 @@ int main(){
  {const auto now=Clock::now();SharedWorldStatus w{};w.at=now;assert(shared_world_detail(w,true,now,false).starts_with("OFF"));w.enabled=true;
   assert(shared_world_detail(w,false,now,false).starts_with("Waiting")&&shared_world_detail(w,true,now,false).starts_with("Host not known"));
   w.guest=true;assert(shared_world_detail(w,true,now,false)=="GUEST / no host world received yet");
-  w.confirmed=true;w.shown=3;w.offered=9;assert(shared_world_detail(w,true,now,false)=="GUEST / showing 3 of 9, own traffic on");
-  w.host=true;w.confirmed=false;w.cut="limit";assert(shared_world_detail(w,true,now,false)=="HOST / not confirmed (limit)");}
+  guest_world_readback(w,true,std::nullopt,{},{});assert(shared_world_detail(w,true,now,false)=="GUEST / held cut, current unverified"&&w.shown==0&&w.offered==0);
+  HostWorldCoverage cover{};cover.records.resize(2);auto& ped=cover.records[0];ped.id=1;ped.owner=5;ped.kind=WorldPed;ped.model=7;ped.flags=world_host_visual_ped;ped.x=2;
+  auto& car=cover.records[1];car.id=2;car.owner=5;car.kind=WorldVehicle;car.model=8;car.x=6;
+  auto stale=car;stale.x=5; // a stale/mismatched record and a skipped car tick earn no credit
+  guest_world_readback(w,true,cover,{ped},{stale});assert(w.current_cut&&w.shown==1&&w.offered==2);
+  assert(shared_world_detail(w,true,now,false)=="GUEST / readback 1/2 partial; density no req");
+  assert(shared_world_detail(w,true,now,true)=="HOST / overeno 1/2 cast; hustota bez poz.");
+  guest_world_readback(w,true,cover,{ped,ped},{});assert(w.shown==1); // duplicated proof and absent car cannot inflate
+  guest_world_readback(w,true,cover,{ped},{car});assert(w.shown==2&&shared_world_detail(w,true,now,false)=="GUEST / readback 2/2; density no req");
+  cover.region.omitted=1;guest_world_readback(w,true,cover,{ped},{car});assert(w.omitted&&shared_world_detail(w,true,now,false).find("partial")!=std::string::npos);
+  w.thinned=true;assert(shared_world_detail(w,true,now,false).find("density request")!=std::string::npos);
+  guest_world_readback(w,false,cover,{ped},{car});assert(!w.confirmed&&!w.current_cut&&!w.shown&&!w.offered);
+  w.host=true;w.confirmed=false;w.cut="limit";assert(shared_world_detail(w,true,now,false)=="HOST / not confirmed (limit)");
+  w.confirmed=true;w.sent_peds=2;w.sent_cars=3;assert(shared_world_detail(w,true,now,false)=="HOST / relay ack, 2 peds, 3 cars");}
  std::puts("every vehicle model on the wire, seats, unnamed vehicles, steady 1 km follow PASS");
 }

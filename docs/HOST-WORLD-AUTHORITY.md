@@ -334,7 +334,7 @@ It acts only while every one of these is read in the
 same frame: guest in free roam, outdoors, playable, no wanted level; the newest
 committed cut held completely, both categories observed; its region containing
 60 m around the guest (65 m to begin); every member of the cut inside those 60 m
-created and read back at its place. Then no new local people and traffic are
+created and read back at its place. Moving cars additionally need every seat from the exact current host roster to agree with the locally witnessed driver, passengers and empty seats, not just the placed car. A present cut with uncertain moving seats immediately withdraws the completeness proof, even during the short packet-gap grace. Then no new local people and traffic are
 made, and at most three ordinary local ones per 0.7 s are removed, never on
 screen, never a mission entity, player, replica, own or occupied-by-other car
 (method: iv-coop `ambient_sync.cpp`). A gap longer than 500 ms, or any danger
