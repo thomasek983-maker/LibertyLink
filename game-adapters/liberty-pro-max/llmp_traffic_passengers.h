@@ -43,6 +43,30 @@ std::optional<std::vector<SeatRead>> read_passengers(uint32_t capacity,Free free
  for(size_t i=0;i<out.size();++i)for(size_t j=i+1;j<out.size();++j)if(out[i].ped&&out[i].ped==out[j].ped){const auto same=out[i].ped;for(auto& r:out)if(r.ped==same)r={r.seat,SeatRead::State::Unknown,0,0};}
  return out;
 }
+// A native seat read alone may be stale during a seat transition. Before a
+// nonempty seat can be classified as ours, independently check the driver and
+// every other passenger seat for the same handle. Unknown/duplicate never
+// means empty. A genuinely empty requested seat still requires readable,
+// stable driver/capacity (no person is classified from unrelated seats).
+// The controllers repeat this observation around their existing model/pool
+// proofs before any prepare/drop; this helper does not mutate the engine.
+template<class Driver,class Capacity,class Free,class Occupant,class Exists>
+std::optional<uint32_t> reciprocal_traffic_seat(uint8_t wanted,Driver driver,Capacity capacity,Free free,Occupant occupant,Exists exists){
+ const auto count=capacity();if(count>8||wanted>count)return std::nullopt;
+ const auto pilot=driver();if(!pilot||*pilot==0xffffffffu||(*pilot&&!exists(*pilot)))return std::nullopt;
+ const auto read_passenger=[&](uint32_t seat)->std::optional<uint32_t>{
+  const auto empty=free(seat);if(!empty)return std::nullopt;if(*empty)return 0u;
+  const auto ped=occupant(seat);if(!ped||!*ped||*ped==0xffffffffu||!exists(*ped))return std::nullopt;
+  const auto still=free(seat);if(!still||*still||occupant(seat)!=ped||!exists(*ped))return std::nullopt;return ped;
+ };
+ const auto actual=wanted?read_passenger(wanted-1):pilot;if(!actual)return std::nullopt;
+ if(*actual){
+  if(wanted&&*pilot==*actual)return std::nullopt;
+  for(uint32_t s=0;s<count;++s)if(s+1!=wanted){const auto other=read_passenger(s);if(!other||*other==*actual)return std::nullopt;}
+ }
+ if(capacity()!=count||driver()!=pilot||(wanted&&read_passenger(wanted-1)!=actual)||driver()!=pilot)return std::nullopt;
+ return actual;
+}
 // Guest. Ownership rules are those of TrafficDrivers: bound to the tracked
 // network car, the seat, the model and continuous readback; any doubt gives the
 // person up without touching them. ops: natives(), scope(car), streaming(model),
