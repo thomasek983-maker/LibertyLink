@@ -588,12 +588,12 @@ func nativeServeCount(c *net.UDPConn,count *atomic.Int32)error{
    _,_=c.WriteToUDP(response,a)
    continue
   }
-  if n>=missionCheckpointHeader&&string(buf[:8])=="LLSKUP00"{
+  if n>=missionCheckpointHeader&&(string(buf[:8])=="LLSKUP00"||string(buf[:8])=="LLSKUP01"){
    if missionAttemptTerminal(result,hostStory){continue}
    sample,valid:=parseMissionCheckpoints(buf[:n]);p,registered:=peers[a.String()]
    if !valid||!registered||p.id!=sample.id||now.Before(p.seen)||now.Sub(p.seen)>nativeTTL{continue}
    _=applyMissionCheckpoints(&checkpoints,hostStory,missionCandidate,p,sample,now)
-   _,_=c.WriteToUDP(missionCheckpointsPacket(checkpoints),a)
+   if sample.ageReply{_,_=c.WriteToUDP(agedMissionCheckpointsPacket(checkpoints,sample.id,sample.seq,now),a)}else{_,_=c.WriteToUDP(missionCheckpointsPacket(checkpoints),a)}
    continue
   }
   if n>=missionCoordinateHeader&&(string(buf[:8])=="LLSBUP00"||string(buf[:8])=="LLSBUP01"){

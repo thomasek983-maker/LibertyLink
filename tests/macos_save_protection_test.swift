@@ -93,13 +93,14 @@ import Foundation
         let managedWorld = ["LLMP_SYNC_ENVIRONMENT","LLMP_SYNC_WEATHER_TEST","LLMP_SYNC_HOST_WORLD",
                             "LLMP_SYNC_AMBIENT_PEDS","LLMP_SYNC_AMBIENT_VEHICLES","LLMP_SYNC_MOVING_TRAFFIC",
                             "LLMP_SYNC_MOVING_TRAFFIC_VISUAL_TEST"]
-        let separateWorld = ["LLMP_SYNC_THIN_GUEST_POPULATION","LLMP_SYNC_TAKE_HOST_CARS"]
+        let separateWorld = ["LLMP_SYNC_THIN_GUEST_POPULATION","LLMP_SYNC_TAKE_HOST_CARS",
+                             "LLMP_SYNC_LAW","LLMP_SYNC_WANTED_HUD"]
         let controlledWorld = managedWorld + separateWorld
         var oldEnvironment = ["HOME":source.path,"XDG_DATA_HOME":source.path,
                               "GTAIV_GFX":"metal","LLMP_UNRELATED_QA":"preserve"]
         for flag in controlledWorld {
-            oldEnvironment[flag] = "stale"
-            oldEnvironment[flag.lowercased()] = "stale-case"
+            oldEnvironment[flag] = "1"
+            oldEnvironment[flag.lowercased()] = "1"
         }
         let directEnvironment = try MacSaveProtection.ordinaryGameEnvironment(oldEnvironment)
         expect(directEnvironment == oldEnvironment, "The existing environment helper does not alter explicit direct QA flags")
@@ -111,6 +112,21 @@ import Foundation
                 for flag in managedWorld { expected[flag] = "1" }
             }
             expect(launch == expected, "Ordinary offline/off and LAN/on shared-world environment must match preference exactly")
+            // Exercise the same Foundation Process.environment mechanism used
+            // by the launcher, without running GTA IV or inheriting live secrets.
+            let child = Process(), output = Pipe()
+            child.executableURL = URL(fileURLWithPath: "/usr/bin/env")
+            child.environment = launch
+            child.standardOutput = output
+            try child.run()
+            let bytes = output.fileHandleForReading.readDataToEndOfFile()
+            child.waitUntilExit()
+            expect(child.terminationStatus == 0, "Synthetic environment child exited")
+            let lines = String(decoding: bytes, as: UTF8.self).split(separator: "\n").map(String.init)
+            let keys = Set(lines.compactMap { $0.split(separator: "=", maxSplits: 1).first?.uppercased() })
+            expect(separateWorld.allSatisfy { !keys.contains($0) }, "Unsupported experiment switches absent in ordinary child")
+            expect(managedWorld.allSatisfy { keys.contains($0) == (!offline && enabled) }, "Ordinary child carries only selected managed world switches")
+            expect(lines.contains("LLMP_UNRELATED_QA=preserve"), "Unrelated child environment remains intact")
         }
         let dataPath = try MacSaveProtection.dataHome(environment: ["XDG_DATA_HOME": source.path], home: root)
         expect(dataPath.path == source.path, "Explicit data home")
