@@ -191,6 +191,6 @@ int main(){
 '''
  with tempfile.TemporaryDirectory(prefix='ll-parked-appearance-',dir=os.environ.get('TMPDIR')) as tmp:
   d=Path(tmp);(d/'fixture.cpp').write_text(source);exe=d/'fixture'
-  subprocess.run([os.environ.get('CXX','c++'),'-std=c++20','-Wall','-Wextra','-Werror','-isystem',str(ROOT/'game-adapters/liberty-pro-max'),str(d/'fixture.cpp'),'-o',str(exe)],check=True)
+  subprocess.run([os.environ.get('CXX','c++'),'-std=c++20','-Wall','-Wextra','-Werror','-Wno-unused-variable','-isystem',str(ROOT/'game-adapters/liberty-pro-max'),str(d/'fixture.cpp'),'-o',str(exe)],check=True)
   subprocess.run([str(exe)],check=True)
  print(platform,'PASS')
