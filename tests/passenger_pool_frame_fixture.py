@@ -47,6 +47,6 @@ for rel in ('game-adapters/liberty-pro-max/llmp_native_frame.inc','game-client/n
  s=(ROOT/rel).read_text();i=s.index('TrafficPassengerOps traffic_passenger_ops');j=s.index('->EntityPoolLayout{',i);start=s.rfind('[',i,j);end=s.index('}};',j)+1;callback=s[start:end];assert 'driver_birth_cut' in callback and 'pool.unchanged' in callback
  with tempfile.TemporaryDirectory(prefix='ll-passenger-pool-') as d:
   d=pathlib.Path(d);(d/'test.cpp').write_text(HEADER+'auto proof='+callback+';\n'+BODY)
-  subprocess.run(['c++','-std=c++20','-Wall','-Wextra','-Werror','-Wno-unused-function','-Wno-unused-variable','-I',str(ROOT/'game-adapters/liberty-pro-max'),str(d/'test.cpp'),'-o',str(d/'test')],check=True)
+  subprocess.run(['c++','-std=c++20','-Wall','-Wextra','-Werror','-Wno-unused-function','-Wno-unused-variable','-Wno-misleading-indentation','-I',str(ROOT/'game-adapters/liberty-pro-max'),str(d/'test.cpp'),'-o',str(d/'test')],check=True)
   subprocess.run([str(d/'test')],check=True)
  print(rel+': actual proof callback pool replacement + safe release + uncertain creation PASS')

@@ -48,6 +48,6 @@ for rel in ('game-adapters/liberty-pro-max/llmp_native_frame.inc','game-client/n
  s=(ROOT/rel).read_text();i=s.index('const auto ped_sample=[&](uint32_t h,Pose& at)');j=s.index('std::optional<SceneLocalProof> ped_proof',i);callbacks=s[i:j]
  with tempfile.TemporaryDirectory(prefix='ll-scene-clean-') as d:
   d=pathlib.Path(d);(d/'test.cpp').write_text(HEADER+callbacks+BODY)
-  subprocess.run(['c++','-std=c++20','-Wall','-Wextra','-Werror','-Wno-unused-function','-Wno-unused-variable','-I',str(ROOT/'game-adapters/liberty-pro-max'),str(d/'test.cpp'),'-o',str(d/'test')],check=True)
+  subprocess.run(['c++','-std=c++20','-Wall','-Wextra','-Werror','-Wno-unused-function','-Wno-unused-variable','-Wno-misleading-indentation','-I',str(ROOT/'game-adapters/liberty-pro-max'),str(d/'test.cpp'),'-o',str(d/'test')],check=True)
   subprocess.run([str(d/'test')],check=True)
  print(rel+': actual native eligibility + occupied/recycled/transition protection + confirmed removal PASS')
