@@ -1,0 +1,73 @@
+// SPDX-License-Identifier: GPL-3.0-only
+// Domi #8107854193 over real sockets: actual C++ host and guest, actual Go
+// relay, a fault proxy in front of the guest. A 13-entity host scene (10 people,
+// 3 cars) may stop the guest's own population only while every one of them is
+// shown and no newer cut is missing.
+#include "../game-adapters/liberty-pro-max/llmp_host_world.h"
+#undef NDEBUG
+#include <arpa/inet.h>
+#include <atomic>
+#include <cassert>
+#include <cstdio>
+#include <map>
+#include <netinet/in.h>
+#include <sys/socket.h>
+#include <thread>
+#include <unistd.h>
+using namespace llmp_native;
+int main(int argc,char** argv){if(argc!=2)return 2;const unsigned port=unsigned(std::strtoul(argv[1],nullptr,10));if(!port||port==27890||port==27891||port>65535)return 2;
+ const int front=socket(AF_INET,SOCK_DGRAM,0),back=socket(AF_INET,SOCK_DGRAM,0);assert(front>=0&&back>=0);
+ sockaddr_in any{};any.sin_family=AF_INET;any.sin_addr.s_addr=htonl(INADDR_LOOPBACK);
+ assert(bind(front,reinterpret_cast<sockaddr*>(&any),sizeof(any))==0);assert(bind(back,reinterpret_cast<sockaddr*>(&any),sizeof(any))==0);
+ socklen_t len=sizeof(any);sockaddr_in f{};assert(getsockname(front,reinterpret_cast<sockaddr*>(&f),&len)==0);const unsigned proxy_port=ntohs(f.sin_port);
+ sockaddr_in relay{};relay.sin_family=AF_INET;relay.sin_port=htons(uint16_t(port));relay.sin_addr.s_addr=htonl(INADDR_LOOPBACK);
+ timeval tv{0,20000};setsockopt(front,SOL_SOCKET,SO_RCVTIMEO,&tv,sizeof(tv));setsockopt(back,SOL_SOCKET,SO_RCVTIMEO,&tv,sizeof(tv));
+ std::atomic<bool> run=true,drop_snapshots=false;std::atomic<unsigned> dropped=0;sockaddr_in guest_addr{};std::atomic<bool> known=false;
+ std::thread up([&]{uint8_t b[1500];while(run){sockaddr_in from{};socklen_t l=sizeof(from);const auto n=recvfrom(front,b,sizeof(b),0,reinterpret_cast<sockaddr*>(&from),&l);
+  if(n>0){guest_addr=from;known=true;sendto(back,b,size_t(n),0,reinterpret_cast<sockaddr*>(&relay),sizeof(relay));}}});
+ std::thread down([&]{uint8_t b[1500];while(run){const auto n=recvfrom(back,b,sizeof(b),0,nullptr,nullptr);
+  if(n<=0||!known)continue;
+  if(drop_snapshots&&n>=8&&!std::memcmp(b,"LLW1SNAP",8)){++dropped;continue;}
+  sendto(front,b,size_t(n),0,reinterpret_cast<sockaddr*>(const_cast<sockaddr_in*>(&guest_addr)),sizeof(guest_addr));}});
+ Client host,guest;Pose hp{100,100,5,0},gp{110,100,5,0};HostWorldPublisher pub;GuestPopulation population;std::vector<float> density;
+ const uint32_t futo=model_hash("futo");std::map<uint32_t,Pose> peds,cars;
+ for(uint32_t i=0;i<10;++i)peds[(i+1)<<8|1]={100.f+float(i)*3,110,5,0};for(uint32_t i=0;i<3;++i)cars[(i+1)<<8|1]={100.f+float(i)*8,90,5,0};
+ uint16_t scope=host_world_all;size_t shown_limit=0;bool region=true;
+ auto pool=[](const std::map<uint32_t,Pose>& m){return [&m]{EntityPoolCut c;c.failure=PoolFailure::None;for(const auto& x:m)c.handles.push_back(x.first);return c;};};
+ auto read=[&](uint8_t kind,uint32_t h,WorldEntity& e){const Pose p=kind==WorldPed?peds.at(h):cars.at(h);e.model=kind==WorldPed?0x22222222u:futo;e.x=p.x;e.y=p.y;e.z=p.z;e.flags=kind==WorldPed?world_host_visual_ped:0;return HostRead::Eligible;};
+ bool want=false;
+ auto frame=[&](Clock::time_point now){host.tick(hp,now,"127.0.0.1",port);host.send_story_sample(false,now);guest.tick(gp,now,"127.0.0.1",proxy_port);guest.send_story_sample(false,now);
+  pub.publish(host,hp,scope,now,pool(peds),pool(cars),read,[](uint8_t,const EntityPoolCut&){return true;});
+  GuestPopulationProof p{};p.guest=p.playable=p.wanted_clear=p.host_fresh=true;p.own=gp;p.cover=guest.host_world_coverage(now);
+  if(!region&&p.cover)p.cover->region={};
+  for(const auto& e:guest.world_entities)if(e.owner==host.identity()&&e.op!=WorldDespawn&&(e.kind==WorldPed||e.kind==WorldVehicle)&&p.proven.size()<shown_limit)p.proven.push_back(e.id);
+  want=population.wanted(p,now);population.finish(want,now,[&](float d){density.push_back(d);return true;});};
+ auto until=[&](auto predicate,int ms){const auto end=Clock::now()+std::chrono::milliseconds(ms);while(Clock::now()<end){const auto now=Clock::now();frame(now);if(predicate(now))return true;std::this_thread::sleep_for(std::chrono::milliseconds(10));}return false;};
+ {const auto end=Clock::now()+std::chrono::seconds(8);bool ok=false;while(Clock::now()<end&&!ok){const auto now=Clock::now();host.tick(hp,now,"127.0.0.1",port);host.send_story_sample(false,now);ok=host.connected(now)&&host.story(now).id==host.identity()&&host.host_world_status(now).incarnation;std::this_thread::sleep_for(std::chrono::milliseconds(20));}assert(ok);}
+ // The whole cut has arrived, with its region...
+ assert(until([&](auto now){const auto c=guest.host_world_coverage(now);return c&&c->records.size()==13&&c->region.radius>100;},8000));
+ // ...but only one of thirteen is on screen: the guest's own world stays.
+ shown_limit=1;assert(!until([&](auto){return want;},1500)&&density.empty());
+ shown_limit=12;assert(!until([&](auto){return want;},800)&&density.empty());
+ shown_limit=99;assert(until([&](auto){return want&&population.thinned();},2000)&&density==std::vector<float>{0.f});
+ // Steady: 1.5 s without a single restore although cuts and polls interleave.
+ {const auto n=density.size();assert(!until([&](auto){return !want;},1500)&&density.size()==n);}
+ // The host moves its scene; snapshots to the guest are lost, status still
+ // flows. Old complete membership is no longer the newest cut.
+ for(auto& p:peds)p.second.y+=20;drop_snapshots=true;const auto lost=Clock::now();
+ assert(until([&](auto){return !want&&!population.thinned();},3000));
+ const auto took=std::chrono::duration_cast<std::chrono::milliseconds>(Clock::now()-lost).count();assert(took<1300&&density.back()==1.f);
+ assert(!until([&](auto){return want;},1200)); // and stays restored
+ drop_snapshots=false;assert(until([&](auto){return want;},4000));
+ // Only people observed, or the guest outside the covered region: restored.
+ scope=host_world_peds;assert(until([&](auto){return !want&&!population.thinned();},3000));assert(!until([&](auto){return want;},800));
+ scope=host_world_all;assert(until([&](auto){return want;},4000));
+ gp.x=170;assert(until([&](auto){return !want&&!population.thinned();},3000));gp.x=110;assert(until([&](auto){return want;},4000));
+ region=false;assert(until([&](auto){return !want&&!population.thinned();},3000)); // no region, as from an older relay
+ // LLV2: a named car reaches the other peer; its number changes with the car.
+ hp.car=car_id(model_hash("sabregt"));hp.vehicle=41;
+ auto named=[&](uint32_t v){return until([&](auto){for(const auto& r:guest.peers)if(r.id==host.identity())return r.goal.car==hp.car&&r.goal.vehicle==v;return false;},3000);};
+ assert(named(41));hp.vehicle=42;assert(named(42));
+ run=false;up.join();down.join();close(front);close(back);
+ std::printf("Own population yields only to the complete newest host scene; restored %lld ms after loss; named cars PASS\n",static_cast<long long>(took));
+}

@@ -1,0 +1,104 @@
+// SPDX-License-Identifier: GPL-3.0-only
+package main
+
+import (
+	"encoding/binary"
+	"math"
+	"net"
+	"time"
+)
+
+// Optional extensions, negotiated per peer with one query. Peers and relays
+// that do not know them never see a changed packet:
+//   - LLN3UP01/DN01: a pose that also names the driver's physical car,
+//   - LLW2RG00/RD00: the region a complete host cut was taken in.
+const (
+	extensionQuery          = "LLV2QRY0"
+	extensionReply          = "LLV2CAP0"
+	extensionQuerySize      = 24
+	extensionTTL            = 4 * time.Second
+	identifiedUp            = "LLN3UP01"
+	identifiedDown          = "LLN3DN01"
+	identifiedPoseSize      = nativePacket + 4
+	hostWorldRegionUp       = "LLW2RG00"
+	hostWorldRegionDown     = "LLW2RD00"
+	hostWorldRegionUpSize   = 52
+	hostWorldRegionDownSize = 60
+)
+
+func posePacket(q nativePeer, identified bool) []byte {
+	if !identified {
+		return q.data[:]
+	}
+	b := make([]byte, identifiedPoseSize)
+	copy(b, q.data[:])
+	copy(b, identifiedDown)
+	// The relay may have cleared a refused seat claim; never name its car.
+	if car, _, seat := vehicle(q.data[:]); car != 0 && seat == 0 {
+		binary.BigEndian.PutUint32(b[nativePacket:], q.instance)
+	}
+	return b
+}
+
+type hostWorldRegion struct {
+	seq            uint32
+	flags, omitted uint16
+	area           [16]byte // centre x, y, z and radius as sent
+}
+
+// A region is only ever reported together with the commit it was sent for. It
+// may arrive just before or just after the last chunk of that cut.
+func (s *hostWorldAuthority) observeRegion(p nativePeer, h storyHost, b []byte, inc uint64, now time.Time) bool {
+	if len(b) != hostWorldRegionUpSize || h.id == 0 || h.active || p.id != h.id || p.address == nil || p.address.String() != h.endpoint || now.Sub(p.seen) > nativeTTL ||
+		s.owner != h.id || s.epoch != h.epoch || s.endpoint != h.endpoint ||
+		binary.BigEndian.Uint64(b[8:16]) != h.id || binary.BigEndian.Uint64(b[16:24]) != inc || binary.BigEndian.Uint32(b[24:28]) != h.epoch {
+		return false
+	}
+	r := hostWorldRegion{seq: binary.BigEndian.Uint32(b[28:32]), flags: binary.BigEndian.Uint16(b[32:34]), omitted: binary.BigEndian.Uint16(b[34:36])}
+	copy(r.area[:], b[36:52])
+	for i := 0; i < 16; i += 4 {
+		v := float64(math.Float32frombits(binary.BigEndian.Uint32(r.area[i:])))
+		if math.IsNaN(v) || math.Abs(v) > 10000 || i == 12 && (v <= 0 || v > 500) {
+			return false
+		}
+	}
+	if r.flags == 0 || r.flags&^hostWorldAll != 0 || s.regions[1].seq != 0 && !nativeNewer(r.seq, s.regions[1].seq) {
+		return false
+	}
+	s.regions[0], s.regions[1] = s.regions[1], r
+	return true
+}
+
+func (s *hostWorldAuthority) regionPacket(recipient, inc uint64, h storyHost, now time.Time) []byte {
+	if h.id == 0 || h.active || recipient == h.id || s.owner != h.id || s.epoch != h.epoch || s.seen.IsZero() || now.Before(s.seen) || now.Sub(s.seen) > hostWorldLease {
+		return nil
+	}
+	for _, r := range s.regions {
+		if r.seq == 0 || r.seq != s.committed || r.flags != s.flags {
+			continue
+		}
+		b := make([]byte, hostWorldRegionDownSize)
+		copy(b, hostWorldRegionDown)
+		binary.BigEndian.PutUint64(b[8:], recipient)
+		binary.BigEndian.PutUint64(b[16:], inc)
+		binary.BigEndian.PutUint64(b[24:], h.id)
+		binary.BigEndian.PutUint32(b[32:], h.epoch)
+		binary.BigEndian.PutUint32(b[36:], s.committed)
+		binary.BigEndian.PutUint16(b[40:], s.flags)
+		binary.BigEndian.PutUint16(b[42:], r.omitted)
+		copy(b[44:], r.area[:])
+		return b
+	}
+	return nil
+}
+
+func (s *hostWorldAuthority) sendRegions(c *net.UDPConn, peers map[string]nativePeer, h storyHost, inc uint64, now time.Time) {
+	for _, p := range peers {
+		if p.address == nil || p.extensionsSeen.IsZero() || now.Sub(p.extensionsSeen) > extensionTTL {
+			continue
+		}
+		if b := s.regionPacket(p.id, inc, h, now); b != nil {
+			_, _ = c.WriteToUDP(b, p.address)
+		}
+	}
+}

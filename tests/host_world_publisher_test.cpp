@@ -10,13 +10,13 @@ using namespace llmp_native;
 using namespace std::chrono_literals;
 struct FakeClient {
  uint64_t own=0x1234000000000001ull;uint32_t next=1,upload=0;HostStoryState host{own,3,false,{}};HostWorldObservation status{};bool has_status=true,accept=true;
- std::vector<std::vector<WorldEntity>> sent;
+ std::vector<std::vector<WorldEntity>> sent;HostWorldRegion region{};
  uint64_t identity()const{return own;}
  bool connected(Clock::time_point)const{return true;}
  HostStoryState story(Clock::time_point)const{return host;}
  HostWorldObservation host_world_status(Clock::time_point)const{return has_status?status:HostWorldObservation{};}
  uint64_t reserve_entity_id(){return (own&0xffffffff00000000ull)|next++;}
- bool send_host_world(uint16_t,const std::vector<WorldEntity>& r,Clock::time_point){++upload;if(!accept)return false;sent.push_back(r);return true;}
+ bool send_host_world(uint16_t,const std::vector<WorldEntity>& r,Clock::time_point,const HostWorldRegion& g={}){region=g;++upload;if(!accept)return false;sent.push_back(r);return true;}
  uint32_t host_world_upload_sequence()const{return upload;}
  void relay_committed(uint32_t seq){status.observation=true;status.committed=seq;status.flags=host_world_all;}
 };
@@ -77,6 +77,31 @@ int main(){
   x=2;st(200ms);assert(std::abs(mc.sent.back()[0].vx-10.f)<.01f&&moving_traffic_record(mc.sent.back()[0]));
   x=60;st(200ms);assert(mc.sent.back().size()==1&&mc.sent.back()[0].vx==0.f); // 290 m/s is a discontinuity, not speed
   x=62;st(2000ms);assert(mc.sent.back().size()==1&&mc.sent.back()[0].vx==0.f);} // too long a gap: no inferred speed
+ // 9. Windows log of 27 Dec 02:08-02:15: 50-90 cars, every cut "pool changed",
+ // nothing sent for six minutes. Asking a car for its driver turns a pretend
+ // occupant into a real ped, so the ped pool grows while it is being read.
+ {HostWorldPublisher gp;FakeClient gc;gc.status=c.status;gc.relay_committed(1);
+  std::map<uint32_t,bool> pool;uint32_t next_slot=1;const auto spawn=[&](bool walking){pool[(next_slot++)<<8|1]=walking;};
+  for(int i=0;i<40;++i)spawn(true);
+  std::map<uint32_t,uint32_t> car_driver;for(uint32_t i=0;i<60;++i)car_driver[(i+1)<<8|2]=0;
+  unsigned refill=0;const auto futo=model_hash("futo");
+  auto pc=[&](){EntityPoolCut k;k.failure=PoolFailure::None;for(auto& [h,w]:pool)k.handles.push_back(h);return k;};
+  auto cc=[&](){EntityPoolCut k;k.failure=PoolFailure::None;for(auto& [h,d]:car_driver)k.handles.push_back(h);return k;};
+  auto rd=[&](uint8_t kind,uint32_t h,WorldEntity& e){
+   if(kind==WorldPed){if(!pool.count(h))return HostRead::Unreadable;if(!pool[h])return HostRead::Excluded;e.model=5;e.x=float(h>>8);e.flags=world_host_visual_ped;return HostRead::Eligible;}
+   auto& d=car_driver.at(h);if(!d){d=next_slot<<8|1;spawn(false);}
+   e.model=futo;e.x=float(h>>8);e.y=50;e.flags=world_host_moving_vehicle;return HostRead::Eligible;};
+  auto un=[&](uint8_t kind,const EntityPoolCut& k){return kind==WorldPed?pc().handles==k.handles:cc().handles==k.handles;};
+  auto go=[&]{now+=200ms;return gp.publish(gc,centre,host_world_all,now,pc,cc,rd,un);};
+  assert(go()==HostCut::Sent&&gp.stats().rounds==2&&gp.stats().joined==60&&gc.sent.back().size()==100&&gp.stats().omitted==60);
+  // The engine makes them pretend again: every single cut grows, every one is sent.
+  for(int i=0;i<30;++i){for(auto& [h,d]:car_driver){pool.erase(d);d=0;}assert(go()==HostCut::Sent&&gc.sent.back().size()==100);}
+  // A walking ped that vanishes during the read is dropped, not reported.
+  {const auto gone=pool.begin()->first;bool once=true;auto un2=[&](uint8_t k,const EntityPoolCut& q){if(once&&k==WorldPed){once=false;pool.erase(gone);}return un(k,q);};
+   now+=200ms;assert(gp.publish(gc,centre,host_world_all,now,pc,cc,rd,un2)==HostCut::Sent&&gc.sent.back().size()==99&&gp.stats().left==1);}
+  // A pool that never settles is still no cut: bounded, refused, nothing sent.
+  {const auto sent=gc.sent.size();auto never=[&](uint8_t,const EntityPoolCut&){++refill;return false;};now+=200ms;
+   assert(gp.publish(gc,centre,host_world_all,now,pc,cc,rd,never)==HostCut::PoolChanged&&gc.sent.size()==sent&&gp.stats().rounds==HostWorldPublisher::max_rounds);}}
  // 7. Authority loss resets; mission host never enumerates.
  c.host.active=true;const auto e0=enumerations;assert(step(200ms)==HostCut::Idle&&enumerations==e0);
  std::puts("Publisher: status gating before enumeration, bounded attempts, lost confirmation recovery, stale commit, unknown read, frozen radius PASS");

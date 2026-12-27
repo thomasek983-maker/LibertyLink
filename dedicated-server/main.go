@@ -44,6 +44,11 @@ type nativePeer struct {
  seatResetRequired bool
  driverSeatSerial uint32
  driverSeatRetired bool
+ // LLV2: the driver's physical car as named in its latest pose (0: not
+ // stated), whether that peer speaks LLN3UP01, and its last capability query.
+ instance uint32
+ identified bool
+ extensionsSeen time.Time
 }
 func localIP(s string) bool {
  ip:=net.ParseIP(s)
@@ -359,7 +364,7 @@ func nativeServeCount(c *net.UDPConn,count *atomic.Int32)error{
  var hostCars hostCarClaims
  var snapshotClock worldSnapshotClock
  flushWorld:=func(now time.Time){
-  if snapshotClock.take(now){sendWorldSnapshots(c,peers,world,&worldSnapshotSequence);sendHostWorldBindings(c,peers,hostWorld.bindSnapshots(peers,world,hostStory,worldSnapshotSequence,incarnation,now))}
+  if snapshotClock.take(now){sendWorldSnapshots(c,peers,world,&worldSnapshotSequence);hostWorld.sendRegions(c,peers,hostStory,incarnation,now);sendHostWorldBindings(c,peers,hostWorld.bindSnapshots(peers,world,hostStory,worldSnapshotSequence,incarnation,now))}
  }
  var missionCandidate hostMissionCandidate
  var missionCue hostMissionCue
@@ -657,6 +662,19 @@ func nativeServeCount(c *net.UDPConn,count *atomic.Int32)error{
    reply:=make([]byte,24);copy(reply,"LLN3PONG");copy(reply[8:24],buf[8:24])
    _,_=c.WriteToUDP(reply,a);continue
   }
+  if n==extensionQuerySize&&string(buf[:8])==extensionQuery{
+   key:=a.String();p,ok:=peers[key];if !ok||p.id!=binary.BigEndian.Uint64(buf[8:16])||incarnation!=binary.BigEndian.Uint64(buf[16:24])||now.Sub(p.seen)>nativeTTL{continue}
+   p.extensionsSeen=now;peers[key]=p;reply:=append([]byte(extensionReply),buf[8:24]...);_,_=c.WriteToUDP(reply,a);continue
+  }
+  if n==hostWorldRegionUpSize&&string(buf[:8])==hostWorldRegionUp{
+   if p,ok:=peers[a.String()];ok{hostWorld.observeRegion(p,hostStory,buf[:n],incarnation,now)};continue
+  }
+  // LLN3UP01 is LLN3UP00 plus the driver's car incarnation.
+  var instance uint32;identified:=false
+  if n==identifiedPoseSize&&string(buf[:8])==identifiedUp{
+   instance=binary.BigEndian.Uint32(buf[nativePacket:n]);identified=true;copy(buf[:8],nativeUp);n=nativePacket
+   if car,_,seat:=vehicle(buf[:n]);(car==0||seat!=0)&&instance!=0{continue}
+  }
   if !validNativePacket(buf[:n],nativeUp){continue}
   key:=a.String()
   id:=binary.BigEndian.Uint64(buf[8:16])
@@ -674,6 +692,7 @@ func nativeServeCount(c *net.UDPConn,count *atomic.Int32)error{
   // Pose updates and world updates have separate sequence counters.
   p:=old
   p.address,p.id,p.seq,p.seen=a,id,seq,now
+  p.instance,p.identified=instance,identified
   copy(p.data[:],buf[:n]);copy(p.data[:8],nativeDown);retireDriverSeatOnPose(&p,old,world);rejectReservedPassenger(&p,peers,world,hostStory,now);acceptPassenger(&p,peers);peers[key]=p
   if !chat.TouchPlayer(id){_ = chat.RegisterPlayer(id,a,false)}
   clearOrphanPassengerClaims(peers)
@@ -682,7 +701,7 @@ func nativeServeCount(c *net.UDPConn,count *atomic.Int32)error{
   modules.copsPose(peers,world,now)
   modules.vipPose(peers,now)
   if count!=nil{count.Store(int32(len(peers)))}
-  for _,q:=range peers{_,_=c.WriteToUDP(q.data[:],a)}
+  for _,q:=range peers{_,_=c.WriteToUDP(posePacket(q,identified),a)}
   snapshotClock.request()
   flushWorld(now)
  }

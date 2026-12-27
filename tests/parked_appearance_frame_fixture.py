@@ -100,7 +100,7 @@ for platform,path,decl in [('Mac','game-adapters/liberty-pro-max/llmp_native_fra
  while depth:
   depth+=(frame[end]=='{')-(frame[end]=='}');end+=1
  actual_host=frame[first:end]
- actual_guest=part('auto parked_vehicle_position=','if(cars_ready){')
+ actual_guest=part('auto parked_vehicle_position=','// Both features that touch')
  source=common+decl+r'''
 int main(){
  setenv("LLMP_SYNC_AMBIENT_VEHICLES","1",1); // only this fake native fixture

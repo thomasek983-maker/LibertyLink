@@ -20,9 +20,10 @@ ještě neznamenají, že jsou ověřené herní mise nebo veřejný Community s
 
 Sdílený svět je teď zapnutý sám u obou hráčů. Nic se nepíše do souborů.
 
-1. Oba nainstalujte balíčky ze stejného `QA-SOURCE.txt`. Na Macu je potřeba znovu
+1. Oba nainstalujte balíčky ze stejného `QA-SOURCE.txt`. V logu hostitele se má po
+   chvíli objevit `sent seq=` s číslem větším než 0. Na Macu je potřeba znovu
    připravit nativní hru (Rebuild native game).
-2. Zůstaňte u sebe do 100 metrů, mimo misi. Dál od sebe si hra hosta zase vytváří
+2. Zůstaňte u sebe do 45 metrů, venku a mimo misi. Dál od sebe si hra hosta zase vytváří
    vlastní dopravu.
 3. V F10 → Relace přečtěte oba řádek **Sdílený svět**. Hostitel má mít
    „posílám X lidí, Y aut“, host „zobrazeno X z Y, vlastní doprava stop“.

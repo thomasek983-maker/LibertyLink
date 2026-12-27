@@ -3,20 +3,32 @@
 #undef NDEBUG
 #include <cassert>
 #include <cstdio>
-using namespace llmp_native;
+#include <map>
+using namespace llmp_native;using namespace std::chrono_literals;
 int main(){
  GuestPopulation g;std::vector<float> calls;bool natives=true;auto now=Clock::now();
  auto set=[&](float d){if(!natives)return false;calls.push_back(d);return true;};
- GuestPopulationProof ok{};ok.guest=ok.members=ok.wanted_clear=ok.host_fresh=true;ok.live=3;ok.host={90,0,0,0};
+ GuestPopulationProof ok{};ok.guest=ok.playable=ok.wanted_clear=ok.host_fresh=true;
+ HostWorldCoverage c{};c.flags=host_world_all;c.region.radius=110;c.region.x=40;
+ for(uint64_t i=1;i<=6;++i){WorldEntity e{};e.id=i;e.kind=i<4?WorldPed:WorldVehicle;e.x=float(i*9);c.records.push_back(e);ok.proven.push_back(i);}
+ {WorldEntity far{};far.id=99;far.kind=WorldPed;far.x=61;c.records.push_back(far);} // outside the needed surroundings
+ ok.cover=c;
  g.finish(false,now,set);assert(calls.empty()); // never touches the game unless it thinned it
- assert(g.wanted(ok));
- for(int m=0;m<6;++m){auto p=ok;if(m==0)p.guest=false;if(m==1)p.members=false;if(m==2)p.live=0;if(m==3)p.wanted_clear=false;if(m==4)p.host_fresh=false;if(m==5)p.host.x=NAN;assert(!g.wanted(p));}
- auto at=[&](float x){auto p=ok;p.host.x=x;return g.wanted(p);};
- assert(!at(110));
+ assert(g.wanted(ok,now));
+ // One missing piece of evidence is enough to keep the guest's own world.
+ for(int m=0;m<10;++m){auto p=ok;if(m==0)p.guest=false;if(m==1)p.playable=false;if(m==2)p.wanted_clear=false;if(m==3)p.host_fresh=false;
+  if(m==4)p.cover.reset();if(m==5)p.cover->flags=host_world_peds;if(m==6)p.proven.pop_back();if(m==7)p.cover->region.radius=30;if(m==8)p.cover->region.x=60;if(m==9)p.own.x=NAN;
+  GuestPopulation fresh;assert(!fresh.wanted(p,now));}
+ {auto p=ok;p.proven={1};GuestPopulation fresh;assert(!fresh.wanted(p,now));} // the reported case: one of many
+ // An empty but fully covered neighbourhood is complete too.
+ {auto p=ok;p.cover->records.clear();p.proven.clear();GuestPopulation fresh;assert(fresh.wanted(p,now));}
  g.finish(true,now,set);assert(calls==std::vector<float>{0.f}&&g.thinned());
- assert(at(110)&&!at(131)); // 100 m on, 130 m off
- g.finish(true,now+std::chrono::milliseconds(16),set);assert(calls.size()==1);
- g.finish(true,now+std::chrono::seconds(3),set);assert(calls.size()==2);
+ g.finish(true,now+16ms,set);assert(calls.size()==1);
+ g.finish(true,now+3s,set);assert(calls.size()==2);
+ // Thinned: one short gap is bridged, a lasting one restores, danger at once.
+ auto gap=ok;gap.cover.reset();
+ assert(g.wanted(ok,now+4s)&&g.wanted(gap,now+4400ms)&&!g.wanted(gap,now+4600ms));
+ assert(g.wanted(ok,now+5s));{auto p=ok;p.playable=false;assert(!g.wanted(p,now+5s)&&!g.wanted(gap,now+5s));}
  // Lost natives keep the obligation; the restore happens exactly once.
  natives=false;g.finish(false,now,set);assert(g.thinned()&&calls.size()==2);
  natives=true;g.finish(false,now,set);assert(!g.thinned()&&calls.back()==1.f&&calls.size()==3);
@@ -24,5 +36,18 @@ int main(){
  // Any early return from the frame restores.
  auto frame=[&](bool early){GuestPopulationFrame f{g,set};if(early)return;f.want=true;};
  frame(false);assert(g.thinned());frame(true);assert(!g.thinned()&&calls.back()==1.f);
- std::puts("guest population: proven need only, hysteresis, reassert, early-return and lost-native restore PASS");
+ // Cleaner: only proven candidates, only close by, three per pass, only while complete.
+ struct World{std::map<uint32_t,Pose> peds,cars;std::vector<uint32_t> keep;unsigned asked=0,turn=0;
+  uint32_t pick(std::map<uint32_t,Pose>& m){++asked;if(m.empty())return 0;auto it=m.begin();std::advance(it,turn++%m.size());return it->first;}
+  uint32_t ped(Pose,float){return pick(peds);}uint32_t car(Pose,float){return pick(cars);}
+  bool removable(std::map<uint32_t,Pose>& m,uint32_t h,Pose& at){if(std::find(keep.begin(),keep.end(),h)!=keep.end())return false;at=m.at(h);return true;}
+  bool removable_ped(uint32_t h,Pose& at){return removable(peds,h,at);}bool removable_car(uint32_t h,Pose& at){return removable(cars,h,at);}
+  void erase_ped(uint32_t h){peds.erase(h);}void erase_car(uint32_t h){cars.erase(h);}} w;
+ for(uint32_t i=1;i<=20;++i){w.peds[i]={float(i),0,0,0};w.cars[100+i]={float(i),5,0,0};}
+ w.peds[50]={200,0,0,0};w.cars[150]={200,0,0,0};w.keep={3,103}; // far away; a player's, mission or on-screen one
+ GuestSceneCleaner cleaner;cleaner.tick(false,{},now,w);assert(!w.asked);
+ cleaner.tick(true,{},now,w);assert(w.peds.size()+w.cars.size()==42-3);cleaner.tick(true,{},now+300ms,w);assert(w.peds.size()+w.cars.size()==39);
+ for(int i=1;i<200;++i)cleaner.tick(true,{},now+i*700ms,w);
+ assert(w.peds.size()==2&&w.cars.size()==2&&w.peds.count(3)&&w.peds.count(50)&&w.cars.count(103)&&w.cars.count(150));
+ std::puts("guest population: complete proven scene only, bounded gap, restore, bounded cleanup PASS");
 }

@@ -260,14 +260,41 @@ launcher turns them off. A hand-made switch file is left as it is.
 
 This is a source contract. No game run has confirmed it yet.
 
-## Guest population thinning (`LLMP_SYNC_THIN_GUEST_POPULATION=1`)
+## Reading a world that changes while it is read
 
-Adapted from iv-coop's joiner thinning. While a guest has a proven complete host
-cut, at least one verified replica, no wanted level and the host within 100 m
-(130 m to leave), its own ped/car density multipliers are 0: no new local traffic. Nothing local is
-deleted; what already exists drives or walks away. Any frame without that proof, including early returns, sets 1.0 again;
-if the natives are unavailable the restore is retried. The effect of the
-multipliers on both game versions has not been seen in the game yet.
+Windows log of 27 Dec (02:08-02:15): 40-70 people and 50-90 vehicles, every cut
+refused as "pool changed", nothing sent for the whole session. IV vehicles carry
+pretend occupants (`CVehicle::bPretendOccupants`, dummy ped pool in IV-SDK); our
+explanation, not yet proven in the game, is that asking for a driver makes a real
+ped, so the ped pool grows under every read. A cut is now read in passes: after
+each pass the pools are enumerated again, new handles are read, vanished ones
+dropped, until one enumeration is unchanged after all its members were read (at
+most five passes, otherwise still no cut). The log line reports passes, joined
+and left handles, so the next session proves or disproves the explanation.
+
+## Region of a cut (LLW2RG00/LLW2RD00) and LLV2 negotiation
+
+A client asks once a second with `LLV2QRY0`; a relay that knows the extensions
+answers `LLV2CAP0` with its incarnation. Old clients and relays never see a
+changed packet. The host then names the centre, radius and number of live
+entities outside the contract for each cut; the relay repeats them only for the
+commit they were sent for. `LLN3UP01`/`DN01` is LLN3 plus the number of the
+driver's physical car. Passenger seats are valid only for exactly that number,
+also between two cars of one model.
+
+## Guest's own population (`LLMP_SYNC_THIN_GUEST_POPULATION=1`)
+
+On in both launchers, but it acts only while every one of these is read in the
+same frame: guest in free roam, outdoors, playable, no wanted level; the newest
+committed cut held completely, both categories observed; its region containing
+60 m around the guest (65 m to begin); every member of the cut inside those 60 m
+created and read back at its place. Then no new local people and traffic are
+made, and at most three ordinary local ones per 0.7 s are removed, never on
+screen, never a mission entity, player, replica, own or occupied-by-other car
+(method: iv-coop `ambient_sync.cpp`). A gap longer than 500 ms, or any danger
+sign at once, sets the multipliers back to 1.0. Taking a parked host car needs
+the same evidence. The multiplier in force before cannot be read. If the game
+unloads without another frame, nothing can be restored from here.
 
 ## Taking a parked host car (LLV1, `LLMP_SYNC_TAKE_HOST_CARS=1`)
 

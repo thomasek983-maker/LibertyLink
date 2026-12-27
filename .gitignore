@@ -5,3 +5,5 @@ desktop/launcher/src-tauri/target/
 desktop/launcher/src-tauri/gen/
 desktop/launcher/src-tauri/resources/LibertyLink-Server
 desktop/launcher/src-tauri/resources/LibertyLink-Server.exe
+__pycache__/
+*.pyc

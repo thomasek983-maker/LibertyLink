@@ -5,13 +5,18 @@ import "time"
 const worldDriverSeatMap uint16 = 0x8000
 const driverSeatTTL = time.Second
 
-// The driver's LLN3 vehicle is a model hash, which four bits cannot repeat.
-// The low half of the serial names that model instead, so a map is never
-// credited to another car while pose and metadata cross on the way.
+// Four bits cannot repeat a model hash: 15 means "the model of the pose that
+// names the same car". Without LLV2 (instance 0) such a map is never credited.
 const seatKindFromPose uint32 = 15
 
-func (m driverSeatMap) describes(car uint32) bool {
-	return m.kind == car || m.kind == seatKindFromPose && car > 0xffff && m.serial&0xffff == (car>>16^car)&0xffff
+// A driver that names its car (LLV2) gets seats only for exactly that car, so
+// another car of the same model never inherits them and early or late metadata
+// is simply not valid yet or any more. instance 0: the older model-only rule.
+func (m driverSeatMap) describes(car, instance uint32) bool {
+	if instance != 0 && m.serial != instance {
+		return false
+	}
+	return m.kind == car || m.kind == seatKindFromPose && car > 0xffff && instance != 0
 }
 
 type driverSeatMap struct {
@@ -44,7 +49,7 @@ func availableDriverSeats(owner uint64, kind uint32, peers map[string]nativePeer
 			return driverSeatMap{}, false
 		}
 		m, valid := parseDriverSeatMap(e)
-		return m, valid && m.describes(kind)
+		return m, valid && m.describes(kind, q.instance)
 	}
 	return driverSeatMap{}, false
 }
@@ -62,7 +67,7 @@ func stripDriverSeatMap(e *WorldEntity) {
 func retireDriverSeatOnPose(p *nativePeer, old nativePeer, world map[uint64]WorldEntity) {
 	oldCar, oldOwner, oldSeat := vehicle(old.data[:])
 	car, owner, seat := vehicle(p.data[:])
-	if oldCar == 0 || oldOwner != p.id || oldSeat != 0 || (car == oldCar && owner == p.id && seat == 0) {
+	if oldCar == 0 || oldOwner != p.id || oldSeat != 0 || (car == oldCar && owner == p.id && seat == 0 && p.instance == old.instance) {
 		return
 	}
 	if p.driverSeatSerial != 0 {
@@ -83,8 +88,8 @@ func applyPeerSeatWorldEntity(world map[uint64]WorldEntity, e WorldEntity, p *na
 	if e.Kind == worldPlayer && e.State&worldDriverSeatMap != 0 {
 		m, valid := parseDriverSeatMap(e)
 		car, owner, seat := vehicle(p.data[:])
-		if !valid || e.Op == worldDespawn || !m.describes(car) || owner != p.id || seat != 0 ||
-			(p.driverSeatSerial != 0 && !nativeNewer(m.serial, p.driverSeatSerial) && (p.driverSeatRetired || m.serial != p.driverSeatSerial)) {
+		if !valid || e.Op == worldDespawn || !m.describes(car, p.instance) || owner != p.id || seat != 0 ||
+			(p.instance == 0 && p.driverSeatSerial != 0 && !nativeNewer(m.serial, p.driverSeatSerial) && (p.driverSeatRetired || m.serial != p.driverSeatSerial)) {
 			stripDriverSeatMap(&e)
 		} else {
 			serial = m.serial

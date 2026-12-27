@@ -17,15 +17,20 @@ int main(){
   c.pose.owner=42;const auto b=packet(42,1,c.pose);assert(get32(b,36)==id);
   // Passenger seats of that car survive the four-bit field.
   WorldEntity self{};self.kind=WorldPlayer;self.op=WorldSpawn;self.id=self.owner=42;self.model=1;const auto now=Clock::now();self.seen=now;
-  const uint32_t serial=5u<<16|seat_model_tag(id);
+  const uint32_t serial=5;c.pose.vehicle=serial;
   add_driver_seat_map(self,{id,serial,3,2});const auto m=driver_seat_map(&self,c.pose,now);
   assert(m.kind==id&&m.serial==serial&&m.count==3&&driver_seat_available(m,0,true)&&!driver_seat_available(m,1,true)&&driver_seat_available(m,2,true));
-  // Pose and metadata cross on the way: never credited to another car.
-  for(const char* swap:{"futo","cognoscenti","sabregt","packer"})if(model_hash(swap)!=model){Pose other=c.pose;other.car=car_id(model_hash(swap));assert(!driver_seat_map(&self,other,now).kind);}
+  // Pose and metadata cross on the way: never credited to another car, also not
+  // to another car of the same model; an unnamed unlisted car has no seat map.
+  {Pose other=c.pose;other.vehicle=6;assert(!driver_seat_map(&self,other,now).kind);other.vehicle=0;assert(bool(driver_seat_map(&self,other,now).kind)==(id<=car_models.size()));}
+  for(const char* swap:{"futo","cognoscenti","sabregt","packer"})if(model_hash(swap)!=model){Pose other=c.pose;other.car=car_id(model_hash(swap));other.vehicle=6;assert(!driver_seat_map(&self,other,now).kind);}
  }
- {DriverSeatPublisher pub;const auto open=[](unsigned){return false;};const auto a=pub.observe(7,model_hash("sabregt"),3,open),b=pub.observe(8,model_hash("cognoscenti"),3,open),c=pub.observe(8,model_hash("cognoscenti"),3,open),d=pub.observe(9,3,3,open);
-  assert((a.serial&0xffffu)==seat_model_tag(model_hash("sabregt"))&&int32_t(b.serial-a.serial)>0&&c.serial==b.serial&&int32_t(d.serial-b.serial)>0);}
- {std::set<uint32_t> tags;size_t n=0;for(const char* name:{"admiral","airtug","ambulance","banshee","benson","biff","blista","bobcat","boxville","buccaneer","burrito","burrito2","bus","cabby","cavalcade","chavos","cognoscenti","comet","coquette","df8","dilettante","dukes","e109","emperor","emperor2","esperanto","faction","fbi","feltzer","feroci","feroci2","firetruk","flatbed","fortune","forklift","futo","fxt","habanero","hakumai","huntley","infernus","ingot","intruder","landstalker","lokus","manana","marbella","merit","minivan","moonbeam","mrtasty","mule","noose","nstockade","oracle","packer","patriot","perennial","perennial2","peyote","phantom","pinnacle","pmp600","police","police2","polpatriot","pony","premier","pres","primo","pstockade","rancher","rebla","ripley","romero","rom","ruiner","sabre","sabre2","sabregt","schafter","sentinel","solair","speedo","stalion","steed","stockade","stratum","stretch","sultan","sultanrs","supergt","taxi","taxi2","trash","turismo","uranus","vigero","vigero2","vincent","virgo","voodoo","washington","willard","yankee","bobber","faggio","hellfury","nrg900","pcj","sanchez","zombieb","annihilator","maverick","polmav","tourmav","dinghy","jetmax","marquis","predator","reefer","squalo","tuga","tropic"}){tags.insert(seat_model_tag(model_hash(name)));++n;}assert(tags.size()==n);}
+ // The pose names the car before the seats are read; both use one number.
+ {DriverSeatPublisher pub;const auto open=[](unsigned){return false;};const auto sabre=model_hash("sabregt");
+  const auto a=pub.enter(7,sabre);assert(a&&pub.observe(7,sabre,3,open).serial==a&&pub.enter(7,sabre)==a);
+  assert(!pub.observe(0,0,0,open).kind&&pub.enter(7,sabre)==a);              // a failed read is not a new car
+  const auto b=pub.enter(8,sabre);assert(b&&b!=a&&!pub.observe(7,sabre,3,open).kind); // same model, other car
+  assert(!pub.enter(0,0)&&pub.enter(8,sabre)!=b);}                           // left and boarded again
  for(uint32_t bad:{13u,15u,255u,65535u}){Pose p{1,1,1,0,bad,1,0};assert(!valid(p)&&!car_hash(bad));}
  // A passenger of an unnamed vehicle still travels; a dead or falling body does not.
  {const auto now=Clock::now();WorldEntity e{};e.kind=WorldPlayer;e.op=WorldSpawn;e.id=e.owner=9;e.model=1;e.x=50;e.vx=20;e.seen=now;Pose g{50,0,0,0};

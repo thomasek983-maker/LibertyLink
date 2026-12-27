@@ -5,7 +5,9 @@
 // never creates, moves or deletes a game entity.
 #include "llmp_native_net.h"
 #include "llmp_entity_pool.h"
+#include <algorithm>
 #include <cmath>
+#include <optional>
 #include <unordered_map>
 namespace llmp_native {
 // Explicit developer opt-in, in addition to the per-category ambient flags.
@@ -21,6 +23,10 @@ struct HostWorldStats {
  // proof of destruction (the engine also deletes streamed-out ambient
  // entities); still in the pool means region or contract change.
  uint64_t left_pool=0,withdrawn=0,renewed=0;
+ // Reading a vehicle can itself create its driver as a real ped, so the pool
+ // legitimately grows under the read. rounds: passes the last cut needed;
+ // joined/left: handles that appeared/disappeared while it was read.
+ uint32_t rounds=0,joined=0,left=0,omitted=0;
  float radius=0;                     // radius of the last attempted cut
  uint32_t sent_seq=0,relay_committed=0;bool confirmed=false;
 };
@@ -42,6 +48,7 @@ class HostWorldPublisher {
  HostCut finish(HostCut value){stats_.last=value;return value;}
  void renew_ids(){tracks_.clear();ids_first_seq_=last_sent_seq_=0;ids_since_=confirmed_={};}
 public:
+ static constexpr unsigned max_rounds=5;
  static constexpr float max_radius=110.f,exit_margin=15.f,radius_step=5.f;
  static constexpr auto attempt_interval=std::chrono::milliseconds(200),renew_after=std::chrono::milliseconds(1500);
  const HostWorldStats& stats()const{return stats_;}
@@ -76,27 +83,46 @@ public:
   // full wrap of one slot; after a long gap that is no longer evident.
   if(complete_!=Clock::time_point{}&&(now<complete_||now-complete_>std::chrono::seconds(10))){renew_ids();complete_={};}
   const EntityPoolCut empty{};
-  const EntityPoolCut peds=(scope&host_world_peds)?peds_cut():empty;
-  const EntityPoolCut cars=(scope&host_world_vehicles)?cars_cut():empty;
+  EntityPoolCut peds,cars;
   struct Candidate {float distance;uint8_t kind;uint32_t handle;WorldEntity record;};
-  std::vector<Candidate> eligible;
+  struct Verdict {HostRead read;WorldEntity record;};
   const struct {uint16_t flag;uint8_t kind;const EntityPoolCut& cut;} kinds[]={{host_world_peds,WorldPed,peds},{host_world_vehicles,WorldVehicle,cars}};
   const float radius=radius_; // frozen for this cut
-  stats_.radius=radius;stats_.pool=PoolFailure::None;stats_.kind=0;
-  for(const auto& k:kinds){
-   if(!(scope&k.flag))continue;
-   if(!k.cut.complete()){stats_.pool=k.cut.failure;stats_.kind=k.kind;return finish(HostCut::PoolRefused);}
-   (k.kind==WorldPed?stats_.live_peds:stats_.live_cars)=uint32_t(k.cut.handles.size());
-   for(uint32_t handle:k.cut.handles){
-    WorldEntity e{};const auto verdict=read_entity(k.kind,handle,e);
-    if(verdict==HostRead::Excluded)continue;
-    e.id=e.owner=1;e.kind=k.kind;e.op=WorldSpawn;
-    if(verdict==HostRead::Unreadable||!valid_world(e)||(k.kind==WorldPed&&e.flags!=world_host_visual_ped)){stats_.kind=k.kind;return finish(HostCut::EntityUnreadable);}
-    const float x=e.x-centre.x,y=e.y-centre.y,z=e.z-centre.z;
-    eligible.push_back({std::sqrt(x*x+y*y+z*z),k.kind,handle,e});
+  stats_.radius=radius;stats_.pool=PoolFailure::None;stats_.kind=0;stats_.rounds=stats_.joined=stats_.left=stats_.omitted=0;
+  // Read until one complete enumeration is still unchanged after every one of
+  // its members was read. A handle carries its slot generation, so what was
+  // read of a surviving handle stays valid; new ones are read in the next
+  // pass and vanished ones are dropped. Not settling is still no cut at all.
+  std::unordered_map<uint64_t,Verdict> verdicts;bool settled=false;
+  while(!settled&&stats_.rounds<max_rounds){
+   ++stats_.rounds;
+   peds=(scope&host_world_peds)?peds_cut():empty;cars=(scope&host_world_vehicles)?cars_cut():empty;
+   for(const auto& k:kinds){
+    if(!(scope&k.flag))continue;
+    if(!k.cut.complete()){stats_.pool=k.cut.failure;stats_.kind=k.kind;return finish(HostCut::PoolRefused);}
+    (k.kind==WorldPed?stats_.live_peds:stats_.live_cars)=uint32_t(k.cut.handles.size());
    }
+   if(stats_.rounds>1)for(const auto& v:verdicts){const auto& cut=(v.first>>32)==WorldPed?peds:cars;if(!cut.contains(uint32_t(v.first)))++stats_.left;}
+   for(const auto& k:kinds)if(scope&k.flag)for(uint32_t handle:k.cut.handles){
+    const auto id=key(k.kind,handle);const auto known=verdicts.find(id);
+    if(known!=verdicts.end()&&known->second.read!=HostRead::Unreadable)continue;
+    if(known==verdicts.end()&&stats_.rounds>1)++stats_.joined;
+    WorldEntity e{};auto verdict=read_entity(k.kind,handle,e);
+    e.id=e.owner=1;e.kind=k.kind;e.op=WorldSpawn;
+    if(verdict==HostRead::Eligible&&(!valid_world(e)||(k.kind==WorldPed&&e.flags!=world_host_visual_ped)))verdict=HostRead::Unreadable;
+    verdicts[id]={verdict,e};
+   }
+   settled=true;for(const auto& k:kinds)if((scope&k.flag)&&!unchanged(k.kind,k.cut)){settled=false;stats_.kind=k.kind;}
   }
-  for(const auto& k:kinds)if((scope&k.flag)&&!unchanged(k.kind,k.cut))return finish(HostCut::PoolChanged);
+  if(!settled)return finish(HostCut::PoolChanged);
+  stats_.kind=0;std::vector<Candidate> eligible;
+  for(const auto& k:kinds)if(scope&k.flag)for(uint32_t handle:k.cut.handles){
+   const auto& v=verdicts.at(key(k.kind,handle));
+   if(v.read==HostRead::Unreadable){stats_.kind=k.kind;return finish(HostCut::EntityUnreadable);}
+   if(v.read==HostRead::Excluded){++stats_.omitted;continue;}
+   const float x=v.record.x-centre.x,y=v.record.y-centre.y,z=v.record.z-centre.z;
+   eligible.push_back({std::sqrt(x*x+y*y+z*z),k.kind,handle,v.record});
+  }
   std::sort(eligible.begin(),eligible.end(),[](const Candidate& a,const Candidate& b){return a.distance!=b.distance?a.distance<b.distance:a.kind!=b.kind?a.kind<b.kind:a.handle<b.handle;});
   // Region: everything eligible within the cut radius, plus already published
   // entities inside the exit margin. Too many shrinks the region for this cut;
@@ -139,7 +165,8 @@ public:
   complete_=now;
   // Next cut's radius; this one is already fixed.
   radius_=count<host_world_max/2?std::min(max_radius,cut_radius+radius_step):cut_radius;
-  if(!client.send_host_world(scope,records,now))return finish(HostCut::NotSent);
+  HostWorldRegion region{};region.x=centre.x;region.y=centre.y;region.z=centre.z;region.radius=cut_radius;region.omitted=uint16_t(std::min(stats_.omitted,65535u));
+  if(!client.send_host_world(scope,records,now,region))return finish(HostCut::NotSent);
   last_sent_seq_=stats_.sent_seq=client.host_world_upload_sequence();
   if(ids_since_==Clock::time_point{}){ids_since_=now;ids_first_seq_=last_sent_seq_;}
   return finish(HostCut::Sent);
@@ -152,26 +179,46 @@ inline const char* host_cut_name(HostCut c){
 // Guest population thinning. Without it a guest sees the host's people and cars
 // on top of its own. Only the engine's density multipliers change: nothing is
 // deleted, and every frame that does not prove the need restores 1.0.
-// Method, 100/130 m hysteresis and 3 s reassert adapted from
+// The multiplier in force before is not readable; 1.0, the engine's normal, is
+// restored. Method and 3 s reassert adapted from
 // DanOSG/iv-coop src/sync/ambient_sync.cpp @ c81bc1e (MIT, (c) 2026 DanOSG and
 // contributors). It thins to 0.3 and also deletes; here new local traffic stops
 // completely (as in crmntt/gta-iv-coop world.inl) and what exists drives away.
 inline bool guest_population_enabled(){const char* v=std::getenv("LLMP_SYNC_THIN_GUEST_POPULATION");return v&&std::strcmp(v,"1")==0;}
+// One frame's evidence that the guest already shows the host's whole scene
+// around itself. Every field is read this frame; anything unknown is false.
 struct GuestPopulationProof {
  bool guest=false;        // connected guest, host in free roam, ped and vehicle replicas allowed
- bool members=false;      // exact membership of a complete current host cut
- size_t live=0;           // replicas verified in this tick
- bool wanted_clear=false; // read this frame and zero: local police stay untouched
- Pose own{},host{};bool host_fresh=false;
+ bool playable=false;     // exterior, no cutscene/loading/mission/minigame, player controllable
+ bool wanted_clear=false; // read and zero: local police stay untouched
+ bool host_fresh=false;
+ Pose own{};
+ std::optional<HostWorldCoverage> cover; // newest bound cut, or nothing
+ std::vector<uint64_t> proven;           // replicas read back at their place this frame
 };
 class GuestPopulation {
- bool thinned_=false;Clock::time_point asserted_{};
+ bool thinned_=false;Clock::time_point asserted_{},proven_{};
 public:
- static constexpr float density=0.f,on_m=100.f,off_m=130.f;
+ // The host must cover the guest's surroundings to needed_m, 5 m more to
+ // begin. A lost packet may leave one gap of at most hold; then local people
+ // and traffic come back.
+ static constexpr float density=0.f,needed_m=60.f,enter_margin_m=5.f;
+ static constexpr auto hold=std::chrono::milliseconds(500);
  bool thinned()const{return thinned_;}
- bool wanted(const GuestPopulationProof& p)const{
-  if(!p.guest||!p.members||!p.live||!p.wanted_clear||!p.host_fresh||!valid(p.own)||!valid(p.host))return false;
-  return std::hypot(p.own.x-p.host.x,p.own.y-p.host.y,p.own.z-p.host.z)<(thinned_?off_m:on_m);
+ // Complete scene: both categories, a region that contains the guest's
+ // surroundings, and every member of the newest cut inside them on screen.
+ bool complete(const GuestPopulationProof& p)const{
+  if(!p.cover||p.cover->flags!=host_world_all||!valid(p.own)||!(p.cover->region.radius>0))return false;
+  const auto away=[&](float x,float y,float z){return std::sqrt((x-p.own.x)*(x-p.own.x)+(y-p.own.y)*(y-p.own.y)+(z-p.own.z)*(z-p.own.z));};
+  const auto& r=p.cover->region;
+  if(!(away(r.x,r.y,r.z)+needed_m+(thinned_?0.f:enter_margin_m)<=r.radius))return false;
+  for(const auto& e:p.cover->records)if(away(e.x,e.y,e.z)<=needed_m&&std::find(p.proven.begin(),p.proven.end(),e.id)==p.proven.end())return false;
+  return true;
+ }
+ bool wanted(const GuestPopulationProof& p,Clock::time_point now){
+  if(!p.guest||!p.playable||!p.wanted_clear||!p.host_fresh){proven_={};return false;}
+  if(complete(p)){proven_=now;return true;}
+  return thinned_&&proven_!=Clock::time_point{}&&now>=proven_&&now-proven_<=hold;
  }
  // set(multiplier) returns whether every density native was called. A failed
  // restore keeps the obligation and is retried on the next frame.
@@ -180,6 +227,29 @@ public:
    // The obligation exists before the call, also if only part of it succeeds.
    if(!thinned_||now<asserted_||now-asserted_>=std::chrono::seconds(3)){thinned_=true;asserted_=now;(void)set(density);}
   }else if(thinned_&&set(1.f)){thinned_=false;asserted_={};}
+ }
+};
+// People and cars the guest's own game made before thinning began would stay
+// among the host's. Method, 3 per 700 ms and "never on screen" from
+// DanOSG/iv-coop src/sync/ambient_sync.cpp joiner_thin @ c81bc1e (MIT). Stricter
+// here: only while the host's scene is complete in this very frame, only within
+// the covered surroundings, and a candidate is proven ordinary by the adapter
+// (exists, not a player, mission entity, replica, own car or anyone's seat).
+// ops: ped(centre,radius)/car(centre,radius) -> handle or 0;
+// removable_ped/removable_car(handle,Pose& at) -> all of the above and off
+// screen; erase_ped/erase_car(handle).
+class GuestSceneCleaner {
+ Clock::time_point last_{};
+public:
+ static constexpr unsigned per_pass=3,ped_tries=4,car_tries=3;
+ static constexpr auto interval=std::chrono::milliseconds(700);
+ uint32_t removed_peds=0,removed_cars=0;
+ template<class Ops> void tick(bool complete,Pose own,Clock::time_point now,Ops&& ops){
+  if(!complete||!valid(own)||(last_!=Clock::time_point{}&&now>=last_&&now-last_<interval))return;
+  last_=now;unsigned left=per_pass;
+  const auto near_by=[&](const Pose& p){return valid(p)&&std::sqrt((p.x-own.x)*(p.x-own.x)+(p.y-own.y)*(p.y-own.y)+(p.z-own.z)*(p.z-own.z))<=GuestPopulation::needed_m;};
+  for(unsigned i=0;i<car_tries&&left;++i){const uint32_t h=ops.car(own,GuestPopulation::needed_m);Pose at{};if(h&&ops.removable_car(h,at)&&near_by(at)){ops.erase_car(h);++removed_cars;--left;}}
+  for(unsigned i=0;i<ped_tries&&left;++i){const uint32_t h=ops.ped(own,GuestPopulation::needed_m);Pose at{};if(h&&ops.removable_ped(h,at)&&near_by(at)){ops.erase_ped(h);++removed_peds;--left;}}
  }
 };
 // Runs on every exit of the frame function, so an early return restores too.

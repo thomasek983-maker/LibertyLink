@@ -892,7 +892,7 @@ struct NetworkDiagnostic: Decodable {
                         self.gameProcess = nil; self.clearGameRequest(); self.nativeFaultObserver = nil
                         self.networkMessage = "Game process exited"
                         if let observed { self.structuredReports.enqueue(observed); self.refreshStructuredReportStatus() }
-                        self.append("Game exited (\(code)).\n"); self.objectWillChange.send()
+                        self.append(process.terminationReason == .uncaughtSignal ? "Game ended by signal \(code).\n" : "Game exited (\(code)).\n"); self.objectWillChange.send()
                     }
                 }
                 try Task.checkCancellation()
