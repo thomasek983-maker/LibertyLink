@@ -16,7 +16,7 @@ TrafficDrivers traffic_drivers;
 struct Mock {uint32_t ped=0,model_id=99,next=100;bool exists=true,known=true,foreign=false;unsigned dropped=0,foreign_dropped=0,deleted_car=0,opened=0;
  bool natives()const{return true;}uint64_t scope(uint32_t)const{return exists?123456:0;}
  std::optional<uint32_t> driver(uint32_t)const{if(!known)return std::nullopt;return ped;}
- bool streaming(uint32_t)const{return false;}uint32_t make(uint32_t,uint32_t){ped=++next;model_id=99;foreign=false;return ped;}
+ bool streaming(uint32_t)const{return false;}uint32_t make(uint32_t,uint32_t model){ped=++next;model_id=model;foreign=false;return ped;}
  uint32_t model(uint32_t,uint32_t p)const{return p==ped&&known?model_id:0;}
  bool ours(uint32_t p)const{return p==ped;}void prepare(uint32_t){}
  void drop(uint32_t p){assert(p==ped);++dropped;if(foreign)++foreign_dropped;ped=0;}
@@ -45,19 +45,19 @@ int main(){const auto now=Clock::now();auto& game=traffic_driver_ops;
  auto parked_vehicle_position=[](uint32_t){return Pose{100,100,5,0};};
  auto parked_vehicle_free=[&](uint32_t h,uint32_t){return game.exists&&parked_vehicle_occupancy(h)==AmbientVehicleOccupancy::Empty;};
  auto release='''+release+r''';
- AmbientVehicleWitness witness;witness.allocated({100,100,5,0});traffic_drivers.seat(1,HostSeat{11,1,99,0},now,game);const auto ped=game.ped;assert(ped&&parked_vehicle_occupancy(1)==AmbientVehicleOccupancy::Empty);
+ AmbientVehicleWitness witness;witness.allocated({100,100,5,0});traffic_drivers.seat(1,HostSeat{123456,1,0x123456u,0},now,game);const auto ped=game.ped;assert(ped&&parked_vehicle_occupancy(1)==AmbientVehicleOccupancy::Empty);
  game.foreign=true;game.model_id=88; // same native numeric handle, different object proof
 #ifdef BASELINE
  assert(parked_vehicle_occupancy(1)==AmbientVehicleOccupancy::Empty);release(1,10,witness);assert(game.foreign_dropped==1&&game.deleted_car==1);
 #else
  assert(parked_vehicle_occupancy(1)==AmbientVehicleOccupancy::Occupied);release(1,10,witness);assert(game.foreign_dropped==0&&game.deleted_car==0&&game.opened==1&&!traffic_drivers.uses(ped,now,game));
 #endif
- game.ped=0;traffic_drivers.seat(2,HostSeat{11,1,99,0},now,game);const auto other=game.ped;game.exists=false;release(2,10,witness);game.exists=true;
+ game.ped=0;traffic_drivers.seat(2,HostSeat{123456,1,0x123456u,0},now,game);const auto other=game.ped;game.exists=false;release(2,10,witness);game.exists=true;
 #ifdef BASELINE
  assert(traffic_drivers.uses(other));std::puts("baseline actual callback: foreign delete and early release stale map reproduced");
 #else
  assert(!traffic_drivers.uses(other,now,game)&&game.ped==other);std::puts("fixed actual callback: foreign seat preserved, early release discards bookkeeping");
- game.ped=0;traffic_drivers.seat(3,HostSeat{11,1,99,0},now,game);release(3,10,witness);assert(game.dropped==1&&game.deleted_car==1&&game.ped==0);std::puts("proven owned driver/car release remains functional");
+ game.ped=0;traffic_drivers.seat(3,HostSeat{123456,1,0x123456u,0},now,game);release(3,10,witness);assert(game.dropped==1&&game.deleted_car==1&&game.ped==0);std::puts("proven owned driver/car release remains functional");
 #endif
 }
 '''

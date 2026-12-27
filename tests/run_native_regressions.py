@@ -25,26 +25,27 @@ PURE=(
     'native_menu_layout_test','native_menu_layout_test_cs','trainer_ui_layout_test','trainer_ui_layout_test_cs','online_menu_controller_test','mac_draw_copy_guard_test',
     'trainer_permission_policy_test','moving_traffic_test','community_frame_bridge_test',
     'community_generation_replicas_test','community_pipe_codec_test','community_native_domain_test',
-    'community_menu_test','mac_community_frame_test','native_host_world_test','native_entity_pool_test','ambient_nearest_test','host_world_publisher_test','qa_flags_test','guest_population_test','remote_vehicle_wire_test','traffic_drivers_test','traffic_passengers_test','host_ped_vitality_test','llv2_exact_replica_regression','environment_verified_age_test',
+    'community_menu_test','mac_community_frame_test','native_host_world_test','native_entity_pool_test','ambient_nearest_test','host_world_publisher_test','qa_flags_test','guest_population_test','remote_vehicle_wire_test','traffic_drivers_test','traffic_passengers_test','host_ped_vitality_test','llv2_exact_replica_regression','environment_verified_age_test','ambient_ped_health_witness_test','ambient_ped_quarantine_test','host_world_status_reorder_test','host_seat_roster_integrity_test',
 )
 NETWORK=(
-    'relay_mission_cue_integration','relay_host_visual_ped_integration','relay_mission_route_integration','relay_mission_checkpoint_reorder_integration',
+    'relay_mission_cue_integration','relay_host_visual_ped_integration','relay_mission_route_integration','relay_mission_checkpoint_reorder_integration','relay_mission_coordinates_integration','relay_mission_coordinate_reorder_integration','relay_mission_coordinate_age_integration',
     'relay_mission_result_integration','relay_mission_result_expiry_integration','relay_mission_actors_integration','relay_mission_actor_reorder_integration','relay_mission_actor_age_integration','relay_mission_vehicle_seats_integration',
     'relay_mission_hits_integration','relay_verified_mission_hits_integration','online_modules_client_test','host_permissions_client_test',
-    'cops_robbers_client_test','relay_scene_camera_integration','vip_convoy_client_test',
+    'cops_robbers_client_test','relay_scene_camera_integration','relay_scene_camera_age_integration','vip_convoy_client_test',
     'lan_chat_client_test','lan_social_client_test','relay_terminal_lifecycle_integration',
     'relay_host_terminal_reconnect_integration',
     'zombie_preview_client_test','session_admin_client_test','relay_expanded_mission_coverage_integration',
     'taxi_job_client_test','f3_party_race_lifecycle','lan_menu_connection_test','online_minigame_config_relay_test',
     'relay_llv2_passenger_identity_integration_legacy','relay_llv2_passenger_identity_integration_named',
-    'relay_waypoint_lifecycle_integration','f10_permission_visibility_test','f10_permission_visibility_test_cs','relay_host_world_integration','relay_host_ped_vitality_integration','relay_host_world_cut_integration','relay_host_world_close_traffic_integration','relay_host_car_handover_integration','relay_environment_late_join_integration',
+    'relay_waypoint_lifecycle_integration','f10_permission_visibility_test','f10_permission_visibility_test_cs','relay_host_world_integration','relay_host_ped_vitality_integration','relay_host_ped_health_age_integration','relay_host_world_cut_integration','relay_host_world_close_traffic_integration','relay_host_car_handover_integration','relay_environment_late_join_integration',
 )
 # The fault proxy uses POSIX sockets; on Windows it is not built (and not reported as passed).
 if os.name!='nt':
     PURE+=('guest_population_placement_guard_test','llv2_capability_lifetime_test')
     NETWORK+=('relay_host_world_status_loss_integration','relay_host_world_snapshot_loss_integration','relay_guest_population_gate_integration','relay_host_world_omission_guard_integration')
 RESTART=("relay_acl_restart_integration","relay_acl_epoch_recovery_integration")
-TESTS=PURE+NETWORK+RESTART
+FAULT=("relay_host_seat_current_cut_integration",) if os.name!="nt" else ()
+TESTS=PURE+NETWORK+RESTART+FAULT
 PORT_LOCK=threading.Lock()
 USED_PORTS=set()
 
@@ -112,6 +113,8 @@ def test_fixture(name,compiler,relay,root):
             if name in RESTART:
                 harness='verify_relay_acl_restart.py' if name=='relay_acl_restart_integration' else 'verify_acl_epoch_recovery.py'
                 args=[sys.executable,str(ROOT/'tests'/harness),str(relay),str(exe)]
+            elif name in FAULT:
+                args=[sys.executable,str(ROOT/"tests"/"relay_host_seat_current_cut_fault.py"),str(relay),str(exe)]
             elif name in NETWORK:
                 child,port=start_relay(relay,folder);args.append(str(port))
                 if source_name=='relay_llv2_passenger_identity_integration': args.append(name.rsplit('_',1)[-1])
@@ -120,7 +123,7 @@ def test_fixture(name,compiler,relay,root):
             if source_name in ('native_menu_layout_test','f10_permission_visibility_test','trainer_ui_layout_test'):
                 env['LLMP_UI_LANGUAGE']='cs' if name.endswith('_cs') else 'en'
             subprocess.run(args,cwd=folder,stdout=log,stderr=subprocess.STDOUT,check=True,env=env,
-                timeout=120 if name in NETWORK+RESTART else 40)
+                timeout=120 if name in NETWORK+RESTART+FAULT else 40)
             if name=='native_named_discovery_test':
                 env['LL_NATIVE_F10_DISCOVERY_PROBE']=str(exe)
                 subprocess.run(['go','test','-count=1','-run','^TestNativeF10DiscoveryFixture$','-v'],cwd=ROOT/'dedicated-server',
@@ -150,7 +153,7 @@ def main():
     with tempfile.TemporaryDirectory(prefix='ll-native-regressions-') as name:
         work=Path(name)
         relay=work/('relay.exe' if os.name=='nt' else 'relay')
-        if any(c in NETWORK+RESTART for c in cases):
+        if any(c in NETWORK+RESTART+FAULT for c in cases):
             subprocess.run(['go','build','-trimpath','-o',str(relay),'.'],cwd=ROOT/'dedicated-server',check=True,timeout=180)
         results=[]
         with concurrent.futures.ThreadPoolExecutor(max_workers=args.jobs) as pool:

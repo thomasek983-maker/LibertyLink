@@ -21,7 +21,7 @@ type sceneCamera struct {
 
 func parseSceneCamera(b []byte, magic string) (sceneCamera, bool) {
 	var s sceneCamera
-	s.verified = magic == "LLSCUP02" || magic == "LLSCDN02"
+	s.verified = magic == "LLSCUP02" || magic == "LLSCDN02" || magic == "LLSCUP03"
 	size := sceneCameraSize
 	if s.verified { size = verifiedSceneCameraSize }
 	if len(b) != size || string(b[:8]) != magic || b[25] != 0 || b[26] != 0 || b[27] != 0 {
@@ -52,7 +52,7 @@ func parseSceneCamera(b []byte, magic string) (sceneCamera, bool) {
 }
 func sceneCameraPacket(s sceneCamera, magic string) []byte {
 	size := sceneCameraSize
-	if magic == "LLSCUP02" || magic == "LLSCDN02" {
+	if magic == "LLSCUP02" || magic == "LLSCDN02" || magic == "LLSCUP03" {
 		size = verifiedSceneCameraSize
 		if !s.verified { withdrawSceneCamera(&s) }
 	} else if s.verified {
@@ -95,7 +95,7 @@ func syncSceneCameraCandidate(s *sceneCamera, h storyHost, m hostMissionCandidat
 	}
 }
 func applySceneCamera(s *sceneCamera, h storyHost, m hostMissionCandidate, p nativePeer, next sceneCamera, now time.Time) bool {
-	if !h.active || h.id == 0 || p.address == nil || p.address.String() != h.endpoint || p.id != h.id || now.Sub(h.seen) > nativeTTL || next.id != h.id || next.epoch != h.epoch || now.Sub(p.seen) > nativeTTL {
+	if !h.active || h.id == 0 || p.address == nil || p.address.String() != h.endpoint || p.id != h.id || now.Before(h.seen) || now.Before(p.seen) || now.Sub(h.seen) > nativeTTL || next.id != h.id || next.epoch != h.epoch || now.Sub(p.seen) > nativeTTL {
 		return false
 	}
 	syncSceneCameraCandidate(s, h, m, now)
@@ -121,4 +121,19 @@ func syncSceneCamera(s *sceneCamera, h storyHost) {
 }
 func currentSceneCamera(s sceneCamera, now time.Time) bool {
 	return s.id != 0 && !s.seen.IsZero() && !now.Before(s.seen) && now.Sub(s.seen) < 750*time.Millisecond
+}
+
+// UP03 keeps the verified uplink layout. DN03 reserves its extension for
+// the requesting member+sequence and conservative age at the relay.
+func agedSceneCameraPacket(s sceneCamera,requester uint64,request uint32,now time.Time)[]byte{
+ age:=uint16(0)
+ if s.candidate!=0{
+  elapsed:=now.Sub(s.seen)
+  if !s.verified||s.seen.IsZero()||elapsed<0||elapsed>=750*time.Millisecond{withdrawSceneCamera(&s)}else{
+   age=uint16((elapsed+time.Millisecond-1)/time.Millisecond)
+   if age>=750{withdrawSceneCamera(&s);age=0}
+  }
+ }
+ verified:=sceneCameraPacket(s,"LLSCDN02");b:=make([]byte,len(verified)+12);copy(b[:60],verified);copy(b,"LLSCDN03")
+ binary.BigEndian.PutUint16(b[25:27],age);binary.BigEndian.PutUint32(b[60:64],request);binary.BigEndian.PutUint64(b[64:72],requester);return b
 }

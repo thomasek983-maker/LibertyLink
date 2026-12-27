@@ -10,7 +10,7 @@ using namespace llmp_native;
 using namespace std::chrono_literals;
 struct FakeClient {
  uint64_t own=0x1234000000000001ull;uint32_t next=1,upload=0;HostStoryState host{own,3,false,{}};HostWorldObservation status{};bool has_status=true,accept=true;
- std::vector<std::vector<WorldEntity>> sent;HostWorldRegion region{};
+ std::vector<std::vector<WorldEntity>> sent;HostWorldRegion region{};std::vector<HostSeat> seats;void host_seats(std::vector<HostSeat> value){seats=std::move(value);}
  uint64_t identity()const{return own;}
  bool connected(Clock::time_point)const{return true;}
  HostStoryState story(Clock::time_point)const{return host;}
@@ -90,18 +90,34 @@ int main(){
   auto rd=[&](uint8_t kind,uint32_t h,WorldEntity& e){
    if(kind==WorldPed){if(!pool.count(h))return HostRead::Unreadable;if(!pool[h])return HostRead::Excluded;e.model=5;e.x=float(h>>8);e.flags=world_host_visual_ped;return HostRead::Eligible;}
    auto& d=car_driver.at(h);if(!d){d=next_slot<<8|1;spawn(false);}
+   if(gp.driver_member(d))gp.driver(h,d,0x123456u);gp.passengers(h,std::vector<SeatRead>{});
    e.model=futo;e.x=float(h>>8);e.y=50;e.flags=world_host_moving_vehicle;return HostRead::Eligible;};
   auto un=[&](uint8_t kind,const EntityPoolCut& k){return kind==WorldPed?pc().handles==k.handles:cc().handles==k.handles;};
   auto go=[&]{now+=200ms;return gp.publish(gc,centre,host_world_all,now,pc,cc,rd,un);};
-  assert(go()==HostCut::Sent&&gp.stats().rounds==2&&gp.stats().joined==60&&gc.sent.back().size()==100&&gp.stats().omitted==60);
+  assert(go()==HostCut::Sent&&gp.stats().rounds==2&&gp.stats().joined==60&&gc.sent.back().size()==100&&gp.stats().omitted==0&&gc.seats.size()==120); // 60 people, 60 vehicles read completely
   // The engine makes them pretend again: every single cut grows, every one is sent.
-  for(int i=0;i<30;++i){for(auto& [h,d]:car_driver){pool.erase(d);d=0;}assert(go()==HostCut::Sent&&gc.sent.back().size()==100);}
+  for(int i=0;i<30;++i){for(auto& [h,d]:car_driver){pool.erase(d);d=0;}assert(go()==HostCut::Sent&&gc.sent.back().size()==100&&gc.seats.size()==120);}
   // A walking ped that vanishes during the read is dropped, not reported.
   {const auto gone=pool.begin()->first;bool once=true;auto un2=[&](uint8_t k,const EntityPoolCut& q){if(once&&k==WorldPed){once=false;pool.erase(gone);}return un(k,q);};
    now+=200ms;assert(gp.publish(gc,centre,host_world_all,now,pc,cc,rd,un2)==HostCut::Sent&&gc.sent.back().size()==99&&gp.stats().left==1);}
   // A pool that never settles is still no cut: bounded, refused, nothing sent.
   {const auto sent=gc.sent.size();auto never=[&](uint8_t,const EntityPoolCut&){++refill;return false;};now+=200ms;
    assert(gp.publish(gc,centre,host_world_all,now,pc,cc,rd,never)==HostCut::PoolChanged&&gc.sent.size()==sent&&gp.stats().rounds==HostWorldPublisher::max_rounds);}}
+ // 10. A definitely empty car is a different visual class and gets a new ID;
+ // moving driver identity is only emitted while that generation is witnessed.
+ {HostWorldPublisher sp;FakeClient sc;sc.status=c.status;sc.relay_committed(1);bool occupied=true,witnessed=true;std::optional<std::vector<SeatRead>> riders=std::vector<SeatRead>{};const uint32_t car=5<<8|1,ped=9<<8|1;
+  auto pc=[&](){EntityPoolCut q;q.failure=PoolFailure::None;if(witnessed)q.handles={ped};return q;};auto cc=[&](){EntityPoolCut q;q.failure=PoolFailure::None;q.handles={car};return q;};
+  auto rd=[&](uint8_t kind,uint32_t h,WorldEntity& e){if(kind==WorldPed)return HostRead::Excluded;e.model=model_hash("futo");e.flags=occupied?world_host_moving_vehicle:0;if(occupied&&sp.driver_member(ped))sp.driver(h,ped,0x123456u);if(occupied)sp.passengers(h,riders);return HostRead::Eligible;};
+  auto cut=[&](){now+=200ms;return sp.publish(sc,centre,host_world_all,now,pc,cc,rd,same);};
+  assert(cut()==HostCut::Sent&&sc.seats.size()==2&&sc.seats[1].state==host_seat_complete&&sp.stats().omitted==0);const auto moving=sc.sent.back()[0].id;assert(sc.seats[0].vehicle==moving&&sc.seats[0].model==0x123456u);
+  occupied=false;assert(cut()==HostCut::Sent&&sc.seats.empty()&&sc.sent.back()[0].flags==0&&sc.sent.back()[0].id!=moving);const auto parked=sc.sent.back()[0].id;
+  occupied=true;witnessed=false;assert(cut()==HostCut::Sent&&sc.seats.size()==1&&sc.seats[0].state==host_seat_complete&&moving_traffic_record(sc.sent.back()[0])&&sc.sent.back()[0].id!=parked&&sp.stats().omitted>0);
+  witnessed=true;assert(cut()==HostCut::Sent&&sc.seats.size()==2&&sc.seats[0].vehicle==sc.sent.back()[0].id);
+  // A passenger outside this cut's pool is an unknown seat, somebody withheld
+  // is a taken one, an unread vehicle is unknown as a whole; all are omissions.
+  riders=std::vector<SeatRead>{{1,SeatRead::State::Person,77u<<8|1,0x222222u},{2,SeatRead::State::Withheld,0,0}};
+  assert(cut()==HostCut::Sent&&sc.seats.size()==4&&sc.seats[2].seat==1&&sc.seats[2].state==host_seat_unknown&&!sc.seats[2].serial&&sc.seats[3].state==host_seat_withheld&&sp.stats().omitted==2);
+  riders=std::nullopt;assert(cut()==HostCut::Sent&&sc.seats.size()==2&&sc.seats[1].state==host_seat_unknown&&sc.seats[1].seat==host_seat_all_passengers&&sp.stats().omitted==1);}
  // 7. Authority loss resets; mission host never enumerates.
  c.host.active=true;const auto e0=enumerations;assert(step(200ms)==HostCut::Idle&&enumerations==e0);
  std::puts("Publisher: status gating before enumeration, bounded attempts, lost confirmation recovery, stale commit, unknown read, frozen radius PASS");

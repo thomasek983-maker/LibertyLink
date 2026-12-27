@@ -18,6 +18,7 @@ type missionCoordinateSample struct {
  epoch,seq,candidateRevision uint32
  candidate byte
  points []coordinateRecord
+ ageReply bool
 }
 type hostMissionCoordinates struct {
  missionCoordinateSample
@@ -32,7 +33,9 @@ func validCoordinateRecord(r []byte)bool{
 }
 func parseMissionCoordinates(b []byte)(missionCoordinateSample,bool){
  var s missionCoordinateSample
- if len(b)<missionCoordinateHeader||string(b[:8])!="LLSBUP00"||b[24]>missionCoordinateCap||b[25]>maxMissionCandidate||b[26]!=0||b[27]!=0||len(b)!=missionCoordinateHeader+int(b[24])*missionCoordinateRecord{return s,false}
+ if len(b)<missionCoordinateHeader{return s,false}
+ s.ageReply=string(b[:8])=="LLSBUP01"
+ if (!s.ageReply&&string(b[:8])!="LLSBUP00")||b[24]>missionCoordinateCap||b[25]>maxMissionCandidate||b[26]!=0||b[27]!=0||len(b)!=missionCoordinateHeader+int(b[24])*missionCoordinateRecord{return s,false}
  s.id=binary.BigEndian.Uint64(b[8:16]);s.epoch=binary.BigEndian.Uint32(b[16:20]);s.seq=binary.BigEndian.Uint32(b[20:24]);s.candidate=b[25];s.candidateRevision=binary.BigEndian.Uint32(b[28:32])
  if s.id==0||s.epoch==0||s.seq==0||b[24]!=0&&(s.candidate==0||s.candidateRevision==0)||b[24]==0&&(s.candidate!=0||s.candidateRevision!=0){return s,false}
  seen:=map[uint32]bool{}
@@ -51,14 +54,23 @@ func syncMissionCoordinates(s *hostMissionCoordinates,h storyHost,m hostMissionC
 }
 func applyMissionCoordinates(s *hostMissionCoordinates,h storyHost,m hostMissionCandidate,p nativePeer,next missionCoordinateSample,now time.Time)bool{
  syncMissionCoordinates(s,h,m,now)
- if !h.active||h.id==0||p.id!=h.id||next.id!=h.id||next.epoch!=h.epoch||next.seq==0||p.address==nil||p.address.String()!=h.endpoint||now.Sub(h.seen)>nativeTTL||now.Sub(p.seen)>nativeTTL||len(next.points)>missionCoordinateCap{return false}
+ if !h.active||h.id==0||p.id!=h.id||next.id!=h.id||next.epoch!=h.epoch||next.seq==0||p.address==nil||p.address.String()!=h.endpoint||now.Before(h.seen)||now.Before(p.seen)||now.Sub(h.seen)>nativeTTL||now.Sub(p.seen)>nativeTTL||len(next.points)>missionCoordinateCap{return false}
  if next.candidate>maxMissionCandidate||len(next.points)>0&&(next.candidate==0||next.candidateRevision==0)||len(next.points)==0&&(next.candidate!=0||next.candidateRevision!=0){return false}
- unique:=map[uint32]bool{};for _,p:=range next.points{id:=binary.BigEndian.Uint32(p[:4]);if !validCoordinateRecord(p[:])||unique[id]{return false};unique[id]=true}
+ unique:=map[uint32]coordinateRecord{};for _,p:=range next.points{id:=binary.BigEndian.Uint32(p[:4]);if _,duplicate:=unique[id];!validCoordinateRecord(p[:])||duplicate{return false};unique[id]=p}
  if s.sequenceSeen&&!nativeNewer(next.seq,s.seq){return false}
  // The caller parsed the packet. Candidate mismatch still consumes its sequence,
  // without refreshing the prior marker time or accepting a stale candidate after A-B-A.
  if !coordinateCandidateAllows(next,h,m,now){s.seq=next.seq;s.sequenceSeen=true;return false}
- if s.sequenceSeen&&!s.seen.IsZero()&&now.Sub(s.seen)<150*time.Millisecond{return false}
+ if s.sequenceSeen&&!s.seen.IsZero()&&now.Sub(s.seen)<150*time.Millisecond{
+  // Throttle new positions, never the latest validated ordering barrier.
+  // Retire changed/removed coordinates immediately; unaffected records
+  // keep their original observation time and cannot be refreshed by a poll.
+  s.seq=next.seq
+  retained:=s.points[:0]
+  for _,old:=range s.points{if newest,ok:=unique[binary.BigEndian.Uint32(old[:4])];ok&&newest==old{retained=append(retained,old)}}
+  if len(retained)!=len(s.points){s.points=retained;if len(retained)==0{s.candidate=0;s.candidateRevision=0};s.advance()}
+  return false
+ }
  s.missionCoordinateSample=next;s.sequenceSeen=true;s.seen=now;s.advance();return true
 }
 func missionCoordinatesPacket(s hostMissionCoordinates)[]byte{
@@ -66,4 +78,20 @@ func missionCoordinatesPacket(s hostMissionCoordinates)[]byte{
  if len(s.points)>0{b[25]=s.candidate;binary.BigEndian.PutUint32(b[28:32],s.candidateRevision)}
  for i,rec:=range s.points{copy(b[missionCoordinateHeader+i*missionCoordinateRecord:],rec[:])}
  return b
+}
+
+// UP01 preserves the coordinate uplink. DN01 echoes member and request
+// number, and includes ceil age of the relay's last accepted observation.
+func agedMissionCoordinatesPacket(s hostMissionCoordinates,requester uint64,request uint32,now time.Time)[]byte{
+ age:=uint16(0)
+ if len(s.points)>0{
+  elapsed:=now.Sub(s.seen)
+  if s.seen.IsZero()||elapsed<0||elapsed>=missionCoordinateTTL{s.points=nil;s.candidate=0;s.candidateRevision=0}else{
+   age=uint16((elapsed+time.Millisecond-1)/time.Millisecond)
+   if age>=uint16(missionCoordinateTTL/time.Millisecond){s.points=nil;s.candidate=0;s.candidateRevision=0;age=0}
+  }
+ }
+ legacy:=missionCoordinatesPacket(s);b:=make([]byte,len(legacy)+12);copy(b[:32],legacy[:32]);copy(b,"LLSBDN01")
+ binary.BigEndian.PutUint16(b[26:28],age);binary.BigEndian.PutUint32(b[32:36],request);binary.BigEndian.PutUint64(b[36:44],requester)
+ copy(b[44:],legacy[32:]);return b
 }

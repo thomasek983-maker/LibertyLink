@@ -48,9 +48,9 @@ std::optional<std::vector<SeatRead>> read_passengers(uint32_t capacity,Free free
 // person up without touching them. ops: natives(), scope(car), streaming(model),
 // model(car,ped) (0 unless this ped sits in this car and nothing else owns it),
 // occupant(car,seat)->optional (0 = proven free), make(car,seat,model),
-// prepare(ped), drop(ped).
+// 0xffffffff if the new handle is not proven), prepare(ped), drop(ped).
 class TrafficPassengers {
- struct Entry{uint64_t scope=0;uint32_t ped=0,model=0,serial=0;Clock::time_point attempt{},verified{};};
+ struct Entry{uint64_t scope=0;uint32_t ped=0,model=0,serial=0;Clock::time_point attempt{},verified{};bool abandoned=false;};
  std::unordered_map<uint64_t,Entry> seats_;
  static constexpr auto continuity=std::chrono::milliseconds(250);
  static uint64_t key(uint32_t car,uint8_t seat){return uint64_t(car)<<8|seat;}
@@ -77,18 +77,21 @@ public:
   if(!car||!seat||seat>8)return;
   const auto scope=ops.natives()?ops.scope(car):0;if(!scope){forget(car);return;}
   const auto found=seats_.find(key(car,seat));if(found==seats_.end()&&(!who||!who->serial))return;
+  // The scope is the network ID of the car itself: a record of any other car is
+  // no statement about this one.
+  if(who&&(who->vehicle!=scope||who->seat!=seat||(who->serial&&(!valid_host_seat(*who)||who->state!=host_seat_person))))return;
   auto& e=seats_[key(car,seat)];if(e.scope!=scope)e={};e.scope=scope;
   if(e.ped){
    if(!check(car,seat,e,now,ops))clear_ped(e);
-   else if(!who||who->serial==e.serial)return;
+   else if(!who||(who->serial==e.serial&&who->model==e.model))return;
    else{ops.drop(e.ped);clear_ped(e);e.attempt={};return;} // the next one only after the seat reads free
   }
-  if(!who||!who->serial||who->seat!=seat||who->model<=0xffffu||count()>=limit)return;
+  if(!who||!who->serial||e.abandoned||count()>=limit)return;
   if(e.attempt!=Clock::time_point{}&&now>=e.attempt&&now-e.attempt<std::chrono::seconds(2))return;
   e.attempt=now;const auto before=ops.occupant(car,seat);if(!before||*before||ops.scope(car)!=scope)return;
-  const uint32_t ped=ops.make(car,seat,who->model);if(!ped){if(ops.streaming(who->model))e.attempt={};return;}
+  const uint32_t ped=ops.make(car,seat,who->model);if(ped==0xffffffffu){e.abandoned=true;return;}if(!ped){if(ops.streaming(who->model))e.attempt={};return;}
   const auto after=ops.occupant(car,seat);
-  if(!after||*after!=ped||ops.model(car,ped)!=who->model||ops.scope(car)!=scope)return; // unproven: abandoned, never deleted
+  if(!after||*after!=ped||ops.model(car,ped)!=who->model||ops.scope(car)!=scope){e.abandoned=true;return;} // unproven: given up, never deleted, never repeated for this car
   e.ped=ped;e.model=who->model;e.serial=who->serial;e.verified=now;
   if(!check(car,seat,e,now,ops)){clear_ped(e);return;}ops.prepare(ped);
   if(!check(car,seat,e,now,ops))clear_ped(e);

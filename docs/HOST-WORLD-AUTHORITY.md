@@ -284,13 +284,32 @@ also between two cars of one model.
 
 ## Who drives the host's cars (LLW2ST00/LLW2SD00)
 
-With each cut the host names the driver of every moving vehicle: the vehicle's
-network ID of that cut, the host's own number for the person and the exact model.
-The relay repeats a list only complete, only for the commit it belongs to and
-only if all its vehicles are in that cut. The guest seats exactly that model
-(`CREATE_CHAR_INSIDE_CAR`), replaces the person when the number changes and
-removes them when the host reports nobody. While the list is unknown nothing is
-invented. The packet has room for passengers; they are not read or shown yet.
+The host names a moving vehicle driver only after its current ped-pool
+generation and model/seat backreference are witnessed. The relay repeats only
+a complete canonical unique roster for its committed moving vehicles. The
+guest uses it only for the same current commit and a complete bound vehicle
+snapshot. Duplicate fragments do not renew it, conflicting fragments are
+rejected. An omitted or lost seat is unknown, never an empty seat. While the
+list is unknown nothing new is invented; a previously proven local visual
+may remain until its vehicle is retired or a fresh roster replaces it. With
+verified driver zero and all passenger seats free, the host car changes from
+moving to parked, gets a new network ID, and the old replica/driver is
+withdrawn under its own native ownership proof. The guest only creates the
+reported ped model after its installed-model and new pool allocation are
+verified (`CREATE_CHAR_INSIDE_CAR`); uncertain results are abandoned. These
+are source/network checks, not a paired gameplay rendering guarantee.
+
+Passengers use the same list. For every passenger seat of a moving vehicle the
+host sends a person, "taken by someone not shared" (state 1) or "could not be
+read" (state 2). One more record per vehicle (seat 15) says whether all its
+passenger seats were read (state 3) or none is known (state 2); only with state
+3 is an unlisted seat proven empty. The seat native is never asked about a free
+seat, and a person counts only while the settled ped pool of that cut still
+holds the handle. A list has at most 448 records; the farthest vehicles then
+become unknown, never empty. The guest creates the exact model in the exact seat
+(`CREATE_CHAR_AS_PASSENGER`) with the same allocation witness as a driver, at
+most 24 passengers in all, and never touches a seat somebody else took.
+People named in the list no longer count as omitted from the cut.
 
 ## Guest's own population (`LLMP_SYNC_THIN_GUEST_POPULATION=1`)
 

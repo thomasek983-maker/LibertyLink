@@ -29,10 +29,11 @@ int main(){
   const auto twin=read_passengers(3,[](uint32_t s)->std::optional<bool>{return s==1;},[](uint32_t){return 60u;},[](uint32_t)->std::optional<uint32_t>{return 0x111111u;});
   assert(twin->size()==2&&twin->at(0).state==St::Unknown&&twin->at(1).state==St::Unknown);}
  // Wire: states cannot be confused with people.
- {assert(valid_host_seat({5,1,0x20000,3,host_seat_person})&&valid_host_seat({5,0,0,3,host_seat_withheld})&&valid_host_seat({5,0,0,host_seat_all_passengers,host_seat_unknown}));
-  for(const HostSeat& bad:{HostSeat{5,0,0,3,0},HostSeat{5,1,0x20000,3,1},HostSeat{5,1,0x20000,15,0},HostSeat{5,0,0,15,1},HostSeat{5,0,0,0,2},HostSeat{5,0,0,3,3},HostSeat{0,1,0x20000,3,0}})assert(!valid_host_seat(bad));}
+ {assert(valid_host_seat({5,1,0x20000,3,host_seat_person})&&valid_host_seat({5,0,0,3,host_seat_withheld})&&valid_host_seat({5,0,0,host_seat_all_passengers,host_seat_unknown})&&valid_host_seat({5,0,0,host_seat_all_passengers,host_seat_complete}));
+  for(const HostSeat& bad:{HostSeat{5,0,0,3,0},HostSeat{5,1,0x20000,3,1},HostSeat{5,1,0x20000,15,0},HostSeat{5,0,0,15,1},HostSeat{5,0,0,0,2},HostSeat{5,0,0,3,4},HostSeat{5,0,0,3,3},HostSeat{5,1,0x20000,15,3},HostSeat{0,1,0x20000,3,0}})assert(!valid_host_seat(bad));}
  // Guest.
- TrafficPassengers p;Game g;auto t=Clock::now();g.scopes[1]=1001;g.scopes[2]=1002;const HostSeat a{9,1,0x20001,1,0},b{9,2,0x20002,1,0},nobody{9,0,0,1,0},held{9,0,0,1,host_seat_withheld};
+ TrafficPassengers p;Game g;auto t=Clock::now();g.scopes[1]=1001;g.scopes[2]=1002;const HostSeat a{1001,1,0x20001,1,0},b{1001,2,0x20002,1,0},nobody{1001,0,0,1,0},held{1001,0,0,1,host_seat_withheld};
+ const HostSeat a2{1002,1,0x20001,1,0};
  p.seat(1,1,std::nullopt,t,g);p.seat(1,1,nobody,t,g);p.seat(1,1,held,t,g);assert(!g.made&&!p.count()); // nobody invented
  g.loaded=false;p.seat(1,1,a,t,g);g.loaded=true;p.seat(1,1,a,t+10ms,g);const auto first=g.seats[at(1,1)];assert(first&&g.people[first]==0x20001&&g.prepared==1);
  assert(p.is(1,1,first,t+20ms,g)&&!p.is(1,2,first,t+20ms,g)&&!p.is(2,1,first,t+20ms,g)&&p.uses(first,t+20ms,g)&&!p.uses(999,t+20ms,g));
@@ -41,10 +42,10 @@ int main(){
  p.seat(1,1,b,t+40ms,g);assert(g.dropped==1&&!g.seats[at(1,1)]);p.seat(1,1,b,t+50ms,g);assert(g.people[g.seats[at(1,1)]]==0x20002); // someone else
  p.seat(1,1,held,t+60ms,g);assert(g.dropped==2&&!p.count());
  // A player or anyone else in that seat is never replaced or removed.
- g.seats[at(2,1)]=500;g.people[500]=0x30000;p.seat(2,1,a,t,g);p.leave(2,t,g);assert(g.people.count(500)&&g.dropped==2);
- g.seats[at(2,1)]=0;p.seat(2,1,a,t+3s,g);const auto ours=g.seats[at(2,1)];g.seats[at(2,1)]=501;g.people[501]=0x30000;p.seat(2,1,nobody,t+3010ms,g);p.leave(2,t+3020ms,g);assert(g.people.count(501)&&g.people.count(ours)&&g.dropped==2);
+ g.seats[at(2,1)]=500;g.people[500]=0x30000;p.seat(2,1,a2,t,g);p.leave(2,t,g);assert(g.people.count(500)&&g.dropped==2);
+ g.seats[at(2,1)]=0;p.seat(2,1,a2,t+3s,g);const auto ours=g.seats[at(2,1)];g.seats[at(2,1)]=501;g.people[501]=0x30000;p.seat(2,1,HostSeat{1002,0,0,1,0},t+3010ms,g);p.leave(2,t+3020ms,g);assert(g.people.count(501)&&g.people.count(ours)&&g.dropped==2);
  // Reused car handle, interrupted continuity, misplaced allocation: given up.
- g.seats.clear();p.seat(1,1,a,t+5s,g);{const auto x=g.seats[at(1,1)];g.scopes[1]=1009;assert(!p.is(1,1,x,t+5010ms,g));p.leave(1,t+5020ms,g);assert(g.people.count(x));}
+ g.seats.clear();p.seat(1,1,a,t+5s,g);{const auto x=g.seats[at(1,1)];g.scopes[1]=1009;assert(!p.is(1,1,x,t+5010ms,g));p.leave(1,t+5020ms,g);assert(g.people.count(x));g.scopes[1]=1001;}
  g.seats.clear();p.seat(1,1,a,t+6s,g);{const auto x=g.seats[at(1,1)];p.leave(1,t+7s,g);assert(g.people.count(x)&&g.dropped==2);}
  g.seats.clear();g.misplace=true;{const auto n=g.prepared;p.seat(1,1,a,t+8s,g);assert(!p.count()&&g.prepared==n);}g.misplace=false;
  g.readable=false;{const auto n=g.made;p.seat(1,1,a,t+20s,g);assert(g.made==n);}g.readable=true;
