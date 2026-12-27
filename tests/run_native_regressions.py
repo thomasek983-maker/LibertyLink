@@ -30,7 +30,7 @@ PURE=(
 NETWORK=(
     'relay_mission_cue_integration','relay_host_visual_ped_integration','relay_mission_route_integration','relay_mission_checkpoint_reorder_integration',
     'relay_mission_result_integration','relay_mission_result_expiry_integration','relay_mission_actors_integration','relay_mission_vehicle_seats_integration',
-    'relay_mission_hits_integration','relay_verified_mission_hits_integration','online_modules_client_test','host_permissions_client_test',
+    'relay_mission_hits_integration','relay_verified_mission_hits_integration','online_modules_client_test','host_permissions_client_test','relay_mission_actor_reorder_integration',
     'cops_robbers_client_test','relay_scene_camera_integration','vip_convoy_client_test',
     'lan_chat_client_test','lan_social_client_test','relay_terminal_lifecycle_integration',
     'relay_host_terminal_reconnect_integration',

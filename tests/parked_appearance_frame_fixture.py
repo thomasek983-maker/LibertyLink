@@ -100,13 +100,13 @@ for platform,path,decl in [('Mac','game-adapters/liberty-pro-max/llmp_native_fra
  while depth:
   depth+=(frame[end]=='{')-(frame[end]=='}');end+=1
  actual_host=frame[first:end]
- actual_guest=part('auto parked_vehicle_position=','// Both features that touch')
+ actual_guest=part('auto parked_vehicle_position=','struct {std::function<bool()> natives;')+part('auto parked_vehicle_occupancy=','// Both features that touch')
  source=common+decl+r'''
 int main(){
  setenv("LLMP_SYNC_AMBIENT_VEHICLES","1",1); // only this fake native fixture
  // Hand-over (LLV1) is off here; relay_host_car_handover_integration covers it.
  GuestCarTake guest_car;[[maybe_unused]]struct{uint32_t ped=1;}g;
- AmbientVehicleVisuals parked_visuals;TrafficDrivers traffic_drivers;[[maybe_unused]] const uint32_t block=0,SET_CHAR_INVINCIBLE=0;[[maybe_unused]] const auto avatar_erase=[](uint32_t){assert(false);};const auto vehicle_here=[](uint32_t){return true;};bool car_natives=true,connected=true,parked_allowed=true;
+ AmbientVehicleVisuals parked_visuals;TrafficDrivers traffic_drivers;struct{bool natives()const{return true;}uint64_t scope(uint32_t)const{return 0;}std::optional<uint32_t> driver(uint32_t)const{return std::nullopt;}uint32_t make(uint32_t)const{assert(false);return 0;}uint32_t model(uint32_t,uint32_t)const{return 0;}void prepare(uint32_t)const{assert(false);}void drop(uint32_t)const{assert(false);}} traffic_driver_ops;[[maybe_unused]] const uint32_t block=0,SET_CHAR_INVINCIBLE=0;[[maybe_unused]] const auto avatar_erase=[](uint32_t){assert(false);};const auto vehicle_here=[](uint32_t){return true;};bool car_natives=true,connected=true,parked_allowed=true;
  HostStoryState parked_story{1,1,false,Clock::now()};
  const auto start=Clock::time_point{}+seconds(10);
  const '''+('uint32_t' if platform=='Mac' else 'n::Vehicle')+r''' local_car=0;

@@ -2,7 +2,7 @@
 # Extract the exact production Mac/Windows occupancy and release callbacks.
 # Native calls below are mocks. No GTA process or real handles are accessed.
 import pathlib, subprocess, sys, tempfile
-root=pathlib.Path(sys.argv[1]);baseline=len(sys.argv)>2 and sys.argv[2]=='baseline'
+root=pathlib.Path(sys.argv[1]) if len(sys.argv)>1 and (pathlib.Path(sys.argv[1])/'game-client').is_dir() else pathlib.Path(__file__).resolve().parents[1];baseline=len(sys.argv)>2 and sys.argv[2]=='baseline'
 with tempfile.TemporaryDirectory() as tmp:
  for mac,path in ((True,'game-adapters/liberty-pro-max/llmp_native_frame.inc'),(False,'game-client/native_crossplay.inc')):
   s=(root/path).read_text();i=s.index('auto parked_vehicle_occupancy=');j=s.index('auto parked_vehicle_identity=',i);occupancy=s[i:j];i=s.index('[&](uint32_t h,uint32_t model,const AmbientVehicleWitness& witness){',j);j=s.index('\n      });' if mac else '\n    });',i);release=s[i:j]+('\n      }' if mac else '\n    }')
