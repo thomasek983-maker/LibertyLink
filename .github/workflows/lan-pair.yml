@@ -1,0 +1,326 @@
+name: LibertyLink exact Windows and Mac LAN pair (no game)
+on:
+  push:
+    branches:
+      - validation/lan-pair-63b845c6
+permissions:
+  contents: read
+env:
+  SOURCE_SHA: 63b845c631afb19b6ea74fcef9562e86c342f48b
+  SOURCE_TREE: de40af75d9c85b16d56d9b308519b2efdec1c1db
+  LL_COMMUNITY_ORIGIN: disabled
+concurrency:
+  group: liberty-lan-pair-63b845c6
+  cancel-in-progress: false
+jobs:
+  windows-native:
+    if: github.repository == 'thomasek983-maker/LibertyLink' && github.event_name == 'push' && github.ref == 'refs/heads/validation/lan-pair-63b845c6' && github.actor == 'mrtnvltrs' && github.event.repository.private == false
+    runs-on: windows-2025
+    timeout-minutes: 42
+    env:
+      DOTNET_CLI_TELEMETRY_OPTOUT: '1'
+      GOTOOLCHAIN: local
+      LIBERTYLINK_CMAKE_GENERATOR: Visual Studio 18 2026
+    steps:
+      - name: Require ephemeral GitHub-hosted Windows
+        shell: pwsh
+        run: |
+          if ($env:RUNNER_ENVIRONMENT -ne 'github-hosted' -or $env:RUNNER_OS -ne 'Windows') { throw 'Refusing non-ephemeral runner' }
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
+          ref: ${{ env.SOURCE_SHA }}
+      - uses: actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16
+        with:
+          go-version: '1.26.12'
+          cache: false
+      - uses: actions/setup-dotnet@26b0ec14cb23fa6904739307f278c14f94c95bf1
+        with:
+          dotnet-version: '8.0.416'
+      - name: Require exact current source and ephemeral Windows
+        shell: pwsh
+        run: |
+          if ($env:RUNNER_ENVIRONMENT -ne 'github-hosted' -or (git rev-parse HEAD) -ne $env:SOURCE_SHA -or (git rev-parse 'HEAD^{tree}') -ne $env:SOURCE_TREE) { throw 'Unexpected runner or source' }
+      - name: Actual Windows native F10/F3 and fast relay restart regressions
+        shell: cmd
+        run: |
+          for /f "usebackq tokens=*" %%I in (`"%ProgramFiles(x86)%\Microsoft Visual Studio\Installer\vswhere.exe" -latest -products * -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath`) do set "VSROOT=%%I"
+          if not defined VSROOT exit /b 1
+          call "%VSROOT%\Common7\Tools\VsDevCmd.bat" -arch=x86 -host_arch=x64 || exit /b 1
+          python -X utf8 tests/run_native_regressions.py --compiler cl --jobs 2 --case cops_target_cue_test --case host_world_publisher_test --case llv2_exact_replica_regression --case qa_flags_test --case guest_population_test --case remote_vehicle_wire_test --case traffic_drivers_test --case local_driver_capture_test --case native_menu_test --case relay_host_car_handover_integration --case ambient_nearest_test --case session_admin_client_test --case native_menu_layout_test --case native_menu_layout_test_cs --case trainer_ui_layout_test --case trainer_ui_layout_test_cs --case relay_acl_epoch_recovery_integration --case f10_permission_visibility_test --case f10_permission_visibility_test_cs --case lan_menu_connection_test --case online_minigame_config_relay_test --case relay_acl_restart_integration --case host_permissions_client_test --case relay_terminal_lifecycle_integration --case relay_host_terminal_reconnect_integration --case relay_waypoint_lifecycle_integration --case relay_mission_result_expiry_integration --case relay_mission_vehicle_seats_integration --case mac_community_frame_test --case relay_mission_hits_integration --case relay_mission_actors_integration --case native_named_discovery_test --case community_frame_bridge_test --case community_generation_replicas_test --case community_pipe_codec_test --case community_native_domain_test --case community_menu_test || exit /b 1
+      - name: Publish standalone development launcher internally
+        shell: pwsh
+        run: |
+          Set-Content -Encoding ascii global.json '{"sdk":{"version":"8.0.416","rollForward":"disable"}}'
+          dotnet publish desktop/windows/LibertyLink.csproj -c Release -r win-x64 --self-contained true -o "$env:RUNNER_TEMP/launcher" -p:DebugType=None
+          if ($LASTEXITCODE) { throw 'Launcher build failed' }
+          Get-FileHash "$env:RUNNER_TEMP/launcher/LibertyLink.exe" -Algorithm SHA256
+      - name: Windows game status and installation fixture
+        shell: pwsh
+        run: |
+          dotnet run --project tests/windows_install_fixture/Fixture.csproj -c Release
+          if ($LASTEXITCODE) { throw 'Windows installer fixture failed' }
+          dotnet run --project tests/windows_dashboard_bridge_fixture/Fixture.csproj -c Release
+          if ($LASTEXITCODE) { throw 'Dashboard bridge fixture failed' }
+      - name: Native x86 guest folder fixture and import preflight (no GTA)
+        shell: cmd
+        run: |
+          for /f "usebackq tokens=*" %%I in (`"%ProgramFiles(x86)%\Microsoft Visual Studio\Installer\vswhere.exe" -latest -products * -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath`) do set "VSROOT=%%I"
+          if not defined VSROOT exit /b 1
+          call "%VSROOT%\Common7\Tools\VsDevCmd.bat" -arch=x86 -host_arch=x64 || exit /b 1
+          pushd "%RUNNER_TEMP%"
+          cl /nologo /std:c++20 /EHsc /utf-8 /DNOMINMAX /DWIN32_LEAN_AND_ME /D_WIN32_WINNT=0x0A00 "%GITHUB_WORKSPACE%\tests\windows_guest_import_policy_test.cpp" /Fe:ll-guest-policy.exe || exit /b 1
+          ll-guest-policy.exe || exit /b 1
+          cl /nologo /std:c++20 /EHsc /utf-8 /DNOMINMAX /DWIN32_LEAN_AND_ME /D_WIN32_WINNT=0x0A00 "%GITHUB_WORKSPACE%\tests\windows_guest_folder_redirect_fixture.cpp" /Fe:ll-guest-folder.exe shell32.lib ole32.lib uuid.lib || exit /b 1
+          ll-guest-folder.exe || exit /b 1
+          cl /nologo /std:c++20 /EHsc /utf-8 /DNOMINMAX /DWIN32_LEAN_AND_ME /D_WIN32_WINNT=0x0A00 "%GITHUB_WORKSPACE%\tests\native_guest_guard_status_test.cpp" /Fe:ll-guest-guard.exe Ws2_32.lib || exit /b 1
+          ll-guest-guard.exe || exit /b 1
+          popd
+      - name: Real Windows synthetic guest and Community profile preflights
+        shell: pwsh
+        run: |
+          foreach ($project in @('tests/installer-config/ConfigTests.csproj','tests/windows_guest_session_fixture/Fixture.csproj','tests/windows_save_import_audit_fixture/Fixture.csproj','tests/windows_community_profile_fixture/Fixture.csproj')) {
+            dotnet run --project $project -c Release
+            if ($LASTEXITCODE) { throw "Synthetic profile/isolation fixture failed: $project" }
+          }
+      - name: Build patched native Win32 game adapter from pinned source
+        timeout-minutes: 18
+        shell: pwsh
+        run: |
+          cmake --version
+          & ./tools/build-engine.ps1
+          if ($LASTEXITCODE) { throw 'Win32 adapter build failed' }
+          Get-FileHash dist/game-client/iv-coop.asi -Algorithm SHA256
+          git diff --exit-code
+          if ($LASTEXITCODE) { throw 'Tracked production source changed during build' }
+      - name: Assemble portable Windows package and pinned ASI loader
+        timeout-minutes: 8
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force dist-windows/portable/payload,release-win | Out-Null
+          Copy-Item "$env:RUNNER_TEMP/launcher/*" dist-windows/portable/
+          Copy-Item dist/game-client/* dist-windows/portable/payload/
+          Copy-Item VERSION dist-windows/portable/payload/LibertyLink-Version.txt
+          Copy-Item docs/THIRD-PARTY-NOTICES.md dist-windows/portable/
+          $manifest = Get-Content dist-windows/portable/payload/LibertyLink-Version.txt
+          if ($manifest -notcontains 'LibertyLink=0.5.0' -or $manifest -notcontains 'Protocol=LLN3') { throw 'Invalid native payload version' }
+          Push-Location dedicated-server
+          go test -count=1 ./...
+          if ($LASTEXITCODE) { throw 'LAN server tests failed' }
+          go build -trimpath -o ../dist-windows/portable/LibertyLink-Server.exe .
+          if ($LASTEXITCODE) { throw 'LAN server build failed' }
+          Pop-Location
+          dotnet run --project tests/windows_relay_lifetime_fixture/Fixture.csproj -c Release -- (Resolve-Path dist-windows/portable/LibertyLink-Server.exe).Path
+          if ($LASTEXITCODE) { throw 'Classic relay parent lifetime fixture failed' }
+          $loader = Join-Path $env:RUNNER_TEMP 'll-preview-loader.zip'
+          curl.exe --fail --location --show-error --retry 2 --max-time 180 --output $loader 'https://github.com/ThirteenAG/Ultimate-ASI-Loader/releases/download/v10.1.4/Ultimate-ASI-Loader-NoPDB.zip'
+          if ($LASTEXITCODE) { throw 'ASI loader download failed' }
+          if ((Get-FileHash $loader -Algorithm SHA256).Hash.ToLowerInvariant() -ne '3b4b3a491ae0a55cb9c2a4ad0106dc4126368a7efb2e02d39d4f7119fd129a0a') { throw 'ASI loader checksum mismatch' }
+          Expand-Archive $loader "$env:RUNNER_TEMP/ll-preview-loader"
+          $dlls = @(Get-ChildItem "$env:RUNNER_TEMP/ll-preview-loader" -Recurse -File -Filter dinput8.dll)
+          if ($dlls.Count -ne 1) { throw 'Expected one pinned ASI loader' }
+          Copy-Item $dlls[0].FullName dist-windows/portable/payload/dinput8.dll
+          $h = (Get-FileHash dist-windows/portable/payload/dinput8.dll -Algorithm SHA256).Hash.ToLowerInvariant()
+          Set-Content -Encoding ascii dist-windows/portable/payload/LOADER-SHA256.txt "$h  dinput8.dll"
+          Copy-Item desktop/windows/ASI-LOADER-LICENSE.txt dist-windows/portable/payload/
+          Copy-Item LICENSE dist-windows/portable/LICENSE
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: validation-windows-engine
+          path: dist-windows/portable/
+          retention-days: 7
+          compression-level: 0
+          if-no-files-found: error
+  tauri-windows:
+    if: github.repository == 'thomasek983-maker/LibertyLink' && github.event_name == 'push' && github.ref == 'refs/heads/validation/lan-pair-63b845c6' && github.actor == 'mrtnvltrs' && github.event.repository.private == false
+    runs-on: windows-2025
+    timeout-minutes: 30
+    env:
+      GOTOOLCHAIN: local
+      CARGO_TERM_COLOR: always
+    steps:
+      - name: Require ephemeral GitHub-hosted Windows
+        shell: pwsh
+        run: |
+          if ($env:RUNNER_ENVIRONMENT -ne 'github-hosted' -or $env:RUNNER_OS -ne 'Windows') { throw 'Refusing non-ephemeral runner' }
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
+          ref: ${{ env.SOURCE_SHA }}
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
+        with:
+          node-version: '24.24.0'
+      - uses: actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16
+        with:
+          go-version: '1.26.12'
+          cache: false
+      - name: Verify frozen source
+        shell: pwsh
+        run: |
+          if ((git rev-parse HEAD) -ne $env:SOURCE_SHA -or (git rev-parse 'HEAD^{tree}') -ne $env:SOURCE_TREE) { throw 'Unexpected source commit' }
+      - name: Build local LAN relay resource
+        working-directory: dedicated-server
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force ../desktop/launcher/src-tauri/resources | Out-Null
+          go build -trimpath -o ../desktop/launcher/src-tauri/resources/LibertyLink-Server.exe .
+          if ($LASTEXITCODE) { throw 'LAN relay build failed' }
+      - name: Actual Rust-Go host readiness and port collision regressions
+        shell: pwsh
+        working-directory: desktop/launcher
+        run: |
+          rustc --edition=2021 --test src-tauri/src/lan_process.rs -o "$env:RUNNER_TEMP/lan-process-test.exe"
+          if ($LASTEXITCODE) { throw 'Host process fixture compile failed' }
+          $env:LL_TEST_RELAY=(Resolve-Path src-tauri/resources/LibertyLink-Server.exe).Path
+          & "$env:RUNNER_TEMP/lan-process-test.exe" --test-threads=1
+          if ($LASTEXITCODE) { throw 'Host process fixture failed' }
+      - name: Locked frontend and directory tests
+        working-directory: desktop/launcher
+        shell: pwsh
+        run: |
+          npm ci
+          if ($LASTEXITCODE) { throw 'npm ci failed' }
+          npm test
+          if ($LASTEXITCODE) { throw 'Frontend tests failed' }
+          rustc --version
+          cargo test --manifest-path src-tauri/community-directory/Cargo.toml --locked
+          if ($LASTEXITCODE) { throw 'Rust directory tests failed' }
+      - name: Native Tauri application build (no distribution)
+        working-directory: desktop/launcher
+        shell: pwsh
+        run: |
+          npm run tauri:build -- --no-bundle -- --locked
+          if ($LASTEXITCODE) { throw 'Native Tauri build failed' }
+          git diff --exit-code -- src-tauri/Cargo.lock
+          if ($LASTEXITCODE) { throw 'Unexpected Cargo lockfile change' }
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: validation-windows-dashboard
+          path: desktop/launcher/src-tauri/target/release/libertylink-launcher.exe
+          retention-days: 7
+          compression-level: 0
+          if-no-files-found: error
+  portable-integration:
+    needs: [windows-native, tauri-windows]
+    if: github.repository == 'thomasek983-maker/LibertyLink' && github.event_name == 'push' && github.ref == 'refs/heads/validation/lan-pair-63b845c6' && github.actor == 'mrtnvltrs' && github.event.repository.private == false
+    runs-on: windows-2025
+    timeout-minutes: 18
+    steps:
+      - name: Require ephemeral GitHub-hosted Windows
+        shell: pwsh
+        run: |
+          if ($env:RUNNER_ENVIRONMENT -ne 'github-hosted' -or $env:RUNNER_OS -ne 'Windows') { throw 'Refusing non-ephemeral runner' }
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
+          ref: ${{ env.SOURCE_SHA }}
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
+        with:
+          name: validation-windows-engine
+          path: dist-windows/portable
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
+        with:
+          name: validation-windows-dashboard
+          path: dashboard-input
+      - name: Verify combined native package and Tauri bridge probe (no game)
+        shell: pwsh
+        run: |
+          if ((git rev-parse HEAD) -ne $env:SOURCE_SHA -or (git rev-parse 'HEAD^{tree}') -ne $env:SOURCE_TREE) { throw 'Unexpected source commit' }
+          & ./desktop/windows/integrate-dashboard.ps1 -PortableDirectory dist-windows/portable -DashboardExecutable dashboard-input/libertylink-launcher.exe
+          if (!(Test-Path dist-windows/portable/LibertyLink-Dashboard.exe) -or !(Test-Path dist-windows/portable/LibertyLink-LAN-Bridge.txt)) { throw 'Primary dashboard package missing' }
+          Get-FileHash dist-windows/portable/LibertyLink-Dashboard.exe -Algorithm SHA256
+          Set-Content -Encoding ascii dist-windows/portable/QA-SOURCE.txt "$env:SOURCE_SHA"
+          Copy-Item docs/QA-CS.md dist-windows/portable/
+          Set-Content -Encoding ascii dist-windows/portable/START-HERE.txt @'
+          LIBERTYLINK LAN TEST BUILD; EXPERIMENTAL
+          Back up your saves first. Start LibertyLink-Dashboard.exe.
+          Use the Mac package built from the same commit (QA-SOURCE.txt).
+          Community gameplay is disabled.
+          Two-player gameplay of this exact build has not been verified yet.
+          '@
+          python -X utf8 tests/windows_qa_installer_contract.py
+          if ($LASTEXITCODE) { throw 'Installer contract failed' }
+          & ./tools/windows-qa-installer.ps1 -SourceSHA $env:SOURCE_SHA
+          Get-Content dist-windows/portable/LibertyLink-LAN-Bridge.txt
+          New-Item -ItemType Directory -Force qa-output | Out-Null
+          Copy-Item dist-windows/LibertyLink-Setup.exe qa-output/
+          Copy-Item dist-windows/portable/QA-SOURCE.txt qa-output/
+          Copy-Item dist-windows/portable/LibertyLink-LAN-Bridge.txt qa-output/
+          Set-Content -Encoding ascii qa-output/QA-TREE.txt $env:SOURCE_TREE
+          Compress-Archive dist-windows/portable/* qa-output/LibertyLink-Windows-LAN.zip
+          $lines=Get-ChildItem qa-output/*.exe,qa-output/*.zip,qa-output/QA-SOURCE.txt,qa-output/QA-TREE.txt,qa-output/LibertyLink-LAN-Bridge.txt | ForEach-Object { "$((Get-FileHash $_.FullName -Algorithm SHA256).Hash.ToLowerInvariant())  $($_.Name)" }
+          Set-Content -Encoding ascii qa-output/SHA256SUMS.txt $lines
+          Get-Content qa-output/SHA256SUMS.txt
+      - name: Actual ephemeral Windows WebView2 window (no GTA, no UI activation)
+        shell: powershell
+        run: |
+          $stage=Join-Path $env:RUNNER_TEMP ('ll-window-' + [guid]::NewGuid().ToString('N'))
+          New-Item -ItemType Directory -Path $stage | Out-Null
+          try {
+            Copy-Item dist-windows/portable/* $stage -Recurse
+            & ./tests/windows_tauri_native_window.ps1 -PortableDirectory $stage -SourceSHA $env:SOURCE_SHA -RequireInitiallyVisibleLan
+          } finally {
+            # Remove only this fresh CI copy, never any user profile or artifact directory.
+            for ($attempt=0; $attempt -lt 12 -and (Test-Path -LiteralPath $stage); $attempt++) {
+              try { Remove-Item -LiteralPath $stage -Recurse -Force -ErrorAction Stop } catch { Start-Sleep -Milliseconds 500 }
+            }
+            if (Test-Path -LiteralPath $stage) { Write-Warning 'The isolated WebView2 test profile is still transiently locked; hosted runner teardown handles it. Package artifacts contain no test profile.' }
+          }
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: LibertyLink-Windows-LAN-63b845c6
+          path: qa-output/
+          retention-days: 7
+          compression-level: 0
+          if-no-files-found: error
+  mac-package:
+    if: github.repository == 'thomasek983-maker/LibertyLink' && github.event_name == 'push' && github.ref == 'refs/heads/validation/lan-pair-63b845c6' && github.actor == 'mrtnvltrs' && github.event.repository.private == false
+    runs-on: macos-15
+    timeout-minutes: 40
+    steps:
+      - name: Require ephemeral GitHub-hosted Apple Silicon
+        run: test "$RUNNER_ENVIRONMENT" = github-hosted && test "$(uname -m)" = arm64
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
+          ref: ${{ env.SOURCE_SHA }}
+      - uses: actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16
+        with:
+          go-version: '1.26.12'
+          cache: false
+      - name: Compile the actual patched Mac adapter for ARM64 (no game data)
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$SOURCE_SHA"
+          test "$(git rev-parse 'HEAD^{tree}')" = "$SOURCE_TREE"
+          lpm="$RUNNER_TEMP/lpm"
+          git init -q "$lpm"
+          git -C "$lpm" remote add origin https://github.com/Awis13/liberty-pro-max.git
+          git -C "$lpm" fetch -q --no-tags --depth=1 origin 9bc800e54577fe1d6b11d122e1e016a362473b6e
+          git -C "$lpm" checkout -q --detach FETCH_HEAD
+          python3 tools/patch_liberty_pro_max.py "$lpm" 9bc800e54577fe1d6b11d122e1e016a362473b6e
+          bash tools/fetch-mac-runtime.sh "$lpm"
+          xcrun clang++ -std=c++20 -arch arm64 -O2 -I "$lpm/vendor/x86recomp/src" -I "$lpm/src" -c "$lpm/src/trainer.cpp" -o "$RUNNER_TEMP/trainer.o"
+          file "$RUNNER_TEMP/trainer.o" | grep -i arm64
+      - name: Native LAN regressions on Apple Clang
+        run: python3 tests/run_native_regressions.py --compiler clang++ --jobs 3
+      - name: Package and verify the exact launcher
+        run: |
+          set -euo pipefail
+          bash desktop/macos/package.sh
+          extract="$(mktemp -d "$RUNNER_TEMP/ll-app.XXXXXX")"
+          ditto -x -k dist-mac/LibertyLink-macOS-arm64.zip "$extract"
+          test "$(lipo -archs "$extract/LibertyLink.app/Contents/MacOS/LibertyLink")" = arm64
+          codesign --verify --deep --strict "$extract/LibertyLink.app"
+          test -z "$(find "$extract/LibertyLink.app" -name __pycache__ -o -name "*.pyc")"
+          mkdir mac-output
+          cp dist-mac/LibertyLink-macOS-arm64.zip mac-output/
+          printf '%s\n' "$SOURCE_SHA" > mac-output/QA-SOURCE.txt
+          (cd mac-output && shasum -a 256 LibertyLink-macOS-arm64.zip | tee SHA256SUMS.txt)
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: LibertyLink-macOS-LAN-63b845c6
+          path: mac-output/
+          retention-days: 7
+          compression-level: 0
+          if-no-files-found: error
