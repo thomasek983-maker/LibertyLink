@@ -12,6 +12,7 @@
 #include <algorithm>
 #include <vector>
 #include <unordered_map>
+#include <map>
 #include "llmp_chat.h"
 #include "llmp_entity_pool.h"
 #include "llmp_social.h"
@@ -2687,6 +2688,98 @@ struct ACLWrite {
  };
  inline bool hit_near_actor(Pose peer,Pose actor){if(!valid(peer)||!valid(actor)||peer.car)return false;const float dx=peer.x-actor.x,dy=peer.y-actor.y,dz=peer.z-actor.z;return dx*dx+dy*dy+dz*dz<=40.f*40.f;}
 
+// The guest's hits on the host's people. The replica is only a target: the
+// guest measures what its own shot took, the host hurts the real person once
+// and the result comes back as the host's world.
+inline bool world_damage_enabled(){const char* v=std::getenv("LLMP_SYNC_WORLD_DAMAGE");return v&&std::strcmp(v,"1")==0;}
+inline constexpr size_t world_hit_up_size=40,world_hit_down_size=48;
+inline constexpr uint16_t world_hit_max=200,world_target_health=1000;
+struct WorldHit {uint64_t guest=0,host=0,entity=0;uint32_t epoch=0,seq=0,model=0;uint16_t damage=0;uint8_t result=0;bool operator==(const WorldHit&)const=default;};
+inline bool valid_world_hit(const WorldHit& h){return h.guest&&h.host&&h.guest!=h.host&&h.entity&&h.epoch&&h.seq&&h.model&&h.damage&&h.damage<=world_hit_max&&h.result<=2;}
+inline std::array<uint8_t,world_hit_up_size> world_hit_report(const WorldHit& h){
+ std::array<uint8_t,world_hit_up_size> b{};std::memcpy(b.data(),"LLWHUP00",8);put64(b.data()+8,h.guest);put64(b.data()+16,h.entity);host_world_put32(b.data()+24,h.epoch);host_world_put32(b.data()+28,h.seq);host_world_put32(b.data()+32,h.model);b[36]=uint8_t(h.damage>>8);b[37]=uint8_t(h.damage);return b;
+}
+inline std::array<uint8_t,world_hit_down_size> world_hit_packet(const char* magic,const WorldHit& h){
+ std::array<uint8_t,world_hit_down_size> b{};std::memcpy(b.data(),magic,8);put64(b.data()+8,h.guest);put64(b.data()+16,h.host);put64(b.data()+24,h.entity);host_world_put32(b.data()+32,h.epoch);host_world_put32(b.data()+36,h.seq);host_world_put32(b.data()+40,h.model);b[44]=uint8_t(h.damage>>8);b[45]=uint8_t(h.damage);b[46]=h.result;return b;
+}
+inline bool parse_world_hit(const uint8_t* b,size_t n,const char* magic,WorldHit& out){
+ if(!b||n!=world_hit_down_size||std::memcmp(b,magic,8)||b[47])return false;
+ const WorldHit h{get64(b+8),get64(b+16),get64(b+24),host_world_u32(b+32),host_world_u32(b+36),host_world_u32(b+40),get16(b+44),b[46]};if(!valid_world_hit(h))return false;out=h;return true;
+}
+// Guest side: which replicas can be hurt, what they lost, one report in flight.
+class GuestWorldHits {
+ struct Target {uint32_t handle=0,model=0;Clock::time_point placed{};};
+ struct Loss {uint64_t entity=0;uint32_t model=0;unsigned damage=0;Clock::time_point at{};};
+ std::map<uint64_t,Target> targets_;std::vector<Loss> losses_;WorldHit flight_{};Clock::time_point begun_{},sent_{};uint32_t seq_=0;
+public:
+ static constexpr std::chrono::milliseconds repeat{120},give_up{1500},fresh{300};
+ struct Seen {uint32_t health=0;bool dead=false,mine=false;};
+ unsigned applied=0,refused=0,lost=0;
+ const WorldHit& flight()const{return flight_;}
+ // Called with a replica verified in this very frame. set() restores the full
+ // health of a target: only the host decides how hurt the person is.
+ template<class Forget,class Set> void placed(uint64_t id,uint32_t h,uint32_t model,uint32_t health,Clock::time_point now,Forget forget,Set set){
+  if(!id||!h||!model||!health||health>65535u){targets_.erase(id);return;}
+  auto& t=targets_[id];if(t.handle!=h||t.model!=model)forget();
+  t={h,model,now};if(health!=world_target_health)set(world_target_health);
+ }
+ // Before any replica is moved. read(): nullopt when the handle is not proven
+ // to be the same replica; then the target is simply dropped.
+ template<class Read,class Forget> void inspect(bool allowed,Clock::time_point now,Read read,Forget forget){
+  if(!allowed){targets_.clear();losses_.clear();return;}
+  for(auto it=targets_.begin();it!=targets_.end();){
+   const auto& t=it->second;std::optional<Seen> got;if(now>=t.placed&&now-t.placed<=fresh)got=read(t.handle,t.model);
+   if(!got||got->health>65535u){it=targets_.erase(it);continue;}
+   const unsigned lost_health=got->dead?world_hit_max:got->health<world_target_health?world_target_health-got->health:0;
+   if(lost_health&&got->mine){
+    auto l=std::find_if(losses_.begin(),losses_.end(),[&](const Loss& x){return x.entity==it->first&&x.model==t.model;});
+    if(l!=losses_.end())l->damage=std::min<unsigned>(l->damage+lost_health,world_hit_max);
+    else if(losses_.size()<16)losses_.push_back({it->first,t.model,std::min<unsigned>(lost_health,world_hit_max),now});
+   }
+   if(lost_health)forget(t.handle);
+   if(got->dead)it=targets_.erase(it);else ++it;
+  }
+ }
+ template<class Send> void pump(uint64_t own,const HostStoryState& host,const std::optional<WorldHit>& receipt,Clock::time_point now,Send send){
+  if(!own||!host.id||host.id==own||host.active||!host.epoch||(flight_.seq&&(flight_.host!=host.id||flight_.epoch!=host.epoch||flight_.guest!=own))){flight_={};losses_.clear();if(!own||!host.id||host.id==own||host.active||!host.epoch)return;}
+  if(flight_.seq){
+   if(receipt&&receipt->result){auto asked=*receipt;asked.result=0;if(asked==flight_){++(receipt->result==1?applied:refused);flight_={};}}
+   if(flight_.seq&&now-begun_>give_up){++lost;flight_={};} // never delivered late
+  }
+  losses_.erase(std::remove_if(losses_.begin(),losses_.end(),[&](const Loss& l){return now-l.at>give_up;}),losses_.end());
+  if(!flight_.seq&&!losses_.empty()&&(begun_==Clock::time_point{}||now-begun_>=repeat)){
+   if(!seq_)seq_=uint32_t(std::chrono::duration_cast<std::chrono::milliseconds>(now.time_since_epoch()).count());
+   if(!++seq_)++seq_;
+   const auto l=losses_.front();losses_.erase(losses_.begin());flight_={own,host.id,l.entity,host.epoch,seq_,l.model,uint16_t(l.damage),0};begun_=now;sent_={};
+  }
+  if(flight_.seq&&(sent_==Clock::time_point{}||now-sent_>=repeat)){sent_=now;send(flight_);}
+ }
+};
+// The guest that claims a hit stands on foot near that person right now.
+template<class Peers> bool world_hit_in_reach(const Peers& peers,uint64_t guest,Pose target,Clock::time_point now){
+ if(!guest||!valid(target))return false;
+ for(const auto& r:peers)if(r.id==guest&&now>=r.seen&&now-r.seen<std::chrono::milliseconds(750)&&valid(r.goal)&&!r.goal.car){const float dx=r.goal.x-target.x,dy=r.goal.y-target.y,dz=r.goal.z-target.z;return dx*dx+dy*dy+dz*dz<=60.f*60.f;}
+ return false;
+}
+// Host side: every report is tried at most once, repeats get the same answer.
+class HostWorldHits {
+ struct Done {WorldHit hit;uint8_t result=0;};std::vector<Done> done_;
+public:
+ template<class Apply,class Answer> void tick(bool allowed,uint64_t own,const HostStoryState& host,const std::vector<WorldHit>& reports,Apply apply,Answer answer){
+  if(!allowed||!own||host.id!=own||host.active)return; // unanswered: the guest gives up by itself
+  for(const auto& r:reports){
+   if(!valid_world_hit(r)||r.result||r.host!=own||r.epoch!=host.epoch)continue;
+   auto it=std::find_if(done_.begin(),done_.end(),[&](const Done& d){return d.hit.guest==r.guest;});
+   if(it==done_.end()){if(done_.size()>=16)done_.erase(done_.begin());done_.push_back({});it=done_.end()-1;}
+   if(it->hit!=r){
+    if(it->hit.epoch==r.epoch&&it->hit.seq&&int32_t(r.seq-it->hit.seq)<=0)continue; // an older or altered one
+    it->hit=r;it->result=2;it->result=apply(r)?1:2;
+   }
+   auto a=r;a.result=it->result;answer(a);
+  }
+ }
+};
+
 // Actual script-owned ephemeral DRAW_CHECKPOINT, not a progression command.
 inline bool mission_checkpoints_enabled(){const char* v=std::getenv("LLMP_SYNC_MISSION_CHECKPOINTS");return v&&std::strcmp(v,"1")==0;}
 inline constexpr size_t mission_checkpoint_header=32,mission_checkpoint_record=20,mission_checkpoint_cap=6;
@@ -2961,6 +3054,7 @@ class Client {
  MissionCoordinateSnapshot host_coordinates{};MissionCoordinateAgeRequest coordinate_age_request{};uint32_t coordinate_seq=0;Clock::time_point coordinate_sent{};
  MissionCheckpointSnapshot host_checkpoints{};uint32_t checkpoint_seq=0;Clock::time_point checkpoint_sent{};
  EnvironmentState host_environment{};uint32_t environment_seq=0;uint16_t environment_nonce_=0;bool environment_published=false;
+ std::vector<WorldHit> world_hits_;std::optional<WorldHit> world_hit_receipt_;
  CrimeInbox crimes_;std::optional<CrimeReceipt> crime_receipt_;
  HostWantedObservation observed_wanted{};uint32_t wanted_seq=0;Clock::time_point wanted_sent{};bool wanted_published=false;
  struct LocalTrack {uint64_t id=0;uint8_t kind=0,missed=0;uint32_t handle=0;bool seen=false;WorldEntity last{};};
@@ -3064,6 +3158,11 @@ class Client {
  }
  // Shared law: reports heard by the host since the last frame, the guest's
  // newest receipt, and both ways out.
+ std::vector<WorldHit> take_world_hits(){return std::exchange(world_hits_,{});}
+ std::optional<WorldHit> world_hit_receipt()const{return world_hit_receipt_;}
+ bool relay_carries_world_hits(Clock::time_point now)const{return vehicle_identity_ready(now)&&(relay_features_&2u);}
+ void send_world_hit(const WorldHit& h,Clock::time_point now){if(fd==invalid||!connected(now)||!valid_world_hit(h)||h.guest!=own||h.result)return;const auto b=world_hit_report(h);(void)send(fd,reinterpret_cast<const char*>(b.data()),static_cast<int>(b.size()),0);}
+ void answer_world_hit(const WorldHit& h,Clock::time_point now){if(fd==invalid||!connected(now)||!valid_world_hit(h)||h.host!=own||!h.result)return;const auto b=world_hit_packet("LLWHAK00",h);(void)send(fd,reinterpret_cast<const char*>(b.data()),static_cast<int>(b.size()),0);}
  std::vector<CrimeReport> take_crimes(){return crimes_.take();}
  std::optional<CrimeReceipt> crime_receipt()const{return crime_receipt_;}
  void send_crime(const CrimeReport& c,Clock::time_point now){if(fd==invalid||!connected(now)||!valid_crime(c)||c.guest!=own)return;const auto b=crime_report_packet(c);(void)send(fd,reinterpret_cast<const char*>(b.data()),static_cast<int>(b.size()),0);}
@@ -3362,7 +3461,7 @@ class Client {
   }
   chat_.reset();social_.reset();
   kicked_=false;kick_pending_={};kick_confirmed_={};kick_sent_=kick_confirmed_at_={};kick_sequence_=0;
-  own=0;seq=ack_seq=world_seq=story_seq=0;sent=attempt=ack=world_sent=nickname_sent=mission_sent=waypoint_sent=environment_sent=environment_requested={};host_environment={};environment_seq=0;environment_nonce_=0;environment_published=false;observed_wanted={};wanted_seq=0;wanted_sent={};wanted_published=false;modules_={};modules_seq=0;modules_sent={};cargo_handle_=cargo_model_=cargo_generation_=cargo_sent_seq_=0;cargo_announced_=false;taxi_generation_.reset();taxi_sent_seq_=0;human_previous_={};human_sent_seq_=0;acl_={};acl_write_={};acl_seq=0;acl_sent={};host_story={};story_samples_={};relay_incarnation_={};host_world_={};host_world_regions_={};host_seat_rosters_={};host_seats_out_.clear();vehicle_identity_={};vehicle_identity_asked_={};relay_features_=0;crimes_.clear();crime_receipt_.reset();host_world_receipts_={};host_world_acked_={};host_world_ack_seq_=0;host_cars_={};snapshot_batch_.clear();complete_snapshots_={};host_world_bindings_={};host_world_request_=host_world_upload_seq_=0;host_world_polled_=host_world_uploaded_={};host_mission_candidate={};result_candidate_witness={};mission_seq=0;host_mission_cue={};cue_seq=0;cue_sent={};host_waypoint={};waypoint_seq=0;host_route={};route_age_request={};route_seq=0;route_sent={};host_coordinates={};coordinate_age_request={};coordinate_seq=0;coordinate_sent={};host_checkpoints={};checkpoint_seq=0;checkpoint_sent={};host_result={};result_sent={};verified_result_epoch_sent_=verified_result_seq_sent_=0;host_actors={};actor_age_request={};actors_sent={};actors_seq=0;reset_hits();host_scene_camera={};scene_camera_age_request={};scene_camera_seq=0;scene_camera_sent={};peers={};world_map.clear();snapshot_window={};parked_appearance_cap_seen={};parked_appearance_cap_batch=false;world_entities.clear();local_tracks.clear();local_entity_sequence=1;acknowledged={};acknowledged_at=seat_revoked_at={};history={};rtt=-1;
+  world_hits_.clear();world_hit_receipt_.reset();own=0;seq=ack_seq=world_seq=story_seq=0;sent=attempt=ack=world_sent=nickname_sent=mission_sent=waypoint_sent=environment_sent=environment_requested={};host_environment={};environment_seq=0;environment_nonce_=0;environment_published=false;observed_wanted={};wanted_seq=0;wanted_sent={};wanted_published=false;modules_={};modules_seq=0;modules_sent={};cargo_handle_=cargo_model_=cargo_generation_=cargo_sent_seq_=0;cargo_announced_=false;taxi_generation_.reset();taxi_sent_seq_=0;human_previous_={};human_sent_seq_=0;acl_={};acl_write_={};acl_seq=0;acl_sent={};host_story={};story_samples_={};relay_incarnation_={};host_world_={};host_world_regions_={};host_seat_rosters_={};host_seats_out_.clear();vehicle_identity_={};vehicle_identity_asked_={};relay_features_=0;crimes_.clear();crime_receipt_.reset();host_world_receipts_={};host_world_acked_={};host_world_ack_seq_=0;host_cars_={};snapshot_batch_.clear();complete_snapshots_={};host_world_bindings_={};host_world_request_=host_world_upload_seq_=0;host_world_polled_=host_world_uploaded_={};host_mission_candidate={};result_candidate_witness={};mission_seq=0;host_mission_cue={};cue_seq=0;cue_sent={};host_waypoint={};waypoint_seq=0;host_route={};route_age_request={};route_seq=0;route_sent={};host_coordinates={};coordinate_age_request={};coordinate_seq=0;coordinate_sent={};host_checkpoints={};checkpoint_seq=0;checkpoint_sent={};host_result={};result_sent={};verified_result_epoch_sent_=verified_result_seq_sent_=0;host_actors={};actor_age_request={};actors_sent={};actors_seq=0;reset_hits();host_scene_camera={};scene_camera_age_request={};scene_camera_seq=0;scene_camera_sent={};peers={};world_map.clear();snapshot_window={};parked_appearance_cap_seen={};parked_appearance_cap_batch=false;world_entities.clear();local_tracks.clear();local_entity_sequence=1;acknowledged={};acknowledged_at=seat_revoked_at={};history={};rtt=-1;
  }
  Client()=default;Client(const Client&)=delete;Client& operator=(const Client&)=delete;
  ~Client(){if(fd!=invalid)close_socket(fd);
@@ -3654,6 +3753,12 @@ public:
     if(parse_crime(data.data(),size_t(n),"LLPCDN00",c)&&c.host==own&&h.id==own&&c.epoch==h.epoch){
      crimes_.accept(c);
     }else if(parse_crime(data.data(),size_t(n),"LLPCRC00",c)&&c.guest==own&&h.id==c.host&&c.epoch==h.epoch)accept_crime_receipt(crime_receipt_,c,now);
+    continue;
+   }
+   if(n==static_cast<decltype(n)>(world_hit_down_size)&&!std::memcmp(data.data(),"LLWH",4)){
+    WorldHit h{};const auto s=story(now);if(!connected(now)||!world_damage_enabled()||s.active)continue;
+    if(parse_world_hit(data.data(),size_t(n),"LLWHDN00",h)&&!h.result&&h.host==own&&s.id==own&&h.epoch==s.epoch){if(world_hits_.size()<32)world_hits_.push_back(h);}
+    else if(parse_world_hit(data.data(),size_t(n),"LLWHRC00",h)&&h.result&&h.guest==own&&h.host==s.id&&h.epoch==s.epoch)world_hit_receipt_=h;
     continue;
    }
    if(n==28&&!std::memcmp(data.data(),"LLV2CAPS",8)){

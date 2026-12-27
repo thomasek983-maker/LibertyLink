@@ -1494,6 +1494,23 @@ void llmp_native_tick() {
         }
         const auto p=windows_ambient_sample_pose(car,true);e.x=p.x;e.y=p.y;e.z=p.z;e.heading=p.h;e.vx=e.vy=e.vz=0;return HostRead::Eligible;
       },[&](uint8_t kind,const EntityPoolCut& c){return (kind==WorldPed?host_ped_pool:host_car_pool).unchanged(windows_guest_read,c);});
+      if(world_damage_enabled()){
+        static HostWorldHits host_world_hits;const auto host_state=client.story(now);const auto reports=client.take_world_hits();
+        bool hit_ready=host_world_scope&&LLMPMiniAccess(false,me)==MiniAccess::Ready;for(uint32_t hash:{0x46531797u,0x0A3D60CEu,0x2B5C06E6u,0x71184DA3u,0x6A6B4F18u,0x05801768u,0x37C85316u,0x4B6C2256u,0x6045426Eu})if(!n::handler(hash)){hit_ready=false;break;}
+        host_world_hits.tick(hit_ready,client.identity(),host_state,reports,[&](const WorldHit& hit)->bool{
+          const auto person=host_world.published_ped(hit.entity);if(!person||!person->handle||person->model!=hit.model||person->handle==uint32_t(me))return false;const uint32_t h=person->handle;
+          // The same pool member, a living ordinary pedestrian of this host.
+          auto same=[&](bool alive){const auto cut=host_ped_pool.memory_cut(windows_guest_read,uint32_t(me));if(!cut.complete()||!cut.contains(h)||known_ped(h)||!n::DoesCharExist(n::Ped(h)))return false;
+            uint32_t model=0;n::invoke(0x0A3D60CEu,h,&model);if(model!=hit.model||n::invoke<bool>(0x37C85316u,h)||n::invoke<bool>(0x05801768u,h)||n::IsCharInAnyCar(h)||(alive&&n::IsCharDead(h)))return false;return host_ped_pool.unchanged(windows_guest_read,cut);};
+          if(!same(true))return false;
+          const float nan=std::nanf("");n::Vector3 v{nan,nan,nan};n::invoke(0x2B5C06E6u,h,&v.x,&v.y,&v.z);
+          if(!world_hit_in_reach(client.peers,hit.guest,{v.x,v.y,v.z,0},now))return false;
+          auto health=[&]{uint32_t value=0xffffffffu;n::invoke(0x4B6C2256u,h,&value);return value;};
+          const uint32_t before=health();if(!before||before>65535u||!same(true))return false;
+          n::invoke(0x6045426Eu,h,uint32_t(hit.damage),true);if(!same(false))return false;
+          const uint32_t after=health();return n::IsCharDead(h)||after<before;
+        },[&](const WorldHit& h){client.answer_world_hit(h,now);});
+      }
       static Clock::time_point host_world_notice{};static HostCut host_world_noted=HostCut::Idle;
       if(result!=host_world_noted||host_world_notice==Clock::time_point{}||now<host_world_notice||now-host_world_notice>=std::chrono::seconds(5)){
         host_world_notice=now;host_world_noted=result;const auto& st=host_world.stats();
@@ -2027,6 +2044,16 @@ void llmp_native_tick() {
     return {EntityPoolReader::identity(cut),h,model,at,mission};
   };
   const auto read_guest_ped=[&](uint32_t h,uint32_t model){return guest_ped_proof(h,model,guest_ped_cut());};
+  static GuestWorldHits guest_world_hits;
+  bool world_targets=world_damage_enabled()&&ambient_ped_guest&&ambient_ped_motion_safe&&client.relay_carries_world_hits(now)&&guest_ped_active_ready();
+  if(world_targets)for(uint32_t hash:{0x4B6C2256u,0x575E2880u,0x440D0A91u,0x1DD624A0u,0x0AB9317Bu})if(!n::handler(hash)){world_targets=false;break;}
+  const auto forget_world_hit=[&](uint32_t h){n::ClearCharLastDamageEntity(h);};
+  guest_world_hits.inspect(world_targets,now,[&](uint32_t h,uint32_t model)->std::optional<GuestWorldHits::Seen>{
+    const auto cut=guest_ped_cut();if(!cut.complete()||!cut.contains(h)||!ambient_peds.uses(h)||!current_ped_model(h,model))return std::nullopt;
+    GuestWorldHits::Seen seen;uint32_t health=0xffffffffu;n::invoke(0x4B6C2256u,h,&health);seen.health=health;seen.dead=n::IsCharDead(h);seen.mine=n::HasCharBeenDamagedByChar(h,me);
+    if(!current_ped_model(h,model)||!guest_ped_pool.unchanged(windows_guest_read,cut))return std::nullopt;return seen;
+  },forget_world_hit);
+  if(world_damage_enabled())guest_world_hits.pump(client.identity(),parked_story,client.world_hit_receipt(),now,[&](const WorldHit& h){client.send_world_hit(h,now);});
   ambient_peds.tick(ambient_ped_guest&&guest_ped_active_ready(),parked_story.id,client.world_entities,now,
     [&](const WorldEntity& e)->AmbientPedAllocation{
       if(!guest_ped_active_ready()||!ordinary_ped_model_allowed(e.model)||!n::IsModelInCdimage(e.model)||!n::IsThisModelAPed(e.model))return {};
@@ -2036,7 +2063,9 @@ void llmp_native_tick() {
       n::Ped h=0;n::invoke(0x4A673763,n::kPedTypeCivMale,e.model,e.x,e.y,e.z,&h,replica_register_with_gta_network);n::MarkModelAsNoLongerNeeded(e.model);if(!h)return {};
       const auto after=guest_ped_cut();AmbientPedWitness witness;
       if(ambient_peds.uses(h)||!witness.allocate(e.id,before,after,guest_ped_proof(h,e.model,after),{e.x,e.y,e.z,e.heading},now))return {uint32_t(h),true,witness};
-      n::SetBlockingOfNonTemporaryEvents(h,true);n::FreezeCharPosition(h,true);n::SetCharCollision(h,false);n::SetCharInvincible(h,true);
+      n::SetBlockingOfNonTemporaryEvents(h,true);n::FreezeCharPosition(h,true);
+      if(world_targets){n::SetCharHealth(h,world_target_health);n::invoke(0x440D0A91u,h,true);n::ClearCharLastDamageEntity(h);n::SetCharCollision(h,true);n::SetCharInvincible(h,false);}
+      else{n::SetCharCollision(h,false);n::SetCharInvincible(h,true);}
       if(!witness.matches(read_guest_ped(h,e.model),now))return {uint32_t(h),true,witness};
       return {uint32_t(h),false,witness};
     },
@@ -2053,7 +2082,12 @@ void llmp_native_tick() {
         [&](Pose p){n::SetCharCoordinatesNoOffset(h,{p.x,p.y,p.z});});
       const auto readback=read_guest_ped(h,e.model);if(!witness.moved(e.id,readback,{e.x,e.y,e.z,e.heading},now))return false;
       const float dx=readback.at.x-e.x,dy=readback.at.y-e.y,dz=readback.at.z-e.z;const bool placed=dx*dx+dy*dy+dz*dz<=9.f;
-      if(placed&&ambient_ped_motion_safe&&n::handler(0x4B6C2256u)&&n::handler(0x575E2880u)){
+      if(placed&&world_targets){
+        // A target's own health is only a gauge; the host's says who lives.
+        n::SetCharCollision(h,true);n::SetCharInvincible(h,false);uint32_t gauge=0xffffffffu;n::invoke(0x4B6C2256u,h,&gauge);
+        guest_world_hits.placed(e.id,h,e.model,gauge,now,[&]{forget_world_hit(h);},[&](uint32_t health){n::SetCharHealth(h,health);});
+      }else if(placed&&ambient_ped_motion_safe&&n::handler(0x4B6C2256u)&&n::handler(0x575E2880u)){
+        if(world_damage_enabled()){n::SetCharCollision(h,false);n::SetCharInvincible(h,true);}
         witness.health(e.id,client.host_ped_health(e.id,e.model,now),now,[&](){return witness.matches(read_guest_ped(h,e.model),now);},
           [&](){uint32_t health=0xffffffffu;n::invoke(0x4B6C2256u,h,&health);return health;},[&](uint32_t health){n::SetCharHealth(h,health);});
       }

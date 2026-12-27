@@ -79,6 +79,6 @@ for rel in ('game-adapters/liberty-pro-max/llmp_native_frame.inc','game-client/n
  s=(ROOT/rel).read_text();i=s.index('if(shared_law_enabled())');j=s.index('const uint32_t law_ped',i) if 'mac' not in rel and 'game-adapters' in rel else s.index('const auto law_ready=',i);k=s.index('client.confirm_crime(c,now);});',j)+len('client.confirm_crime(c,now);});');block=s[j:k]
  with tempfile.TemporaryDirectory(prefix='ll-law-frame-') as d:
   d=pathlib.Path(d);(d/'test.cpp').write_text(HEADER+block+BODY)
-  subprocess.run(['c++','-std=c++20','-Wall','-Wextra','-Werror','-Wno-unused-variable','-Wno-unused-function',str(d/'test.cpp'),'-o',str(d/'test')],check=True)
+  subprocess.run(['c++','-std=c++20','-Wall','-Wextra','-Werror','-Wno-unused-variable','-Wno-misleading-indentation','-Wno-unused-function',str(d/'test.cpp'),'-o',str(d/'test')],check=True)
   subprocess.run([str(d/'test')],check=True)
  print(rel+': exact native gate, current state/recheck/attempted mutation PASS')

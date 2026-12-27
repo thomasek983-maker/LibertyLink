@@ -41,7 +41,7 @@ func extensionFeaturesPacket(query []byte) []byte {
 	b := make([]byte, 28)
 	copy(b, extensionFeatures)
 	copy(b[8:24], query[8:24])
-	binary.BigEndian.PutUint32(b[24:], relayEmergencyVehicles)
+	binary.BigEndian.PutUint32(b[24:], relayEmergencyVehicles|relayWorldHits)
 	return b
 }
 

@@ -76,6 +76,10 @@ public:
   for(const auto& t:tracks_)if(id&&t.second.id==id&&(t.first>>32)==WorldVehicle)return Published{uint32_t(t.first),t.second.model};
   return std::nullopt;
  }
+ std::optional<Published> published_ped(uint64_t id)const{
+  for(const auto& t:tracks_)if(id&&t.second.id==id&&(t.first>>32)==WorldPed&&!t.second.terminal)return Published{uint32_t(t.first),t.second.model};
+  return std::nullopt;
+ }
  // Driver natively queried only after the ped pool generation belongs to this cut.
  bool driver_member(uint32_t ped)const{return ped&&std::binary_search(driver_members_.begin(),driver_members_.end(),ped);}
  // Called by read_entity() for a moving vehicle: its proven ordinary driver.

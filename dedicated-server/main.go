@@ -48,6 +48,7 @@ type nativePeer struct {
  // stated), whether that peer speaks LLN3UP01, and its last capability query.
  instance uint32
  crime crimeState // newest report for the shared law
+ worldHit worldHitState // newest hit on one of the host's people
  identified bool
  extensionsSeen time.Time
 }
@@ -609,6 +610,14 @@ func nativeServeCount(c *net.UDPConn,count *atomic.Int32)error{
    if !valid||!registered||p.id!=sample.id||now.Sub(p.seen)>nativeTTL{continue}
    _=applyMissionCue(&missionCue,hostStory,p,sample,now)
    _,_=c.WriteToUDP(missionCuePacket(missionCue),a)
+   continue
+  }
+  if n==worldHitUpSize&&string(buf[:8])==worldHitUp{
+   if v,valid:=parseWorldHitUp(buf[:n]);valid{if h,v,ok:=reportWorldHit(peers,hostStory,world,a.String(),v,now);ok{_,_=c.WriteToUDP(worldHitPacket(worldHitDown,v),h.address)}}
+   continue
+  }
+  if n==worldHitDownSize&&string(buf[:8])==worldHitAck{
+   if v,valid:=parseWorldHitAck(buf[:n]);valid{if g,ok:=confirmWorldHit(peers,hostStory,a.String(),v,now);ok{_,_=c.WriteToUDP(worldHitPacket(worldHitReceipt,v),g.address)}}
    continue
   }
   if n==crimeUpSize&&string(buf[:8])==crimeUp{
