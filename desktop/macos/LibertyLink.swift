@@ -292,7 +292,7 @@ struct NetworkDiagnostic: Decodable {
         return nickname.utf8.allSatisfy { (65...90).contains($0) || (97...122).contains($0) || (48...57).contains($0) || [32,45,95].contains($0) }
     }
     // Shared-world test: the fixed list the Windows launcher writes, as environment.
-    static let sharedWorldSwitches = ["LLMP_SYNC_ENVIRONMENT","LLMP_SYNC_WEATHER_TEST","LLMP_SYNC_HOST_WORLD","LLMP_SYNC_AMBIENT_PEDS","LLMP_SYNC_AMBIENT_VEHICLES","LLMP_SYNC_MOVING_TRAFFIC","LLMP_SYNC_MOVING_TRAFFIC_VISUAL_TEST","LLMP_SYNC_THIN_GUEST_POPULATION","LLMP_SYNC_TAKE_HOST_CARS"]
+    static let sharedWorldSwitches = ["LLMP_SYNC_ENVIRONMENT","LLMP_SYNC_WEATHER_TEST","LLMP_SYNC_HOST_WORLD","LLMP_SYNC_AMBIENT_PEDS","LLMP_SYNC_AMBIENT_VEHICLES","LLMP_SYNC_MOVING_TRAFFIC","LLMP_SYNC_MOVING_TRAFFIC_VISUAL_TEST"]
     @Published var sharedWorldTest = UserDefaults.standard.object(forKey: "sharedWorldTest") as? Bool ?? true {
         didSet { UserDefaults.standard.set(sharedWorldTest, forKey: "sharedWorldTest") }
     }

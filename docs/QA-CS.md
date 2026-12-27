@@ -26,7 +26,7 @@ Sdílený svět je teď zapnutý sám u obou hráčů. Nic se nepíše do soubor
 2. Zůstaňte u sebe do 45 metrů, venku a mimo misi. Dál od sebe si hra hosta zase vytváří
    vlastní dopravu.
 3. V F10 → Relace přečtěte oba řádek **Sdílený svět**. Hostitel má mít
-   „posílám X lidí, Y aut“, host „zobrazeno X z Y, vlastní doprava stop“.
+   „posílám X lidí, Y aut“, host „zobrazeno X z Y, vlastní doprava běží“. Vlastní lidé a auta hosta zatím zůstávají navíc, to je v této verzi schválně.
    Cokoli jiného si opište: říká, co chybí.
 4. Každý ujede asi 1 km v autě, které si sám vybere. Druhý sleduje, jestli
    auto jede plynule, jestli v něm řidič sedí a jestli z něj vystoupí.

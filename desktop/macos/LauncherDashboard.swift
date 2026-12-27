@@ -825,7 +825,7 @@ private struct DashboardStaticFieldReadout: View {
                 }
                 LibertyCard(title: cz ? "SDÍLENÝ SVĚT (TEST)" : "SHARED WORLD (TEST)") {
                     Toggle(cz ? "Zapnout sdílený svět hostitele" : "Use the host's shared world", isOn: $model.sharedWorldTest).tint(Color.llGold)
-                    Text(cz ? "Lidé a auta jsou od hostitele, F12 u zaparkovaného auta ho převezme. Nechte zapnuté u obou hráčů; F10 ukáže, co se opravdu sdílí." : "People and cars come from the host; F12 beside a parked car takes it. Keep it on for both players; F10 shows what is really shared.")
+                    Text(cz ? "Přidá do hry lidi a auta hostitele. Tvoje vlastní zatím zůstávají. Nechte zapnuté u obou hráčů; F10 ukáže, co se opravdu sdílí." : "Adds the host's people and cars. Your own still stay for now. Keep it on for both players; F10 shows what is really shared.")
                         .font(.system(size: 10)).foregroundStyle(Color.llMuted)
                 }
                 LibertyCard(title: cz ? "PŘÍBĚH A ULOŽENÉ POZICE" : "STORY & SAVES") {

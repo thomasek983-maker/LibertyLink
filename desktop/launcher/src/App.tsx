@@ -604,7 +604,7 @@ function App() {
                 <Field label={tr("NICKNAME","PŘEZDÍVKA")}><input value={settings.nickname} maxLength={24} onChange={e => patch({ nickname: e.target.value })} /></Field>
                 <Field label={tr("LANGUAGE","JAZYK")}><select value={settings.language} onChange={e => patch({ language: e.target.value })}><option value="cs">Čeština</option><option value="en">English</option></select></Field>
                 <ToggleRow title={tr("Reduced motion","Omezení animací")} detail={tr("Reduce animated transitions and movement.","Omez animované přechody a pohyb.")} value={settings.reducedMotion} onChange={value => patch({ reducedMotion: value })} />
-                <ToggleRow title={tr("Shared world (test)","Sdílený svět (test)")} detail={tr("People and cars come from the host. Keep it on for both players; F10 shows what is really shared.","Lidé a auta jsou od hostitele. Nechte zapnuté u obou hráčů; F10 ukáže, co se opravdu sdílí.")} value={settings.sharedWorldTest !== false} onChange={value => patch({ sharedWorldTest: value })} />
+                <ToggleRow title={tr("Shared world (test)","Sdílený svět (test)")} detail={tr("Adds the host's people and cars; your own still stay for now. Keep it on for both players; F10 shows what is really shared.","Přidá do hry lidi a auta hostitele, vlastní zatím zůstávají. Nechte zapnuté u obou hráčů; F10 ukáže, co se opravdu sdílí.")} value={settings.sharedWorldTest !== false} onChange={value => patch({ sharedWorldTest: value })} />
               </Panel>
               <Panel>
                 <PanelTitle title={tr("NETWORK DEFAULTS","VÝCHOZÍ SÍŤ")} detail={tr("CONNECTION PREFERENCES","PŘEDVOLBY PŘIPOJENÍ")} />

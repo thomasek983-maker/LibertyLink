@@ -239,13 +239,16 @@ internal static class GameInstall
     // The shared-world test choice of the launcher. The game module accepts only
     // this fixed list; without the file the shared world stays off.
     internal const string SharedWorldPath = "plugins/llmp-qa.txt";
-    internal const string SharedWorldSwitches = "LLMP_SYNC_ENVIRONMENT=1\r\nLLMP_SYNC_WEATHER_TEST=1\r\nLLMP_SYNC_HOST_WORLD=1\r\nLLMP_SYNC_AMBIENT_PEDS=1\r\nLLMP_SYNC_AMBIENT_VEHICLES=1\r\nLLMP_SYNC_MOVING_TRAFFIC=1\r\nLLMP_SYNC_MOVING_TRAFFIC_VISUAL_TEST=1\r\nLLMP_SYNC_THIN_GUEST_POPULATION=1\r\nLLMP_SYNC_TAKE_HOST_CARS=1\r\nLLMP_WINDOWS_REPLICA_MODE=full\r\n";
+    internal const string SharedWorldSwitches = "LLMP_SYNC_ENVIRONMENT=1\r\nLLMP_SYNC_WEATHER_TEST=1\r\nLLMP_SYNC_HOST_WORLD=1\r\nLLMP_SYNC_AMBIENT_PEDS=1\r\nLLMP_SYNC_AMBIENT_VEHICLES=1\r\nLLMP_SYNC_MOVING_TRAFFIC=1\r\nLLMP_SYNC_MOVING_TRAFFIC_VISUAL_TEST=1\r\nLLMP_WINDOWS_REPLICA_MODE=full\r\n";
+    // Written by build 01a64225. Ours too: replace it, do not take it for a
+    // hand-made file and keep its two now separate switches on.
+    const string PreviousSharedWorldSwitches = "LLMP_SYNC_ENVIRONMENT=1\r\nLLMP_SYNC_WEATHER_TEST=1\r\nLLMP_SYNC_HOST_WORLD=1\r\nLLMP_SYNC_AMBIENT_PEDS=1\r\nLLMP_SYNC_AMBIENT_VEHICLES=1\r\nLLMP_SYNC_MOVING_TRAFFIC=1\r\nLLMP_SYNC_MOVING_TRAFFIC_VISUAL_TEST=1\r\nLLMP_SYNC_THIN_GUEST_POPULATION=1\r\nLLMP_SYNC_TAKE_HOST_CARS=1\r\nLLMP_WINDOWS_REPLICA_MODE=full\r\n";
     // Returns false if a hand-made file is there: it is left alone, and it decides.
     internal static bool SetSharedWorld(string folder,bool on) {
         folder=Normalize(folder);
         string path=Path.Combine(folder,SharedWorldPath);
         if(Path.Exists(path)) {
-            if(!File.Exists(path)||(File.GetAttributes(path)&FileAttributes.ReparsePoint)!=0||File.ReadAllText(path)!=SharedWorldSwitches) return false;
+            if(!File.Exists(path)||(File.GetAttributes(path)&FileAttributes.ReparsePoint)!=0||File.ReadAllText(path) is not (SharedWorldSwitches or PreviousSharedWorldSwitches)) return false;
             if(!on) File.Delete(path);
             return true;
         }

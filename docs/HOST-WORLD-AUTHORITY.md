@@ -284,7 +284,9 @@ also between two cars of one model.
 
 ## Guest's own population (`LLMP_SYNC_THIN_GUEST_POPULATION=1`)
 
-On in both launchers, but it acts only while every one of these is read in the
+Off by default in both launchers until its proof is reviewed and seen in the
+game; until then a guest sees the host's people and cars in addition to its own.
+It acts only while every one of these is read in the
 same frame: guest in free roam, outdoors, playable, no wanted level; the newest
 committed cut held completely, both categories observed; its region containing
 60 m around the guest (65 m to begin); every member of the cut inside those 60 m

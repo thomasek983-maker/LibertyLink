@@ -1126,6 +1126,32 @@ class AmbientVehicleWitness {
   return identify()&&after.valid()&&after.primary==desired.primary&&after.secondary==desired.secondary&&close_dirt(after.dirt)?ParkedAppearanceEffect::Confirmed:ParkedAppearanceEffect::Unconfirmed;
  }
 };
+// Visible drivers of moving host traffic. The game picks the person; the wire
+// does not name the host's own driver, so this is not presented as identity. A
+// driver belongs to exactly one replica car and goes with it. ops: natives()
+// ready; make(car)->ped seated as its driver or 0; driver(car)->occupant or
+// nullopt when unreadable; ours(ped) exists; drop(ped) deletes it.
+class TrafficDrivers {
+ struct Entry{uint32_t ped=0;Clock::time_point attempt{};};
+ std::unordered_map<uint32_t,Entry> cars_;
+public:
+ bool is(uint32_t car,uint32_t ped)const{const auto it=cars_.find(car);return ped&&it!=cars_.end()&&it->second.ped==ped;}
+ bool uses(uint32_t ped)const{return ped&&std::any_of(cars_.begin(),cars_.end(),[&](const auto& c){return c.second.ped==ped;});}
+ size_t count()const{return size_t(std::count_if(cars_.begin(),cars_.end(),[](const auto& c){return c.second.ped!=0;}));}
+ template<class Ops> void seat(uint32_t car,Clock::time_point now,Ops&& ops){
+  if(!car||!ops.natives())return;auto& e=cars_[car];if(e.ped)return;
+  if(e.attempt!=Clock::time_point{}&&now>=e.attempt&&now-e.attempt<std::chrono::seconds(2))return;
+  e.attempt=now;const auto before=ops.driver(car);if(!before||*before)return;
+  const uint32_t ped=ops.make(car);if(!ped)return;
+  const auto after=ops.driver(car);
+  if(after&&*after==ped)e.ped=ped;else if(ops.ours(ped))ops.drop(ped); // never leave a stray person behind
+ }
+ // Before the car itself is released or deleted.
+ template<class Ops> void leave(uint32_t car,Ops&& ops){
+  const auto it=cars_.find(car);if(it==cars_.end())return;const uint32_t ped=it->second.ped;
+  if(ped){const auto at=ops.driver(car);if(at&&*at==ped&&ops.ours(ped))ops.drop(ped);}cars_.erase(it);
+ }
+};
 template<uint8_t Kind> class AmbientVisuals {
  // verified: in the latest tick the handle passed the identity check and the
  // mover read it back at its record. Held is not applied.

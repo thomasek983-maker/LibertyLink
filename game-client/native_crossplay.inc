@@ -803,7 +803,7 @@ void llmp_native_tick() {
   const auto& config=llmp_native_config();menu.controls(config.bind,menu.target().port,config.request,config.token);
   static bool told=false;
   if(!told){told=true;log::info("LLMP: automatic join armed; waiting for the playable story world");}
-  static GuestPopulation guest_population;static GuestSceneCleaner guest_scene_cleaner;
+  static GuestPopulation guest_population;static TrafficDrivers traffic_drivers;static GuestSceneCleaner guest_scene_cleaner;
   GuestPopulationFrame population_frame{guest_population,[](float density){
     if(!n::available())return false;
     for(uint32_t h:{0x540F2DF7u,0x0AA73A12u,0x073505E0u,0x010C7044u})if(!n::handler(h))return false;
@@ -1306,7 +1306,7 @@ void llmp_native_tick() {
       uint16_t((scan_peds?host_world_peds:0)|(scan_parked?host_world_vehicles:0)):uint16_t(0);
     if(!host_world_scope)host_world.reset();
     else if(host_world.due(now)){
-      auto known_ped=[&](uint32_t h){return ambient_peds.uses(h)||objective_visuals.uses_ped(h)||online_zombie_wave().owns(h)||
+      auto known_ped=[&](uint32_t h){return traffic_drivers.uses(h)||ambient_peds.uses(h)||objective_visuals.uses_ped(h)||online_zombie_wave().owns(h)||
         std::any_of(avatars.begin(),avatars.end(),[&](const auto& a){return uint32_t(a.ped)==h;});};
       auto known_car=[&](uint32_t h){return parked_visuals.uses(h)||objective_visuals.uses_vehicle(h)||
         std::any_of(avatars.begin(),avatars.end(),[&](const auto& a){return uint32_t(a.car)==h;});};
@@ -1364,7 +1364,7 @@ void llmp_native_tick() {
     if(!ambient_authorized){ambient_out.clear();client.forget_local_entities(WorldPed);last_ambient_scan={};}
     if(ambient_scan_due(ambient_authorized,last_ambient_scan,now)){
       last_ambient_scan=now;client.begin_world_scan();std::vector<WorldEntity> found;std::vector<n::Ped> scanned;
-      auto known_ped=[&](uint32_t h){return ambient_peds.uses(h)||objective_visuals.uses_ped(h)||online_zombie_wave().owns(h)||
+      auto known_ped=[&](uint32_t h){return traffic_drivers.uses(h)||ambient_peds.uses(h)||objective_visuals.uses_ped(h)||online_zombie_wave().owns(h)||
         std::any_of(avatars.begin(),avatars.end(),[&](const auto& a){return uint32_t(a.ped)==h;});};
       auto known_car=[&](uint32_t h){return parked_visuals.uses(h)||objective_visuals.uses_vehicle(h)||
         std::any_of(avatars.begin(),avatars.end(),[&](const auto& a){return uint32_t(a.car)==h;});};
@@ -1868,9 +1868,17 @@ void llmp_native_tick() {
     if(n::handler(0x2D432EABu)&&n::handler(0x46803CFAu)){n::invoke(0x2D432EABu,n::Vehicle(h),&p.x,&p.y,&p.z);n::invoke(0x46803CFAu,n::Vehicle(h),&p.h);}
     return p;
   };
+  struct TrafficDriverOps {
+    bool natives()const{for(uint32_t h:{0x31CD5F18u,0x22457083u,0x46531797u})if(!n::handler(h))return false;return true;}
+    std::optional<uint32_t> driver(uint32_t car)const{n::Ped d=-1;n::invoke(0x22457083u,n::Vehicle(car),&d);if(d<0)return std::nullopt;return uint32_t(d);}
+    uint32_t make(uint32_t car)const{n::Ped d=0;n::invoke(0x31CD5F18u,n::Vehicle(car),&d);if(d<=0)return 0;n::SetBlockingOfNonTemporaryEvents(d,true);n::SetCharInvincible(d,true);return uint32_t(d);}
+    bool ours(uint32_t ped)const{return n::DoesCharExist(n::Ped(ped));}
+    void drop(uint32_t ped)const{n::Ped p=n::Ped(ped);n::DeleteChar(p);}
+  } traffic_driver_ops;
   auto parked_vehicle_occupancy=[&](uint32_t h){
     if(!n::handler(0x67A42263u)||!n::handler(0x22457083u)||!n::handler(0x1BDA0DA5u)||!n::DoesVehicleExist(n::Vehicle(h)))return AmbientVehicleOccupancy::Unknown;
     n::Ped occupant=-1;n::invoke(0x22457083u,n::Vehicle(h),&occupant);const auto capacity=raw_seats(n::Vehicle(h));
+    if(traffic_drivers.is(h,uint32_t(occupant)))occupant=0; // our own visible driver
     if(occupant==-1||capacity>8u)return AmbientVehicleOccupancy::Unknown;
     return !occupant&&all_passenger_seats_free(capacity,[&](uint32_t seat){return n::IsCarPassengerSeatFree(n::Vehicle(h),seat);})?AmbientVehicleOccupancy::Empty:AmbientVehicleOccupancy::Occupied;
   };
@@ -1922,12 +1930,15 @@ void llmp_native_tick() {
       if(!still_owned()){witness.abandon();return false;}
       n::SetCarCoordinatesNoOffset(h,{e.x,e.y,e.z});n::invoke(0x75E40528,h,e.heading);
       if(!parked_vehicle_free(h,e.model)){witness.abandon();return false;}
-      return witness.observe_move({e.x,e.y,e.z,e.heading},parked_vehicle_position(h)); // credited only with readback at the record
+      const bool here=witness.observe_move({e.x,e.y,e.z,e.heading},parked_vehicle_position(h));
+      if(here&&moving_traffic_record(e))traffic_drivers.seat(h,now,traffic_driver_ops);
+      return here; // credited only with readback at the record
     },
     [&](uint32_t h,uint32_t model,const AmbientVehicleWitness& witness){
       if(!parked_vehicle_identity(h,model)||!witness.matches(parked_vehicle_position(h))||!parked_vehicle_identity(h,model))return;
       const auto occupancy=parked_vehicle_occupancy(h);if(occupancy==AmbientVehicleOccupancy::Unknown||!parked_vehicle_identity(h,model))return;
       if(occupancy==AmbientVehicleOccupancy::Occupied){n::FreezeCarPosition(h,false);n::SetCarCollision(h,true);n::SetCarCanBeDamaged(h,true);return;}
+      traffic_drivers.leave(h,traffic_driver_ops);
       if(!parked_vehicle_free(h,model)||!witness.matches(parked_vehicle_position(h)))return;
       n::Vehicle handle=static_cast<n::Vehicle>(h);n::DeleteCar(handle);
     });
@@ -1942,7 +1953,7 @@ void llmp_native_tick() {
    if(n::handler(0x12AA6D71u)){uint32_t level=0xffffffffu;n::invoke(0x12AA6D71u,player,&level);proof.wanted_clear=level==0;}
    const bool wanted=guest_population.wanted(proof,now);host_scene_complete=wanted&&guest_population.complete(proof);
    population_frame.want=guest_population_enabled()&&wanted;}
-  const auto replica_ped=[&](uint32_t h){return ambient_peds.uses(h)||objective_visuals.uses_ped(h)||online_zombie_wave().owns(h)||std::any_of(avatars.begin(),avatars.end(),[&](const auto& a){return uint32_t(a.ped)==h;});};
+  const auto replica_ped=[&](uint32_t h){return traffic_drivers.uses(h)||ambient_peds.uses(h)||objective_visuals.uses_ped(h)||online_zombie_wave().owns(h)||std::any_of(avatars.begin(),avatars.end(),[&](const auto& a){return uint32_t(a.ped)==h;});};
   const auto replica_car=[&](uint32_t h){return parked_visuals.uses(h)||objective_visuals.uses_vehicle(h)||std::any_of(avatars.begin(),avatars.end(),[&](const auto& a){return uint32_t(a.car)==h;});};
   struct Known {decltype(replica_ped)& ped;decltype(replica_car)& car;} known_replica{replica_ped,replica_car};
   struct SceneOps {decltype(known_replica)& replica;n::Ped me;n::Vehicle local;
