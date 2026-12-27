@@ -1290,11 +1290,29 @@ void llmp_native_tick() {
     }
     if(shared_law_enabled()){
       static GuestLaw guest_law;static HostLaw host_law;
-      bool law_natives=native_ready;for(uint32_t h:{0x12AA6D71u,0x60C80EC9u,0x705A6ED9u,0x205622ACu,0x2BC64736u})if(!n::handler(h)){law_natives=false;break;}
-      const bool law=allowed&&law_natives&&!n::invoke<bool>(0x2BC64736u);std::optional<uint8_t> stars;
-      if(law){uint32_t level=0xffffffffu;n::invoke(0x12AA6D71u,player,&level);if(valid_wanted_level(level))stars=uint8_t(level);}
-      guest_law.tick(law,client.identity(),story,stars,client.crime_receipt(),now,[&](const CrimeReport& c){client.send_crime(c,now);},[&]{n::invoke(0x205622ACu,player);});
-      host_law.tick(law,client.identity(),story,stars,client.take_crimes(),now,[&](uint8_t level){n::invoke(0x60C80EC9u,player,uint32_t(level));n::invoke(0x705A6ED9u,player);},[&](const CrimeReport& c){client.confirm_crime(c,now);});
+      const auto law_ready=[&](){
+        if(!allowed||!participation_ready||!guest_cleanup_ready||guest_interior!=0||!me||!menu.active()||menu.open()||trainer.shown||f4||mini.open()||f3||minigame_active()||!environment_module_clear(modules)||scene_camera_observation().local_scene())return false;
+        const auto at=Clock::now();const auto current=client.story(at);
+        if(!client.connected(at)||!client.identity()||!story.id||current.id!=story.id||current.epoch!=story.epoch||current.active||!current.epoch||current.seen==Clock::time_point{}||at<current.seen||at-current.seen>=std::chrono::seconds(3)||!environment_module_clear(client.modules(at)))return false;
+        for(uint32_t h:{0x62E319C6u,0x12AA6D71u,0x60C80EC9u,0x705A6ED9u,0x205622ACu,0x2BC64736u,0x511454A9u,0x46531797u,0x08274BA4u,0x12AE0E27u,0x6A6B4F18u,0x30CD2F1Fu,0x028227F7u,0x59EE3A11u,interior_scene,0x6C4568A7u,0x5DE43980u,0x4ECE1AD2u})if(!n::handler(h))return false;
+        if(n::GetPlayerId()!=player||n::GetPlayerChar(player)!=me||!n::DoesCharExist(me)||!n::IsPlayerPlaying(player)||n::IsPlayerDead(player)||n::IsCharDead(me)||!n::invoke<bool>(0x30CD2F1Fu,player)||n::invoke<bool>(0x2BC64736u)||n::invoke<bool>(0x59EE3A11u)||n::invoke<bool>(interior_scene)||n::invoke<bool>(0x6C4568A7u)||(n::invoke<bool>(0x5DE43980u)&&!n::invoke<bool>(0x4ECE1AD2u)))return false;
+        uint32_t interior=0xffffffffu;n::invoke(0x028227F7u,me,&interior);return interior==0&&n::GetPlayerChar(player)==me&&n::DoesCharExist(me);
+      };
+      const auto read_law_stars=[&]()->std::optional<uint8_t>{if(!law_ready())return std::nullopt;uint32_t level=0xffffffffu;n::invoke(0x12AA6D71u,player,&level);if(!valid_wanted_level(level)||!law_ready())return std::nullopt;return uint8_t(level);};
+      const auto guest_law_near=[&](){
+          if(!law_ready()||story.id==client.identity())return false;
+          if(!n::handler(0x2B5C06E6u))return false;
+        const float nan=std::nanf("");Pose local{nan,nan,nan,0};n::invoke(0x2B5C06E6u,me,&local.x,&local.y,&local.z);
+          const auto at=Clock::now();const auto current=client.story(at);
+          if(!valid(local)||!client.connected(at)||current.id!=story.id||current.epoch!=story.epoch||current.active)return false;
+          const Remote* host=nullptr;for(const auto& r:client.peers)if(r.id==current.id){if(host)return false;host=&r;}
+          if(!host||!valid(host->goal)||!remote_pose_fresh(host->seen,at))return false;
+          const double dx=double(local.x)-host->goal.x,dy=double(local.y)-host->goal.y,dz=double(local.z)-host->goal.z;
+          return dx*dx+dy*dy+dz*dz<=150.0*150.0;
+        };
+      const auto stars=read_law_stars();const bool law=stars.has_value();
+      guest_law.tick(law,client.identity(),story,stars,client.crime_receipt(),now,[&](const CrimeReport& c){if(guest_law_near())client.send_crime(c,now);},[&]()->bool{const auto current=read_law_stars();if(!current||current!=stars||!*current||!guest_law_near())return false;n::invoke(0x205622ACu,player);return true;});
+      host_law.tick(law,client.identity(),story,stars,client.take_crimes(),now,[&](uint8_t level)->bool{const auto current=read_law_stars();if(!current||*current>=level||!valid_wanted_level(level))return false;n::invoke(0x60C80EC9u,player,uint32_t(level));if(law_ready())n::invoke(0x705A6ED9u,player);return true;},[&](const CrimeReport& c){const auto current=read_law_stars();if(current&&*current>=c.level)client.confirm_crime(c,now);});
     }
     if(allowed&&draw_ready&&!menu.open()){
       reset_text_state();draw_host_wanted_hud(client.host_wanted(now),czech_ui(),draw_rect,draw_text);

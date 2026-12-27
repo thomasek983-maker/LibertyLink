@@ -651,11 +651,32 @@ void LLMPNativeFrame(bool trainer_toggle,bool phone_network=false) {
       if(shared_law_enabled()){
         // Natives the pinned trainer already uses on this binary.
         static GuestLaw guest_law;static HostLaw host_law;
-        bool law_natives=native_ready;for(uint32_t h:{0x62E319C6u,0x12AA6D71u,0x60C80EC9u,0x705A6ED9u,0x205622ACu,0x2BC64736u})if(!natives::Find(*g_c,h)){law_natives=false;break;}
-        const bool law=allowed&&law_natives&&!B(0x2BC64736u,{});std::optional<uint8_t> stars;uint32_t player=0;
-        if(law){player=N(0x62E319C6u,{});Wr32(Out(0),0xffffffffu);N(0x12AA6D71u,{player,Out(0)});if(valid_wanted_level(OutVal(0)))stars=uint8_t(OutVal(0));}
-        guest_law.tick(law,client.identity(),story,stars,client.crime_receipt(),now,[&](const CrimeReport& c){client.send_crime(c,now);},[&]{N(0x205622ACu,{player});WarnF("LLMP law: the host took over the pursuit\n");});
-        host_law.tick(law,client.identity(),story,stars,client.take_crimes(),now,[&](uint8_t level){N(0x60C80EC9u,{player,level});N(0x705A6ED9u,{player});WarnF("LLMP law: a partner's crime, %u stars\n",unsigned(level));},[&](const CrimeReport& c){client.confirm_crime(c,now);});
+        const uint32_t law_ped=g.ped,law_player=participation_player;
+        const auto law_ready=[&](){
+          if(!allowed||!participation_ready||!guest_cleanup_ready||guest_interior!=0||!law_ped||g.ped!=law_ped||g.player!=law_player||!g.loading.empty()||
+             !menu.active()||menu.open()||g.menu||trainer_toggle||mini.open()||f3||minigame_active()||!environment_module_clear(modules)||scene_camera_observation().local_scene())return false;
+          const auto at=Clock::now();const auto current=client.story(at);
+          if(!client.connected(at)||!client.identity()||!story.id||current.id!=story.id||current.epoch!=story.epoch||current.active||!current.epoch||current.seen==Clock::time_point{}||at<current.seen||at-current.seen>=std::chrono::seconds(3)||!environment_module_clear(client.modules(at)))return false;
+          for(uint32_t h:{0x62E319C6u,0x12AA6D71u,0x60C80EC9u,0x705A6ED9u,0x205622ACu,0x2BC64736u,uint32_t(GET_PLAYER_CHAR),exists,0x08274BA4u,0x12AE0E27u,0x6A6B4F18u,0x30CD2F1Fu,0x028227F7u,0x59EE3A11u,interior_scene,0x5DE43980u,0x4ECE1AD2u})if(!natives::Find(*g_c,h))return false;
+          if(N(0x62E319C6u,{})!=law_player||!B(exists,{law_ped})||!B(0x08274BA4u,{law_player})||B(0x12AE0E27u,{law_player})||B(0x6A6B4F18u,{law_ped})||!B(0x30CD2F1Fu,{law_player})||B(0x2BC64736u,{})||B(0x59EE3A11u,{})||B(interior_scene,{})||(B(0x5DE43980u,{})&&!B(0x4ECE1AD2u,{})))return false;
+          Wr32(Out(6),0xffffffffu);N(0x028227F7u,{law_ped,Out(6)});if(OutVal(6)!=0)return false;
+          Wr32(Out(6),0);N(GET_PLAYER_CHAR,{law_player,Out(6)});return OutVal(6)==law_ped&&B(exists,{law_ped});
+        };
+        const auto read_law_stars=[&]()->std::optional<uint8_t>{if(!law_ready())return std::nullopt;Wr32(Out(0),0xffffffffu);N(0x12AA6D71u,{law_player,Out(0)});const auto level=OutVal(0);if(!valid_wanted_level(level)||!law_ready())return std::nullopt;return uint8_t(level);};
+        const auto guest_law_near=[&](){
+          if(!law_ready()||story.id==client.identity())return false;
+          if(!natives::Find(*g_c,coords))return false;
+          for(int i=0;i<3;++i)Wr32(Out(i),0x7fc00000u);N(coords,{law_ped,Out(0),Out(1),Out(2)});const Pose local{Float(OutVal(0)),Float(OutVal(1)),Float(OutVal(2)),0};
+          const auto at=Clock::now();const auto current=client.story(at);
+          if(!valid(local)||!client.connected(at)||current.id!=story.id||current.epoch!=story.epoch||current.active)return false;
+          const Remote* host=nullptr;for(const auto& r:client.peers)if(r.id==current.id){if(host)return false;host=&r;}
+          if(!host||!valid(host->goal)||!remote_pose_fresh(host->seen,at))return false;
+          const double dx=double(local.x)-host->goal.x,dy=double(local.y)-host->goal.y,dz=double(local.z)-host->goal.z;
+          return dx*dx+dy*dy+dz*dz<=150.0*150.0;
+        };
+        const auto stars=read_law_stars();const bool law=stars.has_value();
+        guest_law.tick(law,client.identity(),story,stars,client.crime_receipt(),now,[&](const CrimeReport& c){if(guest_law_near())client.send_crime(c,now);},[&]()->bool{const auto current=read_law_stars();if(!current||current!=stars||!*current||!guest_law_near())return false;N(0x205622ACu,{law_player});return true;});
+        host_law.tick(law,client.identity(),story,stars,client.take_crimes(),now,[&](uint8_t level)->bool{const auto current=read_law_stars();if(!current||*current>=level||!valid_wanted_level(level))return false;N(0x60C80EC9u,{law_player,level});if(law_ready())N(0x705A6ED9u,{law_player});return true;},[&](const CrimeReport& c){const auto current=read_law_stars();if(current&&*current>=c.level)client.confirm_crime(c,now);});
       }
       if(allowed&&draw_ready&&!menu.open())draw_host_wanted_hud(client.host_wanted(now),czech_ui(),rect,text);
     }

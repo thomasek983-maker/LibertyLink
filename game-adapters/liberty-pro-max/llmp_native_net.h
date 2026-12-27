@@ -1124,54 +1124,97 @@ inline bool parse_crime(const uint8_t* b,size_t n,const char* magic,CrimeReport&
  if(!b||n!=crime_down_size||std::memcmp(b,magic,8)||b[33]||b[34]||b[35])return false;
  const CrimeReport c{get64(b+8),get64(b+16),host_world_u32(b+24),host_world_u32(b+28),b[32]};if(!valid_crime(c))return false;out=c;return true;
 }
-// Guest side. allowed: free roam of the current host, playable, no mission.
-class GuestLaw {
- CrimeReport open_{};uint32_t last_=0;Clock::time_point sent_{},cleared_{};
+// Keep the newest incident per guest even between frame drains. A conflicting
+// same-incident report and a delayed older report cannot replace it.
+inline bool newer_crime_incident(uint32_t next,uint32_t old){return next&&(!old||int32_t(next-old)>0);}
+class CrimeInbox {
+ uint64_t host_=0;uint32_t epoch_=0;
+ std::vector<CrimeReport> newest_,pending_;
 public:
- static constexpr std::chrono::milliseconds repeat{250},settle{2000};
+ void clear(){host_=0;epoch_=0;newest_.clear();pending_.clear();}
+ bool accept(const CrimeReport& r){
+  if(!valid_crime(r))return false;
+  if(host_!=r.host||epoch_!=r.epoch){clear();host_=r.host;epoch_=r.epoch;}
+  auto old=std::find_if(newest_.begin(),newest_.end(),[&](const auto& x){return x.guest==r.guest;});
+  if(old==newest_.end()){if(newest_.size()>=8)return false;newest_.push_back(r);}
+  else if(*old!=r){if(!newer_crime_incident(r.incident,old->incident))return false;*old=r;}
+  auto pending=std::find_if(pending_.begin(),pending_.end(),[&](const auto& x){return x.guest==r.guest;});
+  if(pending==pending_.end())pending_.push_back(r);else *pending=r;
+  return true;
+ }
+ std::vector<CrimeReport> take(){return std::exchange(pending_,{});}
+};
+struct CrimeReceipt {CrimeReport report{};Clock::time_point seen{};};
+inline bool accept_crime_receipt(std::optional<CrimeReceipt>& old,const CrimeReport& next,Clock::time_point now){
+ if(!valid_crime(next))return false;
+ if(old&&old->report.guest==next.guest&&old->report.host==next.host&&old->report.epoch==next.epoch&&
+    !newer_crime_incident(next.incident,old->report.incident))return false; // no old or duplicate receipt freshness
+ old=CrimeReceipt{next,now};return true;
+}
+// Guest side. allowed: free roam of the current host, playable, no mission.
+// Wire receipts carry no source timestamp; bound acceptance by the first send
+// (same 3s transfer window as relay) AND local receipt arrival. No automatic
+// incident rotation/re-raise when the window expires: keep the guest's stars.
+class GuestLaw {
+ CrimeReport open_{};uint32_t last_=0;Clock::time_point sent_{},opened_{},cleared_{};
+public:
+ static constexpr std::chrono::milliseconds repeat{250},settle{2000},transfer_window{3000},receipt_window{1500};
  const CrimeReport& open()const{return open_;}
- // send(report) and clear() are called at most once per frame.
- template<class Send,class Clear> bool tick(bool allowed,uint64_t own,const HostStoryState& host,std::optional<uint8_t> level,const std::optional<CrimeReport>& receipt,Clock::time_point now,Send send,Clear clear){
+ // send(report) and clear() are called at most once per frame. A rejected
+ // clear native has not transferred anything and does not close the incident.
+ template<class Send,class Clear> bool tick(bool allowed,uint64_t own,const HostStoryState& host,std::optional<uint8_t> level,const std::optional<CrimeReceipt>& receipt,Clock::time_point now,Send send,Clear clear){
   if(!allowed||!own||!host.id||host.id==own||host.active||!host.epoch||!level||!valid_wanted_level(*level)||(open_.incident&&(open_.host!=host.id||open_.epoch!=host.epoch||open_.guest!=own))){open_={};return false;}
   if(!*level){open_={};return false;} // lost on their own, nothing to hand over
-  if(open_.incident&&receipt&&receipt->guest==open_.guest&&receipt->host==open_.host&&receipt->epoch==open_.epoch&&receipt->incident==open_.incident&&receipt->level>=open_.level&&*level<=open_.level){
-   open_={};cleared_=now;clear();return true;
+  const auto current=open_.incident&&opened_!=Clock::time_point{}&&now>=opened_&&now-opened_<transfer_window;
+  if(current&&receipt&&receipt->seen>=opened_&&now>=receipt->seen&&now-receipt->seen<receipt_window){
+   const auto& r=receipt->report;
+   if(valid_crime(r)&&r.guest==open_.guest&&r.host==open_.host&&r.epoch==open_.epoch&&r.incident==open_.incident&&r.level>=open_.level&&*level<=open_.level){
+    if(!clear())return false;
+    open_={};cleared_=now;return true;
+   }
   }
   if(!open_.incident||*level>open_.level){
    // Give the native clear time to show before calling anything a new crime.
-   if(cleared_!=Clock::time_point{}&&now-cleared_<settle)return false;
+   if(cleared_!=Clock::time_point{}&&now>=cleared_&&now-cleared_<settle)return false;
    if(!last_)last_=uint32_t(std::chrono::duration_cast<std::chrono::milliseconds>(now.time_since_epoch()).count());
    if(!++last_)++last_;
-   open_={own,host.id,host.epoch,last_,*level};sent_={};
+   open_={own,host.id,host.epoch,last_,*level};sent_={};opened_=now;
   }
-  if(sent_==Clock::time_point{}||now-sent_>=repeat){sent_=now;send(open_);}
+  if(now<opened_||now-opened_>=transfer_window)return false;
+  if(sent_==Clock::time_point{}||(now>=sent_&&now-sent_>=repeat)){sent_=now;send(open_);}
   return false;
  }
 };
-// Host side. A report raises the host once, to at least that level, and is
-// confirmed only from a later read of the host's own level.
+// Host side. A report attempts a raise at most once, only after the actual
+// native gate accepts it. A retry may confirm only a CURRENT valid readback;
+// never cached stars after loss of control, a dropped level, or expiration.
 class HostLaw {
- struct Seen {CrimeReport report;Clock::time_point raised{};uint8_t confirmed=0;};
+ struct Seen {CrimeReport report;Clock::time_point attempted{};bool confirmed=false,closed=false;};
  std::vector<Seen> seen_;uint64_t host_=0;uint32_t epoch_=0;
 public:
  static constexpr auto wait=std::chrono::milliseconds(1500);
  template<class Raise,class Confirm> void tick(bool allowed,uint64_t own,const HostStoryState& host,std::optional<uint8_t> level,const std::vector<CrimeReport>& reports,Clock::time_point now,Raise raise,Confirm confirm){
   if(host_!=host.id||epoch_!=host.epoch){seen_.clear();host_=host.id;epoch_=host.epoch;}
   if(!own||host.id!=own||host.active)return;
+  const bool playable=allowed&&level&&valid_wanted_level(*level);
+  for(auto& s:seen_)if(s.attempted!=Clock::time_point{}&&
+   (now<s.attempted||now-s.attempted>wait||!playable||(s.confirmed&&*level<s.report.level)))s.closed=true;
   bool raised=false;
   for(const auto& r:reports){
    if(!valid_crime(r)||r.host!=own||r.epoch!=host.epoch)continue;
    auto it=std::find_if(seen_.begin(),seen_.end(),[&](const Seen& s){return s.report.guest==r.guest;});
-   if(it==seen_.end()){if(seen_.size()>=8)continue;seen_.push_back({});it=seen_.end()-1;}
-   if(it->report!=r){
-    // Not playable now: leave it unanswered; the guest keeps asking.
-    if(!allowed||!level)continue;
-    *it={r,now,0};
-    if(*level<r.level&&!raised){raised=true;raise(r.level);continue;}
-    if(*level<r.level){*it={};continue;} // one native change a frame
+   if(it==seen_.end()){if(seen_.size()>=8)continue;seen_.push_back({r});it=seen_.end()-1;}
+   else if(it->report!=r){if(!newer_crime_incident(r.incident,it->report.incident))continue;*it={r};}
+   // A busy host or denied mutation is still eligible for a fresh retry of
+   // the same incident; only an actually accepted attempt consumes it.
+   if(!playable||it->closed)continue;
+   if(it->attempted==Clock::time_point{}){
+    if(*level<r.level){if(!raised&&raise(r.level)){raised=true;it->attempted=now;}continue;}
+    it->attempted=now;
    }
-   if(!it->confirmed&&allowed&&level&&*level>=r.level&&now-it->raised<=wait)it->confirmed=*level;
-   if(it->confirmed){auto answer=r;answer.level=it->confirmed;confirm(answer);}
+   if(*level>=r.level&&now>=it->attempted&&now-it->attempted<=wait){
+    it->confirmed=true;auto answer=r;answer.level=*level;confirm(answer);
+   }
   }
  }
 };
@@ -2918,7 +2961,7 @@ class Client {
  MissionCoordinateSnapshot host_coordinates{};MissionCoordinateAgeRequest coordinate_age_request{};uint32_t coordinate_seq=0;Clock::time_point coordinate_sent{};
  MissionCheckpointSnapshot host_checkpoints{};uint32_t checkpoint_seq=0;Clock::time_point checkpoint_sent{};
  EnvironmentState host_environment{};uint32_t environment_seq=0;uint16_t environment_nonce_=0;bool environment_published=false;
- std::vector<CrimeReport> crimes_;std::optional<CrimeReport> crime_receipt_;
+ CrimeInbox crimes_;std::optional<CrimeReceipt> crime_receipt_;
  HostWantedObservation observed_wanted{};uint32_t wanted_seq=0;Clock::time_point wanted_sent{};bool wanted_published=false;
  struct LocalTrack {uint64_t id=0;uint8_t kind=0,missed=0;uint32_t handle=0;bool seen=false;WorldEntity last{};};
  std::unordered_map<uint64_t,LocalTrack> local_tracks;
@@ -3021,8 +3064,8 @@ class Client {
  }
  // Shared law: reports heard by the host since the last frame, the guest's
  // newest receipt, and both ways out.
- std::vector<CrimeReport> take_crimes(){return std::exchange(crimes_,{});}
- std::optional<CrimeReport> crime_receipt()const{return crime_receipt_;}
+ std::vector<CrimeReport> take_crimes(){return crimes_.take();}
+ std::optional<CrimeReceipt> crime_receipt()const{return crime_receipt_;}
  void send_crime(const CrimeReport& c,Clock::time_point now){if(fd==invalid||!connected(now)||!valid_crime(c)||c.guest!=own)return;const auto b=crime_report_packet(c);(void)send(fd,reinterpret_cast<const char*>(b.data()),static_cast<int>(b.size()),0);}
  void confirm_crime(const CrimeReport& c,Clock::time_point now){if(fd==invalid||!connected(now)||!valid_crime(c)||c.host!=own)return;const auto b=crime_packet("LLPCAK00",c);(void)send(fd,reinterpret_cast<const char*>(b.data()),static_cast<int>(b.size()),0);}
  bool wanted_due(Clock::time_point now)const{return wanted_sent==Clock::time_point{}||now-wanted_sent>=std::chrono::milliseconds(500);}
@@ -3609,9 +3652,8 @@ public:
    if(n==static_cast<decltype(n)>(crime_down_size)&&!std::memcmp(data.data(),"LLPC",4)){
     CrimeReport c{};const auto h=story(now);if(!connected(now)||!shared_law_enabled()||h.active)continue;
     if(parse_crime(data.data(),size_t(n),"LLPCDN00",c)&&c.host==own&&h.id==own&&c.epoch==h.epoch){
-     auto it=std::find_if(crimes_.begin(),crimes_.end(),[&](const CrimeReport& x){return x.guest==c.guest;});
-     if(it!=crimes_.end())*it=c;else if(crimes_.size()<8)crimes_.push_back(c);
-    }else if(parse_crime(data.data(),size_t(n),"LLPCRC00",c)&&c.guest==own&&h.id==c.host&&c.epoch==h.epoch)crime_receipt_=c;
+     crimes_.accept(c);
+    }else if(parse_crime(data.data(),size_t(n),"LLPCRC00",c)&&c.guest==own&&h.id==c.host&&c.epoch==h.epoch)accept_crime_receipt(crime_receipt_,c,now);
     continue;
    }
    if(n==28&&!std::memcmp(data.data(),"LLV2CAPS",8)){

@@ -72,11 +72,11 @@ func crimeTogether(a,b nativePeer)bool{
 // reportCrime returns the host peer that must hear it.
 func reportCrime(peers map[string]nativePeer,host storyHost,from string,v crimeWire,now time.Time)(nativePeer,crimeWire,bool){
  p,ok:=peers[from];h,hosted:=peers[host.endpoint]
- if !ok||!hosted||!lawHostFresh(host,now)||!lawPeerFresh(p,now)||!lawPeerFresh(h,now)||h.id!=host.id||p.id!=v.guest||p.id==host.id||v.epoch!=host.epoch||!crimeTogether(p,h){return h,v,false}
+ if !ok||!hosted||!lawHostFresh(host,now)||!lawPeerFresh(p,now)||!lawPeerFresh(h,now)||p.address.String()!=from||h.address.String()!=host.endpoint||h.id!=host.id||p.id!=v.guest||p.id==host.id||v.epoch!=host.epoch||!crimeTogether(p,h){return h,v,false}
  c:=p.crime
  if c.epoch==v.epoch{
   if c.incident==v.incident{
-   if c.level!=v.level||now.Sub(c.seen)<crimeInterval{return h,v,false}
+   if c.level!=v.level||c.seen.IsZero()||now.Before(c.seen)||now.Sub(c.seen)<crimeInterval{return h,v,false}
   }else if !nativeNewer(v.incident,c.incident){return h,v,false}
  }
  if c.epoch!=v.epoch||c.incident!=v.incident{c.first=now}
@@ -89,11 +89,11 @@ func reportCrime(peers map[string]nativePeer,host storyHost,from string,v crimeW
 // report, only from the host, and never for fewer stars than were reported.
 func confirmCrime(peers map[string]nativePeer,host storyHost,from string,v crimeWire,now time.Time)(nativePeer,bool){
  h,ok:=peers[from]
- if !ok||from!=host.endpoint||!lawHostFresh(host,now)||!lawPeerFresh(h,now)||h.id!=host.id||v.host!=host.id||v.epoch!=host.epoch{return h,false}
- for _,p:=range peers{
+ if !ok||from!=host.endpoint||!lawHostFresh(host,now)||!lawPeerFresh(h,now)||h.address.String()!=from||h.id!=host.id||v.host!=host.id||v.epoch!=host.epoch{return h,false}
+ for endpoint,p:=range peers{
   if p.id!=v.guest{continue}
   c:=p.crime
-  if !lawPeerFresh(p,now)||c.epoch!=v.epoch||c.incident!=v.incident||v.level<c.level||now.Sub(c.seen)>crimeTTL{return p,false}
+  if !lawPeerFresh(p,now)||p.address.String()!=endpoint||!crimeTogether(p,h)||c.epoch!=v.epoch||c.incident!=v.incident||v.level<c.level||c.seen.IsZero()||now.Before(c.seen)||now.Sub(c.seen)>crimeTTL{return p,false}
   return p,true
  }
  return h,false
