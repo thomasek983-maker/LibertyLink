@@ -908,8 +908,20 @@ void llmp_native_tick() {
   if(!me||!n::DoesCharExist(me)){clear_peer_map();client.observe_mission_participation(false,Clock::now());if(environment_sync_enabled())client.withdraw_environment(Clock::now());if(wanted_hud_enabled())client.withdraw_wanted(Clock::now());suspend_minigames();suspend_trainer();return;}
   const bool participation_alive=n::handler(0x12AE0E27u)&&n::handler(0x6A6B4F18u)&&!n::IsPlayerDead(player)&&!n::IsCharDead(me);
   const bool participation_ready=participation_alive&&n::handler(0x30CD2F1Fu)&&n::invoke<bool>(0x30CD2F1Fu,player);
+  // A guest must still be on foot to report an attributed hit. The host
+  // only receives an event targeting a proven mission NPC, not its own car.
   const bool combat_participation_ready=participation_ready&&n::handler(0x71184DA3u)&&n::handler(0x3E251ADEu)&&!n::IsCharInAnyCar(me)&&!n::IsPedRagdoll(me);
-  client.observe_mission_participation(combat_participation_ready,Clock::now());
+  const auto combat_sample=client.story(Clock::now());
+  auto host_combat_ready=[&](){
+    const auto at=Clock::now();const auto current=client.story(at);
+    if(!menu.active()||!client.connected(at)||!client.identity()||combat_sample.id!=client.identity()||!combat_sample.active||
+       !combat_sample.epoch||current.id!=combat_sample.id||current.epoch!=combat_sample.epoch||!current.active||
+       current.seen==Clock::time_point{}||at<current.seen||at-current.seen>std::chrono::milliseconds(750)||client.terminal_attempt(at))return false;
+    for(uint32_t hash:{0x46531797u,0x08274BA4u,0x12AE0E27u,0x6A6B4F18u,0x30CD2F1Fu,0x71184DA3u,0x3E251ADEu,0x2BC64736u})if(!n::handler(hash))return false;
+    return me&&n::DoesCharExist(me)&&n::IsPlayerPlaying(player)&&!n::IsPlayerDead(player)&&!n::IsCharDead(me)&&
+      n::invoke<bool>(0x30CD2F1Fu,player)&&!n::IsPedRagdoll(me)&&n::invoke<bool>(0x2BC64736u);
+  };
+  client.observe_mission_participation(combat_participation_ready||host_combat_ready(),Clock::now());
   auto p=n::GetCharCoordinates(me);Pose own{p.x,p.y,p.z,n::GetCharHeading(me)};
   if(!valid(own)){clear_peer_map();client.observe_mission_participation(false,Clock::now());if(environment_sync_enabled())client.withdraw_environment(Clock::now());if(wanted_hud_enabled())client.withdraw_wanted(Clock::now());suspend_minigames();LLMPRaceMarkerFrame({},false,Clock::now());suspend_trainer();return;}
   // Keep the existing full-replica gate for passenger/remote-car operations.
@@ -1818,13 +1830,13 @@ void llmp_native_tick() {
   if(mission_combat_enabled()&&menu.active())client.pump_mission_hits(now,[&](const MissionHit& hit){
     const auto story=client.story(now);
     for(uint32_t hash:{0x2BC64736u,0x590A6FF4u,0x5FD47B45u,0x59B425DAu,0x05801768u,0x37C85316u,0x6A6B4F18u,0x6045426Eu,0x1B731C3Fu,0x4B6C2256u,0x71184DA3u,0x0A3D60CEu,0x2B5C06E6u})if(!n::handler(hash))return;
-    if(!combat_participation_ready||n::IsCharInAnyCar(me)||client.route_candidate_revision(hit.candidate,now)!=hit.candidate_revision||story.id!=client.identity()||!story.active||story.epoch!=hit.epoch||!n::invoke<bool>(0x2BC64736u)||
+    if(!host_combat_ready()||client.route_candidate_revision(hit.candidate,now)!=hit.candidate_revision||story.id!=client.identity()||!story.active||story.epoch!=hit.epoch||!n::invoke<bool>(0x2BC64736u)||
        mission_observation().candidate(true,now)!=hit.candidate)return;
     const auto actor=verified_actor_hit_target(hit,client.verified_mission_actors(now),now);
     const auto ref=mission_actor_observation().reference(hit.serial,hit.candidate,now);const uint32_t h=ref.entity;
     auto witness=[&](bool before){
       const auto current=mission_actor_observation().reference(hit.serial,hit.candidate,now);
-      if(!actor.serial||!h||h==uint32_t(me)||ref.kind!=ActorPed||current.entity!=h||current.blip!=ref.blip||current.kind!=ref.kind||
+      if(!host_combat_ready()||!actor.serial||!h||h==uint32_t(me)||ref.kind!=ActorPed||current.entity!=h||current.blip!=ref.blip||current.kind!=ref.kind||
          !n::invoke<bool>(0x590A6FF4u,ref.blip)||n::invoke<uint32_t>(0x5FD47B45u,ref.blip)!=h||n::invoke<uint32_t>(0x1B731C3Fu,ref.blip)!=2||
          n::invoke<bool>(0x37C85316u,h)||!actor_ped_identity(h,actor.model,actor.pose,true)||!n::invoke<bool>(0x05801768u,h)||n::IsCharInAnyCar(h)||(before&&n::IsCharDead(h)))return false;
       int color=-1;n::invoke(0x59B425DAu,ref.blip,&color);return color==1;

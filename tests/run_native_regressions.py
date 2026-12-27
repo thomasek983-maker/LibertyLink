@@ -30,13 +30,13 @@ PURE=(
 NETWORK=(
     'relay_mission_cue_integration','relay_host_visual_ped_integration','relay_mission_route_integration',
     'relay_mission_result_integration','relay_mission_result_expiry_integration','relay_mission_actors_integration','relay_mission_vehicle_seats_integration',
-    'relay_mission_hits_integration','online_modules_client_test','host_permissions_client_test',
+    'relay_mission_hits_integration','relay_verified_mission_hits_integration','online_modules_client_test','host_permissions_client_test',
     'cops_robbers_client_test','relay_scene_camera_integration','vip_convoy_client_test',
     'lan_chat_client_test','lan_social_client_test','relay_terminal_lifecycle_integration',
     'relay_host_terminal_reconnect_integration',
     'zombie_preview_client_test','session_admin_client_test','relay_expanded_mission_coverage_integration',
     'taxi_job_client_test','f3_party_race_lifecycle','lan_menu_connection_test','online_minigame_config_relay_test',
-    'relay_waypoint_lifecycle_integration','f10_permission_visibility_test','f10_permission_visibility_test_cs','relay_host_world_integration','relay_host_world_cut_integration','relay_host_car_handover_integration',
+    'relay_waypoint_lifecycle_integration','f10_permission_visibility_test','f10_permission_visibility_test_cs','relay_host_world_integration','relay_host_world_cut_integration','relay_host_world_close_traffic_integration','relay_host_car_handover_integration',
 )
 # The fault proxy uses POSIX sockets; on Windows it is not built (and not reported as passed).
 if os.name!='nt':
