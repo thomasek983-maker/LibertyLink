@@ -94,7 +94,15 @@ void invoke(uint32_t hash,float,float,float,float,unsigned,bool,Vehicle* v){asse
 for platform,path,decl in [('Mac','game-adapters/liberty-pro-max/llmp_native_frame.inc',mac),('Windows','game-client/native_crossplay.inc',win)]:
  frame=(ROOT/path).read_text()
  def part(a,b):
-  i=frame.index(a);return frame[i:frame.index(b,i)]
+  i=frame.index(a);part=frame[i:frame.index(b,i)]
+  # Traffic seats are mocked here; traffic_seat_reciprocal_frame_fixture.py
+  # tests their reader. Drop exactly that one lambda.
+  j=part.find('const auto traffic_seat_read=')
+  if j>=0:
+   k=part.index('->std::optional<uint32_t>{',j);k=part.index('{',k)+1;depth=1
+   while depth:depth+={'{':1,'}':-1}.get(part[k],0);k+=1
+   assert part[k]==';';part=part[:j]+part[k+1:]
+  return part
  actual_read=part('auto parked_appearance_read=','if(menu.active()&&client.waypoint_due')
  # Extract exactly the optional appearance block. Windows now follows it
  # with a separate ambient sample revalidation/retirement guard (covered by
@@ -191,6 +199,6 @@ int main(){
 '''
  with tempfile.TemporaryDirectory(prefix='ll-parked-appearance-',dir=os.environ.get('TMPDIR')) as tmp:
   d=Path(tmp);(d/'fixture.cpp').write_text(source);exe=d/'fixture'
-  subprocess.run([os.environ.get('CXX','c++'),'-std=c++20','-Wall','-Wextra','-Werror','-Wno-unused-variable','-isystem',str(ROOT/'game-adapters/liberty-pro-max'),str(d/'fixture.cpp'),'-o',str(exe)],check=True)
+  subprocess.run([os.environ.get('CXX','c++'),'-std=c++20','-Wall','-Wextra','-Werror','-isystem',str(ROOT/'game-adapters/liberty-pro-max'),str(d/'fixture.cpp'),'-o',str(exe)],check=True)
   subprocess.run([str(exe)],check=True)
  print(platform,'PASS')
