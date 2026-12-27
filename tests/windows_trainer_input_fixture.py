@@ -118,9 +118,9 @@ int main(){
  WindowsTrainer t;
  Client client; Menu menu;menu.init("127.0.0.1",27890,true,DiscoveryScope::LoopbackOnly);
  auto now=Clock::now();std::vector<std::string> labels;
- auto render=[&](int key){
+ auto render=[&](int key,int extra=0){
   now+=std::chrono::milliseconds(100);labels.clear();
-  t.frame(client,menu,9,1,now,[&](int vk){return vk==key;},
+  t.frame(client,menu,9,1,now,[&](int vk){return vk==key||vk==extra;},
   [&](float x,float y,float w,float h,unsigned r,unsigned g,unsigned b,unsigned a){
    assert(x>=0&&y>=0&&w>0&&h>0&&x+w<=1.001f&&y+h<=1.001f&&r<=255&&g<=255&&b<=255&&a<=255);},
   [&](float x,float y,const std::string& value,float scale,unsigned r,unsigned g,unsigned b){
@@ -131,7 +131,21 @@ int main(){
  auto has=[&](const std::string& name){return std::find(labels.begin(),labels.end(),name)!=labels.end();};
  render(0x73);assert(t.shown&&t.page==WindowsTrainer::Home);
  assert(has("KEYBOARD / MOUSE UNVERIFIED")||has("KLAVESNICE / MYS NEOVERENA"));
+ render(0x28,0x0d);assert(t.page==WindowsTrainer::Home&&t.cursor==1);
+ render(0x26);assert(t.cursor==0);
+ render(0x25,0x27);assert(t.page==WindowsTrainer::Home);
  render(0x0d);assert(t.page==WindowsTrainer::Player&&has("God mode"));
+ // One-shot/toggle effects require unambiguous Enter, not directional keys.
+ n::mutations.clear();render(0x25,0x0d);assert(!t.god&&n::mutations.empty());
+ render(0x25);assert(!t.god&&n::mutations.empty());
+ render(0x28,0x0d);assert(t.cursor==1&&!t.never_wanted&&n::mutations.empty());
+ render(0x26);assert(t.cursor==0);
+ render(0x0d);assert(t.god&&!n::mutations.empty());render(0x0d);assert(!t.god);
+ render(0x08);assert(t.page==WindowsTrainer::Home);
+ // A genuine adjustable row must still respond to one horizontal edge.
+ render(0x28);render(0x28);render(0x0d);assert(t.page==WindowsTrainer::Wanted);
+ n::mutations.clear();render(0x27);assert(!n::mutations.empty());
+ n::mutations.clear();render(0x25,0x27);assert(n::mutations.empty());
  render(0x08);assert(t.page==WindowsTrainer::Home);
  for(int k=0;k<5;k++)render(0x28);
  render(0x0d);assert(t.page==WindowsTrainer::Weapons);

@@ -80,7 +80,8 @@ void physical(uint8_t key,bool down){recomp::g_key_down[key]=down;}
 void frame(bool toggle=false,bool allow=true){MenuFrame(toggle,allow);}
 int main(){
     // Start while Enter and Left are held from gameplay. Opening cannot act.
-    physical(VK_RETURN,true);physical(VK_LEFT,true);OpenMenu(true);
+    physical(VK_RETURN,true);physical(VK_LEFT,true);physical(VK_F4,true);
+    frame(Pressed(VK_F4));assert(g.menu);physical(VK_F4,false);assert(!Pressed(VK_F4));
     for(int i=0;i<32;++i)frame();
     assert(actions==0&&g.pages.size()==1&&g.cursor[0]==0);
     physical(VK_RETURN,false);physical(VK_LEFT,false);frame();
@@ -92,7 +93,10 @@ int main(){
     trainer_network_active=true;trainer_session_rights=0;
     physical(VK_RETURN,true);frame();assert(actions==0&&notices==1);
     physical(VK_RETURN,false);frame();
-    trainer_session_rights=1;physical(VK_RETURN,true);frame();assert(actions==1&&lastDir==0);
+    trainer_session_rights=1;
+    physical(VK_RETURN,true);physical(VK_LEFT,true);frame();assert(actions==0);
+    physical(VK_RETURN,false);physical(VK_LEFT,false);frame();
+    physical(VK_RETURN,true);frame();assert(actions==1&&lastDir==0);
     // Losing menu ownership or the safe frame closes the overlay and blocks
     // held keys until release; quick cheats cannot execute through stale edges.
     physical(VK_F5,true);frame(false,false);assert(!g.menu);

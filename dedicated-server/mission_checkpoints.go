@@ -44,7 +44,17 @@ func applyMissionCheckpoints(s *hostMissionCheckpoints,h storyHost,m hostMission
  unique:=map[checkpointDrawRecord]bool{};for _,p:=range next.points{if !validCheckpointDraw(p[:])||unique[p]{return false};unique[p]=true}
  if s.sequenceSeen&&!nativeNewer(next.seq,s.seq){return false}
  if !checkpointCandidateAllows(next,h,m,now){s.seq=next.seq;s.sequenceSeen=true;return false}
- if s.sequenceSeen&&!s.seen.IsZero()&&now.Sub(s.seen)<70*time.Millisecond{return false}
+ if s.sequenceSeen&&!s.seen.IsZero()&&now.Sub(s.seen)<70*time.Millisecond{
+  // A validated newer host observation is still the sequence watermark even
+  // when publication is rate-limited. Never let a delayed older packet draw
+  // a retired checkpoint. Identical sets retain the original observation
+  // time; a changed set withdraws the obsolete draw until a fresh heartbeat.
+  s.seq=next.seq
+  same:=len(s.points)==len(next.points)
+  if same{for _,point:=range s.points{if !unique[point]{same=false;break}}}
+  if !same{s.withdraw()}
+  return false
+ }
  s.missionCheckpointSample=next;s.sequenceSeen=true;s.seen=now;s.advance();return true
 }
 func missionCheckpointsPacket(s hostMissionCheckpoints)[]byte{

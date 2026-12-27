@@ -970,7 +970,21 @@ inline bool parse_host_environment(const uint8_t* b,size_t n,EnvironmentState& v
  v.present=b[24]==1;v.hour=b[25];v.minute=b[26];v.weather=b[27];
  return v.present?(v.id&&v.epoch&&valid_environment(v.hour,v.minute,v.weather)):(!v.hour&&!v.minute&&!v.weather);
 }
-inline bool accept_host_environment(EnvironmentState& old,EnvironmentState next,const HostStoryState& host,Clock::time_point now){
+inline constexpr auto environment_source_ttl=std::chrono::milliseconds(1500);
+inline uint16_t next_environment_nonce(uint16_t previous){return previous==0xffffu?uint16_t(1):uint16_t(previous+1);}
+// The v2 reply uses the four reserved bytes for relay source age + poll echo.
+// Add the entire observed local poll RTT (rounded up), a conservative upper
+// bound on extra network delay. No wall-clock synchronization is assumed.
+inline bool parse_verified_host_environment(const uint8_t* b,size_t n,uint16_t nonce,Clock::time_point requested,Clock::time_point now,EnvironmentState& v,std::chrono::milliseconds& age){
+ if(n!=environment_size||std::memcmp(b,"LLS4DN01",8)||!nonce||get16(b+30)!=nonce||requested==Clock::time_point{}||now<requested||now-requested>=environment_source_ttl)return false;
+ const auto source_age=get16(b+28);std::array<uint8_t,environment_size> legacy{};std::memcpy(legacy.data(),b,n);std::memcpy(legacy.data(),"LLS4DN00",8);std::fill(legacy.begin()+28,legacy.end(),0);
+ if(!parse_host_environment(legacy.data(),legacy.size(),v)||(!v.present&&source_age)||source_age>=environment_source_ttl.count())return false;
+ age=std::chrono::milliseconds(source_age+1)+std::chrono::ceil<std::chrono::milliseconds>(now-requested);
+ if(v.present&&age>=environment_source_ttl){v.present=false;v.hour=v.minute=v.weather=0;}
+ if(!v.present)age={};
+ return true;
+}
+inline bool accept_host_environment(EnvironmentState& old,EnvironmentState next,const HostStoryState& host,Clock::time_point now,std::chrono::milliseconds source_age={}){
  if(host.active||!host.id||host.id!=next.id||host.epoch!=next.epoch)return false;
  if(old.seen!=Clock::time_point{}&&old.id==next.id&&old.epoch==next.epoch){
   const int32_t delta=int32_t(next.seq-old.seq);
@@ -978,7 +992,8 @@ inline bool accept_host_environment(EnvironmentState& old,EnvironmentState next,
   // accept an equal-sequence present snapshot again, or refresh its TTL.
   if(delta<0||(delta==0&&(next.present||!old.present)))return false;
  }
- next.seen=now;old=next;return true;
+ if(source_age.count()<0||(next.present&&source_age>=environment_source_ttl))return false;
+ next.seen=now-source_age;old=next;return true;
 }
 // Host wanted-level observation only. No wanted/AI/health setter is exposed.
 inline constexpr size_t wanted_observation_size=32;
@@ -2516,7 +2531,7 @@ class Client {
  HostMissionRoute host_route{};uint32_t route_seq=0;Clock::time_point route_sent{};
  MissionCoordinateSnapshot host_coordinates{};uint32_t coordinate_seq=0;Clock::time_point coordinate_sent{};
  MissionCheckpointSnapshot host_checkpoints{};uint32_t checkpoint_seq=0;Clock::time_point checkpoint_sent{};
- EnvironmentState host_environment{};uint32_t environment_seq=0;bool environment_published=false;
+ EnvironmentState host_environment{};uint32_t environment_seq=0;uint16_t environment_nonce_=0;bool environment_published=false;
  HostWantedObservation observed_wanted{};uint32_t wanted_seq=0;Clock::time_point wanted_sent{};bool wanted_published=false;
  struct LocalTrack {uint64_t id=0;uint8_t kind=0,missed=0;uint32_t handle=0;bool seen=false;WorldEntity last{};};
  std::unordered_map<uint64_t,LocalTrack> local_tracks;
@@ -2567,17 +2582,18 @@ class Client {
  }
  EnvironmentState environment(Clock::time_point now)const{
   const auto current=story(now);const auto& v=host_environment;
-  return !current.active&&current.id&&v.id==current.id&&v.epoch==current.epoch&&v.seen!=Clock::time_point{}&&now>=v.seen&&now-v.seen<std::chrono::seconds(3)?v:EnvironmentState{};
+  return !current.active&&current.id&&v.id==current.id&&v.epoch==current.epoch&&v.seen!=Clock::time_point{}&&now>=v.seen&&now-v.seen<environment_source_ttl?v:EnvironmentState{};
  }
  bool environment_due(Clock::time_point now)const{return environment_sent==Clock::time_point{}||now-environment_sent>=std::chrono::milliseconds(750);}
- // Legacy LLS4 replies are unicast to the requesting client. A guest
- // requests the canonical host sample with a zero/absent packet only;
- // no locally observed clock/weather or publication sequence is uploaded.
+ // Read-only, age-verified LLS4 poll. Legacy host upload remains unchanged;
+ // an old relay cannot answer this poll, so a new guest does not apply an
+ // age-unverified legacy response. No guest clock/weather is uploaded.
  void request_environment(Clock::time_point now){
   const auto current=story(now);
   if(fd==invalid||!own||!connected(now)||!current.id||current.id==own||current.active||
      (environment_requested!=Clock::time_point{}&&(now<environment_requested||now-environment_requested<std::chrono::milliseconds(750))))return;
-  auto b=environment_sample(own,current.epoch,0,false,0,0,0);
+  environment_nonce_=next_environment_nonce(environment_nonce_);
+  auto b=environment_sample(own,current.epoch,environment_nonce_,false,0,0,0);std::memcpy(b.data(),"LLS4QY01",8);
   (void)send(fd,reinterpret_cast<const char*>(b.data()),static_cast<int>(b.size()),0);environment_requested=now;
  }
  // Preserve the receive watermark while discarding unsafe cached samples.
@@ -2899,7 +2915,7 @@ class Client {
   }
   chat_.reset();social_.reset();
   kicked_=false;kick_pending_={};kick_confirmed_={};kick_sent_=kick_confirmed_at_={};kick_sequence_=0;
-  own=0;seq=ack_seq=world_seq=story_seq=0;sent=attempt=ack=world_sent=nickname_sent=mission_sent=waypoint_sent=environment_sent=environment_requested={};host_environment={};environment_seq=0;environment_published=false;observed_wanted={};wanted_seq=0;wanted_sent={};wanted_published=false;modules_={};modules_seq=0;modules_sent={};cargo_handle_=cargo_model_=cargo_generation_=cargo_sent_seq_=0;cargo_announced_=false;taxi_generation_.reset();taxi_sent_seq_=0;human_previous_={};human_sent_seq_=0;acl_={};acl_write_={};acl_seq=0;acl_sent={};host_story={};story_samples_={};relay_incarnation_={};host_world_={};host_world_regions_={};vehicle_identity_={};vehicle_identity_asked_={};host_world_receipts_={};host_world_acked_={};host_world_ack_seq_=0;host_cars_={};snapshot_batch_.clear();complete_snapshots_={};host_world_bindings_={};host_world_request_=host_world_upload_seq_=0;host_world_polled_=host_world_uploaded_={};host_mission_candidate={};result_candidate_witness={};mission_seq=0;host_mission_cue={};cue_seq=0;cue_sent={};host_waypoint={};waypoint_seq=0;host_route={};route_seq=0;route_sent={};host_coordinates={};coordinate_seq=0;coordinate_sent={};host_checkpoints={};checkpoint_seq=0;checkpoint_sent={};host_result={};result_sent={};verified_result_epoch_sent_=verified_result_seq_sent_=0;host_actors={};actors_sent={};actors_seq=0;reset_hits();host_scene_camera={};scene_camera_seq=0;scene_camera_sent={};peers={};world_map.clear();snapshot_window={};parked_appearance_cap_seen={};parked_appearance_cap_batch=false;world_entities.clear();local_tracks.clear();local_entity_sequence=1;acknowledged={};acknowledged_at=seat_revoked_at={};history={};rtt=-1;
+  own=0;seq=ack_seq=world_seq=story_seq=0;sent=attempt=ack=world_sent=nickname_sent=mission_sent=waypoint_sent=environment_sent=environment_requested={};host_environment={};environment_seq=0;environment_nonce_=0;environment_published=false;observed_wanted={};wanted_seq=0;wanted_sent={};wanted_published=false;modules_={};modules_seq=0;modules_sent={};cargo_handle_=cargo_model_=cargo_generation_=cargo_sent_seq_=0;cargo_announced_=false;taxi_generation_.reset();taxi_sent_seq_=0;human_previous_={};human_sent_seq_=0;acl_={};acl_write_={};acl_seq=0;acl_sent={};host_story={};story_samples_={};relay_incarnation_={};host_world_={};host_world_regions_={};vehicle_identity_={};vehicle_identity_asked_={};host_world_receipts_={};host_world_acked_={};host_world_ack_seq_=0;host_cars_={};snapshot_batch_.clear();complete_snapshots_={};host_world_bindings_={};host_world_request_=host_world_upload_seq_=0;host_world_polled_=host_world_uploaded_={};host_mission_candidate={};result_candidate_witness={};mission_seq=0;host_mission_cue={};cue_seq=0;cue_sent={};host_waypoint={};waypoint_seq=0;host_route={};route_seq=0;route_sent={};host_coordinates={};coordinate_seq=0;coordinate_sent={};host_checkpoints={};checkpoint_seq=0;checkpoint_sent={};host_result={};result_sent={};verified_result_epoch_sent_=verified_result_seq_sent_=0;host_actors={};actors_sent={};actors_seq=0;reset_hits();host_scene_camera={};scene_camera_seq=0;scene_camera_sent={};peers={};world_map.clear();snapshot_window={};parked_appearance_cap_seen={};parked_appearance_cap_batch=false;world_entities.clear();local_tracks.clear();local_entity_sequence=1;acknowledged={};acknowledged_at=seat_revoked_at={};history={};rtt=-1;
  }
  Client()=default;Client(const Client&)=delete;Client& operator=(const Client&)=delete;
  ~Client(){if(fd!=invalid)close_socket(fd);
@@ -3191,8 +3207,14 @@ public:
    if(n==static_cast<decltype(n)>(wanted_observation_size)&&std::memcmp(data.data(),"LLPWDN00",8)==0){
     HostWantedObservation value{};if(parse_host_wanted(data.data(),size_t(n),value))accept_host_wanted(observed_wanted,value,story(now),now);continue;
    }
+   if(n==static_cast<decltype(n)>(environment_size)&&std::memcmp(data.data(),"LLS4DN01",8)==0){
+    EnvironmentState value{};std::chrono::milliseconds age{};const auto h=story(now);
+    if(h.id&&h.id!=own&&parse_verified_host_environment(data.data(),size_t(n),environment_nonce_,environment_requested,now,value,age))accept_host_environment(host_environment,value,h,now,age);
+    continue;
+   }
    if(n==static_cast<decltype(n)>(environment_size)&&std::memcmp(data.data(),"LLS4DN00",8)==0){
-    EnvironmentState value{};if(parse_host_environment(data.data(),size_t(n),value))accept_host_environment(host_environment,value,story(now),now);
+    // Legacy publication acknowledgement belongs only to the local host.
+    EnvironmentState value{};const auto h=story(now);if(h.id==own&&parse_host_environment(data.data(),size_t(n),value))accept_host_environment(host_environment,value,h,now);
     continue;
    }
    if((n==static_cast<decltype(n)>(scene_camera_size)&&!std::memcmp(data.data(),"LLSCDN01",8))||(n==static_cast<decltype(n)>(verified_scene_camera_size)&&!std::memcmp(data.data(),"LLSCDN02",8))){SceneCamera v{};const auto h=story(now);if(parse_scene_camera(data.data(),size_t(n),n==static_cast<decltype(n)>(verified_scene_camera_size)?"LLSCDN02":"LLSCDN01",v)&&accept_scene_camera(host_scene_camera,v,h,now))restrict_scene_camera_candidate(host_scene_camera,h,host_mission_candidate,now);continue;}

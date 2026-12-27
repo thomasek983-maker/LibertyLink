@@ -499,10 +499,17 @@ struct WindowsTrainer {
   if(shown){
    const bool up=!f4&&key(0x26),down=!f4&&key(0x28),left=!f4&&key(0x25),right=!f4&&key(0x27),enter=!f4&&key(0x0d),back=!f4&&key(0x08);
    auto items=rows(ped,player);if(items.empty())return;cursor=std::min(cursor,items.size()-1);
-   if(up)cursor=(cursor+items.size()-1)%items.size();
-   if(down)cursor=(cursor+1)%items.size();
+   // Moving selection and activating it are distinct input frames. Only
+   // the three explicit value selectors accept a horizontal adjustment;
+   // ordinary cheats and navigation need an unambiguous Enter.
+   if(up!=down)cursor=up?(cursor+items.size()-1)%items.size():(cursor+1)%items.size();
    if(back){if(stack.size()>1){stack.pop_back();page=stack.back();cursor=0;}else shown=false;}
-   else if(enter||left||right){const Row selected=items[cursor];const int dir=left?-1:right?1:0;act(selected,dir,ped,player,connected);}
+   else if(!up&&!down){
+    const Row selected=items[cursor];
+    if(enter&&!left&&!right)act(selected,0,ped,player,connected);
+    else if(!enter&&left!=right&&(selected.action==WantedChange||selected.action==TimeChange||selected.action==WeatherChange))
+     act(selected,left?-1:1,ped,player,connected);
+   }
    items=rows(ped,player);if(!items.empty())cursor=std::min(cursor,items.size()-1);
    using namespace llmp_native;
    const auto layout=TrainerUiLayout::make(items.size(),cursor,first_rows[size_t(page)],animation);
