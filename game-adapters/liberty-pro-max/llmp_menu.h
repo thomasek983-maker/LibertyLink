@@ -16,10 +16,11 @@ inline std::string shared_world_detail(const SharedWorldStatus& w,bool connected
  if(!connected||w.at==Clock::time_point{}||now<w.at||now-w.at>std::chrono::seconds(3))return cs?"Ceka na hru a relaci":"Waiting for the game and a session";
  if(w.host){
   if(!w.confirmed)std::snprintf(t,sizeof t,cs?"HOSTITEL / nepotvrzeno (%s)":"HOST / not confirmed (%s)",w.cut);
-  else std::snprintf(t,sizeof t,cs?"HOSTITEL / posilam %u lidi, %u aut":"HOST / sending %u people, %u cars",w.sent_peds,w.sent_cars);
+  else std::snprintf(t,sizeof t,cs?"HOSTITEL / relay OK, %u lidi, %u aut":"HOST / relay ack, %u peds, %u cars",w.sent_peds,w.sent_cars);
  }else if(!w.guest)return cs?"Hostitel zatim neznamy":"Host not known yet";
  else if(!w.confirmed)return cs?"HOST / svet hostitele zatim neprisel":"GUEST / no host world received yet";
- else std::snprintf(t,sizeof t,cs?"HOST / zobrazeno %u z %u, vlastni doprava %s":"GUEST / showing %u of %u, own traffic %s",w.shown,w.offered,w.thinned?(cs?"stop":"off"):(cs?"bezi":"on"));
+ else if(!w.current_cut)return cs?"HOST / drzeny rez, aktualni neoveren":"GUEST / held cut, current unverified";
+ else std::snprintf(t,sizeof t,cs?"HOST / overeno %u/%u%s; hustota %s":"GUEST / readback %u/%u%s; density %s",w.shown,w.offered,(w.omitted||w.shown<w.offered)?(cs?" cast":" partial"):"",w.thinned?(cs?"pozadavek":"request"):(cs?"bez poz.":"no req"));
  return t;
 }
 // Display-only translation. Protocol strings and launcher commands remain unchanged.

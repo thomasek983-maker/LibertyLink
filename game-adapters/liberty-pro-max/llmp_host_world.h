@@ -284,6 +284,7 @@ inline const char* host_cut_name(HostCut c){
 inline bool guest_population_enabled(){const char* v=std::getenv("LLMP_SYNC_THIN_GUEST_POPULATION");return v&&std::strcmp(v,"1")==0;}
 // One frame's evidence that the guest already shows the host's whole scene
 // around itself. Every field is read this frame; anything unknown is false.
+struct MovingSeatPlacement {uint64_t vehicle=0,host=0,inc=0;uint32_t epoch=0,commit=0;friend bool operator==(const MovingSeatPlacement&,const MovingSeatPlacement&)=default;};
 struct GuestPopulationProof {
  bool guest=false;        // connected guest, host in free roam, ped and vehicle replicas allowed
  bool playable=false;     // exterior, no cutscene/loading/mission/minigame, player controllable
@@ -292,6 +293,7 @@ struct GuestPopulationProof {
  Pose own{};
  std::optional<HostWorldCoverage> cover; // newest bound cut, or nothing
  std::vector<WorldEntity> proven;        // replicas read back against their received record this frame
+ std::vector<MovingSeatPlacement> moving_seats; // separate current-cut exact occupants/empty seats
 };
 class GuestPopulation {
  bool thinned_=false;Clock::time_point asserted_{},proven_{};
@@ -302,10 +304,21 @@ public:
  static constexpr float density=0.f,needed_m=60.f,enter_margin_m=5.f;
  static constexpr auto hold=std::chrono::milliseconds(500);
  bool thinned()const{return thinned_;}
+ // Known current moving cars also need a complete, locally verified seat
+ // roster from this very cut. Unlike a missing packet, a present cover with
+ // unverified people must not keep density suppressed during the grace period.
+ bool seats_complete(const GuestPopulationProof& p)const{
+  if(!p.cover||!valid(p.own))return true; // no cover is the existing short packet-gap case
+  const auto& c=*p.cover;
+  for(const auto& e:c.records)if(moving_traffic_record(e)&&std::hypot(e.x-p.own.x,e.y-p.own.y,e.z-p.own.z)<=needed_m){
+   if(!c.commit||c.region.commit!=c.commit||!c.region.inc||!c.region.epoch||!c.region.host||e.owner!=c.region.host||std::find(p.moving_seats.begin(),p.moving_seats.end(),MovingSeatPlacement{e.id,e.owner,c.region.inc,c.region.epoch,c.commit})==p.moving_seats.end())return false;
+  }
+  return true;
+ }
  // Complete scene: both categories, a region that contains the guest's
  // surroundings, and every member of the newest cut inside them on screen.
  bool complete(const GuestPopulationProof& p)const{
-  if(!p.cover||p.cover->flags!=host_world_all||p.cover->region.omitted||!valid(p.own)||!(p.cover->region.radius>0))return false;
+  if(!p.cover||p.cover->flags!=host_world_all||p.cover->region.omitted||!valid(p.own)||!(p.cover->region.radius>0)||!seats_complete(p))return false;
   const auto away=[&](float x,float y,float z){return std::sqrt((x-p.own.x)*(x-p.own.x)+(y-p.own.y)*(y-p.own.y)+(z-p.own.z)*(z-p.own.z));};
   const auto& r=p.cover->region;
   if(!(away(r.x,r.y,r.z)+needed_m+(thinned_?0.f:enter_margin_m)<=r.radius))return false;
@@ -314,7 +327,7 @@ public:
  }
  bool wanted(const GuestPopulationProof& p,Clock::time_point now){
   if(!p.guest||!p.playable||!p.wanted_clear||!p.host_fresh){proven_={};return false;}
-  if(p.cover&&p.cover->region.omitted){proven_={};return false;}
+  if(p.cover&&(p.cover->region.omitted||!seats_complete(p))){proven_={};return false;}
   if(complete(p)){proven_=now;return true;}
   return thinned_&&proven_!=Clock::time_point{}&&now>=proven_&&now-proven_<=hold;
  }

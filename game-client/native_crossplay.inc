@@ -2221,6 +2221,12 @@ void llmp_native_tick() {
    proof.guest=ambient_ped_guest&&ambient_vehicle_guest_allowed(parked_allowed&&connected,client.identity(),parked_story);
    proof.playable=guest_cleanup_ready&&participation_ready&&LLMPMiniAccess(false,me)==MiniAccess::Ready;
    proof.cover=client.host_world_coverage(now);proof.proven=ambient_peds.verified_records();const auto placed_cars=parked_visuals.verified_records();proof.proven.insert(proof.proven.end(),placed_cars.begin(),placed_cars.end());
+   if(proof.cover&&!proof.cover->region.omitted){const auto status=client.host_world_status(now);const auto& cover=*proof.cover;
+    if(status.observation&&status.committed==cover.commit&&status.host==cover.region.host&&status.incarnation==cover.region.inc&&status.epoch==cover.region.epoch)
+     for(const auto& e:placed_cars)if(moving_traffic_record(e)&&moving_seats_verified(e,parked_visuals.verified_vehicle_handle(e.id),now,traffic_drivers,traffic_passengers,traffic_driver_ops,traffic_passenger_ops,
+       [&](uint32_t h){return raw_seats(n::Vehicle(h));},[&](uint64_t id){return client.host_seat(id,0,now);},[&](uint64_t id,uint8_t seat){return client.host_passenger(id,seat,now);}))
+      proof.moving_seats.push_back({e.id,e.owner,status.incarnation,status.epoch,status.committed});
+   }
    for(const auto& r:client.peers)if(host_state.id&&r.id==host_state.id)proof.host_fresh=remote_pose_fresh(r.seen,now);
    if(n::handler(0x12AA6D71u)){uint32_t level=0xffffffffu;n::invoke(0x12AA6D71u,player,&level);proof.wanted_clear=level==0;}
    const bool wanted=guest_population.wanted(proof,now);host_scene_complete=wanted&&guest_population.complete(proof);
@@ -2344,10 +2350,10 @@ void llmp_native_tick() {
   if(ambient_ped_guest||ambient_vehicle_guest_allowed(parked_allowed&&connected,client.identity(),parked_story)){auto applied=ambient_peds.verified_records();const auto cars=parked_visuals.verified_records();applied.insert(applied.end(),cars.begin(),cars.end());client.send_host_world_receipt(applied,now);}
   {auto& w=shared_world_status();const auto h=client.story(now);w.at=now;w.enabled=host_world_cut_enabled()&&(ambient_ped_sync_enabled()||ambient_vehicle_sync_enabled());
    w.host=connected&&h.id&&h.id==client.identity();w.guest=connected&&h.id&&!w.host;w.thinned=guest_population.thinned();
-   const auto& sent=host_world.stats();w.cut=host_cut_name(sent.last);w.sent_peds=sent.peds;w.sent_cars=sent.cars;w.confirmed=w.host?sent.confirmed:client.host_world_members(now).has_value();
-   w.offered=uint32_t(ambient_peds.stats().candidates+parked_visuals.stats().candidates);w.shown=uint32_t(ambient_peds.stats().live+parked_visuals.stats().live);w.drivers=uint32_t(traffic_drivers.count());w.passengers=uint32_t(traffic_passengers.count());
+   const auto& sent=host_world.stats();w.cut=host_cut_name(sent.last);w.sent_peds=sent.peds;w.sent_cars=sent.cars;w.confirmed=w.host&&sent.confirmed;w.current_cut=w.omitted=false;w.offered=w.shown=0;
+   if(w.guest)guest_world_readback(w,client.host_world_members(now).has_value(),client.host_world_coverage(now),ambient_peds.verified_records(),car_natives?parked_visuals.verified_records():std::vector<WorldEntity>{});w.drivers=uint32_t(traffic_drivers.count());w.passengers=uint32_t(traffic_passengers.count());
    // One line per change of role/confirmation and every 15 s, so a sent log
-   // shows whether the worlds were really shared.
-   static Clock::time_point world_logged{};static int world_key=-1;const int key=w.enabled|w.host<<1|w.guest<<2|w.confirmed<<3|w.thinned<<4;
-   if(world_logged==Clock::time_point{}||(key!=world_key&&now-world_logged>=std::chrono::seconds(1))||now-world_logged>=std::chrono::seconds(15)){world_logged=now;world_key=key;const auto text=shared_world_detail(w,connected,now,false);log::info("LLMP shared world: {} [cut {}, sent {}+{}, shown {}/{}, drivers {} passengers {}]",text,w.cut,w.sent_peds,w.sent_cars,w.shown,w.offered,w.drivers,w.passengers);}}
+   // reports host-cut readback only, not a proof of rendered visuals.
+   static Clock::time_point world_logged{};static int world_key=-1;const int key=w.enabled|w.host<<1|w.guest<<2|w.confirmed<<3|w.thinned<<4|w.current_cut<<5|(w.omitted||w.shown<w.offered)<<6;
+   if(world_logged==Clock::time_point{}||(key!=world_key&&now-world_logged>=std::chrono::seconds(1))||now-world_logged>=std::chrono::seconds(15)){world_logged=now;world_key=key;const auto text=shared_world_detail(w,connected,now,false);log::info("LLMP shared world: {} [cut {}, sent {}+{}, readback {}/{}, drivers {} passengers {}]",text,w.cut,w.sent_peds,w.sent_cars,w.shown,w.offered,w.drivers,w.passengers);}}
 }

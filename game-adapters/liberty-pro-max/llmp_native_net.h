@@ -877,9 +877,21 @@ inline bool parse_host_world_binding(const uint8_t* b,size_t n,uint64_t own,Host
  for(size_t i=0;i<count;++i){const uint64_t id=get64(b+host_world_binding_size+8*i);if(!id||(i&&id<=v.ids.back()))return false;v.ids.push_back(id);}
  out=std::move(v);return true;
 }
-// What the player can check in F10: is the world really shared, not merely the
-// connection acknowledged.
-struct SharedWorldStatus {bool enabled=false,host=false,guest=false,confirmed=false,thinned=false;const char* cut="idle";uint32_t sent_peds=0,sent_cars=0,offered=0,shown=0,drivers=0,passengers=0;Clock::time_point at{};};
+// F10 is a local readback/transport diagnostic, not screen rendering proof.
+struct SharedWorldStatus {bool enabled=false,host=false,guest=false,confirmed=false,thinned=false,current_cut=false,omitted=false;const char* cut="idle";uint32_t sent_peds=0,sent_cars=0,offered=0,shown=0,drivers=0,passengers=0;Clock::time_point at{};};
+// Transport membership can be held while the latest region/cut is unavailable.
+// Count only exact records from current complete coverage which were read back
+// this frame. A native tick skipped for unavailable car natives supplies none.
+inline void guest_world_readback(SharedWorldStatus& w,bool membership,const std::optional<HostWorldCoverage>& cover,
+                                 const std::vector<WorldEntity>& peds,const std::vector<WorldEntity>& cars){
+ w.confirmed=membership;w.current_cut=false;w.omitted=false;w.offered=w.shown=0;
+ if(!membership||!cover)return;
+ w.current_cut=true;w.omitted=cover->region.omitted!=0;w.offered=uint32_t(cover->records.size());
+ for(const auto& record:cover->records){
+  const auto& got=record.kind==WorldPed?peds:cars;
+  if(std::any_of(got.begin(),got.end(),[&](const WorldEntity& e){return e.id==record.id&&e.owner==record.owner&&e.kind==record.kind&&e.model==record.model&&e.flags==record.flags&&e.x==record.x&&e.y==record.y&&e.z==record.z;}))++w.shown;
+ }
+}
 inline SharedWorldStatus& shared_world_status(){static SharedWorldStatus s;return s;}
 // LLV1: hand-over of a parked host car to one guest; see llmp_host_car.h and
 // dedicated-server/host_car_claim.go.
@@ -1452,6 +1464,12 @@ public:
  template<class Ops> bool uses(uint32_t ped,Clock::time_point now,Ops& ops){
   if(!ped)return false;for(auto& item:cars_)if(item.second.ped==ped)return is(item.first,ped,now,ops);return false;
  }
+ // Named current seat evidence, stronger than raw-handle ownership alone.
+ template<class Ops> bool matches(uint32_t car,const HostSeat& who,Clock::time_point now,Ops& ops){
+  const auto it=cars_.find(car);if(it==cars_.end()||who.seat||!valid_host_seat(who)||who.state!=host_seat_person)return false;
+  auto& e=it->second;if(e.scope!=who.vehicle||e.model!=who.model||e.serial!=who.serial)return false;
+  if(check(car,e,now,ops))return true;clear_ped(e);return false;
+ }
  size_t count()const{return size_t(std::count_if(cars_.begin(),cars_.end(),[](const auto& c){return c.second.ped!=0;}));}
  // who: nullopt = unknown now, keep the present driver; serial 0 = nobody.
  template<class Ops> void seat(uint32_t car,const std::optional<HostSeat>& who,Clock::time_point now,Ops& ops){
@@ -1554,6 +1572,11 @@ public:
  // Network IDs of replicas verified in the latest tick (not merely held).
  // The received records the verified replicas were placed at, latest tick.
  std::vector<WorldEntity> verified_records()const{std::vector<WorldEntity> v;for(const auto& r:replicas)if(r.second.handle&&r.second.verified)v.push_back(r.second.applied);return v;}
+ // Used only for additional live native seat readback; never grants ownership.
+ uint32_t verified_vehicle_handle(uint64_t id)const{
+  if constexpr(Kind==WorldVehicle){const auto it=replicas.find(id);if(it!=replicas.end()&&it->second.handle&&it->second.verified&&!it->second.retired&&it->second.applied.id==id)return it->second.handle;}
+  return 0;
+ }
  // LLV1: the nearest parked replica verified in the latest tick.
  std::optional<WorldEntity> nearest_parked(Pose at,float reach)const{
   std::optional<WorldEntity> best;float d=reach;
