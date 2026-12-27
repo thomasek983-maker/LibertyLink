@@ -129,7 +129,7 @@ func syncMissionActorCandidate(a *hostMissionActors, h storyHost, m hostMissionC
 func applyMissionActors(a *hostMissionActors, h storyHost, m hostMissionCandidate, p nativePeer, s missionActorSample, now time.Time) bool {
 	syncMissionActorCandidate(a, h, m, now)
 	if !h.active || h.id == 0 || s.id != h.id || p.id != h.id || s.epoch != h.epoch || p.address == nil || p.address.String() != h.endpoint ||
-		now.Sub(h.seen) > nativeTTL || now.Sub(p.seen) > nativeTTL || len(s.actors) > missionActorCap {
+		now.Before(h.seen) || now.Before(p.seen) || now.Sub(h.seen) > nativeTTL || now.Sub(p.seen) > nativeTTL || len(s.actors) > missionActorCap {
 		return false
 	}
 	if a.verified&&!s.verified{return false}
@@ -137,10 +137,13 @@ func applyMissionActors(a *hostMissionActors, h storyHost, m hostMissionCandidat
  if a.sequenceSeen && !nativeNewer(s.seq, a.sequence) {
 		return false
 	}
+	validated := make(map[uint32]missionActorRecordBytes, len(s.actors))
 	for _, r := range s.actors {
-		if !validMissionActorRecord(r[:]) {
+		serial := binary.BigEndian.Uint32(r[:4])
+		if _, duplicate := validated[serial]; !validMissionActorRecord(r[:]) || duplicate {
 			return false
 		}
+		validated[serial] = r
 	}
 	// Consume a structurally valid but candidate-mismatched packet so that
 	// a later candidate transition cannot replay the same actor observation.
@@ -150,6 +153,32 @@ func applyMissionActors(a *hostMissionActors, h storyHost, m hostMissionCandidat
 		return false
 	}
 	if a.sequenceSeen && now.Sub(a.seen) < 150*time.Millisecond {
+		// Rate limiting may delay publishing a new observation, never its
+		// ordering barrier. Keep only byte-identical still-present records;
+		// a removed, moved, dead, changed-model or changed-health actor cannot
+		// retain physical/hit authority until the next accepted heartbeat.
+		a.sequence = s.seq
+		if a.verified != s.verified {
+			// A validated verified upgrade is sticky. A legacy record can
+			// never be restamped as a verified observation by this path.
+			a.verified = s.verified
+			a.actors = nil
+			a.candidateRevision = 0
+			a.advance()
+			return false
+		}
+		retained := a.actors[:0]
+		for _, old := range a.actors {
+			if latest, ok := validated[binary.BigEndian.Uint32(old[:4])]; ok && latest == old {
+				retained = append(retained, old)
+			}
+		}
+		if len(retained) != len(a.actors) {
+			a.actors = retained
+			if len(retained) == 0 { a.candidateRevision = 0 }
+			a.advance()
+		}
+		// Do not refresh seen from a throttled or identical observation.
 		return false
 	}
 	a.sequence, a.sequenceSeen, a.seen = s.seq, true, now
