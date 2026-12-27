@@ -30,6 +30,7 @@ def main(repo):
     source = r"""
 #include "llmp_native_net.h"
 #include "llmp_host_car.h"
+#include "llmp_host_world.h"
 #include <cstdio>
 using namespace llmp_native;
 using namespace std::chrono_literals;
@@ -40,7 +41,8 @@ struct Vector3{ float x,y,z; };
 // Vehicles: 20 = scripted car (our replica or the local car), 17 = other car.
 int localCar=0,pedCar=0,pedSeat=-1,driver=0,otherDriver=0,seatNpc=-1;
 int driverWarps=0,passengerWarps=0,detaches=0,carWrites=0,pedWrites=0,unsafePedWrites=0,unsafeWarps=0,creates=0,deletes=0,pedDeletes=0,restores=0;
-bool deny=false,loaded=true,stuck=false,vehicleAlive=true,pedAlive=true;
+bool deny=false,loaded=true,stuck=false,vehicleAlive=true,pedAlive=true,carAllocated=false;
+Pose createdPose{};
 unsigned capacity=3;
 int driverOf(int c){return c==20?driver:c==17?otherDriver:0;}
 bool handler(unsigned){return true;}
@@ -65,10 +67,10 @@ void SetCarCanBeDamaged(int,bool){}
 bool IsModelInCdimage(uint32_t){return true;}
 void RequestModel(uint32_t){}
 bool HasModelLoaded(uint32_t){return loaded;}
-void DeleteCar(int& c){++deletes;vehicleAlive=false;c=0;}
+void DeleteCar(int& c){++deletes;vehicleAlive=false;carAllocated=false;c=0;}
 void DeleteChar(int& p){++pedDeletes;pedAlive=false;p=0;}
 template<class T> T invoke(unsigned,int p){return T(p==1);}
-void invoke(unsigned,uint32_t,float,float,float,int* out,bool){++creates;vehicleAlive=true;*out=20;}
+void invoke(unsigned,uint32_t,float x,float y,float z,int* out,bool){++creates;vehicleAlive=true;carAllocated=true;createdPose={x,y,z,0};*out=20;}
 void invoke(unsigned hash,int c,int* out){if(hash==0x22457083u)*out=driverOf(c);}
 void invoke(unsigned hash,int,uint32_t* out){if(hash==0x554014F1u)*out=capacity;}
 void invoke(unsigned,int,float){}
@@ -82,6 +84,15 @@ int main(){
     auto now=Clock::time_point{}+100s;
     struct ClientFixture{std::array<Remote,3> peers{};uint64_t identity()const{return 7;}} client;
     n::Vehicle local_car=0;Pose own{};
+    const auto guest_vehicle_cut=[](){
+      EntityPoolCut c;c.failure=PoolFailure::None;c.pool=100;c.objects=200;c.flags=300;c.count=4;c.entry=256;c.handles={17};
+      if(n::vehicleAlive&&n::carAllocated)c.handles.push_back(20);
+      return c;
+    };
+    const auto guest_vehicle_unchanged=[&](const EntityPoolCut& old){
+      const auto current=guest_vehicle_cut();return current.complete()&&EntityPoolReader::identity(old)==EntityPoolReader::identity(current)&&old.handles==current.handles;
+    };
+    const auto parked_vehicle_position=[](uint32_t h){return h==20?n::createdPose:Pose{};};
 """ + block("  struct Avatar {", "  static MissionActorReplicas") + r"""
     AmbientVehicleVisuals parked_visuals;HostCarGrants host_car_grants;
     std::vector<uint32_t> car_needed;const auto need_car=[&](uint32_t h){car_needed.push_back(h);};const auto vehicle_here=[](uint32_t){return true;};
@@ -104,7 +115,7 @@ int main(){
         client.peers={};client.peers[0].id=99;client.peers[0].goal=goal;
         a.id=99;a.ped=2;a.model=123;a.current={5,6,7,0};
         n::localCar=n::pedCar=n::driver=n::otherDriver=0;n::pedSeat=n::seatNpc=-1;n::vehicleAlive=n::pedAlive=n::loaded=true;
-        n::deny=n::stuck=false;n::capacity=3;local_car=0;own={};now+=10s;
+        n::deny=n::stuck=n::carAllocated=false;n::createdPose={};n::capacity=3;local_car=0;own={};now+=10s;
     };
     const Pose driving_goal{5,6,7,0,1,99,0};
 
@@ -113,6 +124,7 @@ int main(){
     check(!a.car&&!n::creates&&car_needed.size()==1,"streaming model is retained and creates nothing");
     n::loaded=true;n::deny=true;now+=16ms;drive();
     check(a.car==20&&n::creates==1&&n::driverWarps==1&&!n::carWrites,"failed driver warp cannot move the empty car");
+    check(a.car_birth.held()&&a.car_birth.member(99,20,car_hash(1),a.car_serial,guest_vehicle_cut(),now),"exact native-created car witnessed from before/after pool and pose");
     now+=50ms;drive();
     check(n::driverWarps==1&&!n::carWrites,"mount retry is bounded");
     n::deny=false;now+=300ms;drive();now+=16ms;drive();
@@ -164,6 +176,9 @@ int main(){
     check(n::passengerWarps==seated,"unknown capacity offers no seat");
     check(occupied_car(20),"unknown capacity cannot prove an empty car");
 
+    // A native returning an already allocated raw handle cannot establish birth.
+    reset(driving_goal);n::carAllocated=true;n::deny=true;drive();
+    check(a.car==20&&!a.car_birth.held(),"preexisting pool handle never earns an allocation birth witness");
     check(!n::unsafePedWrites,"never coordinate-write a seated ped");
     check(!n::unsafeWarps,"never warp a seated ped or into an occupied seat");
     return failures!=0;

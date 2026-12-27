@@ -320,13 +320,23 @@ and every AI decision stay local, and nothing is chased or arrested through it.
 
 ## Guest's own population (`LLMP_SYNC_THIN_GUEST_POPULATION=1`)
 
-A free-roam guest always rehearses this decision without touching anything and
-logs `LLMP mirror rehearsal: ready N% of … frames, longest gap … ms; mostly: …`
-every 5 s. Turn the switch on only after a paired run shows a high percentage
-and gaps below 500 ms; otherwise the line says what to fix. `omitted` counts
-what the host has inside the claimed region but does not show. Players, their
-cars and anything beyond the region are not part of it.
-
+A free-roam guest rehearses this decision without touching anything and logs
+`LLMP mirror rehearsal: ready N% of … sampled frames, longest gap … ms; mostly: …`
+after five seconds of continuous measurement. Interrupted windows are discarded
+and the next result includes their count and longest unobserved span. This is
+native readback evidence, not proof of actual screen rendering or a full shared
+world. Do not enable thinning or taking on this number alone; a paired in-game
+run and approval are required. `omitted` counts host members inside the claimed
+region that the contract cannot show. An unknown, stale or invalid position is
+conservatively counted as inside. The host's current player and driven car, plus
+nearby peer replicas with an independently witnessed allocation, current body,
+vehicle generation and actual seat readback, are exempt because LLN3 represents
+them. A raw/recycled handle, unknown seat, or borrowed car without independent
+allocation proof is not exempt. Host-driver passenger and independently witnessed
+remote-driver passenger paths are checked; a failed witness does not change or
+remove the game entity. The two native callback regressions can be run with
+`python3 tests/host_excluded_position_frame_fixture.py` and
+`python3 tests/host_peer_coverage_frame_fixture.py` using a C++20 compiler.
 
 Off by default in both launchers until its proof is reviewed and seen in the
 game; until then a guest sees the host's people and cars in addition to its own.

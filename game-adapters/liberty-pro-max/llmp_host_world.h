@@ -24,6 +24,36 @@ template<class Pool,class Read,class Exists> EntityPoolCut driver_birth_cut(Pool
  else return pool.enumerate(read,exists,{local});
 }
 inline bool driver_birth_matches(const EntityPoolCut& before,const EntityPoolCut& after,uint32_t h){return h&&h!=0xffffffffu&&before.complete()&&after.complete()&&before.pool==after.pool&&before.objects==after.objects&&before.flags==after.flags&&before.count==after.count&&before.entry==after.entry&&!before.contains(h)&&after.contains(h);}
+// Reuse a complete immutable pool cut within this frame while the engine's
+// exact layout/slot bytes are unchanged. A change re-enumerates; a failed
+// read is not retried blindly. Callers still recheck after native reads.
+class HostPeerFrameCut {
+ EntityPoolCut cut_{};bool loaded_=false;
+public:
+ template<class Load,class Same> const EntityPoolCut& get(Load load,Same same){
+  if(!loaded_||(cut_.complete()&&!same(cut_))){cut_=load();loaded_=true;}return cut_;
+ }
+};
+// A coverage-only witness for an actual remote avatar allocation. This is
+// deliberately not authority for any game mutation. Unknown/expired identity
+// can never be re-earned just by reading a matching raw handle again.
+class HostPeerBirth {
+ uint64_t peer_=0;uint32_t handle_=0,model_=0,generation_=0;EntityPoolLayout pool_{};Clock::time_point at_{};
+ static constexpr auto continuity=std::chrono::milliseconds(250);
+public:
+ void clear(){*this={};}
+ bool held()const{return peer_!=0;}
+ bool birth(uint64_t peer,uint32_t h,uint32_t model,uint32_t generation,const EntityPoolCut& before,const EntityPoolCut& after,Pose actual,Pose expected,Clock::time_point now){
+  clear();if(!peer||!model||!after.pool||!driver_birth_matches(before,after,h)||!AmbientOverlap::within(actual,expected,6.f))return false;
+  peer_=peer;handle_=h;model_=model;generation_=generation;pool_=EntityPoolReader::identity(after);at_=now;return true;
+ }
+ bool member(uint64_t peer,uint32_t h,uint32_t model,uint32_t generation,const EntityPoolCut& cut,Clock::time_point now){
+  if(!held()||peer_!=peer||handle_!=h||model_!=model||generation_!=generation||!cut.complete()||pool_!=EntityPoolReader::identity(cut)||!cut.contains(h)||now<at_||now-at_>continuity){clear();return false;}return true;
+ }
+ bool observe(uint64_t peer,uint32_t h,uint32_t model,uint32_t generation,const EntityPoolCut& cut,Pose actual,Pose expected,Clock::time_point now){
+  if(!member(peer,h,model,generation,cut,now)||!AmbientOverlap::within(actual,expected,15.f)){clear();return false;}at_=now;return true;
+ }
+};
 // LocalPlayer: a player, or a car a player is driving; players describe
 // themselves in LLN3. Excluded: exists here but the contract cannot show it.
 // If its position could be read, record.seen is set and x/y/z are valid.
@@ -185,7 +215,7 @@ public:
    if(v.read==HostRead::Excluded){
     const auto& at=v.record;const float dx=at.x-centre.x,dy=at.y-centre.y,dz=at.z-centre.z,d=std::sqrt(dx*dx+dy*dy+dz*dz);
     // Without a position it might stand right here.
-    left_out.push_back({at.seen!=Clock::time_point{}&&std::isfinite(d)?d:0.f,k.kind,handle,at});continue;
+    left_out.push_back({at.seen==now&&valid(Pose{at.x,at.y,at.z,0})&&std::isfinite(d)?d:0.f,k.kind,handle,at});continue;
    }
    // Vitality is observational only: no guest health/death effect is yet verified.
    if(tagged_ped_vitality_source(v.record))++stats_.omitted;
@@ -415,21 +445,55 @@ public:
 // Every few seconds one line says how often, the longest interruption (the real
 // thing bridges only GuestPopulation::hold) and what stood in the way.
 class MirrorRehearsal {
- Clock::time_point begun_{},last_{},good_{};unsigned frames_=0,ready_=0;std::chrono::milliseconds gap_{};std::array<unsigned,10> blocks_{};std::array<MirrorVerdict,10> sample_{};
- void restart(Clock::time_point now){begun_=last_=good_=now;frames_=ready_=0;gap_={};blocks_={};sample_={};}
+ Clock::time_point begun_{},last_{},good_{},interrupted_at_{};
+ uint64_t self_=0,host_=0;uint32_t epoch_=0;
+ bool active_=false,blocked_=false;
+ unsigned frames_=0,ready_=0,interruptions_=0;
+ std::chrono::milliseconds gap_{},unknown_span_{};
+ std::array<unsigned,10> blocks_{};std::array<MirrorVerdict,10> sample_{};
+ void window(Clock::time_point now){begun_=now;frames_=ready_=0;gap_={};blocks_={};sample_={};}
+ void fresh(Clock::time_point now){active_=true;last_=good_=now;blocked_=false;window(now);}
 public:
  static constexpr std::chrono::seconds period{5};
- std::optional<std::string> frame(const MirrorVerdict& v,Clock::time_point now){
-  if(begun_==Clock::time_point{}||now<last_||now-last_>std::chrono::seconds(2))restart(now);
+ // An early return cannot count as a successful proof. Discard its incomplete
+ // window and retain visible evidence of the discontinuity for the next report.
+ void interrupt(Clock::time_point now){
+  if(!active_)return;
+  active_=false;blocked_=false;++interruptions_;
+  interrupted_at_=now>=last_?last_:now;
+ }
+ std::optional<std::string> frame(const MirrorVerdict& v,Clock::time_point now,uint64_t self=0,uint64_t host=0,uint32_t epoch=0){
+  if(active_&&(self!=self_||host!=host_||epoch!=epoch_||now<last_||now-last_>std::chrono::seconds(2)))interrupt(now);
+  if(!active_){
+   if(interrupted_at_!=Clock::time_point{}&&now>=interrupted_at_)unknown_span_=std::max(unknown_span_,std::chrono::duration_cast<std::chrono::milliseconds>(now-interrupted_at_));
+   interrupted_at_={};self_=self;host_=host;epoch_=epoch;fresh(now);
+  }
   last_=now;++frames_;const auto b=size_t(v.block);++blocks_[b];
-  if(v.block==MirrorBlock::None){++ready_;good_=now;}
-  else{gap_=std::max(gap_,std::chrono::duration_cast<std::chrono::milliseconds>(now-good_));if(v.count>=sample_[b].count)sample_[b]=v;}
+  // Measure from the last successful proof through the first recovered one.
+  // Keep the onset across report windows while a block is still in progress.
+  if(v.block==MirrorBlock::None){
+   if(blocked_)gap_=std::max(gap_,std::chrono::duration_cast<std::chrono::milliseconds>(now-good_));
+   ++ready_;good_=now;blocked_=false;
+  }else{
+   blocked_=true;gap_=std::max(gap_,std::chrono::duration_cast<std::chrono::milliseconds>(now-good_));
+   if(v.count>=sample_[b].count)sample_[b]=v;
+  }
   if(now-begun_<period)return std::nullopt;
   size_t worst=0;for(size_t i=1;i<blocks_.size();++i)if(blocks_[i]&&(!worst||blocks_[i]>blocks_[worst]))worst=i;
-  std::string text="ready "+std::to_string(ready_*100/frames_)+"% of "+std::to_string(frames_)+" frames, longest gap "+std::to_string(gap_.count())+" ms";
+  std::string text="ready "+std::to_string(uint64_t(ready_)*100/frames_)+"% of "+std::to_string(frames_)+" sampled frames, longest gap "+std::to_string(gap_.count())+" ms";
   if(worst){const auto& s=sample_[worst];text+="; mostly: "+std::string(mirror_block_name(MirrorBlock(worst)));if(s.count)text+=" ("+std::to_string(s.count)+")";
    if(s.model)text+=std::string("; e.g. ")+(s.kind==WorldPed?"person":"vehicle")+" model "+std::to_string(s.model)+" at "+std::to_string(int(s.away))+" m";}
-  restart(now);return text;
+  if(interruptions_)text+="; prior incomplete windows discarded: "+std::to_string(interruptions_)+", longest unobserved span "+std::to_string(unknown_span_.count())+" ms";
+  interruptions_=0;unknown_span_={};window(now);return text;
+ }
+};
+// No game state is touched: this guard only invalidates diagnostic evidence
+// when the actual frame exits without reaching its late readback proof.
+struct MirrorRehearsalFrame {
+ MirrorRehearsal& state;bool sampled=false;
+ ~MirrorRehearsalFrame(){if(!sampled)state.interrupt(Clock::now());}
+ std::optional<std::string> observe(const MirrorVerdict& v,Clock::time_point now,uint64_t self,uint64_t host,uint32_t epoch){
+  sampled=true;return state.frame(v,now,self,host,epoch);
  }
 };
 template<class Set> struct GuestPopulationFrame {

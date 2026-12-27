@@ -38,9 +38,38 @@ int main(){
  // The rehearsal names the obstacle and never thins anything.
  {MirrorRehearsal r;GuestPopulation v;auto t=now+100s;std::optional<std::string> line;auto run=[&](const GuestPopulationProof& p,int ms){for(int i=0;i<ms;i+=20){t+=20ms;if(auto l=r.frame(v.verdict(p),t))line=l;}};
   run(ok,5100);assert(line&&line->find("ready 100%")==0&&line->find("mostly")==std::string::npos);line.reset();
-  auto p=ok;p.cover->region.omitted=3;run(p,1000);run(ok,4100);assert(line&&line->find("host left entities out (3)")!=std::string::npos&&line->find("longest gap 1000 ms")!=std::string::npos);line.reset();
+  auto p=ok;p.cover->region.omitted=3;run(p,1000);run(ok,4100);assert(line&&line->find("host left entities out (3)")!=std::string::npos&&line->find("longest gap 1020 ms")!=std::string::npos);line.reset();
   r={};p=ok;p.proven.erase(p.proven.begin());p.cover->records[0].model=77;run(p,5100);assert(line&&line->find("ready 0%")!=std::string::npos&&line->find("person model 77 at 9 m")!=std::string::npos);
   r={};line.reset();p=ok;p.host_fresh=false;run(p,5100);assert(line&&line->find("host silent")!=std::string::npos);line.reset();t+=10s;run(ok,4000);assert(!line&&!v.thinned());}
+ // Read-only diagnostic: recovery closes the gap at the recovered proof,
+ // uninterrupted blocked duration survives report boundaries, and incomplete
+ // proof windows do not masquerade as ready samples after a short reconnect.
+ {const MirrorVerdict good{},bad{MirrorBlock::NotShown,1};
+  const auto t=Clock::now();std::optional<std::string> line;
+  {MirrorRehearsal m;
+   for(int i=0;i<=500;++i){auto l=m.frame((i>=100&&i<110)?bad:good,t+i*10ms);if(l)line=l;}
+   assert(line&&line->find("longest gap 110 ms")!=std::string::npos);}
+  {MirrorRehearsal m;line.reset();
+   for(int i=0;i<=1000;++i){auto l=m.frame(bad,t+i*10ms);if(l)line=l;}
+   assert(line&&line->find("longest gap 10000 ms")!=std::string::npos);}
+  {MirrorRehearsal m;line.reset();
+   for(int i=0;i<=200;++i)assert(!m.frame(good,t+i*10ms,7,9,1));
+   // Real RAII early exit, without ever reaching a proof sample.
+   {MirrorRehearsalFrame skipped{m};}
+   for(int i=250;i<750;++i)assert(!m.frame(bad,t+i*10ms,7,9,1));
+   line=m.frame(bad,t+7500ms,7,9,1);
+   assert(line&&line->find("ready 0% of 501 sampled frames")!=std::string::npos&&line->find("prior incomplete windows discarded: 1")!=std::string::npos);}
+  {MirrorRehearsal m;line.reset();
+   for(int i=0;i<=200;++i)assert(!m.frame(good,t+i*10ms,7,9,1));
+   for(int i=201;i<701;++i)assert(!m.frame(bad,t+i*10ms,7,9,2));
+   line=m.frame(bad,t+7010ms,7,9,2);
+   assert(line&&line->find("ready 0% of 501 sampled frames")!=std::string::npos&&line->find("prior incomplete windows discarded: 1")!=std::string::npos);}
+  {MirrorRehearsal m;line.reset();
+   for(int i=0;i<=200;++i)assert(!m.frame(good,t+i*10ms,7,9,1));
+   for(int i=600;i<1100;++i)assert(!m.frame(good,t+i*10ms,7,9,1));
+   line=m.frame(good,t+11000ms,7,9,1);
+   assert(line&&line->find("ready 100% of 501 sampled frames")!=std::string::npos&&line->find("longest unobserved span 4000 ms")!=std::string::npos);}
+ }
  // Any early return from the frame restores.
  auto frame=[&](bool early){GuestPopulationFrame f{g,set};if(early)return;f.want=true;};
  frame(false);assert(g.thinned());frame(true);assert(!g.thinned()&&calls.back()==1.f);

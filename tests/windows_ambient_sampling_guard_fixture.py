@@ -92,7 +92,7 @@ struct KnownPed{bool uses(uint32_t h)const{return h==5;}};
 struct KnownCar{bool uses(uint32_t h)const{return h==15;}};
 int main(){
  FixtureClient client;assert(client.tracker.open("127.0.0.1",37998));
- const int me=1,local_car=2;const Pose own{0,0,3,0};auto now=Clock::now();Clock::time_point last_ambient_scan{};
+ const int me=1,local_car=2;Pose own{0,0,3,0};auto now=Clock::now();Clock::time_point last_ambient_scan{};
  bool scan_peds=true,scan_parked=true,moving_traffic=false,ambient_authorized=true;
  std::vector<WorldEntity> ambient_out;
  Objective objective_visuals;KnownPed ambient_peds;KnownCar parked_visuals;
@@ -123,7 +123,9 @@ int main(){
  peer.goal.car=1;peer.goal.owner=peer.id;peer.goal.vehicle=17;peer.named_vehicle_seen=true;body.state=64;add_driver_seat_map(body,{1,17,3,0});client.peers[0]=peer;client.world_entities={body};assert(sample_context().second);
  client.peers[0].goal.vehicle=18;assert(!sample_context().second);client.peers[0]=peer;
  Remote passenger=peer;passenger.id+=1;passenger.goal.seat=2;WorldEntity passengerBody=body;passengerBody.id=passengerBody.owner=passenger.id;passengerBody.state=64;passengerBody.flags=0;passengerBody.target=0;client.peers[1]=passenger;client.world_entities={body,passengerBody};assert(sample_context().first.count==2);
- client.peers[1].goal.vehicle=18;assert(sample_context().first.count==1);client.peers[1]={};peer=savedPeer;body=savedBody;client.peers[0]=peer;client.world_entities={body};
+ client.peers[1].goal.vehicle=18;assert(sample_context().first.count==1);
+ auto savedOwn=own;own=peer.goal;own.owner=0;seats={1,17,3,0};passenger.goal.owner=client.identity();client.peers[0]=passenger;client.peers[1]={};client.world_entities={passengerBody};assert(sample_context().second);seats.serial=18;assert(!sample_context().second);seats={};own=savedOwn;
+ client.peers[1]={};peer=savedPeer;body=savedBody;client.peers[0]=peer;client.world_entities={body};
 
  fixture_access=MiniAccess::Indoor;assert(!sample_context().second);fixture_access=MiniAccess::Ready;
  participation_ready=false;assert(!sample_context().second);participation_ready=true;

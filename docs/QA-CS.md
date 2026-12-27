@@ -33,8 +33,14 @@ Sdílený svět je teď zapnutý sám u obou hráčů. Nic se nepíše do soubor
 5. Hru nepřepínejte na pozadí. Pozastavená hra nic neposílá a po 3 s se odpojí;
    po návratu se připojí sama.
 6. Pošlete logy z obou her. Každých 15 s je v nich řádek `LLMP shared world`.
-   U hosta (kdo se připojuje) je navíc každých 5 s `LLMP mirror rehearsal`: říká, jestli už by šlo
-   skrýt jeho vlastní lidi a auta, a co tomu případně brání. Tenhle řádek je pro další krok nejdůležitější.
+   U připojeného hráče (guest, nikoli hostitele) je navíc po 5 s souvislého měření
+   `LLMP mirror rehearsal`: procento označuje jen snímky s vyhodnocenou kontrolou,
+   ne všechny snímky hry ani skutečně viditelné vykreslení. Nezměřené snímky,
+   ztráta spojení či změna autority přeruší okno; další řádek uvádí počet
+   zahozených neúplných oken a dobu bez souvislého důkazu. Délka mezery běží od
+   posledního úspěšného ověření do následujícího, i přes hranici pětisekundového
+   výpisu. Jde o diagnostiku připravenosti na skrytí vlastních lidí a aut, nikoli
+   o potvrzení stejného herního světa na obou obrazovkách.
 
 ## Nejkratší společný test
 

@@ -565,6 +565,18 @@ struct AmbientOverlap {
   if(!peer.named_vehicle_seen||!peer.goal.vehicle||!fresh_remote_driver(peer,peer.id,peer.goal.car,now)||!body(peer,meta,now,true))return false;
   const auto map=driver_seat_map(meta,peer.goal,now);return valid_driver_seat_map(map)&&map.serial==peer.goal.vehicle;
  }
+ // The local native driver's pose is ownerless before Client::tick encodes
+ // its copy. Only a matching independently observed current seat map may
+ // qualify it as a donor; never normalize a remote peer's supplied owner.
+ static Pose local_donor(Pose own,uint64_t self,DriverSeatMap map){
+  if(!own.owner&&self&&driving(own)&&own.vehicle&&valid_driver_seat_map(map)&&map.kind==own.car&&map.serial==own.vehicle){own.owner=self;}
+  return own;
+ }
+ template<class Peers> static bool passenger_matches(const Remote& peer,const WorldEntity* meta,Clock::time_point now,uint64_t self,Pose donor,DriverSeatMap map,const Peers& nearby){
+  if(!self||!peer.id||peer.id==self||!peer.goal.seat||!peer.named_vehicle_seen||!peer.goal.vehicle||!wire_valid(peer.goal,peer.id)||!body(peer,meta,now,true)||!valid(donor)||!driving(donor)||donor.owner!=peer.goal.owner||donor.car!=peer.goal.car||donor.vehicle!=peer.goal.vehicle||!valid_driver_seat_map(map)||map.kind!=donor.car||map.serial!=donor.vehicle||!driver_seat_available(map,peer.goal.seat-1,true)||!within(donor,peer.goal,5.f))return false;
+  for(const auto& r:nearby)if(r.id&&r.id!=peer.id&&remote_pose_fresh(r.seen,now)&&r.goal.owner==peer.goal.owner&&r.goal.car==peer.goal.car&&r.goal.vehicle==peer.goal.vehicle&&r.goal.seat==peer.goal.seat)return false;
+  return true;
+ }
  void consider(Pose own,const Remote& peer,const WorldEntity* meta,Clock::time_point now){
   if(count<peers.size()&&!peer.goal.car&&!peer.goal.seat&&!peer.goal.vehicle&&body(peer,meta,now,false)&&within(own,peer.goal,120.f))peers[count++]=peer.goal;
  }
@@ -575,17 +587,13 @@ struct AmbientOverlap {
   // The actual host's current local driver-seat sample is supplied by its
   // native adapter. A remote donor needs the same independent fresh metadata.
   Pose donor{};DriverSeatMap map{};
-  if(peer.goal.owner==self){donor=own;map=local_map;}
+  if(peer.goal.owner==self){donor=local_donor(own,self,local_map);map=local_map;}
   else{
    const Remote* driver=nullptr;for(const auto& r:nearby)if(r.id==peer.goal.owner){if(driver)return;driver=&r;}
    if(!driver||!named_driver(*driver,metadata(driver->id),now))return;
    donor=driver->goal;map=driver_seat_map(metadata(driver->id),donor,now);
   }
-  if(!valid(donor)||!driving(donor)||donor.owner!=peer.goal.owner||donor.car!=peer.goal.car||donor.vehicle!=peer.goal.vehicle||
-     !valid_driver_seat_map(map)||map.kind!=donor.car||map.serial!=donor.vehicle||!driver_seat_available(map,peer.goal.seat-1,true)||!within(donor,peer.goal,5.f))return;
-  // A stale duplicate claimant is not additional evidence for this seat.
-  for(const auto& r:nearby)if(r.id&&r.id!=peer.id&&remote_pose_fresh(r.seen,now)&&r.goal.owner==peer.goal.owner&&r.goal.car==peer.goal.car&&r.goal.vehicle==peer.goal.vehicle&&r.goal.seat==peer.goal.seat)return;
-  peers[count++]=peer.goal;
+  if(passenger_matches(peer,meta,now,self,donor,map,nearby))peers[count++]=peer.goal;
  }
  bool covers(Pose own,Pose point)const{if(!within(own,point,60.f))return false;for(size_t i=0;i<count;++i)if(within(peers[i],point,60.f))return true;return false;}
 };
