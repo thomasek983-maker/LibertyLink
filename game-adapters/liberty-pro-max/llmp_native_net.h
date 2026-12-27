@@ -2278,6 +2278,24 @@ struct ACLWrite {
  inline uint8_t observed_mission_hit(uint16_t baseline,uint16_t health,bool caused_by_player){
   return caused_by_player&&baseline&&health<baseline?uint8_t(std::min<unsigned>(baseline-health,mission_hit_max)):0;
  }
+ // One unsent, independently observed verified hit may wait behind the
+ // immutable in-flight sequence. The receipt only confirms transport, never
+ // host damage. Never merge damage, reuse a sequence or extend its original age.
+ inline bool same_verified_hit_scope(const MissionHit& a,const MissionHit& b){
+  return a.candidate_revision&&a.sender==b.sender&&a.host==b.host&&a.epoch==b.epoch&&a.serial==b.serial&&a.candidate==b.candidate&&a.candidate_revision==b.candidate_revision;
+ }
+ struct VerifiedHitBacklog {
+  MissionHit waiting{};uint32_t model=0;Clock::time_point last_dispatch{};
+  bool can_dispatch(Clock::time_point now)const{return last_dispatch==Clock::time_point{}||(now>=last_dispatch&&now-last_dispatch>=std::chrono::milliseconds(250));}
+  bool fresh(Clock::time_point now)const{return waiting.serial&&waiting.seen!=Clock::time_point{}&&now>=waiting.seen&&now-waiting.seen<=std::chrono::milliseconds(500);}
+  void clear(){waiting={};model=0;}
+  bool offer(MissionHit event,uint32_t observed_model,const MissionHit& flight,uint32_t flight_model,Clock::time_point now){
+   if(waiting.serial||!observed_model||!event.candidate_revision||!event.serial||!event.damage||event.damage>mission_hit_max||event.seen!=now||now==Clock::time_point{}||
+      (flight.seq&&(!same_verified_hit_scope(event,flight)||flight_model!=observed_model)))return false;
+   event.seq=0;event.poll_nonce=0;waiting=event;model=observed_model;return true;
+  }
+  MissionHit take(Clock::time_point now){if(!fresh(now)||!can_dispatch(now))return {};auto event=waiting;clear();return event;}
+ };
  inline bool hit_near_actor(Pose peer,Pose actor){if(!valid(peer)||!valid(actor)||peer.car)return false;const float dx=peer.x-actor.x,dy=peer.y-actor.y,dz=peer.z-actor.z;return dx*dx+dy*dy+dz*dz<=40.f*40.f;}
 
 // Actual script-owned ephemeral DRAW_CHECKPOINT, not a progression command.
@@ -2512,9 +2530,9 @@ class Client {
  ACLState acl_{};ACLWrite acl_write_{};uint32_t acl_seq=0;Clock::time_point acl_sent{};
  MissionResult host_result{};Clock::time_point result_sent{};uint32_t verified_result_epoch_sent_=0,verified_result_seq_sent_=0;
  MissionActorSnapshot host_actors{};uint32_t actors_seq=0;Clock::time_point actors_sent{};
- MissionHit outgoing_hit{},incoming_hit{};uint64_t hit_host=0;uint32_t hit_epoch=0,hit_seq=0;
+ MissionHit outgoing_hit{},incoming_hit{};VerifiedHitBacklog hit_backlog{};uint32_t outgoing_hit_model=0;uint64_t hit_host=0;uint32_t hit_epoch=0,hit_seq=0;
  Clock::time_point participation_frame{},participation_block_until{},hit_sent{},hit_poll{};bool participation_ready_=false;uint32_t hit_poll_nonce=0;std::unordered_map<uint64_t,uint32_t> hit_watermark;
- void reset_hits(){outgoing_hit={};incoming_hit={};hit_host=0;hit_epoch=hit_seq=hit_poll_nonce=0;hit_sent=hit_poll={};hit_watermark.clear();}
+ void reset_hits(){outgoing_hit={};incoming_hit={};hit_backlog={};outgoing_hit_model=0;hit_host=0;hit_epoch=hit_seq=hit_poll_nonce=0;hit_sent=hit_poll={};hit_watermark.clear();}
  bool sync_hits(const HostStoryState& h){if(!h.id)return false;if(!h.active){reset_hits();return false;}
   if(hit_host!=h.id||hit_epoch!=h.epoch){reset_hits();hit_host=h.id;hit_epoch=h.epoch;}return true;}
  void send_hit_packet(std::string_view magic,const MissionHit& h,bool verified=false){
@@ -2637,7 +2655,7 @@ class Client {
  }
  // Preserve the per-epoch sequence watermark; an incapacitated guest must
  // never retry a queued hit on their next playable frame.
- void discard_outgoing_mission_hit(){outgoing_hit={};hit_sent={};}
+ void discard_outgoing_mission_hit(){outgoing_hit={};hit_backlog.clear();outgoing_hit_model=0;hit_sent={};}
  void observe_mission_participation(bool ready,Clock::time_point now){
   const bool interrupted=participation_frame!=Clock::time_point{}&&(!participation_ready_||now<participation_frame||now-participation_frame>std::chrono::milliseconds(250));
   if(!ready||interrupted){discard_outgoing_mission_hit();participation_block_until=now+std::chrono::seconds(2);}
@@ -2649,18 +2667,26 @@ class Client {
   const auto h=story(now);if(fd==invalid||!own||!connected(now)||terminal_attempt(now)||!sync_hits(h)||h.id==own||!guest_mission_gate().confirmed_guest()||
    !valid_mission_actor(actor)||!(actor.flags&ActorCombat)||!damage||damage>mission_hit_max)return false;
   if(outgoing_hit.seq&&now-outgoing_hit.seen<std::chrono::seconds(2))return false;
-  if(++hit_seq==0)++hit_seq;outgoing_hit={own,h.id,h.epoch,hit_seq,actor.serial,damage,actor.candidate,now};hit_sent={};return true;
+  if(++hit_seq==0)++hit_seq;outgoing_hit={own,h.id,h.epoch,hit_seq,actor.serial,damage,actor.candidate,now};outgoing_hit_model=0;hit_sent={};return true;
  }
  bool queue_verified_mission_hit(const MissionActor& actor,uint8_t damage,Clock::time_point now){
-  if(!mission_participation_fresh(now))return false;
-  const auto v=verified_mission_actors(now);const auto h=story(now);
+  const auto h=story(now);
+  if(fd==invalid||!own||!connected(now)||terminal_attempt(now)||!sync_hits(h)||h.id==own||!guest_mission_gate().confirmed_guest()||!mission_participation_fresh(now)){
+   discard_outgoing_mission_hit();return false;
+  }
+  const auto v=verified_mission_actors(now);
   MissionHit witness{own,h.id,h.epoch,1,actor.serial,damage,actor.candidate,now,v.candidate_revision};
-  if(!verified_actor_hit_matches(witness,v,now)||!queue_mission_hit(actor,damage,now))return false;
-  outgoing_hit.candidate_revision=v.candidate_revision;return true;
+  if(!valid_mission_actor(actor)||!(actor.flags&ActorCombat)||!damage||damage>mission_hit_max||verified_actor_hit_target(witness,v,now).model!=actor.model)return false;
+  if(outgoing_hit.seq&&(now<outgoing_hit.seen||now-outgoing_hit.seen>=std::chrono::seconds(2)||(!outgoing_hit_model||verified_actor_hit_target(outgoing_hit,v,now).model!=outgoing_hit_model))){discard_outgoing_mission_hit();return false;}
+  if(!hit_backlog.fresh(now)||verified_actor_hit_target(hit_backlog.waiting,v,now).model!=hit_backlog.model)hit_backlog.clear();
+  if(hit_backlog.waiting.serial)return false;
+  if(outgoing_hit.seq||!hit_backlog.can_dispatch(now))return hit_backlog.offer(witness,actor.model,outgoing_hit,outgoing_hit_model,now);
+  if(++hit_seq==0)++hit_seq;witness.seq=hit_seq;outgoing_hit=witness;outgoing_hit_model=actor.model;hit_sent={};return true;
  }
  template<class Apply>
  void pump_mission_hits(Clock::time_point now,Apply apply,bool verified=false){
-  const auto h=story(now);if(terminal_attempt(now)||(h.id!=own&&guest_mission_gate().independent_story_conflict())){discard_outgoing_mission_hit();incoming_hit={};return;}if(fd==invalid||!own||!connected(now)||!sync_hits(h))return;
+  const auto h=story(now);if(terminal_attempt(now)||(h.id!=own&&guest_mission_gate().independent_story_conflict())){discard_outgoing_mission_hit();incoming_hit={};return;}
+  if(fd==invalid||!own||!connected(now)||!sync_hits(h)){if(verified)discard_outgoing_mission_hit();return;}
   if(h.id==own){
    if(incoming_hit.seq&&incoming_hit.host==own&&incoming_hit.epoch==h.epoch){
     const auto event=incoming_hit;incoming_hit={};
@@ -2675,10 +2701,20 @@ class Client {
     MissionHit poll{own,own,h.epoch,0,0,0,0,{}};if(verified){if(++hit_poll_nonce==0)++hit_poll_nonce;poll.poll_nonce=hit_poll_nonce;}
     send_hit_packet(verified?"LLS9POL1":"LLS9POLL",poll,verified);hit_poll=now;
    }
-  }else if(outgoing_hit.seq){
-   if(now-outgoing_hit.seen>=std::chrono::seconds(2)||(verified&&(!mission_participation_fresh(now)||!verified_actor_hit_matches(outgoing_hit,verified_mission_actors(now),now)))||bool(outgoing_hit.candidate_revision)!=verified){outgoing_hit={};return;}
+  }else{
+   if(verified){
+    const auto v=verified_mission_actors(now);
+    if(!mission_participation_fresh(now)||!guest_mission_gate().confirmed_guest()||(outgoing_hit.seq&&(now<outgoing_hit.seen||now-outgoing_hit.seen>=std::chrono::seconds(2)||(!outgoing_hit_model||verified_actor_hit_target(outgoing_hit,v,now).model!=outgoing_hit_model)))){discard_outgoing_mission_hit();return;}
+    if(!hit_backlog.fresh(now)||verified_actor_hit_target(hit_backlog.waiting,v,now).model!=hit_backlog.model)hit_backlog.clear();
+    if(!outgoing_hit.seq){
+     const auto model=hit_backlog.model;auto next=hit_backlog.take(now);
+     if(next.serial){if(++hit_seq==0)++hit_seq;next.seq=hit_seq;outgoing_hit=next;outgoing_hit_model=model;hit_sent={};}
+    }
+   }else hit_backlog.clear();
+   if(!outgoing_hit.seq)return;
+   if(now<outgoing_hit.seen||now-outgoing_hit.seen>=std::chrono::seconds(2)||bool(outgoing_hit.candidate_revision)!=verified){discard_outgoing_mission_hit();return;}
    if(hit_sent==Clock::time_point{}||now-hit_sent>=std::chrono::milliseconds(150)){
-    send_hit_packet(verified?"LLS9HIT1":"LLS9HIT0",outgoing_hit,verified);hit_sent=now;
+    send_hit_packet(verified?"LLS9HIT1":"LLS9HIT0",outgoing_hit,verified);hit_sent=now;if(verified)hit_backlog.last_dispatch=now;
    }
   }
  }
@@ -3194,7 +3230,7 @@ public:
     if((verified?parse_verified_mission_hit(data.data(),size_t(n),"LLS9EVT1",v):parse_mission_hit(data.data(),size_t(n),"LLS9EVT0",v))&&!terminal_attempt(now)&&h.active&&h.id==own&&v.host==own&&v.epoch==h.epoch&&(!verified||verified_hit_poll_matches(v,hit_poll_nonce,hit_poll,now))){sync_hits(h);if(!same_mission_hit(v,incoming_hit)){v.seen=now;incoming_hit=v;}}continue;
    }
    if((n==static_cast<decltype(n)>(mission_hit_size)&&!std::memcmp(data.data(),"LLS9RCPT",8))||(n==static_cast<decltype(n)>(verified_mission_hit_size)&&!std::memcmp(data.data(),"LLS9RCP1",8))){
-    const bool verified=n==static_cast<decltype(n)>(verified_mission_hit_size);MissionHit v{};if((verified?parse_verified_mission_hit(data.data(),size_t(n),"LLS9RCP1",v):parse_mission_hit(data.data(),size_t(n),"LLS9RCPT",v))&&same_mission_hit(v,outgoing_hit))outgoing_hit={};continue;
+    const bool verified=n==static_cast<decltype(n)>(verified_mission_hit_size);MissionHit v{};if((verified?parse_verified_mission_hit(data.data(),size_t(n),"LLS9RCP1",v):parse_mission_hit(data.data(),size_t(n),"LLS9RCPT",v))&&same_mission_hit(v,outgoing_hit)){outgoing_hit={};outgoing_hit_model=0;}continue;
    }
    if(n>=static_cast<decltype(n)>(mission_actor_header)&&(!std::memcmp(data.data(),"LLS8DN00",8)||!std::memcmp(data.data(),"LLS8DN01",8))){
     MissionActorSnapshot v{};const auto h=story(now);if(parse_mission_actor_snapshot(data.data(),size_t(n),v)&&accept_mission_actors(host_actors,std::move(v),h,now))restrict_mission_actor_candidate(host_actors,h,host_mission_candidate,now);continue;
