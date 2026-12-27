@@ -38,7 +38,7 @@ NETWORK=(
     'zombie_preview_client_test','session_admin_client_test','relay_expanded_mission_coverage_integration',
     'taxi_job_client_test','f3_party_race_lifecycle','lan_menu_connection_test','online_minigame_config_relay_test',
     'relay_llv2_passenger_identity_integration_legacy','relay_llv2_passenger_identity_integration_named',
-    'relay_waypoint_lifecycle_integration','f10_permission_visibility_test','f10_permission_visibility_test_cs','relay_host_world_integration','relay_host_ped_vitality_integration','relay_host_ped_health_age_integration','relay_host_world_cut_integration','relay_host_world_close_traffic_integration','relay_host_car_handover_integration','relay_environment_late_join_integration',
+    'relay_waypoint_lifecycle_integration','relay_waypoint_verified_age_integration','f10_permission_visibility_test','f10_permission_visibility_test_cs','relay_host_world_integration','relay_host_ped_vitality_integration','relay_host_ped_health_age_integration','relay_host_world_cut_integration','relay_host_world_close_traffic_integration','relay_host_car_handover_integration','relay_environment_late_join_integration',
 )
 # The fault proxy uses POSIX sockets; on Windows it is not built (and not reported as passed).
 if os.name!='nt':

@@ -495,13 +495,13 @@ int main(){
  auto update=[&](uint32_t h,const Pose& p){assert(h==7&&p.x==1001.f);++updated;};
  auto remove=[&](uint32_t h){assert(h==7);++removed;live=false;};
  auto exists=[&](uint32_t h){return live&&h==7;};
- markers.tick(remote,true,now,create,update,remove,exists);assert(made==1);
+ markers.tick(remote,true,now,create,update,remove,exists,[&](uint32_t h,Pose){return exists(h);});assert(made==1);
  remote[0].goal.x=1001.f;
- markers.tick(remote,true,now+std::chrono::milliseconds(100),create,update,remove,exists);assert(updated==0);
- markers.tick(remote,true,now+std::chrono::milliseconds(300),create,update,remove,exists);assert(updated==1);
- markers.tick(remote,true,now+std::chrono::seconds(4),create,update,remove,exists);assert(removed==1);
- remote[0].seen=now+std::chrono::seconds(4);markers.tick(remote,true,remote[0].seen,create,update,remove,exists);assert(made==2);
- markers.tick(remote,false,remote[0].seen,create,update,remove,exists);assert(removed==2);
+ markers.tick(remote,true,now+std::chrono::milliseconds(100),create,update,remove,exists,[&](uint32_t h,Pose){return exists(h);});assert(updated==0);
+ markers.tick(remote,true,now+std::chrono::milliseconds(300),create,update,remove,exists,[&](uint32_t h,Pose){return exists(h);});assert(updated==1);
+ markers.tick(remote,true,now+std::chrono::seconds(4),create,update,remove,exists,[&](uint32_t h,Pose){return exists(h);});assert(removed==1);
+ remote[0].seen=now+std::chrono::seconds(4);markers.tick(remote,true,remote[0].seen,create,update,remove,exists,[&](uint32_t h,Pose){return exists(h);});assert(made==2);
+ markers.tick(remote,false,remote[0].seen,create,update,remove,exists,[&](uint32_t h,Pose){return exists(h);});assert(removed==2);
  c.disconnect();assert(!c.connected(Clock::now())&&c.identity()==0&&c.ping_ms()==-1);
  std::cout<<"Native menu state and discovery parser checks passed\n";
 }

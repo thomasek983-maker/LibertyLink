@@ -15,7 +15,7 @@ def main(upstream):
         "src/sync/remote_players.cpp","src/dllmain.cpp","src/net/protocol.h","src/sync/remote_players.h")))
     def part(a,b):
         i=frame.index(a);return frame[i:frame.index(b,i)]
-    helper=part("struct WindowsAmbientOverlap {","// Generation-keyed Community remote presentation.") if "struct WindowsAmbientOverlap {" in frame else ""
+    helper=part("struct WindowsAmbientOverlap","// Generation-keyed Community remote presentation.") if "struct WindowsAmbientOverlap" in frame else ""
     context=part("WindowsAmbientOverlap ambient_overlap;","const auto parked_story=client.story(now);") if helper else ""
     scan=part("if(ambient_scan_due(ambient_authorized,last_ambient_scan,now)){","std::vector<WorldEntity> outgoing=ambient_out;")
     scan=scan.replace("log::info(","fixture_log::info(")
@@ -112,12 +112,19 @@ int main(){
  WorldEntity body{};body.id=body.owner=peer.id;body.kind=WorldPlayer;body.op=WorldSpawn;body.model=model;body.x=10;body.z=3;body.health=100;body.seen=now;
  client.world_entities={body};
 ''' + ('''
- Menu menu;bool parked_natives=true,full_replica=true,participation_ready=true;
+ Menu menu;bool parked_natives=true,full_replica=true,participation_ready=true;DriverSeatMap seats{};
  auto sample_context=[&](){
  ''' + context + r'''
   return std::make_pair(ambient_overlap,host_sample_ready);
  };
  auto [ambient_overlap,context_ok]=sample_context();assert(context_ok&&ambient_overlap.count==1);
+ // Exercise the actual Windows frame context while the guest drives/boards.
+ auto savedPeer=peer;auto savedBody=body;
+ peer.goal.car=1;peer.goal.owner=peer.id;peer.goal.vehicle=17;peer.named_vehicle_seen=true;body.state=64;add_driver_seat_map(body,{1,17,3,0});client.peers[0]=peer;client.world_entities={body};assert(sample_context().second);
+ client.peers[0].goal.vehicle=18;assert(!sample_context().second);client.peers[0]=peer;
+ Remote passenger=peer;passenger.id+=1;passenger.goal.seat=2;WorldEntity passengerBody=body;passengerBody.id=passengerBody.owner=passenger.id;passengerBody.state=64;passengerBody.flags=0;passengerBody.target=0;client.peers[1]=passenger;client.world_entities={body,passengerBody};assert(sample_context().first.count==2);
+ client.peers[1].goal.vehicle=18;assert(sample_context().first.count==1);client.peers[1]={};peer=savedPeer;body=savedBody;client.peers[0]=peer;client.world_entities={body};
+
  fixture_access=MiniAccess::Indoor;assert(!sample_context().second);fixture_access=MiniAccess::Ready;
  participation_ready=false;assert(!sample_context().second);participation_ready=true;
  scene_camera_observation().scripted("test",true);assert(!sample_context().second);scene_camera_observation().scripted("test",false);

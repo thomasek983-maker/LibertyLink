@@ -68,6 +68,16 @@ int main(){
  step(200ms);assert(pub.stats().radius==HostWorldPublisher::max_radius&&c.sent.back().size()==1);
  // 6. A pool slot that vanished is counted as left_pool, never as "destroyed".
  peds.erase(1<<8|1);step(200ms);assert(pub.stats().left_pool==1&&pub.stats().withdrawn==0);
+ // Native damage requires the exact currently sent settled ped layout, pose
+ // and generation. A pool replacement cannot reuse the old network ID.
+ {HostWorldPublisher hp;FakeClient hc;hc.status.incarnation=7;hc.status.host=hc.own;hc.status.epoch=3;uint32_t objects=0x20000;bool known=true;
+  auto cut=[&](){EntityPoolCut q;if(!known)return q;q.failure=PoolFailure::None;q.pool=0x10000;q.objects=objects;q.flags=0x30000;q.count=4;q.entry=256;q.handles={0x101};return q;};
+  auto read=[](uint8_t,uint32_t,WorldEntity& e){e.model=42;e.x=10;e.y=2;e.z=3;e.flags=world_host_visual_ped;return HostRead::Eligible;};
+  auto step=[&](auto dt){now+=dt;return hp.publish(hc,centre,host_world_peds,now,cut,none,read,same);};
+  assert(step(200ms)==HostCut::Sent);const auto old=hc.sent.back()[0].id;auto proof=hp.published_ped_proof(old,now);assert(proof&&proof->pool.objects==objects&&proof->pose.x==10);assert(!hp.published_ped_proof(old,now+1ms));
+  known=false;assert(step(200ms)==HostCut::PoolRefused&&!hp.published_ped_proof(old,now));known=true;objects+=0x100;assert(step(200ms)==HostCut::Sent);const auto fresh=hc.sent.back()[0].id;assert(fresh!=old&&!hp.published_ped_proof(old,now)&&hp.published_ped_proof(fresh,now));
+  assert(step(700ms)==HostCut::Sent);assert(hc.sent.back()[0].id!=fresh&&!hp.published_ped_proof(fresh,now));
+  hc.accept=false;assert(step(200ms)==HostCut::NotSent&&!hp.published_ped_proof(hc.sent.back()[0].id,now));}
  // 8. Moving host traffic: velocity from consecutive cuts, first sighting still.
  {HostWorldPublisher mp;FakeClient mc;mc.status=c.status;mc.relay_committed(1);float x=0;const auto futo=model_hash("futo");
   auto car=[&](){EntityPoolCut k;k.failure=PoolFailure::None;k.handles={7<<8|1};return k;};

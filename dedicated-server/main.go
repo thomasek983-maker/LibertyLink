@@ -49,6 +49,7 @@ type nativePeer struct {
  instance uint32
  crime crimeState // newest report for the shared law
  worldHit worldHitState // newest hit on one of the host's people
+ reportedVehicle bool // raw accepted LLN3 claim, before seat arbitration
  identified bool
  extensionsSeen time.Time
 }
@@ -336,7 +337,9 @@ func applyEnvironment(v *environmentState,h storyHost,p nativePeer,s environment
 }
 // Host waypoint snapshots (coordinates only, never remote game handles).
 const waypointSize=36
-type hostWaypoint struct {id uint64;seq uint32;present bool;x,y,z float32;seen time.Time}
+type hostWaypoint struct {id uint64;seq uint32;present bool;x,y,z float32;seen time.Time;epoch uint32;verified bool}
+const waypointVerifiedUpSize=40
+const waypointVerifiedDownSize=52
 func parseWaypoint(b []byte,magic string)(hostWaypoint,bool){
  var w hostWaypoint
  if len(b)!=waypointSize||string(b[:8])!=magic||b[20]>1||b[21]!=0||b[22]!=0||b[23]!=0{return w,false}
@@ -357,12 +360,46 @@ func waypointPacket(w hostWaypoint,magic string)[]byte{
 // authority (including a temporary absence). A new host gets a fresh state.
 func syncHostWaypoint(w *hostWaypoint,host storyHost,now time.Time){
  if host.id!=0&&w.id!=host.id{*w=hostWaypoint{};return}
- if host.id==0||(!w.seen.IsZero()&&now.Sub(w.seen)>nativeTTL){w.present=false;w.x,w.y,w.z=0,0,0}
+ if host.id==0||(w.verified&&w.epoch!=host.epoch)||(!w.seen.IsZero()&&now.Sub(w.seen)>nativeTTL){w.present=false;w.x,w.y,w.z=0,0,0}
 }
 func applyHostWaypoint(w *hostWaypoint,in hostWaypoint,host storyHost,p nativePeer,now time.Time)bool{
  if host.id==0||host.id!=p.id||in.id!=p.id||now.Sub(host.seen)>nativeTTL||now.Sub(p.seen)>nativeTTL{return false}
- if w.id==in.id&&!w.seen.IsZero()&&(!nativeNewer(in.seq,w.seq)||now.Sub(w.seen)<250*time.Millisecond){return false}
+ if w.id==in.id&&(w.verified||!w.seen.IsZero()&&(!nativeNewer(in.seq,w.seq)||now.Sub(w.seen)<250*time.Millisecond)){return false}
  in.seen=now;*w=in;return true
+}
+// Verified waypoints use the current authority epoch; a legacy packet cannot
+// replace a verified host sample or keep it alive after a transition.
+func parseVerifiedWaypoint(b []byte)(hostWaypoint,bool){
+ if len(b)!=waypointVerifiedUpSize{return hostWaypoint{},false}
+ w,ok:=parseWaypoint(b[:waypointSize],"LLS2UP01");w.epoch=binary.BigEndian.Uint32(b[36:]);w.verified=true
+ return w,ok&&w.id!=0&&w.seq!=0&&w.epoch!=0
+}
+func applyVerifiedWaypoint(w *hostWaypoint,in hostWaypoint,h storyHost,p nativePeer,now time.Time)bool{
+ syncHostWaypoint(w,h,now)
+ if !in.verified||in.seq==0||h.id==0||h.id!=p.id||in.id!=p.id||in.epoch!=h.epoch||p.address==nil||p.address.String()!=h.endpoint||h.seen.IsZero()||p.seen.IsZero()||now.Before(h.seen)||now.Before(p.seen)||now.Sub(h.seen)>nativeTTL||now.Sub(p.seen)>nativeTTL{return false}
+ if w.verified&&w.id==in.id&&w.epoch==in.epoch&&!w.seen.IsZero(){
+  if !nativeNewer(in.seq,w.seq){return false}
+  if now.Sub(w.seen)<250*time.Millisecond{
+   // A validated newer change still consumes its sequence. Clear obsolete
+   // coordinates rather than permit an older arrival to revive them.
+   w.seq=in.seq
+   if w.present!=in.present||w.x!=in.x||w.y!=in.y||w.z!=in.z{w.present=false;w.x,w.y,w.z=0,0,0}
+   return false
+  }
+ }
+ in.seen=now;*w=in;return true
+}
+func verifiedWaypointPacket(w hostWaypoint,h storyHost,requester uint64,request uint32,now time.Time)[]byte{
+ age:=uint16(0)
+ if !w.verified||w.id!=h.id||w.epoch!=h.epoch{w=hostWaypoint{id:h.id}}
+ if w.present{
+  elapsed:=now.Sub(w.seen)
+  if w.seen.IsZero()||elapsed<0||elapsed>=nativeTTL{w.present=false;w.x,w.y,w.z=0,0,0}else{
+   age=uint16((elapsed+time.Millisecond-1)/time.Millisecond)
+   if age>=uint16(nativeTTL/time.Millisecond){w.present=false;w.x,w.y,w.z=0,0,0;age=0}
+  }
+ }
+ b:=make([]byte,waypointVerifiedDownSize);copy(b,waypointPacket(w,"LLS2DN01"));binary.BigEndian.PutUint16(b[22:24],age);binary.BigEndian.PutUint32(b[36:40],h.epoch);binary.BigEndian.PutUint32(b[40:44],request);binary.BigEndian.PutUint64(b[44:52],requester);return b
 }
 func nativeServe(c *net.UDPConn)error{return nativeServeCount(c,nil)}
 func nativeServeCount(c *net.UDPConn,count *atomic.Int32)error{
@@ -613,7 +650,7 @@ func nativeServeCount(c *net.UDPConn,count *atomic.Int32)error{
    continue
   }
   if n==worldHitUpSize&&string(buf[:8])==worldHitUp{
-   if v,valid:=parseWorldHitUp(buf[:n]);valid{if h,v,ok:=reportWorldHit(peers,hostStory,world,a.String(),v,now);ok{_,_=c.WriteToUDP(worldHitPacket(worldHitDown,v),h.address)}}
+   if v,valid:=parseWorldHitUp(buf[:n]);valid{if h,v,ok:=reportWorldHit(peers,hostStory,&hostWorld,world,a.String(),v,now);ok{magic:=worldHitDown;if v.result!=0{magic=worldHitReceipt};_,_=c.WriteToUDP(worldHitPacket(magic,v),h.address)}}
    continue
   }
   if n==worldHitDownSize&&string(buf[:8])==worldHitAck{
@@ -645,6 +682,13 @@ func nativeServeCount(c *net.UDPConn,count *atomic.Int32)error{
    if !valid||!registered||p.id!=sample.id||now.Sub(p.seen)>nativeTTL{continue}
    _=applyEnvironment(&environment,hostStory,p,sample,now)
    _,_=c.WriteToUDP(environmentPacket(environment,"LLS4DN00"),a)
+   continue
+  }
+  if n==waypointVerifiedUpSize&&string(buf[:8])=="LLS2UP01"{
+   sample,valid:=parseVerifiedWaypoint(buf[:n]);p,registered:=peers[a.String()]
+   if !valid||!registered||p.id!=sample.id||p.address==nil||p.address.String()!=a.String()||now.Before(p.seen)||now.Sub(p.seen)>nativeTTL||sample.epoch!=hostStory.epoch{continue}
+   _=applyVerifiedWaypoint(&waypoint,sample,hostStory,p,now)
+   _,_=c.WriteToUDP(verifiedWaypointPacket(waypoint,hostStory,sample.id,sample.seq,now),a)
    continue
   }
   if n==waypointSize&&string(buf[:8])=="LLS2UP00"{
@@ -736,6 +780,7 @@ func nativeServeCount(c *net.UDPConn,count *atomic.Int32)error{
   // Pose updates and world updates have separate sequence counters.
   p:=old
   p.address,p.id,p.seq,p.seen=a,id,seq,now
+  rawCar,_,_:=vehicle(buf[:n]);p.reportedVehicle=rawCar!=0
   p.instance,p.identified=instance,identified
   copy(p.data[:],buf[:n]);copy(p.data[:8],nativeDown);retireDriverSeatOnPose(&p,old,world);rejectReservedPassenger(&p,peers,world,hostStory,now);acceptPassenger(&p,peers);peers[key]=p
   if !chat.TouchPlayer(id){_ = chat.RegisterPlayer(id,a,false)}

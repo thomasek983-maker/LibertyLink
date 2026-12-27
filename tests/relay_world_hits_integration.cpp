@@ -38,16 +38,16 @@ int main(int argc,char** argv){if(argc!=2)return 2;const unsigned port=unsigned(
  std::thread up([&]{uint8_t b[1500];while(run){sockaddr_in from{};socklen_t l=sizeof(from);const auto n=recvfrom(front,b,sizeof(b),0,reinterpret_cast<sockaddr*>(&from),&l);if(n<=0)continue;peer=from;known=true;
   const int copies=repeat&&n==40&&!std::memcmp(b,"LLWHUP00",8)?3:1;for(int i=0;i<copies;++i)(void)!sendto(back,b,size_t(n),0,reinterpret_cast<sockaddr*>(&relay),sizeof(relay));}});
  std::thread down([&]{uint8_t b[1500];while(run){const auto n=recvfrom(back,b,sizeof(b),0,nullptr,nullptr);if(n<=0||!known)continue;if(n>=8&&!std::memcmp(b,"LLWHRC00",8)&&lose>0){--lose;continue;}(void)!sendto(front,b,size_t(n),0,reinterpret_cast<sockaddr*>(&peer),sizeof(peer));}});
- Client host,guest;Pose hp{100,100,5,0},gp{110,100,5,0};HostWorldPublisher pub;HostWorldHits inbox;GuestWorldHits hits;bool mission=false,host_ready=true;unsigned applies=0;
+ Client host,guest;Pose hp{100,100,5,0},gp{110,100,5,0};HostWorldPublisher pub;HostWorldHits inbox;GuestWorldHits hits;bool mission=false,host_ready=true,last_frame_due=false,report_sent_nondue=false;unsigned applies=0;
  struct Real {Pose at;int health=100;};std::map<uint32_t,Real> people{{257,{{112,105,5,0}}},{513,{{120,105,5,0}}},{769,{{185,105,5,0}}}};const uint32_t model=0x22222222u;
  struct Copy {uint32_t handle;unsigned health=world_target_health;};std::map<uint64_t,Copy> copies;uint32_t next=1000;
  auto frame=[&]{const auto now=Clock::now();host.tick(hp,now,"127.0.0.1",port);host.send_story_sample(mission,now);guest.tick(gp,now,"127.0.0.1",proxy);guest.send_story_sample(false,now);
   WorldEntity self{};self.id=self.owner=guest.identity();self.kind=WorldPlayer;self.op=WorldSpawn;self.model=100;self.health=100;self.x=gp.x;self.y=gp.y;self.z=gp.z;if(self.id)guest.send_world({self},now);
-  EntityPoolCut cut;cut.failure=PoolFailure::None;for(const auto& p:people)cut.handles.push_back(p.first);
-  pub.publish(host,hp,host_world_all,now,[&]{return cut;},[]{EntityPoolCut c;c.failure=PoolFailure::None;return c;},[&](uint8_t,uint32_t h,WorldEntity& e){const auto& p=people.at(h);if(p.health<=0)return HostRead::Excluded;e.model=model;e.x=p.at.x;e.y=p.at.y;e.z=p.at.z;e.flags=world_host_visual_ped;return HostRead::Eligible;},[](uint8_t,const EntityPoolCut&){return true;});
-  inbox.tick(host_ready,host.identity(),host.story(now),host.take_world_hits(),[&](const WorldHit& x){const auto p=pub.published_ped(x.entity);if(!p||p->model!=x.model||people.at(p->handle).health<=0||!world_hit_in_reach(host.peers,x.guest,people.at(p->handle).at,now))return false;++applies;people.at(p->handle).health-=x.damage;return true;},[&](const WorldHit& a){host.answer_world_hit(a,now);});
+  EntityPoolCut cut;cut.failure=PoolFailure::None;cut.pool=0x10000;cut.objects=0x20000;cut.flags=0x30000;cut.count=8;cut.entry=256;for(const auto& p:people)cut.handles.push_back(p.first);
+  last_frame_due=pub.due(now);if(last_frame_due){const auto result=pub.publish(host,hp,host_world_all,now,[&]{return cut;},[]{EntityPoolCut c;c.failure=PoolFailure::None;return c;},[&](uint8_t,uint32_t h,WorldEntity& e){const auto& p=people.at(h);if(p.health<=0)return HostRead::Excluded;e.model=model;e.x=p.at.x;e.y=p.at.y;e.z=p.at.z;e.flags=world_host_visual_ped;return HostRead::Eligible;},[](uint8_t,const EntityPoolCut&){return true;});
+  inbox.tick(result==HostCut::Sent&&host_ready,host.identity(),host.story(now),host.take_world_hits(),[&](const WorldHit& x){const auto p=pub.published_ped_proof(x.entity,now);if(!p||p->model!=x.model||people.at(p->handle).health<=0||!world_hit_in_reach(host.peers,x.guest,people.at(p->handle).at,now))return false;++applies;people.at(p->handle).health-=x.damage;return true;},[&](const WorldHit& a){host.answer_world_hit(a,now);});}
   hits.inspect(guest.relay_carries_world_hits(now),now,[&](uint32_t h,uint32_t)->std::optional<GuestWorldHits::Seen>{for(const auto& c:copies)if(c.second.handle==h)return GuestWorldHits::Seen{c.second.health,false,true};return std::nullopt;},[](uint32_t){});
-  hits.pump(guest.identity(),guest.story(now),guest.world_hit_receipt(),now,[&](const WorldHit& x){guest.send_world_hit(x,now);});
+  hits.pump(guest.identity(),guest.story(now),guest.world_hit_receipt(),now,[&](const WorldHit& x){if(!last_frame_due)report_sent_nondue=true;guest.send_world_hit(x,now);});
   std::map<uint64_t,Copy> shown;for(const auto& e:guest.world_entities)if(e.kind==WorldPed&&e.op!=WorldDespawn&&e.owner==host.identity()){auto it=copies.find(e.id);shown[e.id]=it==copies.end()?Copy{next++}:it->second;}copies=shown;
   for(auto& c:copies)hits.placed(c.first,c.second.handle,model,c.second.health,now,[]{},[&](uint32_t v){c.second.health=v;});
   std::this_thread::sleep_for(milliseconds(10));};
@@ -55,7 +55,10 @@ int main(int argc,char** argv){if(argc!=2)return 2;const unsigned port=unsigned(
  auto copy=[&](uint32_t h)->Copy*{for(auto& c:copies){const auto p=pub.published_ped(c.first);if(p&&p->handle==h)return &c.second;}return nullptr;};
  {const auto end=Clock::now()+milliseconds(6000);bool ok=false;while(!ok&&Clock::now()<end){const auto now=Clock::now();host.tick(hp,now,"127.0.0.1",port);host.send_story_sample(false,now);ok=host.identity()&&host.story(now).id==host.identity();std::this_thread::sleep_for(milliseconds(10));}assert(ok);}
  assert(until([&]{return copy(257)&&copy(513)&&copy(769)&&guest.relay_carries_world_hits(Clock::now());},8000));until([]{return false;},200);
- copy(257)->health-=40;assert(until([&]{return hits.applied==1;},3000)&&people[257].health==60&&applies==1);
+ // Begin a real report just after a completed cut. Normal intervening frames
+ // do not drain the host inbox; the next successful cut revalidates the target.
+ assert(until([&]{return last_frame_due;},700));copy(257)->health-=40;frame();assert(!last_frame_due&&report_sent_nondue&&applies==0);std::this_thread::sleep_for(milliseconds(25));frame();assert(!last_frame_due&&applies==0);
+ assert(until([&]{return hits.applied==1;},3000)&&people[257].health==60&&applies==1);
  // Lost answers and duplicated reports still hurt the person exactly once.
  lose=3;repeat=true;copy(257)->health-=25;assert(until([&]{return hits.applied==2;},3000)&&people[257].health==35&&applies==2);repeat=false;
  // The final shot kills the host's person, who then leaves the guest's world.

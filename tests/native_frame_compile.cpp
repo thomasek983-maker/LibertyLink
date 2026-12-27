@@ -14,7 +14,9 @@ struct Ctx{};
 Ctx ctx;Ctx* g_c=&ctx;
 #include "../game-adapters/liberty-pro-max/llmp_host_car.h"
 struct {uint32_t ped=0,player=0;bool menu=false;int weather=-1;std::string loading;} g;
-namespace natives {uint32_t Find(Ctx&,uint32_t){return 0;}}
+namespace natives {constexpr uint32_t kCutsceneRunning=1;uint32_t Find(Ctx&,uint32_t){return 0;}}
+// Inert compile-fixture guest dispatch; actual native IDs are checked in pinned adapter builds.
+uint32_t CallGuest(Ctx&,uint32_t,std::initializer_list<uint32_t>){return 0;}
 uint32_t N(uint32_t,std::initializer_list<uint32_t>){return 0;}
 bool B(uint32_t,std::initializer_list<uint32_t>){return false;}
 uint32_t Out(int){return 0;}uint32_t OutVal(int){return 0;}void Wr32(uint32_t,uint32_t){}

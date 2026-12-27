@@ -20,6 +20,7 @@ static bool seat_available(unsigned seat){++seat_reads;bool free=(occupied&(1u<<
 static Pose read_position(){if(change_after_position==1)capacity=8;else if(change_after_position==2)actual_driver=99;else if(change_after_position==3)occupied=2;else if(change_after_position==4)actual_model=car_hash(2);return {10,20,3,4};}
 struct Avatar{uint64_t id=0;uint32_t car=0,ped=0,model=0;ReplicaRetireOnce car_retire,ped_retire;};
 static std::array<Avatar,3> avatars{};
+struct MockMenu{bool active()const{return true;}} menu;
 struct FakeParked{bool uses(uint32_t)const{return remote_owned;}} parked_visuals;
 struct ClientMock{std::array<Remote,3> peers{};uint64_t identity()const{return 101;}void retire_local_entity(uint8_t kind,uint32_t h,std::vector<WorldEntity>&){assert(kind==WorldVehicle&&h==20);++retired;}} client;
 '''
@@ -79,15 +80,15 @@ for platform,path,decl in [('Mac','game-adapters/liberty-pro-max/llmp_native_fra
  # Actual seat_of path rejects unknown/oversized capacity rather than inspect/clamp.
  actual_seat=part('auto seat_of=','auto ped_car=') if platform=='Mac' else part('auto seat_of=','if(cars_ready&&local_car){')
  actual_ped_car=part('auto ped_car=','auto exit_car=') if platform=='Mac' else ''
- actual_publish=part('auto driver_seat_source=','add_driver_seat_map(self,seats);')
+ actual_publish=part('auto driver_seat_source=', ('MacAmbientOverlap' if platform=='Mac' else 'WindowsAmbientOverlap')+' ambient_overlap;')
  actual_occupied=part('auto occupied_car=','if(!scan_parked)')
  actual_traffic=part('auto traffic_source=','scanned_cars.push_back(candidate);')
- actual_guard=part('struct WindowsAmbientOverlap {','// Windows LAN host ambient observations') if platform=='Windows' else ''
+ actual_guard=part('struct WindowsAmbientOverlap','// Windows LAN host ambient observations') if platform=='Windows' else ''
  win_guard_context=r'''
  WindowsAmbientOverlap ambient_overlap;ambient_overlap.count=1;ambient_overlap.peers[0]=own;
  auto known_ped=[&](uint32_t h){return std::any_of(avatars.begin(),avatars.end(),[&](const auto& a){return uint32_t(a.ped)==h;});};
  auto known_car=[](uint32_t){return false;};assert(!windows_ambient_car_candidate(candidate,me,candidate,known_car));
- ''' if platform=='Windows' else ''
+ ''' if platform=='Windows' else 'AmbientOverlap ambient_overlap;ambient_overlap.count=1;ambient_overlap.peers[0]=own;'
  win_ops=r'''
  bool local_driver_natives=true;
  LocalDriverOps driver_ops{

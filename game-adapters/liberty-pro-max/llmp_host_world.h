@@ -60,6 +60,7 @@ class HostWorldPublisher {
  std::unordered_map<uint32_t,Person> people_;std::unordered_map<uint32_t,uint32_t> drivers_;std::vector<uint32_t> driver_members_;uint32_t next_person_=0;
  std::unordered_map<uint32_t,std::optional<std::vector<SeatRead>>> passengers_;
  uint32_t person(uint32_t ped,uint32_t model){auto& p=people_[ped];if(!p.serial||p.model!=model){if(!++next_person_)++next_person_;p={next_person_,model,false};}return p.serial;}
+ EntityPoolLayout ped_layout_{};Clock::time_point ped_cut_at_{};
  Clock::time_point attempt_{},complete_{};float radius_=max_radius;HostWorldStats stats_{};
  static uint64_t key(uint8_t kind,uint32_t handle){return uint64_t(kind)<<32|handle;}
  HostCut finish(HostCut value){stats_.last=value;return value;}
@@ -80,6 +81,14 @@ public:
   for(const auto& t:tracks_)if(id&&t.second.id==id&&(t.first>>32)==WorldPed&&!t.second.terminal)return Published{uint32_t(t.first),t.second.model};
   return std::nullopt;
  }
+ // Native damage requires a current successful, settled ped publication,
+ // not merely a historical raw handle from the display/lookup registry.
+ struct PublishedPed {uint32_t handle=0,model=0;EntityPoolLayout pool{};Pose pose{};};
+ std::optional<PublishedPed> published_ped_proof(uint64_t id,Clock::time_point now)const{
+  if(stats_.last!=HostCut::Sent||complete_!=now||ped_cut_at_!=now||!ped_layout_.pool)return std::nullopt;
+  for(const auto& t:tracks_)if(id&&t.second.id==id&&(t.first>>32)==WorldPed&&!t.second.terminal&&t.second.at==now&&valid(t.second.last))return PublishedPed{uint32_t(t.first),t.second.model,ped_layout_,t.second.last};
+  return std::nullopt;
+ }
  // Driver natively queried only after the ped pool generation belongs to this cut.
  bool driver_member(uint32_t ped)const{return ped&&std::binary_search(driver_members_.begin(),driver_members_.end(),ped);}
  // Called by read_entity() for a moving vehicle: its proven ordinary driver.
@@ -89,7 +98,7 @@ public:
  // Called by read_entity() for the same vehicle: read_passengers(...).
  void passengers(uint32_t car,std::optional<std::vector<SeatRead>> seats){if(car)passengers_[car]=std::move(seats);}
  // IDs from a lost/ceded/expired authority are terminal at the relay.
- void reset(){renew_ids();terminal_peds_.clear();complete_={};own_=incarnation_=0;epoch_=0;}
+ void reset(){renew_ids();terminal_peds_.clear();complete_={};ped_layout_={};ped_cut_at_={};own_=incarnation_=0;epoch_=0;}
  // peds()/cars() -> EntityPoolCut are called only after the authority and
  // status gates hold, at most once per attempt_interval.
  // read_entity(kind,handle,record)->HostRead fills model, flags and pose;
@@ -126,6 +135,17 @@ public:
   while(!settled&&stats_.rounds<max_rounds){
    ++stats_.rounds;
    peds=(scope&host_world_peds)?peds_cut():empty;cars=(scope&host_world_vehicles)?cars_cut():empty;
+   // Same raw handle after a pool replacement is not the same allocation.
+   // A long gap also loses continuity; retire pedestrian tracks only, leaving
+   // vehicle identities and the monotonic entity/person counters intact.
+   if((scope&host_world_peds)&&peds.complete()){
+    const auto layout=EntityPoolReader::identity(peds);
+    if(ped_layout_.pool&&layout.pool&&(layout!=ped_layout_|| (ped_cut_at_!=Clock::time_point{}&&(now<ped_cut_at_||now-ped_cut_at_>std::chrono::milliseconds(600))))){
+     std::erase_if(tracks_,[](const auto& t){return (t.first>>32)==WorldPed;});people_.clear();drivers_.clear();passengers_.clear();terminal_peds_.clear();
+     std::erase_if(verdicts,[](const auto& t){return (t.first>>32)==WorldPed;});ped_cut_at_={};
+    }
+    ped_layout_=layout;
+   }
    driver_members_=(scope&host_world_peds)&&peds.complete()?peds.handles:std::vector<uint32_t>{};
    std::erase_if(people_,[&](const auto& person){return !driver_member(person.first);});
    for(const auto& k:kinds){
@@ -150,6 +170,7 @@ public:
    settled=true;for(const auto& k:kinds)if((scope&k.flag)&&!unchanged(k.kind,k.cut)){settled=false;stats_.kind=k.kind;}
   }
   if(!settled)return finish(HostCut::PoolChanged);
+  if((scope&host_world_peds)&&ped_layout_.pool)ped_cut_at_=now;else {ped_layout_={};ped_cut_at_={};}
   if(scope&host_world_peds)for(auto it=terminal_peds_.begin();it!=terminal_peds_.end();){if(!peds.contains(it->first))it=terminal_peds_.erase(it);else ++it;}
   stats_.kind=0;std::vector<Candidate> eligible;
   for(const auto& k:kinds)if(scope&k.flag)for(uint32_t handle:k.cut.handles){
@@ -193,6 +214,7 @@ public:
    if(track.terminal&&c.record.state!=ped_vitality_dead_source){++stats_.omitted;continue;}
    track.terminal=c.kind==WorldPed&&c.record.state==ped_vitality_dead_source;
    track.kept=true;auto e=c.record;e.id=track.id;e.owner=own;
+   if(c.kind==WorldPed){track.last={e.x,e.y,e.z,e.heading};track.at=now;}
    // Moving host traffic: velocity from this track's previous complete cut
    // (0.15-0.9 s apart), never from the game's own velocity natives. A first
    // sighting or a discontinuity is sent as momentarily still.

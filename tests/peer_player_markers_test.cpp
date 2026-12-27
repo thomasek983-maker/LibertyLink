@@ -34,8 +34,8 @@ int main(){
  p.nickname="";p.named_at=p.seen;assert(peer_tag_label(p,0,p.seen)=="PLAYER 1");
  // Story marker namespace retains the existing three-second lifetime.
  PeerMapMarkers story;uint32_t story_id=0;unsigned story_updates=0;
- story.tick(peers,true,p.seen,[&](Pose){story_id=88;return story_id;},[&](uint32_t,Pose){++story_updates;},[&](uint32_t){story_id=0;},[&](uint32_t h){return h==story_id;});
- story.tick(peers,true,p.seen+seconds(1),[&](Pose){return 88u;},[&](uint32_t,Pose){++story_updates;},[&](uint32_t){story_id=0;},[&](uint32_t h){return h==story_id;});
+ story.tick(peers,true,p.seen,[&](Pose){story_id=88;return story_id;},[&](uint32_t,Pose){++story_updates;},[&](uint32_t){story_id=0;},[&](uint32_t h){return h==story_id;},[&](uint32_t h,Pose){return h==story_id;});
+ story.tick(peers,true,p.seen+seconds(1),[&](Pose){return 88u;},[&](uint32_t,Pose){++story_updates;},[&](uint32_t){story_id=0;},[&](uint32_t h){return h==story_id;},[&](uint32_t h,Pose){return h==story_id;});
  assert(story_id==88&&story_updates==1);
  std::cout<<"Peer player markers: fresh position, recycled handle, cleanup, namespace and nickname PASS\n";
 }
