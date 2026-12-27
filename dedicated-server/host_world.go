@@ -9,19 +9,22 @@ import (
 // LLW2 is an explicit host observation lease, not proof of guest rendering,
 // local population suppression, police AI, damage, or shared physics.
 const (
-	hostWorldUp                = "LLW2UP00"
-	hostWorldPoll              = "LLW2QRY0"
-	hostWorldDown              = "LLW2DN00"
-	hostWorldHeader            = 40
-	hostWorldStatusSize        = 52
-	hostWorldPollSize          = 28
-	hostWorldPed        uint16 = 1
-	hostWorldVehicle    uint16 = 2
-	hostWorldAll               = hostWorldPed | hostWorldVehicle
-	hostWorldMax               = 112
-	hostWorldMaxChunks         = 8
-	hostWorldLease             = 1200 * time.Millisecond
-	hostWorldPendingTTL        = 400 * time.Millisecond
+	hostWorldUp                  = "LLW2UP00"
+	hostWorldVitalityUp          = "LLW2UP01"
+	hostWorldVitalityPoll        = "LLW2QRY1"
+	hostWorldVitalityDown        = "LLW2DN01"
+	hostWorldPoll                = "LLW2QRY0"
+	hostWorldDown                = "LLW2DN00"
+	hostWorldHeader              = 40
+	hostWorldStatusSize          = 52
+	hostWorldPollSize            = 28
+	hostWorldPed          uint16 = 1
+	hostWorldVehicle      uint16 = 2
+	hostWorldAll                 = hostWorldPed | hostWorldVehicle
+	hostWorldMax                 = 112
+	hostWorldMaxChunks           = 8
+	hostWorldLease               = 1200 * time.Millisecond
+	hostWorldPendingTTL          = 400 * time.Millisecond
 )
 
 type hostWorldChunk struct {
@@ -29,13 +32,15 @@ type hostWorldChunk struct {
 	epoch, seq           uint32
 	flags, index, chunks uint16
 	records              []WorldEntity
+	vitality             bool
 }
 
 func parseHostWorldChunk(b []byte) (hostWorldChunk, bool) {
 	var v hostWorldChunk
-	if len(b) < hostWorldHeader || string(b[:8]) != hostWorldUp {
+	if len(b) < hostWorldHeader || (string(b[:8]) != hostWorldUp && string(b[:8]) != hostWorldVitalityUp) {
 		return v, false
 	}
+	v.vitality = string(b[:8]) == hostWorldVitalityUp
 	v.owner = binary.BigEndian.Uint64(b[8:16])
 	v.incarnation = binary.BigEndian.Uint64(b[16:24])
 	v.epoch = binary.BigEndian.Uint32(b[24:28])
@@ -56,6 +61,14 @@ func parseHostWorldChunk(b []byte) (hostWorldChunk, bool) {
 		if !ok || e.Owner != v.owner || e.ID == e.Owner || e.Op != worldSpawn || !hostWorldKindAllowed(e, v.flags) {
 			return v, false
 		}
+		if e.Kind == worldPed {
+			if v.vitality && !validPedVitalitySource(e) {
+				return v, false
+			}
+			if !v.vitality {
+				stripPedVitality(&e)
+			}
+		}
 		v.records = append(v.records, e)
 	}
 	return v, true
@@ -74,6 +87,7 @@ type hostWorldPending struct {
 	mask          uint16
 	parts         [hostWorldMaxChunks][]WorldEntity
 	since         time.Time
+	vitality      bool
 }
 type hostWorldAuthority struct {
 	latched   bool // no legacy ambient downgrade in this relay lifetime after a complete LLW2 commit
@@ -141,12 +155,12 @@ func (s *hostWorldAuthority) apply(world map[uint64]WorldEntity, peers map[strin
 	if !s.seqSeen || nativeNewer(v.seq, s.seq) {
 		s.seqSeen = true
 		s.seq = v.seq
-		s.pending = hostWorldPending{seq: v.seq, flags: v.flags, chunks: v.chunks, since: now}
+		s.pending = hostWorldPending{seq: v.seq, flags: v.flags, chunks: v.chunks, since: now, vitality: v.vitality}
 	} else if v.seq != s.seq || s.pending.since.IsZero() {
 		return false
 	}
 	q := &s.pending
-	if q.flags != v.flags || q.chunks != v.chunks {
+	if q.flags != v.flags || q.chunks != v.chunks || q.vitality != v.vitality {
 		s.pending = hostWorldPending{}
 		return false
 	}
@@ -181,11 +195,25 @@ func (s *hostWorldAuthority) apply(world map[uint64]WorldEntity, peers map[strin
 			// The complete atomic path must obey the same shared ID reserve as
 			// LLW1. Recheck the CURRENT peer set at commit: a player may
 			// have registered after an earlier reordered fragment arrived.
-			_, live := s.active[e.ID]
+			prior, live := s.active[e.ID]
+			// Terminal health is monotonic for this network generation.
+			if e.Kind == worldPed {
+				if pending.vitality && !validPedVitalitySource(e) {
+					return false
+				}
+				if live && pedVitalityTerminal(prior) && (!pending.vitality || e.State != pedVitalityDeadSource) {
+					return false
+				}
+				if pending.vitality {
+					e.State += 0x10
+				} else {
+					stripPedVitality(&e)
+				}
+			}
 			if _, duplicate := next[e.ID]; duplicate || !live && e.ID <= s.maxID || !worldEntityIDAvailable(e, peers, now) || movingTraffic(e) && !movingAllowed {
 				return false
 			}
-			if old, ok := world[e.ID]; ok && (old.Owner != e.Owner || old.Kind != e.Kind || old.Model != e.Model || old.Flags != e.Flags || old.Op == worldDespawn) {
+			if old, ok := world[e.ID]; ok && (old.Owner != e.Owner || old.Kind != e.Kind || old.Model != e.Model || old.Flags != e.Flags || (old.Op == worldDespawn && !(live && pedVitalityTerminal(prior) && pedVitalityTerminal(e)))) {
 				return false
 			}
 			if parkedAppearanceTagged(e) && !validParkedAppearanceSource(e) {
@@ -242,6 +270,10 @@ func (s *hostWorldAuthority) apply(world map[uint64]WorldEntity, peers map[strin
 		}
 	}
 	for id, e := range next {
+		// Terminal observation is a network withdrawal, never a living replica.
+		if pedVitalityTerminal(e) {
+			e.Op = worldDespawn
+		}
 		world[id] = e
 	}
 	s.latched = true
@@ -274,7 +306,7 @@ func (s *hostWorldAuthority) status(recipient, inc uint64, h storyHost, request 
 	binary.BigEndian.PutUint16(b[44:46], s.flags)
 	var peds, cars uint16
 	for _, e := range s.active {
-		if e.Kind == worldPed {
+		if e.Kind == worldPed && !pedVitalityTerminal(e) {
 			peds++
 		} else if e.Kind == worldVehicle {
 			cars++

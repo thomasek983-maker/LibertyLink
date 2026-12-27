@@ -136,34 +136,56 @@ bool LLMPPeerRadarProofReady(){
 }
 // Native type captured when we allocated the marker (same contract as Windows):
 // equal colour and position alone do not prove the handle was not recycled.
-std::unordered_map<uint32_t,uint32_t>& LLMPPeerRadarTypes(){static std::unordered_map<uint32_t,uint32_t> value;return value;}
+std::unordered_map<uint32_t,std::pair<uint32_t,bool>>& LLMPPeerRadarTypes(){static std::unordered_map<uint32_t,std::pair<uint32_t,bool>> value;return value;}
 uint32_t LLMPPeerRadarCreate(llmp_native::Pose p){
  Wr32(Out(0),0);N(0x3E7D3074u,{Bits(p.x),Bits(p.y),Bits(p.z),Out(0)});const uint32_t h=OutVal(0);
  if(h&&B(0x590A6FF4u,{h})){
   const uint32_t type=N(0x6A9E5CE5u,{h});
-  if(type&&type!=0xffffffffu){LLMPPeerRadarTypes()[h]=type;N(0x3ACC1794u,{h,2});N(0x1D8800E3u,{h,6});N(0x2ED90276u,{h,0});}
+  if(type&&type!=0xffffffffu){LLMPPeerRadarTypes()[h]={type,true};N(0x3ACC1794u,{h,2});N(0x1D8800E3u,{h,6});N(0x2ED90276u,{h,0});}
  }
  return h; // raw handle: PeerPlayerMarkers removes it if the proof fails
 }
-void LLMPPeerRadarRemove(uint32_t h){if(h&&B(0x590A6FF4u,{h}))N(0x7BBF3625u,{h});LLMPPeerRadarTypes().erase(h);}
-bool LLMPPeerRadarMatches(uint32_t h,llmp_native::Pose expected){
- const auto it=LLMPPeerRadarTypes().find(h);if(it==LLMPPeerRadarTypes().end())return false;
- if(!B(0x590A6FF4u,{h})||N(0x6A9E5CE5u,{h})!=it->second||N(0x1B731C3Fu,{h})!=2){LLMPPeerRadarTypes().erase(it);return false;}
+bool LLMPPeerRadarExists(uint32_t h){return h&&B(0x590A6FF4u,{h});}
+bool LLMPPeerRadarRemove(uint32_t h){
+ if(LLMPPeerRadarExists(h))N(0x7BBF3625u,{h});
+ if(LLMPPeerRadarExists(h))return false;
+ LLMPPeerRadarTypes().erase(h);return true;
+}
+llmp_native::PeerMarkerProof LLMPPeerRadarReadback(uint32_t h,llmp_native::Pose expected){
+ using P=llmp_native::PeerMarkerProof;
+ if(!LLMPPeerRadarExists(h))return P::Gone;
+ const auto it=LLMPPeerRadarTypes().find(h);if(it==LLMPPeerRadarTypes().end())return P::Ambiguous;
+ const auto type=N(0x6A9E5CE5u,{h}),display=N(0x1B731C3Fu,{h});
+ if(!type||type==0xffffffffu||display>3u)return P::Ambiguous;
+ if(type!=it->second.first)return P::Foreign;
+ if(display!=2)return it->second.second?P::Ambiguous:P::Foreign;
  Wr32(Out(5),0xffffffffu);N(0x59B425DAu,{h,Out(5)});const int colour=int(OutVal(5));
+ if(colour<0)return P::Ambiguous;
+ if(colour!=6)return it->second.second?P::Ambiguous:P::Foreign;
  for(int i=0;i<3;++i)Wr32(Out(i),0x7fc00000u);
  N(0x4C1E75DBu,{h,Out(0)});
- if(!llmp_native::peer_marker_matches(expected,{Float(OutVal(0)),Float(OutVal(1)),Float(OutVal(2)),0},colour)){LLMPPeerRadarTypes().erase(h);return false;}
- return true;
+ return llmp_native::peer_marker_matches(expected,{Float(OutVal(0)),Float(OutVal(1)),Float(OutVal(2)),0},colour)?P::Owned:P::Ambiguous;
+}
+llmp_native::PeerMarkerProof LLMPPeerRadarMatches(uint32_t h,llmp_native::Pose expected){
+ using P=llmp_native::PeerMarkerProof;const auto proof=LLMPPeerRadarReadback(h,expected);
+ if(proof==P::Owned)LLMPPeerRadarTypes().at(h).second=false;
+ if(proof==P::Gone||proof==P::Foreign)LLMPPeerRadarTypes().erase(h);
+ return proof;
 }
 void LLMPPeerRadarClear(){
- auto& radar=LLMPPeerRadar();if(radar.empty()){peer_radar_reset_pending=false;return;}
- if(!LLMPPeerRadarProofReady()){peer_radar_reset_pending=true;return;}
- radar.clear(LLMPPeerRadarRemove,LLMPPeerRadarMatches);LLMPPeerRadarTypes().clear();peer_radar_reset_pending=false;
+ auto& radar=LLMPPeerRadar();radar.request_clear();
+ if(!LLMPPeerRadarProofReady()){peer_radar_reset_pending=radar.pending_clear();return;}
+ radar.retry_clear(LLMPPeerRadarRemove,LLMPPeerRadarExists,LLMPPeerRadarMatches);peer_radar_reset_pending=radar.pending_clear();if(radar.empty())LLMPPeerRadarTypes().clear();
+}
+void LLMPPeerRadarRetryClear(){
+ auto& radar=LLMPPeerRadar();
+ if(!LLMPPeerRadarProofReady()){peer_radar_reset_pending=radar.pending_clear();return;}
+ radar.retry_clear(LLMPPeerRadarRemove,LLMPPeerRadarExists,LLMPPeerRadarMatches);peer_radar_reset_pending=radar.pending_clear();if(radar.empty())LLMPPeerRadarTypes().clear();
 }
 void LLMPEnvironmentSuspend(){
  llmp_native::guest_mission_visual_gate().suspend();
  if(!llmp_native::enabled())return;
- peer_radar_reset_pending=true;
+ LLMPPeerRadar().request_clear();peer_radar_reset_pending=true;
  auto now=llmp_native::Clock::now();
  if(llmp_native::environment_sync_enabled())LLMPNativeClient().withdraw_environment(now);
  if(llmp_native::wanted_hud_enabled())LLMPNativeClient().withdraw_wanted(now);
@@ -183,7 +205,7 @@ void LLMPNativeFrame(bool trainer_toggle,bool phone_network=false) {
     GuestMissionVisualFrameGuard story_visual_frame;
     trainer_local_vehicle=0;trainer_session_rights=0;
     auto& client=LLMPNativeClient();
-    if(peer_radar_reset_pending)LLMPPeerRadarClear();
+    if(peer_radar_reset_pending)LLMPPeerRadarRetryClear();
     static Menu menu;
     static GuestPopulation guest_population;static TrafficDrivers traffic_drivers;static GuestSceneCleaner guest_scene_cleaner;
     GuestPopulationFrame population_frame{guest_population,[](float density){
@@ -342,8 +364,6 @@ void LLMPNativeFrame(bool trainer_toggle,bool phone_network=false) {
       return 0;
     };
     auto ped_car=[&](uint32_t ped){if(!B(IS_CHAR_IN_ANY_CAR,{ped}))return uint32_t(0);Wr32(Out(6),0);N(GET_CAR_CHAR_IS_USING,{ped,Out(6)});return OutVal(6);};
-    auto exit_car=[&](uint32_t ped,Pose p){N(0x6A77506A,{ped,Bits(p.x),Bits(p.y),Bits(p.z)});};
-    auto car_position=[&](uint32_t car){for(int j=0;j<4;j++)Wr32(Out(j),0);N(car_coords,{car,Out(0),Out(1),Out(2)});N(car_heading,{car,Out(3)});return Pose{Float(OutVal(0)),Float(OutVal(1)),Float(OutVal(2)),Float(OutVal(3))};};
     auto parked_vehicle_position=[&](uint32_t h){
       if(!natives::Find(*g_c,car_coords)||!natives::Find(*g_c,car_heading))return Pose{Float(0x7fc00000u),0,0,0};
       for(int j=0;j<4;++j)Wr32(Out(j),0x7fc00000u);
@@ -358,6 +378,8 @@ void LLMPNativeFrame(bool trainer_toggle,bool phone_network=false) {
       [&](uint32_t car,uint32_t ped)->uint32_t{if(!ped||ped==g.ped||ambient_peds.uses(ped)||objective_visuals.uses_ped(ped)||online_zombie_wave().owns(ped)||std::any_of(avatars.begin(),avatars.end(),[&](const auto& a){return a.ped==ped;})||!B(exists,{ped})||B(0x37C85316u,{ped})||B(0x6A6B4F18u,{ped})||ped_car(ped)!=car)return 0;Wr32(Out(5),0);N(get_model,{ped,Out(5)});return OutVal(5);},
       [&](uint32_t ped){N(block,{ped,1});N(SET_CHAR_INVINCIBLE,{ped,1});},
       [&](uint32_t ped){Wr32(Out(4),ped);N(erase,{Out(4)});}};
+    auto exit_car=[&](uint32_t ped,Pose p){N(0x6A77506A,{ped,Bits(p.x),Bits(p.y),Bits(p.z)});};
+    auto car_position=[&](uint32_t car){for(int j=0;j<4;j++)Wr32(Out(j),0);N(car_coords,{car,Out(0),Out(1),Out(2)});N(car_heading,{car,Out(3)});return Pose{Float(OutVal(0)),Float(OutVal(1)),Float(OutVal(2)),Float(OutVal(3))};};
     if(cars_ready&&local_car)for(const auto& a:avatars)if(a.car==local_car&&a.id&&!a.car_retire.active&&!a.ped_retire.active&&a.ped&&a.ped!=g.ped&&B(exists,{a.ped})&&B(car_exists,{local_car})&&get_car_model(local_car)==car_hash(a.car_kind)){
       Wr32(Out(5),0);N(get_model,{a.ped,Out(5)});if(OutVal(5)!=a.model||!std::any_of(client.peers.begin(),client.peers.end(),[&](const auto& peer){return fresh_remote_driver(peer,a.id,a.car_kind,now);}))continue;
       Wr32(Out(5),0xffffffffu);N(driver,{local_car,Out(5)});if(OutVal(5)!=a.ped||ped_car(a.ped)!=local_car)continue;
@@ -507,8 +529,13 @@ void LLMPNativeFrame(bool trainer_toggle,bool phone_network=false) {
               for(int i=0;i<4;i++)Wr32(Out(i),0x7fc00000u);
               N(coords,{h,Out(0),Out(1),Out(2)});N(GET_CHAR_HEADING,{h,Out(3)});
               a.pose={Float(OutVal(0)),Float(OutVal(1)),Float(OutVal(2)),Float(OutVal(3))};
-              Wr32(Out(5),0);N(0x4B6C2256u,{h,Out(5)});a.health=uint16_t(std::min(OutVal(5),65535u));
-              if(!B(0x6A6B4F18u,{h})){
+              // An unavailable/out-of-range read is not observed zero health.
+              if(!natives::Find(*g_c,0x4B6C2256u)||!natives::Find(*g_c,0x6A6B4F18u))return ActorVisibility::Hidden;
+              Wr32(Out(5),0xffffffffu);N(0x4B6C2256u,{h,Out(5)});const auto health=OutVal(5);
+              if(health>65535u)return ActorVisibility::Hidden;
+              const bool dead=B(0x6A6B4F18u,{h});if(!dead&&!health)return ActorVisibility::Hidden;
+              a.health=uint16_t(health);
+              if(!dead){
                 a.flags=ActorAlive;if(!B(IS_CHAR_IN_ANY_CAR,{h})){
                   a.flags|=ActorVisual;
                   if(mission_combat_enabled()&&natives::Find(*g_c,0x59B425DAu)&&natives::Find(*g_c,0x05801768u)&&natives::Find(*g_c,0x6045426Eu)&&natives::Find(*g_c,0x37C85316u)&&
@@ -518,11 +545,15 @@ void LLMPNativeFrame(bool trainer_toggle,bool phone_network=false) {
                 }
               }
             }else{
-              if(!car_natives||!natives::Find(*g_c,0x2AAB340Au)||!natives::Find(*g_c,0x4D417CD3u)||!B(car_exists,{h}))return ActorVisibility::Gone;
+              if(!car_natives||!natives::Find(*g_c,0x2AAB340Au)||!natives::Find(*g_c,0x4D417CD3u))return ActorVisibility::Hidden;
+              if(!B(car_exists,{h}))return ActorVisibility::Gone;
               for(const auto& peer:avatars)if(peer.car==h)return ActorVisibility::Gone;
               a.model=get_car_model(h);a.pose=car_position(h);
-              Wr32(Out(5),0);N(0x4D417CD3u,{h,Out(5)});a.health=uint16_t(std::min(OutVal(5),65535u));
-              if(!B(0x2AAB340Au,{h})){a.flags=ActorAlive;if(!(h==local_car&&driving(own)))a.flags|=ActorVisual;}
+              Wr32(Out(5),0xffffffffu);N(0x4D417CD3u,{h,Out(5)});const auto health=OutVal(5);
+              if(health>65535u)return ActorVisibility::Hidden;
+              const bool dead=B(0x2AAB340Au,{h});if(!dead&&!health)return ActorVisibility::Hidden;
+              a.health=uint16_t(health);
+              if(!dead){a.flags=ActorAlive;if(!(h==local_car&&driving(own)))a.flags|=ActorVisual;}
             }
             return ActorVisibility::Visible;
           });
@@ -708,11 +739,20 @@ void LLMPNativeFrame(bool trainer_toggle,bool phone_network=false) {
           [&](uint8_t kind,uint32_t h,WorldEntity& e)->HostRead{
           if(kind==WorldPed){
             if(h==g.ped)return HostRead::LocalPlayer;
-            if(known_ped(h)||B(0x6A6B4F18u,{h})||B(IS_CHAR_IN_ANY_CAR,{h})||B(0x05801768u,{h})||B(0x37C85316u,{h}))return HostRead::Excluded;
+            const bool vitality=host_ped_vitality_enabled()&&client.host_world_status(now).vitality;
+            if(known_ped(h)||B(IS_CHAR_IN_ANY_CAR,{h})||B(0x05801768u,{h})||B(0x37C85316u,{h}))return HostRead::Excluded;
+            if(!B(exists,{h}))return HostRead::Unreadable;
+            const bool dead=B(0x6A6B4F18u,{h});if(dead&&!vitality)return HostRead::Excluded;
             Wr32(Out(5),0);N(get_model,{h,Out(5)});e.model=OutVal(5);if(!e.model)return HostRead::Unreadable;if(!ordinary_ped_model_allowed(e.model))return HostRead::Excluded;
-            read_pose(coords,uint32_t(GET_CHAR_HEADING),h,e);
+            read_pose(coords,uint32_t(GET_CHAR_HEADING),h,e);e.flags=world_host_visual_ped;
+            if(vitality){uint32_t health=0xffffffffu;if(natives::Find(*g_c,0x4B6C2256u)){Wr32(Out(5),health);N(0x4B6C2256u,{h,Out(5)});health=OutVal(5);}
+              if(!B(exists,{h})||known_ped(h)||B(IS_CHAR_IN_ANY_CAR,{h})||B(0x05801768u,{h})||B(0x37C85316u,{h}))return HostRead::Unreadable;
+              Wr32(Out(5),0);N(get_model,{h,Out(5)});if(OutVal(5)!=e.model)return HostRead::Unreadable;
+              const bool after=B(0x6A6B4F18u,{h});const bool known=observe_ped_vitality(e,dead,health,after);
+              if(dead||after){if(!known||e.state!=ped_vitality_dead_source)return HostRead::Excluded;return HostRead::Eligible;}
+            }
             for(int j=0;j<3;++j)Wr32(Out(j),0x7fc00000u);N(0x3B977FD4,{h,Out(0),Out(1),Out(2)});e.vx=Float(OutVal(0));e.vy=Float(OutVal(1));e.vz=Float(OutVal(2));
-            e.flags=world_host_visual_ped;return HostRead::Eligible;
+            return HostRead::Eligible;
           }
           // The player's own current car must be known to be excluded.
           const uint32_t current=CurrentCar();if(B(IS_CHAR_IN_ANY_CAR,{g.ped})&&!current)return HostRead::Unreadable;
@@ -858,8 +898,8 @@ void LLMPNativeFrame(bool trainer_toggle,bool phone_network=false) {
     }
     const bool peer_hud=connected&&menu.active()&&peer_outdoors;
     if(blip_natives&&LLMPPeerRadarProofReady())LLMPPeerRadar().tick(client.peers,peer_hud,now,LLMPPeerRadarCreate,
-      [&](uint32_t h,const Pose& p){N(0x3D91564E,{h,Bits(p.x),Bits(p.y),Bits(p.z)});},
-      LLMPPeerRadarRemove,LLMPPeerRadarMatches);
+      [&](uint32_t h,const Pose& p){N(0x3D91564E,{h,Bits(p.x),Bits(p.y),Bits(p.z)});return LLMPPeerRadarReadback(h,p)==PeerMarkerProof::Owned;},
+      LLMPPeerRadarRemove,LLMPPeerRadarExists,LLMPPeerRadarMatches);
     else LLMPPeerRadarClear();
     static PeerMapMarkers waypoint_marks;
     std::array<Remote,1> waypoint_peers{};const auto shared_waypoint=client.waypoint(now);

@@ -51,3 +51,12 @@ func TestMissionActorRateLimitedAuthorityWatermark(t *testing.T){
  old.seq=2;if applyMissionActors(&legacy,h,m,host,old,at.Add(200*time.Millisecond)){t.Fatal("verified downgraded")};if !applyMissionActors(&legacy,h,m,host,sample(2,a,b),at.Add(200*time.Millisecond)){t.Fatal("fresh verified heartbeat denied")}
  h.epoch++;m.epoch=h.epoch;m.revision++;if !applyMissionActors(&legacy,h,m,host,sample(1,b),at.Add(300*time.Millisecond))||legacy.epoch!=h.epoch||len(legacy.actors)!=1{t.Fatal("new epoch denied")}
 }
+
+func TestMissionActorAgeReply(t *testing.T){
+ now:=time.Now();r:=actorRecord(17,1,7);a:=hostMissionActors{id:100,epoch:3,revision:7,seen:now,actors:[]missionActorRecordBytes{r},verified:true,candidateRevision:5}
+ b:=agedMissionActorsPacket(a,99,4,now.Add(800*time.Millisecond+time.Nanosecond))
+ if len(b)!=44+missionActorRecord||string(b[:8])!="LLS8DN02"||b[24]!=1||binary.BigEndian.Uint16(b[25:27])!=801||b[27]!=0||binary.BigEndian.Uint32(b[28:32])!=5||binary.BigEndian.Uint32(b[32:36])!=4||binary.BigEndian.Uint64(b[36:44])!=99||string(b[44:])!=string(r[:]){t.Fatal("wrong source age/echo or record")}
+ for _,at:=range []time.Time{now.Add(-time.Millisecond),now.Add(missionActorTTL-time.Nanosecond),now.Add(missionActorTTL)}{b=agedMissionActorsPacket(a,99,4,at);if len(b)!=44||b[24]!=0||binary.BigEndian.Uint16(b[25:27])!=0||binary.BigEndian.Uint32(b[28:32])!=0{t.Fatal("stale or future actor not withdrawn")}}
+ a.verified=false;b=agedMissionActorsPacket(a,99,4,now);if b[24]!=0||missionActorsPacket(a)[24]!=1{t.Fatal("legacy promoted or projection lost")}
+ upload:=verifiedMissionActorsPacket(hostMissionActors{id:100,epoch:3,revision:7,actors:[]missionActorRecordBytes{r},verified:true,candidateRevision:5});copy(upload,"LLS8UP02");sample,ok:=parseMissionActors(upload);if !ok||!sample.verified||!sample.ageReply||sample.seq!=7{t.Fatal("UP02 upload incompatible")};upload[25]=1;if _,ok:=parseMissionActors(upload);ok{t.Fatal("client supplied age accepted")}
+}

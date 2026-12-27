@@ -559,12 +559,12 @@ func nativeServeCount(c *net.UDPConn,count *atomic.Int32)error{
    }
    continue
   }
-  if n>=missionActorHeader&&(string(buf[:8])=="LLS8UP00"||string(buf[:8])=="LLS8UP01"){
+  if n>=missionActorHeader&&(string(buf[:8])=="LLS8UP00"||string(buf[:8])=="LLS8UP01"||string(buf[:8])=="LLS8UP02"){
    if missionAttemptTerminal(result,hostStory){continue}
    sample,valid:=parseMissionActors(buf[:n]);p,registered:=peers[a.String()]
    if !valid||!registered||p.id!=sample.id||now.Sub(p.seen)>nativeTTL{continue}
    _=applyMissionActors(&actors,hostStory,missionCandidate,p,sample,now)
-   if sample.verified{_,_=c.WriteToUDP(verifiedMissionActorsPacket(actors),a)}else{_,_=c.WriteToUDP(missionActorsPacket(actors),a)}
+   if sample.ageReply{_,_=c.WriteToUDP(agedMissionActorsPacket(actors,sample.id,sample.seq,now),a)}else if sample.verified{_,_=c.WriteToUDP(verifiedMissionActorsPacket(actors),a)}else{_,_=c.WriteToUDP(missionActorsPacket(actors),a)}
    continue
   }
   if (n==missionResultSize&&string(buf[:8])=="LLS7UP00")||(n==verifiedMissionResultSize&&string(buf[:8])=="LLS7UP02"){
@@ -633,14 +633,14 @@ func nativeServeCount(c *net.UDPConn,count *atomic.Int32)error{
    continue
   }
   // Negotiated complete host visual cut; old LLW1 clients never send this path.
-  if n>=hostWorldHeader&&string(buf[:8])==hostWorldUp{
+  if n>=hostWorldHeader&&(string(buf[:8])==hostWorldUp||string(buf[:8])==hostWorldVitalityUp){
    p,ok:=peers[a.String()];v,valid:=parseHostWorldChunk(buf[:n]);if !ok||!valid{continue}
    if hostWorld.apply(world,peers,hostStory,p,v,incarnation,movingTrafficEnabled,now){snapshotClock.request();flushWorld(now)}
    continue
   }
-  if n==hostWorldPollSize&&string(buf[:8])==hostWorldPoll{
+  if n==hostWorldPollSize&&(string(buf[:8])==hostWorldPoll||string(buf[:8])==hostWorldVitalityPoll){
    p,ok:=peers[a.String()];if !ok||p.id!=binary.BigEndian.Uint64(buf[8:16])||incarnation!=binary.BigEndian.Uint64(buf[16:24])||now.Sub(p.seen)>nativeTTL{continue}
-   _,_=c.WriteToUDP(hostWorld.status(p.id,incarnation,hostStory,binary.BigEndian.Uint32(buf[24:28]),now),a)
+   reply:=hostWorld.status(p.id,incarnation,hostStory,binary.BigEndian.Uint32(buf[24:28]),now);if string(buf[:8])==hostWorldVitalityPoll{copy(reply,hostWorldVitalityDown)};_,_=c.WriteToUDP(reply,a)
    if r:=hostWorld.receiptPacket(p.id,incarnation,hostStory,peers,now);r!=nil{_,_=c.WriteToUDP(r,a)}
    continue
   }

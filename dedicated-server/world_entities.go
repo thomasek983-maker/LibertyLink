@@ -94,6 +94,23 @@ var emergencyModels=func()map[uint32]bool{
 }()
 func movingTrafficModel(model uint32)bool{return model>0xffff&&!emergencyModels[model]}
 func movingTraffic(e WorldEntity)bool{return e.Kind==worldVehicle&&e.Flags==worldHostMovingVehicle}
+// Ped vitality tags are used only by strict LLW2 UP01. Values stamped by
+// the relay cannot be supplied by an owner or by a legacy world report.
+const (
+ pedVitalityUnknownSource uint16 = 0x5600
+ pedVitalityAliveSource uint16 = 0x5601
+ pedVitalityDeadSource uint16 = 0x5602
+ pedVitalityUnknownRelay uint16 = 0x5610
+ pedVitalityAliveRelay uint16 = 0x5611
+ pedVitalityDeadRelay uint16 = 0x5612
+)
+func validPedVitalitySource(e WorldEntity) bool {
+ return e.Kind == worldPed && e.Flags == worldHostVisualPed && e.Animation == 0 && e.Target == 0 && ((e.State == pedVitalityAliveSource && e.Health > 0) || ((e.State == pedVitalityUnknownSource || e.State == pedVitalityDeadSource) && e.Health == 0))
+}
+func pedVitalityTerminal(e WorldEntity) bool { return e.Kind == worldPed && e.State == pedVitalityDeadRelay && e.Health == 0 }
+func stripPedVitality(e *WorldEntity) {
+ if e.Kind == worldPed && (e.State & 0xfff0 == 0x5600 || e.State & 0xfff0 == 0x5610) { e.Health = 0; e.State = 0; e.Animation = 0; e.Target = 0 }
+}
 func validWorldEntity(e WorldEntity) bool {
  if e.ID==0||e.Owner==0{return false}
  if e.Kind<worldPed||e.Kind>worldPlayer||e.Op<worldSpawn||e.Op>worldDespawn{return false}
@@ -155,6 +172,7 @@ func applyWorldEntity(world map[uint64]WorldEntity,e WorldEntity,peer uint64,now
  // A host upload is never allowed to supply a relay-stamped appearance.
  // Malformed optional appearance is ignored without losing parked position.
  if parkedAppearanceTagged(e)&&!validParkedAppearanceSource(e){stripParkedAppearance(&e)}
+ stripPedVitality(&e)
  old,exists:=world[e.ID]
  // Despawn is an owner/identity operation, not a new spatial observation.
  // Preserve the last live position so recipients near the old replica see
