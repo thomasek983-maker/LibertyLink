@@ -14,6 +14,15 @@ namespace llmp_native {
 inline bool host_world_cut_enabled(){const char* v=std::getenv("LLMP_SYNC_HOST_WORLD");return v&&std::strcmp(v,"1")==0;}
 // Excluded: positively read, and outside the LLW2 contract (player, replica,
 // mission, dead, seated, unsupported). Unreadable: unknown, so no cut at all.
+// Exact allocation witness for the already validated native create call.
+// A merged adapter with memory_cut uses the cheap local-player-witnessed
+// read-only slot cut; older source uses its existing complete native reader.
+template<class Pool,class Read,class Exists> EntityPoolCut driver_birth_cut(Pool& pool,Read read,Exists exists,uint32_t local){
+ if(!local||!exists(local))return {};
+ if constexpr(requires{pool.memory_cut(read,local);})return pool.memory_cut(read,local);
+ else return pool.enumerate(read,exists,{local});
+}
+inline bool driver_birth_matches(const EntityPoolCut& before,const EntityPoolCut& after,uint32_t h){return h&&h!=0xffffffffu&&before.complete()&&after.complete()&&before.pool==after.pool&&before.objects==after.objects&&before.flags==after.flags&&before.count==after.count&&before.entry==after.entry&&!before.contains(h)&&after.contains(h);}
 enum class HostRead:uint8_t {Excluded,Eligible,Unreadable,LocalPlayer};
 enum class HostCut:uint8_t {Idle,Sent,PoolRefused,EntityUnreadable,PoolChanged,NotSent,NoStatus};
 struct HostWorldStats {
@@ -47,11 +56,11 @@ class HostWorldPublisher {
  // Drivers named by read_entity() for this cut, and the host's own number for
  // each person: a pool handle carries its slot generation.
  struct Person {uint32_t serial=0,model=0;bool kept=false;};
- std::unordered_map<uint32_t,Person> people_;std::unordered_map<uint32_t,uint32_t> drivers_;uint32_t next_person_=0;
+ std::unordered_map<uint32_t,Person> people_;std::unordered_map<uint32_t,uint32_t> drivers_;std::vector<uint32_t> driver_members_;uint32_t next_person_=0;
  Clock::time_point attempt_{},complete_{};float radius_=max_radius;HostWorldStats stats_{};
  static uint64_t key(uint8_t kind,uint32_t handle){return uint64_t(kind)<<32|handle;}
  HostCut finish(HostCut value){stats_.last=value;return value;}
- void renew_ids(){tracks_.clear();ids_first_seq_=last_sent_seq_=0;ids_since_=confirmed_={};}
+ void renew_ids(){tracks_.clear();people_.clear();drivers_.clear();driver_members_.clear();ids_first_seq_=last_sent_seq_=0;ids_since_=confirmed_={};}
 public:
  static constexpr unsigned max_rounds=5;
  static constexpr float max_radius=110.f,exit_margin=15.f,radius_step=5.f;
@@ -64,9 +73,11 @@ public:
   for(const auto& t:tracks_)if(id&&t.second.id==id&&(t.first>>32)==WorldVehicle)return Published{uint32_t(t.first),t.second.model};
   return std::nullopt;
  }
+ // Driver natively queried only after the ped pool generation belongs to this cut.
+ bool driver_member(uint32_t ped)const{return ped&&std::binary_search(driver_members_.begin(),driver_members_.end(),ped);}
  // Called by read_entity() for a moving vehicle: its proven ordinary driver.
  void driver(uint32_t car,uint32_t ped,uint32_t model){
-  if(!car||!ped||model<=0xffffu)return;auto& p=people_[ped];
+  if(!car||!driver_member(ped)||model<=0xffffu)return;auto& p=people_[ped];
   if(!p.serial||p.model!=model){if(!++next_person_)++next_person_;p={next_person_,model,false};}drivers_[car]=ped;
  }
  // IDs from a lost/ceded/expired authority are terminal at the relay.
@@ -107,6 +118,8 @@ public:
   while(!settled&&stats_.rounds<max_rounds){
    ++stats_.rounds;
    peds=(scope&host_world_peds)?peds_cut():empty;cars=(scope&host_world_vehicles)?cars_cut():empty;
+   driver_members_=(scope&host_world_peds)&&peds.complete()?peds.handles:std::vector<uint32_t>{};
+   std::erase_if(people_,[&](const auto& person){return !driver_member(person.first);});
    for(const auto& k:kinds){
     if(!(scope&k.flag))continue;
     if(!k.cut.complete()){stats_.pool=k.cut.failure;stats_.kind=k.kind;return finish(HostCut::PoolRefused);}
@@ -115,7 +128,11 @@ public:
    if(stats_.rounds>1)for(const auto& v:verdicts){const auto& cut=(v.first>>32)==WorldPed?peds:cars;if(!cut.contains(uint32_t(v.first)))++stats_.left;}
    for(const auto& k:kinds)if(scope&k.flag)for(uint32_t handle:k.cut.handles){
     const auto id=key(k.kind,handle);const auto known=verdicts.find(id);
-    if(known!=verdicts.end()&&known->second.read!=HostRead::Unreadable)continue;
+    // Querying vehicle occupants can instantiate their peds during a read.
+    // Re-read moving cars in every bounded settlement pass, so a newly
+    // witnessed generation in the final ped cut can name the actual driver.
+    if(known!=verdicts.end()&&known->second.read!=HostRead::Unreadable&&!(k.kind==WorldVehicle&&moving_traffic_record(known->second.record)))continue;
+    if(k.kind==WorldVehicle)drivers_.erase(handle);
     if(known==verdicts.end()&&stats_.rounds>1)++stats_.joined;
     WorldEntity e{};auto verdict=read_entity(k.kind,handle,e);
     e.id=e.owner=1;e.kind=k.kind;e.op=WorldSpawn;
@@ -178,7 +195,10 @@ public:
     if(!valid_moving_traffic(e)){e.vx=e.vy=e.vz=0;}
     track.last={e.x,e.y,e.z,e.heading};track.at=now;
    }
-   if(moving_traffic_record(e))if(const auto at=drivers_.find(c.handle);at!=drivers_.end()){auto& p=people_[at->second];p.kept=true;seats.push_back({e.id,p.serial,p.model,0});}
+   if(moving_traffic_record(e)){
+    const auto at=drivers_.find(c.handle);if(at!=drivers_.end()&&driver_member(at->second)){auto& p=people_[at->second];p.kept=true;seats.push_back({e.id,p.serial,p.model,0});}
+    else ++stats_.omitted; // car pose can be shown; driver outside witnessed contract
+   }
    records.push_back(e);++(c.kind==WorldPed?stats_.peds:stats_.cars);
   }
   for(auto it=tracks_.begin();it!=tracks_.end();){
@@ -186,7 +206,8 @@ public:
    const bool ped=(it->first>>32)==WorldPed;const auto& cut=ped?peds:cars;
    ++(cut.complete()&&!cut.contains(uint32_t(it->first))?stats_.left_pool:stats_.withdrawn);it=tracks_.erase(it);
   }
-  std::erase_if(people_,[](const auto& p){return !p.second.kept;});
+  std::erase_if(people_,[&](const auto& p){return !p.second.kept||!driver_member(p.first);});
+  driver_members_.clear();
   if constexpr(requires{client.host_seats(seats);})client.host_seats(std::move(seats));
   complete_=now;
   // Next cut's radius; this one is already fixed.

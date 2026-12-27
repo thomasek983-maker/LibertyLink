@@ -18,7 +18,7 @@ mock=r"""
 using namespace llmp_native;
 struct Local {uint32_t ped=1;} g;
 int context=0;int* g_c=&context;
-constexpr uint32_t coords=0x2B5C06E6,exists=0x46531797,get_model=0x0A3D60CE,car_coords=0x2D432EAB,car_exists=0x67A42263,car_model=0x5FF84497,driver=0x22457083,IS_CHAR_IN_ANY_CAR=0x11111111;
+constexpr uint32_t coords=0x2B5C06E6,exists=0x46531797,get_model=0x0A3D60CE,car_coords=0x2D432EAB,car_exists=0x67A42263,car_model=0x5FF84497,driver=0x22457083,IS_CHAR_IN_ANY_CAR=0x71184DA3,GET_CAR_CHAR_IS_USING=0x1B067237;
 uint32_t missing=0;namespace natives {bool Find(int&,uint32_t h){return h!=missing;}}
 uint32_t out[8]={};
 uint32_t Out(int i){return uint32_t(i);} void Wr32(uint32_t i,uint32_t v){out[i]=v;}
@@ -34,11 +34,12 @@ bool B(uint32_t hash,std::initializer_list<uint32_t> vals){const auto h=*vals.be
  if(hash==exists)return h==ped.handle&&ped.present;
  if(hash==car_exists)return h==car.handle&&car.present;
  if(hash==0x37C85316u)return h==ped.handle&&ped.human;
- if(hash==IS_CHAR_IN_ANY_CAR)return h==ped.handle&&ped.seated;
+ if(hash==IS_CHAR_IN_ANY_CAR)return (h==ped.handle&&ped.seated)||(h==g.ped&&current_car!=0);
  return false;
 }
 uint32_t N(uint32_t hash,std::initializer_list<uint32_t> vals){auto v=vals.begin();const uint32_t h=v[0];
  if(hash==get_model&&h==ped.handle&&ped.present)Wr32(v[1],ped.model);
+ if(hash==GET_CAR_CHAR_IS_USING&&h==g.ped)Wr32(v[1],current_car);
  if(hash==driver&&h==car.handle&&driver_readable)Wr32(v[1],occupant);
  if(hash==coords||hash==car_coords){const auto& e=hash==coords?ped:car;if(h==e.handle&&e.present&&e.position_readable){Wr32(v[1],std::bit_cast<uint32_t>(e.pos.x));Wr32(v[2],std::bit_cast<uint32_t>(e.pos.y));Wr32(v[3],std::bit_cast<uint32_t>(e.pos.z));}}
  return 0;

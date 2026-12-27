@@ -2,6 +2,7 @@
 package main
 
 import (
+	"bytes"
 	"encoding/binary"
 	"math"
 	"net"
@@ -56,19 +57,21 @@ type hostWorldRegion struct {
 // Who sits in the vehicles of one cut. Forwarded as sent, never merged with
 // another cut, and only while every vehicle it names is a member of that cut.
 type hostSeats struct {
-	seq    uint32
-	chunks uint8
-	parts  [hostSeatMaxChunks][]byte
+	seq     uint32
+	chunks  uint8
+	parts   [hostSeatMaxChunks][]byte
+	first   time.Time
+	invalid bool
 }
 
 func (s *hostWorldAuthority) observeSeats(p nativePeer, h storyHost, b []byte, inc uint64, now time.Time) bool {
-	if len(b) < hostSeatUpHeader || h.id == 0 || h.active || p.id != h.id || p.address == nil || p.address.String() != h.endpoint || now.Sub(p.seen) > nativeTTL ||
+	if len(b) < hostSeatUpHeader || h.id == 0 || h.active || p.id != h.id || p.address == nil || p.address.String() != h.endpoint || now.Before(p.seen) || now.Sub(p.seen) > nativeTTL || now.Before(h.seen) || now.Sub(h.seen) > nativeTTL ||
 		s.owner != h.id || s.epoch != h.epoch || s.endpoint != h.endpoint ||
 		binary.BigEndian.Uint64(b[8:16]) != h.id || binary.BigEndian.Uint64(b[16:24]) != inc || binary.BigEndian.Uint32(b[24:28]) != h.epoch {
 		return false
 	}
 	seq, count, index, chunks := binary.BigEndian.Uint32(b[28:32]), int(binary.BigEndian.Uint16(b[32:34])), b[34], b[35]
-	if seq == 0 || chunks == 0 || chunks > hostSeatMaxChunks || index >= chunks || count > hostSeatPerPacket || len(b) != hostSeatUpHeader+count*hostSeatRecord {
+	if seq == 0 || chunks == 0 || chunks > hostSeatMaxChunks || index >= chunks || count > hostSeatPerPacket || len(b) != hostSeatUpHeader+count*hostSeatRecord || (index+1 < chunks && count != hostSeatPerPacket) || (chunks > 1 && count == 0) {
 		return false
 	}
 	for i := 0; i < count; i++ {
@@ -82,9 +85,24 @@ func (s *hostWorldAuthority) observeSeats(p nativePeer, h storyHost, b []byte, i
 		if latest.seq != 0 && !nativeNewer(seq, latest.seq) {
 			return false
 		}
-		s.seats[0], s.seats[1] = s.seats[1], hostSeats{seq: seq, chunks: chunks}
+		s.seats[0], s.seats[1] = s.seats[1], hostSeats{seq: seq, chunks: chunks, first: now}
 	}
-	if latest.chunks != chunks || latest.parts[index] != nil {
+	if latest.invalid {
+		return false
+	}
+	if latest.chunks != chunks {
+		latest.invalid = true
+		return false
+	}
+	if part := latest.parts[index]; part != nil {
+		// Duplicate fragments never renew anything; conflicting versions poison this cut.
+		if !bytes.Equal(part, b[hostSeatUpHeader:]) {
+			latest.invalid = true
+		}
+		return false
+	}
+	if now.Before(latest.first) || now.Sub(latest.first) > hostWorldPendingTTL {
+		latest.invalid = true
 		return false
 	}
 	latest.parts[index] = append([]byte{}, b[hostSeatUpHeader:]...)
@@ -96,19 +114,33 @@ func (s *hostWorldAuthority) seatPackets(recipient, inc uint64, h storyHost, now
 		return nil
 	}
 	for _, q := range s.seats {
-		if q.seq == 0 || q.seq != s.committed {
+		if q.seq == 0 || q.seq != s.committed || q.invalid {
 			continue
 		}
 		var out [][]byte
+		occupied := map[struct {
+			vehicle uint64
+			seat    uint8
+		}]bool{}
+		people := map[uint32]bool{}
 		for i := uint8(0); i < q.chunks; i++ {
 			part := q.parts[i]
 			if part == nil {
 				return nil
 			}
 			for o := 0; o < len(part); o += hostSeatRecord {
-				if e, ok := s.active[binary.BigEndian.Uint64(part[o:])]; !ok || e.Kind != worldVehicle {
+				id := binary.BigEndian.Uint64(part[o:])
+				serial := binary.BigEndian.Uint32(part[o+8:])
+				seat := part[o+16]
+				key := struct {
+					vehicle uint64
+					seat    uint8
+				}{id, seat}
+				if e, ok := s.active[id]; !ok || e.Owner != h.id || e.Op != worldSpawn || !movingTraffic(e) || occupied[key] || people[serial] {
 					return nil
 				}
+				occupied[key] = true
+				people[serial] = true
 			}
 			b := make([]byte, hostSeatDownHeader, hostSeatDownHeader+len(part))
 			copy(b, hostSeatsDown)

@@ -532,12 +532,16 @@ func nativeServeCount(c *net.UDPConn,count *atomic.Int32)error{
    _,_=c.WriteToUDP(missionCandidatePacket(missionCandidate),a)
    continue
   }
-  if (n==sceneCameraSize&&string(buf[:8])=="LLSCUP01")||(n==verifiedSceneCameraSize&&string(buf[:8])=="LLSCUP02"){
+  if (n==sceneCameraSize&&string(buf[:8])=="LLSCUP01")||(n==verifiedSceneCameraSize&&(string(buf[:8])=="LLSCUP02"||string(buf[:8])=="LLSCUP03")){
    if missionAttemptTerminal(result,hostStory){continue}
    magic:=string(buf[:8]);sample,valid:=parseSceneCamera(buf[:n],magic);p,registered:=peers[a.String()]
    if !valid||!registered||p.id!=sample.id||now.Sub(p.seen)>nativeTTL||!hostStory.active||sample.epoch!=hostStory.epoch{continue}
    _=applySceneCamera(&camera,hostStory,missionCandidate,p,sample,now)
-   if currentSceneCamera(camera,now)&&verifiedSceneCameraMatches(camera,hostStory,missionCandidate,now){reply:="LLSCDN01";if magic=="LLSCUP02"{reply="LLSCDN02"};_,_=c.WriteToUDP(sceneCameraPacket(camera,reply),a)}
+   if magic=="LLSCUP03"{
+    // An expired/withdrawn observation retains its host sequence so a
+    // guest can retire it immediately without fabricating a new age.
+    if camera.id==hostStory.id&&camera.epoch==hostStory.epoch&&camera.seq!=0{_,_=c.WriteToUDP(agedSceneCameraPacket(camera,sample.id,sample.seq,now),a)}
+   }else if currentSceneCamera(camera,now)&&verifiedSceneCameraMatches(camera,hostStory,missionCandidate,now){reply:="LLSCDN01";if magic=="LLSCUP02"{reply="LLSCDN02"};_,_=c.WriteToUDP(sceneCameraPacket(camera,reply),a)}
    continue
   }
   if (n==missionHitSize&&(string(buf[:8])=="LLS9HIT0"||string(buf[:8])=="LLS9POLL"||string(buf[:8])=="LLS9ACK0"))||(n==verifiedMissionHitSize&&(string(buf[:8])=="LLS9HIT1"||string(buf[:8])=="LLS9POL1"||string(buf[:8])=="LLS9ACK1")){
@@ -591,12 +595,12 @@ func nativeServeCount(c *net.UDPConn,count *atomic.Int32)error{
    _,_=c.WriteToUDP(missionCheckpointsPacket(checkpoints),a)
    continue
   }
-  if n>=missionCoordinateHeader&&string(buf[:8])=="LLSBUP00"{
+  if n>=missionCoordinateHeader&&(string(buf[:8])=="LLSBUP00"||string(buf[:8])=="LLSBUP01"){
    if missionAttemptTerminal(result,hostStory){continue}
    sample,valid:=parseMissionCoordinates(buf[:n]);p,registered:=peers[a.String()]
    if !valid||!registered||p.id!=sample.id||now.Sub(p.seen)>nativeTTL{continue}
    _=applyMissionCoordinates(&coordinates,hostStory,missionCandidate,p,sample,now)
-   _,_=c.WriteToUDP(missionCoordinatesPacket(coordinates),a)
+   if sample.ageReply{_,_=c.WriteToUDP(agedMissionCoordinatesPacket(coordinates,sample.id,sample.seq,now),a)}else{_,_=c.WriteToUDP(missionCoordinatesPacket(coordinates),a)}
    continue
   }
   if n==missionCueSize&&string(buf[:8])=="LLS5UP00"{
@@ -638,9 +642,9 @@ func nativeServeCount(c *net.UDPConn,count *atomic.Int32)error{
    if hostWorld.apply(world,peers,hostStory,p,v,incarnation,movingTrafficEnabled,now){snapshotClock.request();flushWorld(now)}
    continue
   }
-  if n==hostWorldPollSize&&(string(buf[:8])==hostWorldPoll||string(buf[:8])==hostWorldVitalityPoll){
+  if n==hostWorldPollSize&&(string(buf[:8])==hostWorldPoll||string(buf[:8])==hostWorldVitalityPoll||string(buf[:8])==hostWorldVitalityAgePoll){
    p,ok:=peers[a.String()];if !ok||p.id!=binary.BigEndian.Uint64(buf[8:16])||incarnation!=binary.BigEndian.Uint64(buf[16:24])||now.Sub(p.seen)>nativeTTL{continue}
-   reply:=hostWorld.status(p.id,incarnation,hostStory,binary.BigEndian.Uint32(buf[24:28]),now);if string(buf[:8])==hostWorldVitalityPoll{copy(reply,hostWorldVitalityDown)};_,_=c.WriteToUDP(reply,a)
+   reply:=hostWorld.status(p.id,incarnation,hostStory,binary.BigEndian.Uint32(buf[24:28]),now);if string(buf[:8])==hostWorldVitalityPoll{copy(reply,hostWorldVitalityDown)}else if string(buf[:8])==hostWorldVitalityAgePoll{reply=hostWorld.vitalityAgeStatus(p.id,incarnation,hostStory,binary.BigEndian.Uint32(buf[24:28]),now)};_,_=c.WriteToUDP(reply,a)
    if r:=hostWorld.receiptPacket(p.id,incarnation,hostStory,peers,now);r!=nil{_,_=c.WriteToUDP(r,a)}
    continue
   }
@@ -689,7 +693,7 @@ func nativeServeCount(c *net.UDPConn,count *atomic.Int32)error{
    if p,ok:=peers[a.String()];ok{hostWorld.observeRegion(p,hostStory,buf[:n],incarnation,now)};continue
   }
   if n>=hostSeatUpHeader&&string(buf[:8])==hostSeatsUp{
-   if p,ok:=peers[a.String()];ok{hostWorld.observeSeats(p,hostStory,buf[:n],incarnation,now)};continue
+   if p,ok:=peers[a.String()];ok&&hostWorld.observeSeats(p,hostStory,buf[:n],incarnation,now){snapshotClock.request();flushWorld(now)};continue
   }
   // LLN3UP01 is LLN3UP00 plus the driver's car incarnation.
   var instance uint32;identified:=false

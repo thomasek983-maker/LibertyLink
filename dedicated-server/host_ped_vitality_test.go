@@ -221,3 +221,29 @@ func TestHostWorldPedVitalityRegionAndMixedFragments(t *testing.T) {
 		t.Fatal("relay claimed unverified vitality fully rendered")
 	}
 }
+func TestHostWorldPedVitalityAgeStatus(t *testing.T) {
+	now := time.Now()
+	addr := &net.UDPAddr{IP: net.IPv4(127, 0, 0, 1), Port: 12345}
+	p := nativePeer{id: 1, address: addr, seen: now}
+	h := storyHost{id: 1, epoch: 7, endpoint: addr.String(), seen: now}
+	w := map[uint64]WorldEntity{}
+	s := hostWorldAuthority{}
+	s.sync(w, h, now)
+	r := vitalityRecord(100, pedVitalityAliveSource, 175)
+	v, ok := parseHostWorldChunk(vitalityWire(1, 9, 7, 1, 0, 1, []WorldEntity{r}))
+	if !ok || !s.apply(w, nil, h, p, v, 9, false, now) {
+		t.Fatal("commit")
+	}
+	old := s.status(2, 9, h, 11, now)
+	if len(old) != 52 || string(old[:8]) != hostWorldDown {
+		t.Fatal("legacy changed")
+	}
+	a := s.vitalityAgeStatus(2, 9, h, 12, now.Add(499*time.Millisecond+time.Microsecond))
+	if len(a) != 54 || string(a[:8]) != hostWorldVitalityAgeDown || binary.BigEndian.Uint32(a[36:40]) != 12 || binary.BigEndian.Uint32(a[40:44]) != 1 || binary.BigEndian.Uint16(a[52:54]) != 500 || a[50] != 1 {
+		t.Fatal("age rounding/commit/nonce")
+	}
+	a = s.vitalityAgeStatus(2, 9, h, 13, now.Add(hostWorldLease+time.Millisecond))
+	if a[50] != 0 || binary.BigEndian.Uint16(a[52:54]) != 0 || binary.BigEndian.Uint32(a[40:44]) != 0 {
+		t.Fatal("expired age authority")
+	}
+}

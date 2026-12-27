@@ -9,22 +9,24 @@ import (
 // LLW2 is an explicit host observation lease, not proof of guest rendering,
 // local population suppression, police AI, damage, or shared physics.
 const (
-	hostWorldUp                  = "LLW2UP00"
-	hostWorldVitalityUp          = "LLW2UP01"
-	hostWorldVitalityPoll        = "LLW2QRY1"
-	hostWorldVitalityDown        = "LLW2DN01"
-	hostWorldPoll                = "LLW2QRY0"
-	hostWorldDown                = "LLW2DN00"
-	hostWorldHeader              = 40
-	hostWorldStatusSize          = 52
-	hostWorldPollSize            = 28
-	hostWorldPed          uint16 = 1
-	hostWorldVehicle      uint16 = 2
-	hostWorldAll                 = hostWorldPed | hostWorldVehicle
-	hostWorldMax                 = 112
-	hostWorldMaxChunks           = 8
-	hostWorldLease               = 1200 * time.Millisecond
-	hostWorldPendingTTL          = 400 * time.Millisecond
+	hostWorldUp                     = "LLW2UP00"
+	hostWorldVitalityUp             = "LLW2UP01"
+	hostWorldVitalityPoll           = "LLW2QRY1"
+	hostWorldVitalityDown           = "LLW2DN01"
+	hostWorldVitalityAgePoll        = "LLW2QRY2"
+	hostWorldVitalityAgeDown        = "LLW2DN02"
+	hostWorldPoll                   = "LLW2QRY0"
+	hostWorldDown                   = "LLW2DN00"
+	hostWorldHeader                 = 40
+	hostWorldStatusSize             = 52
+	hostWorldPollSize               = 28
+	hostWorldPed             uint16 = 1
+	hostWorldVehicle         uint16 = 2
+	hostWorldAll                    = hostWorldPed | hostWorldVehicle
+	hostWorldMax                    = 112
+	hostWorldMaxChunks              = 8
+	hostWorldLease                  = 1200 * time.Millisecond
+	hostWorldPendingTTL             = 400 * time.Millisecond
 )
 
 type hostWorldChunk struct {
@@ -317,5 +319,25 @@ func (s *hostWorldAuthority) status(recipient, inc uint64, h storyHost, request 
 	binary.BigEndian.PutUint16(b[46:48], peds)
 	binary.BigEndian.PutUint16(b[48:50], cars)
 	b[50] = 1
+	return b
+}
+
+// The requested current status, with source age rounded UP. The guest binds
+// the same commit to a complete snapshot and adds its entire local poll RTT.
+func (s *hostWorldAuthority) vitalityAgeStatus(recipient, inc uint64, h storyHost, request uint32, now time.Time) []byte {
+	b := s.status(recipient, inc, h, request, now)
+	copy(b, hostWorldVitalityAgeDown)
+	b = append(b, 0, 0)
+	if b[50] != 0 {
+		age := (now.Sub(s.seen) + time.Millisecond - 1) / time.Millisecond
+		if age < 0 || age > 1200 {
+			b[50] = 0
+			for i := 40; i < 50; i++ {
+				b[i] = 0
+			}
+		} else {
+			binary.BigEndian.PutUint16(b[52:54], uint16(age))
+		}
+	}
 	return b
 }

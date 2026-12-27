@@ -36,7 +36,7 @@ int main(int argc,char** argv){if(argc!=2)return 2;const unsigned port=unsigned(
  uint16_t scope=host_world_all;size_t shown_limit=0;bool region=true;
  auto pool=[](const std::map<uint32_t,Pose>& m){return [&m]{EntityPoolCut c;c.failure=PoolFailure::None;for(const auto& x:m)c.handles.push_back(x.first);return c;};};
  const std::vector<uint32_t>* traffic=nullptr;std::map<uint32_t,std::pair<uint32_t,uint32_t>> driver_of; // car -> ped handle, model
- auto read=[&](uint8_t kind,uint32_t h,WorldEntity& e){const Pose p=kind==WorldPed?peds.at(h):cars.at(h);e.model=kind==WorldPed?0x22222222u:futo;e.x=p.x;e.y=p.y;e.z=p.z;e.flags=kind==WorldPed?world_host_visual_ped:0;if(traffic&&kind==WorldVehicle){e.model=traffic->at((h>>8)-1);e.flags=world_host_moving_vehicle;const auto d=driver_of.find(h);if(d!=driver_of.end())pub.driver(h,d->second.first,d->second.second);}return HostRead::Eligible;};
+ auto read=[&](uint8_t kind,uint32_t h,WorldEntity& e){if(traffic&&kind==WorldPed)return HostRead::Excluded;const Pose p=kind==WorldPed?peds.at(h):cars.at(h);e.model=kind==WorldPed?0x22222222u:futo;e.x=p.x;e.y=p.y;e.z=p.z;e.flags=kind==WorldPed?world_host_visual_ped:0;if(traffic&&kind==WorldVehicle){e.model=traffic->at((h>>8)-1);e.flags=world_host_moving_vehicle;const auto d=driver_of.find(h);if(d!=driver_of.end())pub.driver(h,d->second.first,d->second.second);}return HostRead::Eligible;};
  bool want=false;
  auto frame=[&](Clock::time_point now){host.tick(hp,now,"127.0.0.1",port);host.send_story_sample(false,now);guest.tick(gp,now,"127.0.0.1",proxy_port);guest.send_story_sample(false,now);
   pub.publish(host,hp,scope,now,pool(peds),pool(cars),read,[](uint8_t,const EntityPoolCut&){return true;});
@@ -79,14 +79,21 @@ int main(int argc,char** argv){if(argc!=2)return 2;const unsigned port=unsigned(
  const auto street=guest.host_world_coverage(Clock::now());assert(street);for(const auto& e:street->records)assert(moving_traffic_record(e));
  // Who drives them: every guest car gets the host's own person, two packets
  // long, and exactly the one car whose driver changed gets another.
- for(const auto& x:cars)if((x.first>>8)%10)driver_of[x.first]={0x900000u|x.first,0x10000u+x.first};
+ for(const auto& x:cars)if((x.first>>8)%10){auto& d=driver_of[x.first];d={0x900000u|x.first,0x10000u+x.first};peds[d.first]=x.second;}
+ // Seated host peds are in the witnessed source pool, but not foot replicas.
+ // Validate every exact same-cut vehicle, including the deliberately unknown ones.
+ auto roster_matches=[&](auto now){const auto c=guest.host_world_coverage(now);if(!c||c->records.size()!=models.size())return false;
+  size_t missing=0;for(const auto& e:c->records){const auto model=std::find(models.begin(),models.end(),e.model);if(model==models.end())return false;
+   const uint32_t h=(uint32_t(model-models.begin()+1)<<8)|1;const auto expected=driver_of.find(h);const auto actual=guest.host_seat(e.id,0,now);
+   if(expected==driver_of.end()){if(actual)return false;++missing;}else if(!actual||!actual->serial||actual->model!=expected->second.second)return false;}
+  return missing==models.size()-driver_of.size();};
  auto drivers=[&](auto now){std::map<uint64_t,HostSeat> m;const auto c=guest.host_world_coverage(now);if(c)for(const auto& e:c->records)if(const auto d=guest.host_seat(e.id,0,now))m[e.id]=*d;return m;};
  std::map<uint64_t,HostSeat> first;
- assert(until([&](auto now){first=drivers(now);return first.size()==models.size()&&size_t(std::count_if(first.begin(),first.end(),[](const auto& d){return d.second.serial!=0;}))==driver_of.size();},5000));
+ assert(until([&](auto now){first=drivers(now);return first.size()==driver_of.size()&&roster_matches(now);},5000));
  {std::map<uint32_t,int> people;for(const auto& d:first)if(d.second.serial){++people[d.second.serial];assert(d.second.model>0x10000u);}assert(people.size()==driver_of.size());}
- driver_of.begin()->second={0xA00001u,0x77777u};
- assert(until([&](auto now){const auto next=drivers(now);if(next.size()!=first.size())return false;int changed=0;bool right=false;for(const auto& d:next)if(!(d.second==first.at(d.first))){++changed;right=d.second.model==0x77777u;}return changed==1&&right;},5000));
- assert(!guest.host_seat(123456,0).value_or(HostSeat{}).serial);
+ peds.erase(driver_of.begin()->second.first);driver_of.begin()->second={0xA00001u,0x77777u};peds[driver_of.begin()->second.first]=cars.at(driver_of.begin()->first);
+ assert(until([&](auto now){const auto next=drivers(now);if(next.size()!=first.size()||!roster_matches(now))return false;int changed=0;bool right=false;for(const auto& d:next)if(!(d.second==first.at(d.first))){++changed;right=d.second.model==0x77777u;}return changed==1&&right;},5000));
+ assert(!guest.host_seat(123456,0));
  run=false;up.join();down.join();close(front);close(back);
  std::printf("Own population yields only to the complete newest host scene; restored %lld ms after loss; named cars PASS\n",static_cast<long long>(took));
 }

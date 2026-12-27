@@ -35,13 +35,14 @@ void SetBlockingOfNonTemporaryEvents(uint32_t,bool){++mutated;}void FreezeCharPo
 void SetCharCoordinatesNoOffset(uint32_t h,Vector3 p){assert(h==allocation);++moved;pos={p.x,p.y,p.z,0};}void SetCharHeading(uint32_t,float){++headed;}
 void SetCharHealth(uint32_t h,uint32_t value){assert(h==allocation);++restored;health=value;}void ClearCharLastDamageEntity(uint32_t h){assert(h==allocation);++cleared;}
 bool HasCharBeenDamagedByChar(uint32_t h,uint32_t me){assert(h==allocation&&me==1);return damage;}void DeleteChar(Ped& h){assert(h==allocation);++deleted;exists=false;h=0;}
+bool IsCarPassengerSeatFree(uint32_t,uint32_t){assert(false);return false;}
 bool DoesVehicleExist(uint32_t){return false;}uint32_t GetCarModel(uint32_t){return 0;}void FreezeCarPosition(uint32_t,bool){assert(false);}void SetCarCollision(uint32_t,bool){assert(false);}void SetCarCanBeDamaged(uint32_t,bool){assert(false);}void SetCarCoordinatesNoOffset(uint32_t,Vector3){assert(false);}void DeleteCar(Vehicle&){assert(false);}
 }
 struct Other{uint32_t h=0;bool uses(uint32_t x){return h&&x==h;}bool owns(uint32_t x){return uses(x);}};static Other zombie;
 Other& online_zombie_wave(){return zombie;}
 int main(){using namespace std::chrono;setenv("LLMP_SYNC_MISSION_COMBAT","1",1);auto t=Clock::now(),now=t;
  const uint32_t me=1;bool combat_participation_ready=true,objective_guest=true,full_replica=true,guest_cleanup_ready=true,cars_ready=true,car_natives=true;
- auto occupied_car=[](uint32_t){return false;};Other ambient_peds;struct Avatar{uint32_t ped=0;};std::array<Avatar,1>avatars{};
+ auto raw_seats=[](n::Vehicle){assert(false);return 0xffffffffu;};Other ambient_peds,parked_visuals;uint32_t local_car=0;struct Avatar{uint32_t ped=0,car=0;};std::array<Avatar,1>avatars{};
  HostStoryState story{};story.id=99;story.epoch=1;story.seen=t;story.active=true;guest_mission_gate().set_available(true);guest_mission_gate().set_launch_available(true);guest_mission_gate().frame(true,true,true,22,story);
  MissionActorReplicas objective_visuals;MissionActorSnapshot objective_snapshot{};objective_snapshot.id=99;objective_snapshot.epoch=1;objective_snapshot.candidate_revision=4;objective_snapshot.revision=1;objective_snapshot.seen=t;
  MissionActor a{};a.serial=7;a.kind=ActorPed;a.model=model;a.flags=ActorAlive|ActorVisual|ActorCombat;a.candidate=1;a.health=100;a.pose=pos;objective_snapshot.actors={a};Pose own=pos;

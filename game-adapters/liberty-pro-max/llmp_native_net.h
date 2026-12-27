@@ -13,6 +13,7 @@
 #include <vector>
 #include <unordered_map>
 #include "llmp_chat.h"
+#include "llmp_entity_pool.h"
 #include "llmp_social.h"
 #include <optional>
 #include <initializer_list>
@@ -684,7 +685,7 @@ class RelayIncarnation {
 };
 // LLW2 proves only a complete host visual observation committed at this relay.
 // A zero/unknown status never means that the guest's own world was suppressed.
-inline constexpr size_t host_world_header=40,host_world_status_size=52,host_world_poll_size=28;
+inline constexpr size_t host_world_header=40,host_world_status_size=52,host_world_age_status_size=54,host_world_poll_size=28;
 inline constexpr uint16_t ped_vitality_unknown_source=0x5600,ped_vitality_alive_source=0x5601,ped_vitality_dead_source=0x5602;
 inline constexpr uint16_t ped_vitality_unknown_relay=0x5610,ped_vitality_alive_relay=0x5611,ped_vitality_dead_relay=0x5612;
 inline bool host_ped_vitality_enabled(){const char* v=std::getenv("LLMP_SYNC_PED_VITALITY");return v&&std::strcmp(v,"1")==0;}
@@ -696,15 +697,40 @@ inline constexpr uint16_t host_world_peds=1,host_world_vehicles=2,host_world_all
 inline constexpr size_t host_world_max=112;
 inline uint32_t host_world_u32(const uint8_t* b){return uint32_t(b[0])<<24|uint32_t(b[1])<<16|uint32_t(b[2])<<8|uint32_t(b[3]);}
 inline void host_world_put32(uint8_t* b,uint32_t v){for(int i=0;i<4;++i)b[i]=uint8_t(v>>(24-8*i));}
-struct HostWorldObservation{uint64_t recipient=0,incarnation=0,host=0;uint32_t epoch=0,request=0,committed=0;uint16_t flags=0,peds=0,cars=0;bool observation=false,strict=false;Clock::time_point seen{};bool vitality=false;};
+struct HostWorldObservation{uint64_t recipient=0,incarnation=0,host=0;uint32_t epoch=0,request=0,committed=0;uint16_t flags=0,peds=0,cars=0;bool observation=false,strict=false;Clock::time_point seen{};bool vitality=false,age_verified=false;uint16_t age_ms=0;bool floor_known=false;uint32_t commit_floor=0;};
 inline bool parse_host_world_observation(const uint8_t* b,size_t n,HostWorldObservation& out){
- if(n!=host_world_status_size||(std::memcmp(b,"LLW2DN00",8)&&std::memcmp(b,"LLW2DN01",8))||b[50]>1||b[51]>1)return false;
+ const bool aged=n==host_world_age_status_size&&!std::memcmp(b,"LLW2DN02",8);
+ if((!aged&&(n!=host_world_status_size||(std::memcmp(b,"LLW2DN00",8)&&std::memcmp(b,"LLW2DN01",8))))||b[50]>1||b[51]>1)return false;
  HostWorldObservation o{};o.recipient=get64(b+8);o.incarnation=get64(b+16);o.host=get64(b+24);o.epoch=host_world_u32(b+32);o.request=host_world_u32(b+36);o.committed=host_world_u32(b+40);o.flags=get16(b+44);o.peds=get16(b+46);o.cars=get16(b+48);o.observation=b[50]!=0;o.strict=b[51]!=0;
  if(!o.recipient||!o.incarnation||(o.flags&~host_world_all)||size_t(o.peds)+o.cars>host_world_max||(!o.observation&&(o.committed||o.flags||o.peds||o.cars))||(o.observation&&(!o.strict||!o.host||!o.epoch))||(o.peds&&!(o.flags&host_world_peds))||(o.cars&&!(o.flags&host_world_vehicles)))return false;
- o.vitality=!std::memcmp(b,"LLW2DN01",8);out=o;return true;
+ o.vitality=aged||!std::memcmp(b,"LLW2DN01",8);if(aged){o.age_ms=get16(b+52);if((!o.observation&&o.age_ms)||o.age_ms>1200)return false;o.age_verified=o.observation;}out=o;return true;
 }
-inline std::array<uint8_t,host_world_poll_size> host_world_poll(uint64_t own,uint64_t incarnation,uint32_t request,bool vitality=false){std::array<uint8_t,host_world_poll_size> b{};std::memcpy(b.data(),vitality?"LLW2QRY1":"LLW2QRY0",8);put64(b.data()+8,own);put64(b.data()+16,incarnation);host_world_put32(b.data()+24,request);return b;}
+inline std::array<uint8_t,host_world_poll_size> host_world_poll(uint64_t own,uint64_t incarnation,uint32_t request,bool vitality=false,bool aged=false){std::array<uint8_t,host_world_poll_size> b{};std::memcpy(b.data(),aged?"LLW2QRY2":vitality?"LLW2QRY1":"LLW2QRY0",8);put64(b.data()+8,own);put64(b.data()+16,incarnation);host_world_put32(b.data()+24,request);return b;}
 inline bool host_world_scope(const HostWorldObservation& o,const HostStoryState& h,uint64_t own,uint64_t inc,Clock::time_point now){return own&&inc&&o.recipient==own&&o.incarnation==inc&&o.host==h.id&&o.epoch==h.epoch&&(!o.observation||!h.active)&&o.seen!=Clock::time_point{}&&now>=o.seen&&now-o.seen<=std::chrono::milliseconds(600);}
+// QRY0/1/2 for one request can race through different host commits. Never
+// trade a newer observation for an older age-bearing response. A terminal
+// lease expiry retains its watermark, and a duplicate cannot renew source age.
+inline bool accept_host_world_status(HostWorldObservation& current,HostWorldObservation next,uint32_t request,Clock::time_point sent,const HostStoryState& host,uint64_t own,uint64_t inc,Clock::time_point now){
+ using namespace std::chrono;
+ if(next.request!=request||sent==Clock::time_point{}||now<sent||now-sent>milliseconds(600))return false;
+ next.seen=now;if(!host_world_scope(next,host,own,inc,now))return false;
+ const bool same=current.recipient==next.recipient&&current.incarnation==next.incarnation&&current.host==next.host&&current.epoch==next.epoch;
+ const bool same_request=same&&current.request==next.request;
+ const bool floor=same&&(current.floor_known||current.observation);
+ const uint32_t old_floor=current.floor_known?current.commit_floor:current.committed;
+ const int32_t delta=floor&&next.observation?int32_t(next.committed-old_floor):0;
+ if(floor&&next.observation&&(delta<0||(delta==0&&!current.observation)))return false;
+ if(next.age_verified){const auto rtt=ceil<milliseconds>(now-sent).count();if(rtt<0||rtt+next.age_ms>=600)next.age_verified=false;else next.age_ms=uint16_t(next.age_ms+rtt);}
+ if(same_request&&delta<=0){
+  // In particular, a QRY0/1 response arriving after an accepted DN02 for
+  // the same commit cannot overwrite its age or extend its local receipt.
+  if(current.age_verified||(!next.age_verified&&(!next.vitality||current.vitality)))return false;
+  if(!next.observation&&current.observation)return false;
+ }
+ next.vitality=next.vitality||(same&&current.vitality);
+ next.floor_known=floor||next.observation;next.commit_floor=next.observation?next.committed:(floor?old_floor:0);
+ current=next;return true;
+}
 inline std::vector<std::vector<uint8_t>> host_world_upload(uint64_t host,uint64_t inc,uint32_t epoch,uint32_t seq,uint16_t flags,const std::vector<WorldEntity>& records,bool vitality=false){
  if(!host||!inc||!epoch||(flags&~host_world_all)||records.size()>host_world_max||(!flags&&!records.empty()))return {};
  std::vector<uint64_t> ids;for(const auto& e:records){if((e.kind==WorldPed&&(vitality?!valid_ped_vitality_source(e):tagged_ped_vitality_source(e)))||!valid_world(e)||e.owner!=host||e.id==host||e.op!=WorldSpawn||!((e.kind==WorldPed&&e.flags==1&&(flags&host_world_peds))||(e.kind==WorldVehicle&&(flags&host_world_vehicles)))||std::find(ids.begin(),ids.end(),e.id)!=ids.end())return {};ids.push_back(e.id);}
@@ -730,15 +756,16 @@ inline bool parse_host_world_region(const uint8_t* b,size_t n,uint64_t own,HostW
 }
 // LLW2 seats (optional like the region): who sits in the vehicles of one cut.
 // vehicle is the stable network ID of that same cut, serial the host's number
-// for this very person, model their exact appearance, seat 0 the driver. A
-// vehicle that is not listed has nobody the host may show, not "unknown".
+// for this very person, model their exact appearance, seat 0 the driver.
+// A seat omitted from this observation is unknown, never proof of emptiness.
 struct HostSeat{uint64_t vehicle=0;uint32_t serial=0,model=0;uint8_t seat=0;friend bool operator==(const HostSeat&,const HostSeat&)=default;};
 inline constexpr size_t host_seat_up_header=36,host_seat_down_header=44,host_seat_record=20,host_seat_per_packet=56,host_seat_max=224;
-struct HostSeatRoster{uint64_t inc=0,host=0;uint32_t epoch=0,commit=0;uint8_t chunks=0,mask=0;std::array<std::vector<HostSeat>,4> parts{};Clock::time_point seen{};
- bool complete()const{return chunks&&mask==uint8_t((1u<<chunks)-1u);}};
+struct HostSeatRoster{uint64_t inc=0,host=0;uint32_t epoch=0,commit=0;uint8_t chunks=0,mask=0;std::array<std::vector<HostSeat>,4> parts{};Clock::time_point first{},seen{};bool invalid=false;
+ bool complete()const{return !invalid&&chunks&&mask==uint8_t((1u<<chunks)-1u);}};
 inline bool valid_host_seat(const HostSeat& s){return s.vehicle&&s.serial&&s.model>0xffffu&&s.seat<=8;}
+inline bool unique_host_seats(const std::vector<HostSeat>& seats){for(size_t i=0;i<seats.size();++i)for(size_t j=0;j<i;++j)if(seats[i].serial==seats[j].serial||(seats[i].vehicle==seats[j].vehicle&&seats[i].seat==seats[j].seat))return false;return true;}
 inline std::vector<std::vector<uint8_t>> host_seat_upload(uint64_t host,uint64_t inc,uint32_t epoch,uint32_t seq,const std::vector<HostSeat>& seats){
- if(!host||!inc||!epoch||!seq||seats.size()>host_seat_max||!std::all_of(seats.begin(),seats.end(),valid_host_seat))return {};
+ if(!host||!inc||!epoch||!seq||seats.size()>host_seat_max||(!std::all_of(seats.begin(),seats.end(),valid_host_seat)||!unique_host_seats(seats)))return {};
  const size_t chunks=std::max<size_t>(1,(seats.size()+host_seat_per_packet-1)/host_seat_per_packet);std::vector<std::vector<uint8_t>> out;
  for(size_t c=0;c<chunks;++c){const size_t first=c*host_seat_per_packet,last=std::min(first+host_seat_per_packet,seats.size());std::vector<uint8_t> b(host_seat_up_header+(last-first)*host_seat_record);
   std::memcpy(b.data(),"LLW2ST00",8);put64(b.data()+8,host);put64(b.data()+16,inc);host_world_put32(b.data()+24,epoch);host_world_put32(b.data()+28,seq);put16(b.data()+32,uint16_t(last-first));b[34]=uint8_t(c);b[35]=uint8_t(chunks);
@@ -750,9 +777,22 @@ struct HostSeatPart{uint64_t inc=0,host=0;uint32_t epoch=0,commit=0;uint8_t inde
 inline bool parse_host_seats(const uint8_t* b,size_t n,uint64_t own,HostSeatPart& out){
  if(n<host_seat_down_header||std::memcmp(b,"LLW2SD00",8)||!own||get64(b+8)!=own||(n-host_seat_down_header)%host_seat_record)return false;
  HostSeatPart p{};p.inc=get64(b+16);p.host=get64(b+24);p.epoch=host_world_u32(b+32);p.commit=host_world_u32(b+36);const size_t count=get16(b+40);p.index=b[42];p.chunks=b[43];
- if(!p.inc||!p.host||p.host==own||!p.epoch||!p.commit||!p.chunks||p.chunks>4||p.index>=p.chunks||count!=(n-host_seat_down_header)/host_seat_record||count>host_seat_per_packet)return false;
+ if(!p.inc||!p.host||p.host==own||!p.epoch||!p.commit||!p.chunks||p.chunks>4||p.index>=p.chunks||count!=(n-host_seat_down_header)/host_seat_record||count>host_seat_per_packet||(p.index+1<p.chunks&&count!=host_seat_per_packet)||(p.chunks>1&&!count))return false;
  for(size_t i=0;i<count;++i){const auto* r=b+host_seat_down_header+i*host_seat_record;HostSeat s{get64(r),host_world_u32(r+8),host_world_u32(r+12),r[16]};if(!valid_host_seat(s)||r[17]||r[18]||r[19])return false;p.seats.push_back(s);}
  out=std::move(p);return true;
+}
+inline bool accept_host_seat_part(HostSeatRoster& r,HostSeatPart p,Clock::time_point now){
+ if(!p.chunks||p.chunks>4||p.index>=p.chunks||p.seats.size()>host_seat_per_packet||!std::all_of(p.seats.begin(),p.seats.end(),valid_host_seat))return false;
+ const bool same_scope=r.inc==p.inc&&r.host==p.host&&r.epoch==p.epoch;
+ if(same_scope&&r.commit&&int32_t(p.commit-r.commit)<0)return false;
+ if(!same_scope||r.commit!=p.commit){r={};r.inc=p.inc;r.host=p.host;r.epoch=p.epoch;r.commit=p.commit;r.chunks=p.chunks;r.first=now;}
+ if(r.invalid)return false;if(r.chunks!=p.chunks){r.invalid=true;return false;}
+ const uint8_t bit=uint8_t(1u<<p.index);
+ if(r.mask&bit){if(r.parts[p.index]!=p.seats)r.invalid=true;return false;}
+ if(now<r.first||now-r.first>std::chrono::milliseconds(400)){r.invalid=true;return false;}
+ r.parts[p.index]=std::move(p.seats);r.mask|=bit;
+ if(r.complete()){std::vector<HostSeat> all;for(const auto& part:r.parts)all.insert(all.end(),part.begin(),part.end());if(!unique_host_seats(all)){r.invalid=true;return false;}r.seen=now;}
+ return true;
 }
 // Guest: the newest host cut it holds completely, with the region it covers.
 struct HostWorldCoverage{uint32_t commit=0;uint16_t flags=0;HostWorldRegion region{};std::vector<WorldEntity> records;};
@@ -1188,7 +1228,7 @@ class AmbientVehicleWitness {
 // model/seat/pose readback. A gap or uncertainty loses authority permanently
 // for that allocation; an occupied unproven seat is never masked as empty.
 class TrafficDrivers {
- struct Entry{uint64_t scope=0;uint32_t ped=0,model=0,serial=0;Clock::time_point attempt{},verified{};};
+ struct Entry{uint64_t scope=0;uint32_t ped=0,model=0,serial=0;Clock::time_point attempt{},verified{};bool abandoned=false;};
  std::unordered_map<uint32_t,Entry> cars_;
  static constexpr auto continuity=std::chrono::milliseconds(250);
  template<class Ops> bool check(uint32_t car,Entry& e,Clock::time_point now,Ops& ops){
@@ -1212,19 +1252,20 @@ public:
  template<class Ops> void seat(uint32_t car,const std::optional<HostSeat>& who,Clock::time_point now,Ops& ops){
   const auto scope=car&&ops.natives()?ops.scope(car):0;if(!scope){forget(car);return;}
   auto& e=cars_[car];if(e.scope!=scope)e={};e.scope=scope;
+  if(who&&(who->vehicle!=scope||who->seat||(who->serial?!valid_host_seat(*who):who->model!=0)))return;
   if(e.ped){
    if(!check(car,e,now,ops))clear_ped(e);
-   else if(!who||who->serial==e.serial)return;
+   else if(!who||(who->serial==e.serial&&who->model==e.model))return;
    else{ops.drop(e.ped);clear_ped(e);e.attempt={};return;} // the next one is seated after the seat reads empty
   }
-  if(!who||!who->serial||who->seat)return;
+  if(!who||!who->serial||e.abandoned)return;
   if(e.attempt!=Clock::time_point{}&&now>=e.attempt&&now-e.attempt<std::chrono::seconds(2))return;
   e.attempt=now;const auto before=ops.driver(car);if(!before||*before||ops.scope(car)!=scope)return;
-  const uint32_t ped=ops.make(car,who->model);if(!ped){if(ops.streaming(who->model))e.attempt={};return;}
+  const uint32_t ped=ops.make(car,who->model);if(ped==0xffffffffu){e.abandoned=true;return;}if(!ped){if(ops.streaming(who->model))e.attempt={};return;}
   const auto after=ops.driver(car);uint32_t model=after&&*after==ped?ops.model(car,ped):0;if(model!=who->model)model=0;
   // An unproven/misplaced returned handle is abandoned, never deleted or
   // mutated merely because it exists. Recheck scope and seat before prepare.
-  const auto again=ops.driver(car);if(!model||!again||*again!=ped||ops.scope(car)!=scope)return;
+  const auto again=ops.driver(car);if(!model||!again||*again!=ped||ops.scope(car)!=scope){e.abandoned=true;return;}
   e.ped=ped;e.model=model;e.serial=who->serial;e.verified=now;
   if(!check(car,e,now,ops)){clear_ped(e);return;}ops.prepare(ped);
   if(!check(car,e,now,ops))clear_ped(e);
@@ -1237,11 +1278,45 @@ public:
  }
 };
 struct TrafficDriverRelease{TrafficDrivers& state;uint32_t car;~TrafficDriverRelease(){state.forget(car);}};
+struct AmbientPedProof {EntityPoolLayout pool{};uint32_t handle=0,model=0;Pose at{};bool mission=false;bool valid()const{return pool.pool&&handle&&model&&llmp_native::valid(at);}};
+class AmbientPedWitness {
+ AmbientPedProof identity_{};uint64_t id_=0;Clock::time_point verified_{},attempt_{},health_confirmed_{},retire_attempt_{};bool lost_=false;
+ static constexpr auto continuity=std::chrono::milliseconds(250);
+ static bool pose_near(Pose a,Pose b,float distance){if(!valid(a)||!valid(b))return false;const float x=a.x-b.x,y=a.y-b.y,z=a.z-b.z;return x*x+y*y+z*z<=distance*distance;}
+ bool same(const AmbientPedProof& p)const{return p.valid()&&identity_.valid()&&p.pool==identity_.pool&&p.handle==identity_.handle&&p.model==identity_.model&&p.mission==identity_.mission;}
+ bool current(Clock::time_point now)const{return !lost_&&id_&&verified_!=Clock::time_point{}&&now>=verified_&&now-verified_<=continuity;}
+public:
+ bool allocate(uint64_t id,const EntityPoolCut& before,const EntityPoolCut& after,const AmbientPedProof& p,Pose expected,Clock::time_point now){
+  if(!id||!p.valid()||!before.complete()||!after.complete()||EntityPoolReader::identity(before)!=p.pool||EntityPoolReader::identity(after)!=p.pool||before.contains(p.handle)||!after.contains(p.handle)||!pose_near(expected,p.at,2.f)){abandon();return false;}
+  identity_=p;id_=id;verified_=now;lost_=false;return true;
+ }
+ void abandon(){lost_=true;health_confirmed_={};}
+ bool different_pool(const EntityPoolCut& c)const{return identity_.pool.pool&&c.complete()&&EntityPoolReader::identity(c)!=identity_.pool;}
+ bool retirement_due(Clock::time_point now){if(!current(now)||(retire_attempt_!=Clock::time_point{}&&(now<retire_attempt_||now-retire_attempt_<std::chrono::milliseconds(500))))return false;retire_attempt_=now;return true;}
+ bool matches(const AmbientPedProof& p,Clock::time_point now){if(!current(now)||!same(p)||!pose_near(identity_.at,p.at,4.f)){abandon();return false;}identity_.at=p.at;verified_=now;return true;}
+ bool moved(uint64_t id,const AmbientPedProof& p,Pose expected,Clock::time_point now){if(!current(now)||id_!=id||!same(p)||(!pose_near(expected,p.at,3.f)&&!pose_near(identity_.at,p.at,4.f))){abandon();return false;}identity_.at=p.at;verified_=now;return true;}
+ bool confirmed(Clock::time_point now)const{return !lost_&&health_confirmed_==now&&now!=Clock::time_point{};}
+ template<class Identify,class Read,class Set> bool health(uint64_t id,std::optional<uint16_t> desired,Clock::time_point now,Identify identify,Read read,Set set){
+  health_confirmed_={};if(id!=id_||!current(now)||identity_.mission||!desired||!*desired||*desired>2000||!identify())return false;
+  const uint32_t before=read();if(!before||before>2000||!identify())return false;
+  if(before==*desired){health_confirmed_=now;return true;}
+  if(attempt_!=Clock::time_point{}&&(now<attempt_||now-attempt_<std::chrono::milliseconds(500)))return false;
+  attempt_=now;if(!identify())return false;set(uint32_t(*desired));
+  if(!identify())return false;const uint32_t after=read();if(after==*desired&&identify()){health_confirmed_=now;return true;}return false;
+ }
+};
+struct AmbientPedAllocation {uint32_t handle=0;bool abandoned=false;AmbientPedWitness witness{};};
+// Gone means exact native absence/foreign proof or successful verified removal.
+// Hold is uncertainty, not permission to allocate another ped for this ID.
+// Resume is a still continuously witnessed owned ped during temporary suspension.
+enum class AmbientPedRetirement:uint8_t {Gone,Hold,Resume};
 template<uint8_t Kind> class AmbientVisuals {
  // verified: in the latest tick the handle passed the identity check and the
  // mover read it back at its record. Held is not applied.
- struct Replica {uint32_t handle=0,model=0;Clock::time_point seen{},attempt{};unsigned failures=0;bool retired=false,verified=false,placed=false;WorldEntity applied{};AmbientPoseFollower pose;AmbientFootMotion foot;AmbientVehicleWitness vehicle;};
+ struct Replica {uint32_t handle=0,model=0;Clock::time_point seen{},attempt{};unsigned failures=0;bool retired=false,verified=false,placed=false;WorldEntity applied{};AmbientPoseFollower pose;AmbientFootMotion foot;AmbientVehicleWitness vehicle;AmbientPedWitness ped;};
  std::unordered_map<uint64_t,Replica> replicas;
+ struct Quarantine{Replica replica;uint64_t owner=0;bool resumable=false;};
+ std::unordered_map<uint64_t,Quarantine> quarantined_;
  uint64_t authority=0;
  size_t cap=9;
  // The guest player's own position, if known this frame. With more host
@@ -1256,8 +1331,8 @@ template<uint8_t Kind> class AmbientVisuals {
  static Clock::duration retry_delay(unsigned failures){return std::chrono::milliseconds(300u<<std::min(failures?failures-1:0u,4u));}
  float distance(const WorldEntity& e)const{const float x=e.x-focus_.x,y=e.y-focus_.y,z=e.z-focus_.z;return std::sqrt(x*x+y*y+z*z);}
 public:
- struct Stats {size_t candidates=0,live=0,evicted=0;};
- bool uses(uint32_t handle)const{for(const auto& item:replicas)if(item.second.handle==handle&&handle)return true;return false;}
+ struct Stats {size_t candidates=0,live=0,evicted=0,vitality_confirmed=0,quarantined=0;};
+ bool uses(uint32_t handle)const{for(const auto& item:replicas)if(item.second.handle==handle&&handle)return true;for(const auto& item:quarantined_)if(item.second.replica.handle==handle&&handle)return true;return false;}
  // A raw local handle is not an identity: expose scope only while the same
  // network record, model and verified vehicle allocation still match.
  uint64_t vehicle_scope(uint32_t handle,uint32_t model,Pose actual)const{
@@ -1299,18 +1374,37 @@ public:
  void tick(bool allowed,uint64_t host,const std::vector<WorldEntity>& world,Clock::time_point now,Create create,Usable usable,Move move,Release release){
   auto checked=[&](Replica& r){
    if constexpr(Kind==WorldVehicle&&requires{usable(r.handle,r.model,r.vehicle);})return usable(r.handle,r.model,r.vehicle);
+   else if constexpr(Kind==WorldPed&&requires{usable(r.handle,r.model,r.ped);})return usable(r.handle,r.model,r.ped);
    else return usable(r.handle,r.model);
   };
   // The adapters' release callbacks are the proof point: they re-check the
   // handle (exists, same model, vehicle witness) and only then delete it, or
   // hand an occupied car back to the game (unfreeze, collision). Never skip
   // them: a car a player entered must not stay frozen.
-  const auto discard=[&](Replica& r){if(r.handle){
-   if constexpr(Kind==WorldVehicle&&requires{release(r.handle,r.model,r.vehicle);})release(r.handle,r.model,r.vehicle);
+  constexpr bool strict_ped=Kind==WorldPed&&std::is_invocable_r_v<AmbientPedRetirement,Release,uint32_t,uint32_t,AmbientPedWitness&,bool>;
+  const auto discard=[&](uint64_t id,Replica& r,bool suspend=false){if(r.handle){
+   if constexpr(strict_ped){
+    const auto result=release(r.handle,r.model,r.ped,suspend);
+    if(result!=AmbientPedRetirement::Gone){r.verified=r.placed=false;quarantined_.try_emplace(id,Quarantine{r,authority,suspend});}
+   }else if constexpr(Kind==WorldVehicle&&requires{release(r.handle,r.model,r.vehicle);})release(r.handle,r.model,r.vehicle);
+   else if constexpr(Kind==WorldPed&&requires{release(r.handle,r.model,r.ped);})release(r.handle,r.model,r.ped);
    else release(r.handle,r.model);
   }r.handle=0;r.verified=r.placed=false;};
-  if(!allowed||!host||authority!=host){for(auto& item:replicas)discard(item.second);replicas.clear();authority=allowed?host:0;}
-  if(!allowed||!host){stats_={};return;}
+  if(!allowed||!host||authority!=host){const bool suspend=!allowed&&(!host||authority==host);for(auto& item:replicas)discard(item.first,item.second,suspend);replicas.clear();authority=allowed?host:0;}
+  if constexpr(strict_ped){
+   for(auto it=quarantined_.begin();it!=quarantined_.end();){auto& q=it->second;const auto id=it->first;
+    const auto record=std::find_if(world.begin(),world.end(),[&](const auto& e){return e.id==id&&e.owner==q.owner;});
+    const bool present=record!=world.end();
+    if((host&&host!=q.owner)||(present&&(record->op==WorldDespawn||record->model!=q.replica.model||record->kind!=WorldPed))||(host==q.owner&&members_&&!std::binary_search(members_->begin(),members_->end(),id))||(!present&&q.replica.seen!=Clock::time_point{}&&now>=q.replica.seen&&now-q.replica.seen>=std::chrono::seconds(3)))q.resumable=false;
+    const auto result=release(q.replica.handle,q.replica.model,q.replica.ped,q.resumable);
+    if(result==AmbientPedRetirement::Gone){replicas.erase(id);it=quarantined_.erase(it);continue;}
+    if(allowed&&host==q.owner&&q.resumable&&result==AmbientPedRetirement::Resume&&present&&record->op!=WorldDespawn&&record->flags==world_host_visual_ped&&valid_world(*record)&&record->seen!=Clock::time_point{}&&now>=record->seen&&now-record->seen<std::chrono::seconds(3)){
+     q.replica.retired=false;q.replica.seen=record->seen;replicas.insert_or_assign(id,std::move(q.replica));it=quarantined_.erase(it);continue;
+    }
+    ++it;
+   }
+  }
+  if(!allowed||!host){stats_={};stats_.quarantined=quarantined_.size();return;}
   const auto relevant=[&](const WorldEntity& e){
    if(e.kind!=Kind||e.owner!=host||!e.id)return false;
    if constexpr(Kind==WorldPed){if(e.flags!=world_host_visual_ped)return false;}
@@ -1320,14 +1414,14 @@ public:
   for(auto& item:replicas)item.second.verified=item.second.placed=false;
   // Removals first: a newer complete cut that retires records frees their
   // slots before any allocation of this tick.
-  for(const auto& e:world)if(relevant(e)&&e.op==WorldDespawn){auto it=replicas.find(e.id);if(it!=replicas.end()){discard(it->second);replicas.erase(it);}}
-  if(members_)for(auto it=replicas.begin();it!=replicas.end();){if(!std::binary_search(members_->begin(),members_->end(),it->first)){discard(it->second);it=replicas.erase(it);}else ++it;}
+  for(const auto& e:world)if(relevant(e)&&e.op==WorldDespawn){auto it=replicas.find(e.id);if(it!=replicas.end()){discard(it->first,it->second);replicas.erase(it);}}
+  if(members_)for(auto it=replicas.begin();it!=replicas.end();){if(!std::binary_search(members_->begin(),members_->end(),it->first)){discard(it->first,it->second);it=replicas.erase(it);}else ++it;}
   std::vector<const WorldEntity*> order;order.reserve(world.size());
   for(const auto& e:world)if(relevant(e))order.push_back(&e);
   stats_.candidates=size_t(std::count_if(order.begin(),order.end(),[&](const auto* e){return live_candidate(*e);}));
   // Capacity is live handles only. Failed or pending allocations (no handle)
   // never hold a slot, so they cannot starve a farther valid record.
-  const auto held=[&](){return size_t(std::count_if(replicas.begin(),replicas.end(),[](const auto& r){return r.second.handle!=0;}));};
+  const auto held=[&](){return quarantined_.size()+size_t(std::count_if(replicas.begin(),replicas.end(),[](const auto& r){return r.second.handle!=0;}));};
   if(focus_known_){
    std::stable_sort(order.begin(),order.end(),[&](const auto* a,const auto* b){const bool la=live_candidate(*a),lb=live_candidate(*b);if(la!=lb)return la;return distance(*a)<distance(*b);});
   }
@@ -1341,20 +1435,21 @@ public:
   for(const auto* entry:order){
    const auto& e=*entry;
    auto found=replicas.find(e.id);
-   if(e.op==WorldDespawn){if(found!=replicas.end()){discard(found->second);replicas.erase(found);}continue;}
-   if(!live_candidate(e))continue;
+   if(e.op==WorldDespawn){if(found!=replicas.end()){discard(found->first,found->second);replicas.erase(found);}continue;}
+   if(!live_candidate(e)||quarantined_.count(e.id))continue;
    if(found==replicas.end()){
-    if(replicas.size()>=entry_cap)continue;
+    if(replicas.size()+quarantined_.size()>=entry_cap)continue;
     found=replicas.emplace(e.id,Replica{}).first;
    }
    auto& replica=found->second;replica.seen=e.seen;
-   if(replica.model&&replica.model!=e.model){discard(replica);replica=Replica{};replica.seen=e.seen;}
+   if(replica.model&&replica.model!=e.model){discard(e.id,replica);replica=Replica{};replica.seen=e.seen;if(quarantined_.count(e.id))continue;}
    replica.model=e.model;
    if(replica.retired)continue;
-   if(replica.handle&&!checked(replica)){discard(replica);replica.retired=true;continue;}
+   if(replica.handle&&!checked(replica)){discard(e.id,replica);replica.retired=true;continue;}
    if(!replica.handle&&(replica.attempt==Clock::time_point{}||now<replica.attempt||now-replica.attempt>=retry_delay(replica.failures))){
     uint64_t victim=0;
     if(held()>=cap){
+     if constexpr(strict_ped)if(!quarantined_.empty())continue;
      if(!focus_known_||probed)continue;
      const auto worst=farthest();if(worst.first==replicas.end()||worst.second<=distance(e)+focus_hysteresis)continue;
      victim=worst.first->first;probed=true;
@@ -1363,19 +1458,23 @@ public:
     if constexpr(Kind==WorldVehicle&&std::is_same_v<std::invoke_result_t<Create,const WorldEntity&>,AmbientVehicleAllocation>){
      const auto result=create(e);replica.handle=result.handle;
      if(result.abandoned){replica.retired=true;continue;} // never repeatedly allocate after an uncertain nonzero result
+    }else if constexpr(Kind==WorldPed&&std::is_same_v<std::invoke_result_t<Create,const WorldEntity&>,AmbientPedAllocation>){
+     auto result=create(e);replica.handle=result.handle;replica.ped=result.witness;if(result.abandoned){discard(e.id,replica);replica.retired=true;continue;}
     }else replica.handle=create(e);
     if constexpr(Kind==WorldVehicle)if(replica.handle)replica.vehicle.allocated({e.x,e.y,e.z,e.heading});
-    if(replica.handle&&!checked(replica)){discard(replica);replica.retired=true;continue;}
+    if(replica.handle&&!checked(replica)){discard(e.id,replica);replica.retired=true;continue;}
     if(!replica.handle){++replica.failures;continue;}
     replica.failures=0;
-    if(victim){const auto it=replicas.find(victim);if(it!=replicas.end()){discard(it->second);replicas.erase(it);++stats_.evicted;}}
+    if(victim){const auto it=replicas.find(victim);if(it!=replicas.end()){discard(it->first,it->second);replicas.erase(it);++stats_.evicted;}}
    }
    if(replica.handle){
     auto frame=replica.pose.follow(e,now);
     // Credited only if the move reports a post-move readback at the record
     // (a mover returning void is never credited).
     bool placed=false;
-    if constexpr(Kind==WorldPed&&std::is_invocable_v<Move,uint32_t,const WorldEntity&,AmbientFootMotion&>){
+    if constexpr(Kind==WorldPed&&std::is_invocable_v<Move,uint32_t,const WorldEntity&,AmbientFootMotion&,AmbientPedWitness&>){
+     if constexpr(std::is_same_v<std::invoke_result_t<Move,uint32_t,const WorldEntity&,AmbientFootMotion&,AmbientPedWitness&>,bool>)placed=move(replica.handle,frame,replica.foot,replica.ped);else move(replica.handle,frame,replica.foot,replica.ped);
+    }else if constexpr(Kind==WorldPed&&std::is_invocable_v<Move,uint32_t,const WorldEntity&,AmbientFootMotion&>){
      if constexpr(std::is_same_v<std::invoke_result_t<Move,uint32_t,const WorldEntity&,AmbientFootMotion&>,bool>)placed=move(replica.handle,frame,replica.foot);else move(replica.handle,frame,replica.foot);
     }else if constexpr(Kind==WorldVehicle&&std::is_invocable_v<Move,uint32_t,const WorldEntity&,AmbientVehicleWitness&>){
      if constexpr(std::is_same_v<std::invoke_result_t<Move,uint32_t,const WorldEntity&,AmbientVehicleWitness&>,bool>)placed=move(replica.handle,frame,replica.vehicle);else move(replica.handle,frame,replica.vehicle);
@@ -1390,9 +1489,10 @@ public:
    }
   }
   for(auto it=replicas.begin();it!=replicas.end();){
-   if(now>=it->second.seen&&now-it->second.seen>=std::chrono::seconds(3)){discard(it->second);it=replicas.erase(it);}else ++it;
+   if(now>=it->second.seen&&now-it->second.seen>=std::chrono::seconds(3)){discard(it->first,it->second);it=replicas.erase(it);}else ++it;
   }
   stats_.live=size_t(std::count_if(replicas.begin(),replicas.end(),[](const auto& r){return r.second.handle!=0&&r.second.verified;}));
+  stats_.quarantined=quarantined_.size();stats_.vitality_confirmed=0;if constexpr(Kind==WorldPed)for(const auto& r:replicas)if(r.second.handle&&r.second.verified&&r.second.ped.confirmed(now))++stats_.vitality_confirmed;
  }
 private:
  Stats stats_{};
@@ -2192,7 +2292,7 @@ struct ACLWrite {
  inline constexpr size_t mission_coordinate_header=32,mission_coordinate_record=16,mission_coordinate_cap=6;
  struct MissionCoordinate {uint32_t serial=0;Pose pose{};};
  inline bool valid_mission_coordinate(const MissionCoordinate& p){return p.serial&&valid(p.pose)&&p.pose.h==0&&!p.pose.car&&!p.pose.owner&&!p.pose.seat;}
- struct MissionCoordinateSnapshot {uint64_t id=0;uint32_t epoch=0,revision=0,candidate_revision=0;uint8_t candidate=0;std::vector<MissionCoordinate> points;Clock::time_point seen{};};
+ struct MissionCoordinateSnapshot {uint64_t id=0;uint32_t epoch=0,revision=0,candidate_revision=0;uint8_t candidate=0;std::vector<MissionCoordinate> points;Clock::time_point seen{};uint16_t source_age_ms=0;uint32_t request=0;uint64_t requester=0;bool age_stamped=false;};
  inline MissionCoordinateSnapshot route_marker_snapshot(const HostMissionRoute& route){
   MissionCoordinateSnapshot out{};
   if(!route.verified||!route.present||!route.id||!route.epoch||!route.revision||!route.candidate||!route.candidate_revision||!valid(route.pose))return out;
@@ -2200,9 +2300,9 @@ struct ACLWrite {
   out.points.push_back({1,{route.pose.x,route.pose.y,route.pose.z,0}});return out;
  }
  inline bool near_coordinate(Pose a,Pose b){const auto x=a.x-b.x,y=a.y-b.y,z=a.z-b.z;return valid(a)&&valid(b)&&x*x+y*y+z*z<=.25f*.25f;}
- inline std::vector<uint8_t> mission_coordinate_packet(uint64_t id,uint32_t epoch,uint32_t seq,uint8_t candidate,uint32_t revision,const std::vector<MissionCoordinate>& points){
+ inline std::vector<uint8_t> mission_coordinate_packet(uint64_t id,uint32_t epoch,uint32_t seq,uint8_t candidate,uint32_t revision,const std::vector<MissionCoordinate>& points,bool age_reply=false){
   if(!id||!epoch||!seq||points.size()>mission_coordinate_cap||(!points.empty()&&(!candidate||candidate>mission_script_names.size()||!revision)))return {};
-  std::vector<uint8_t> b(mission_coordinate_header+points.size()*mission_coordinate_record);std::memcpy(b.data(),"LLSBUP00",8);put64(b.data()+8,id);
+  std::vector<uint8_t> b(mission_coordinate_header+points.size()*mission_coordinate_record);std::memcpy(b.data(),age_reply?"LLSBUP01":"LLSBUP00",8);put64(b.data()+8,id);
   actor_put32(b.data()+16,epoch);actor_put32(b.data()+20,seq);b[24]=uint8_t(points.size());
   if(!points.empty()){b[25]=candidate;actor_put32(b.data()+28,revision);}
   for(size_t i=0;i<points.size();++i){const auto& p=points[i];if(!valid_mission_coordinate(p))return {};
@@ -2211,10 +2311,13 @@ struct ACLWrite {
   }return b;
  }
  inline bool parse_mission_coordinates(const uint8_t* b,size_t n,MissionCoordinateSnapshot& out){
-  if(n<mission_coordinate_header||std::memcmp(b,"LLSBDN00",8)||b[24]>mission_coordinate_cap||b[25]>mission_script_names.size()||b[26]||b[27]||n!=mission_coordinate_header+b[24]*mission_coordinate_record)return false;
+  if(n<mission_coordinate_header)return false;
+  const bool aged=!std::memcmp(b,"LLSBDN01",8);const size_t header=mission_coordinate_header+(aged?12:0);
+  if((!aged&&std::memcmp(b,"LLSBDN00",8))||b[24]>mission_coordinate_cap||b[25]>mission_script_names.size()||(!aged&&(b[26]||b[27]))||n!=header+b[24]*mission_coordinate_record)return false;
   MissionCoordinateSnapshot v{};v.id=get64(b+8);v.epoch=actor_get32(b+16);v.revision=actor_get32(b+20);v.candidate_revision=actor_get32(b+28);v.candidate=b[25];
   if(!v.id||!v.epoch||(b[24]?(!v.revision||!v.candidate||!v.candidate_revision):(v.candidate||v.candidate_revision)))return false;
-  for(size_t i=0;i<b[24];++i){const auto* d=b+mission_coordinate_header+i*mission_coordinate_record;MissionCoordinate p{actor_get32(d),{unbits(actor_get32(d+4)),unbits(actor_get32(d+8)),unbits(actor_get32(d+12)),0}};
+  if(aged){v.age_stamped=true;v.source_age_ms=get16(b+26);v.request=actor_get32(b+32);v.requester=get64(b+36);if(!v.request||!v.requester||v.source_age_ms>=1500||(!b[24]&&v.source_age_ms))return false;}
+  for(size_t i=0;i<b[24];++i){const auto* d=b+header+i*mission_coordinate_record;MissionCoordinate p{actor_get32(d),{unbits(actor_get32(d+4)),unbits(actor_get32(d+8)),unbits(actor_get32(d+12)),0}};
    if(!valid_mission_coordinate(p)||std::any_of(v.points.begin(),v.points.end(),[&](const auto& x){return x.serial==p.serial;}))return false;
    v.points.push_back(p);
   }out=std::move(v);return true;
@@ -2223,11 +2326,22 @@ struct ACLWrite {
   return v.points.empty()||(h.id==v.id&&h.epoch==v.epoch&&m.id==h.id&&m.epoch==h.epoch&&m.candidate==v.candidate&&m.seq==v.candidate_revision&&m.seen!=Clock::time_point{}&&now>=m.seen&&now-m.seen<std::chrono::seconds(3));
  }
  inline void restrict_coordinates(MissionCoordinateSnapshot& v,const HostStoryState& h,const HostMissionCandidate& m,Clock::time_point now){if(!coordinate_candidate_matches(v,h,m,now)){v.points.clear();v.candidate=0;v.candidate_revision=0;}}
- inline bool accept_mission_coordinates(MissionCoordinateSnapshot& cur,MissionCoordinateSnapshot next,const HostStoryState& h,Clock::time_point now){
+ inline bool accept_mission_coordinates(MissionCoordinateSnapshot& cur,MissionCoordinateSnapshot next,const HostStoryState& h,Clock::time_point now,std::optional<std::chrono::milliseconds> age={}){
+  if(next.age_stamped&&!age)return false;
   if(!h.id||!h.active||h.id!=next.id||h.epoch!=next.epoch)return false;
   if(cur.id==next.id&&cur.epoch==next.epoch&&cur.seen!=Clock::time_point{}&&int32_t(next.revision-cur.revision)<=0)return false;
-  next.seen=now;cur=std::move(next);return true;
+  next.seen=now-age.value_or(std::chrono::milliseconds{});cur=std::move(next);return true;
  }
+ struct MissionCoordinateAgeRequest {
+  uint64_t requester=0,host=0;uint32_t epoch=0,sequence=0;Clock::time_point sent{};
+  void begin(uint64_t own,const HostStoryState& h,uint32_t seq,Clock::time_point now){requester=own;host=h.id;epoch=h.epoch;sequence=seq;sent=now;}
+  bool accept(MissionCoordinateSnapshot& current,MissionCoordinateSnapshot next,const HostStoryState& h,Clock::time_point now){
+   if(!next.age_stamped||!sequence||next.request!=sequence||next.requester!=requester||next.id!=host||next.epoch!=epoch||h.id!=host||h.epoch!=epoch||!h.active||sent==Clock::time_point{}||now<sent||now-sent>=std::chrono::milliseconds(1500))return false;
+   const auto bound=std::chrono::milliseconds(next.source_age_ms)+std::chrono::ceil<std::chrono::milliseconds>(now-sent);sequence=0;sent={};
+   if(bound>=std::chrono::milliseconds(1500)){next.points.clear();next.candidate=0;next.candidate_revision=0;return accept_mission_coordinates(current,std::move(next),h,now,std::chrono::milliseconds{});}
+   return accept_mission_coordinates(current,std::move(next),h,now,bound);
+  }
+ };
  enum class CoordinateVisibility {Gone,Hidden,Visible};
  class MissionCoordinateObservation {
   struct Ref {uint32_t handle=0,serial=0;Pose expected{};};
@@ -2453,7 +2567,7 @@ template<class Draw> inline void draw_mission_checkpoints(bool allowed,const Mis
 }
 
 inline bool scene_camera_enabled(){const char* v=std::getenv("LLMP_SYNC_SCENE_CAMERA");return v&&std::strcmp(v,"1")==0;}
-struct SceneCamera {uint64_t id=0;uint32_t epoch=0,seq=0;uint8_t candidate=0;std::array<float,7> pose{};Clock::time_point seen{};uint32_t candidate_revision=0;bool verified=false;};
+struct SceneCamera {uint64_t id=0;uint32_t epoch=0,seq=0;uint8_t candidate=0;std::array<float,7> pose{};Clock::time_point seen{};uint32_t candidate_revision=0;bool verified=false;uint16_t source_age_ms=0;uint32_t request=0;uint64_t requester=0;bool age_stamped=false;};
 inline bool valid_scene_camera(const SceneCamera& c){
  if(!c.candidate)return std::all_of(c.pose.begin(),c.pose.end(),[](float f){return f==0.f;});
  if(c.candidate>mission_script_names.size())return false;
@@ -2472,14 +2586,16 @@ inline std::array<uint8_t,verified_scene_camera_size> verified_scene_camera_pack
  auto legacy=scene_camera_packet(magic,c);std::array<uint8_t,verified_scene_camera_size> b{};std::copy(legacy.begin(),legacy.end(),b.begin());actor_put32(b.data()+56,c.candidate_revision);return b;
 }
 inline bool parse_scene_camera(const uint8_t* b,size_t n,std::string_view magic,SceneCamera& c){
- const bool verified=magic=="LLSCUP02"||magic=="LLSCDN02";
- if(n!=(verified?verified_scene_camera_size:scene_camera_size)||std::memcmp(b,magic.data(),8)||b[25]||b[26]||b[27])return false;
+ const bool aged=magic=="LLSCDN03";const bool verified=aged||magic=="LLSCUP02"||magic=="LLSCDN02"||magic=="LLSCUP03";
+ if(n!=(verified?verified_scene_camera_size:scene_camera_size)+(aged?12:0)||std::memcmp(b,magic.data(),8)||(!aged&&(b[25]||b[26]))||b[27])return false;
  c={get64(b+8),actor_get32(b+16),actor_get32(b+20),b[24],{},{}};
  for(size_t i=0;i<7;++i)c.pose[i]=unbits(actor_get32(b+28+4*i));
  c.verified=verified;if(verified)c.candidate_revision=actor_get32(b+56);
+ if(aged){c.age_stamped=true;c.source_age_ms=get16(b+25);c.request=actor_get32(b+60);c.requester=get64(b+64);if(!c.request||!c.requester||c.source_age_ms>=750||(!c.candidate&&c.source_age_ms))return false;}
  return c.id&&c.epoch&&c.seq&&valid_scene_camera(c)&&(!verified||(bool(c.candidate)==bool(c.candidate_revision)));
 }
-inline bool accept_scene_camera(SceneCamera& current,SceneCamera next,const HostStoryState& h,Clock::time_point now){
+inline bool accept_scene_camera(SceneCamera& current,SceneCamera next,const HostStoryState& h,Clock::time_point now,std::optional<std::chrono::milliseconds> age={}){
+ if(next.age_stamped&&!age)return false;
  if(!h.id||!h.active||h.id!=next.id||h.epoch!=next.epoch||!valid_scene_camera(next))return false;
  if(current.id==next.id&&current.epoch==next.epoch){
   if(current.verified&&!next.verified)return false;
@@ -2489,9 +2605,19 @@ inline bool accept_scene_camera(SceneCamera& current,SceneCamera next,const Host
   if(delta<0||(delta==0&&(!current.candidate||next.candidate)))return false;
   if(delta==0){next.seen=current.seen;current=next;return true;}
  }
- next.seen=now;current=next;return true;
+ next.seen=now-age.value_or(std::chrono::milliseconds{});current=next;return true;
 }
 inline void withdraw_scene_camera(SceneCamera& v){v.candidate=0;v.candidate_revision=0;v.pose={};} // keep watermark and age
+struct SceneCameraAgeRequest {
+ uint64_t requester=0,host=0;uint32_t epoch=0,sequence=0;Clock::time_point sent{};bool mode=false;
+ void begin(uint64_t own,const HostStoryState& h,uint32_t seq,Clock::time_point now){requester=own;host=h.id;epoch=h.epoch;sequence=seq;sent=now;mode=true;}
+ bool accept(SceneCamera& current,SceneCamera next,const HostStoryState& h,Clock::time_point now){
+  if(!mode||!next.age_stamped||!sequence||next.request!=sequence||next.requester!=requester||next.id!=host||next.epoch!=epoch||h.id!=host||h.epoch!=epoch||!h.active||sent==Clock::time_point{}||now<sent||now-sent>=std::chrono::milliseconds(750))return false;
+  const auto bound=std::chrono::milliseconds(next.source_age_ms)+std::chrono::ceil<std::chrono::milliseconds>(now-sent);sequence=0;sent={};
+  if(bound>=std::chrono::milliseconds(750)){withdraw_scene_camera(next);return accept_scene_camera(current,next,h,now,std::chrono::milliseconds{});}
+  return accept_scene_camera(current,next,h,now,bound);
+ }
+};
 inline bool verified_scene_camera_matches(const SceneCamera& v,const HostStoryState& h,const HostMissionCandidate& m,Clock::time_point now){
  return !v.verified||!v.candidate||(v.candidate_revision&&m.id==h.id&&m.epoch==h.epoch&&m.candidate==v.candidate&&m.seq==v.candidate_revision&&m.seen!=Clock::time_point{}&&now>=m.seen&&now-m.seen<std::chrono::seconds(3));
 }
@@ -2518,11 +2644,26 @@ public:
  uint32_t camera(uint8_t current)const{return hooks_&&scripted_&&candidate_&&candidate_==script_owner_&&candidate_==current?cam_:0;}
 };
 inline SceneCameraObservation& scene_camera_observation(){static SceneCameraObservation state;return state;}
+// Observed camera transform must match the last locally applied values.
+inline bool scene_camera_pose_matches(const SceneCamera& expected,const SceneCamera& observed){
+ if(!expected.candidate||!valid_scene_camera(expected)||!valid_scene_camera(observed))return false;
+ const float dx=expected.pose[0]-observed.pose[0],dy=expected.pose[1]-observed.pose[1],dz=expected.pose[2]-observed.pose[2];
+ if(dx*dx+dy*dy+dz*dz>.25f*.25f||std::abs(expected.pose[6]-observed.pose[6])>.5f)return false;
+ for(size_t i=3;i<6;++i)if(std::abs(std::remainder(expected.pose[i]-observed.pose[i],360.f))>2.f)return false;
+ return true;
+}
 class SceneCameraSpectator {
- uint32_t own_camera_=0;uint64_t host_=0;uint32_t epoch_=0,revision_=0;Clock::time_point began_{};bool spent_=false;
+ uint32_t own_camera_=0;uint64_t host_=0;uint32_t epoch_=0,revision_=0;Clock::time_point began_{};bool spent_=false,suspended_=false;SceneCamera applied_{};
 public:
+ void suspend(){suspended_=true;}
  template<class Exists,class Create,class Apply,class Release>
- void tick(bool allowed,bool local_scene,const SceneCamera& sample,Pose local,Clock::time_point now,Exists exists,Create create,Apply apply,Release release){
+ void tick(bool allowed,bool local_scene,const SceneCamera& sample,Pose local,Clock::time_point now,Exists exists,Create create,Apply apply,Release release,bool native_scene_safe=true){
+  // Unknown local fade/load/interior state: defer mutation until a later
+  // safe frame. Known local scripted scenes may release only a proven
+  // own object and must never disable script rendering globally.
+  if(!native_scene_safe){suspend();return;}
+  if(suspended_){allowed=false;suspended_=false;}
+  auto owned=[&](){if constexpr(requires{exists(own_camera_,applied_);})return own_camera_&&exists(own_camera_,applied_);else return own_camera_&&exists(own_camera_);};
   const auto dx=sample.pose[0]-local.x,dy=sample.pose[1]-local.y,dz=sample.pose[2]-local.z;
   const bool fresh=sample.id&&sample.candidate&&valid_scene_camera(sample)&&now>=sample.seen&&now-sample.seen<std::chrono::milliseconds(750);
   const bool nearby=valid(local)&&std::isfinite(dx*dx+dy*dy+dz*dz)&&dx*dx+dy*dy+dz*dz<=6400.f;
@@ -2530,11 +2671,12 @@ public:
   if(!fresh){began_={};spent_=false;}
   if(began_!=Clock::time_point{}&&now-began_>=std::chrono::seconds(60))spent_=true;
   if(!allowed||local_scene||!fresh||!nearby||spent_){
-   if(own_camera_){if(exists(own_camera_))release(own_camera_,!local_scene);own_camera_=0;}return;
+   if(own_camera_){if(owned())release(own_camera_,!local_scene);else spent_=true;own_camera_=0;applied_={};}return;
   }
-  if(own_camera_&&!exists(own_camera_)){own_camera_=0;spent_=true;return;}
-  if(!own_camera_){own_camera_=create(sample);if(!own_camera_){spent_=true;return;}began_=now;}
-  apply(own_camera_,sample);
+  if(own_camera_&&!owned()){own_camera_=0;applied_={};spent_=true;return;}
+  if(!own_camera_){own_camera_=create(sample);if(!own_camera_){spent_=true;return;}applied_=sample;began_=now;}
+  if(!owned()){own_camera_=0;applied_={};spent_=true;return;}
+  apply(own_camera_,sample);applied_=sample;
  }
 };
 inline SceneCameraSpectator& scene_camera_spectator(){static SceneCameraSpectator state;return state;}
@@ -2635,9 +2777,9 @@ class Client {
   if(verified){auto b=verified_mission_hit_packet(magic,h);(void)send(fd,reinterpret_cast<const char*>(b.data()),static_cast<int>(b.size()),0);}
   else{auto b=mission_hit_packet(magic,h);(void)send(fd,reinterpret_cast<const char*>(b.data()),static_cast<int>(b.size()),0);}
  }
- SceneCamera host_scene_camera{};uint32_t scene_camera_seq=0;Clock::time_point scene_camera_sent{};
+ SceneCamera host_scene_camera{};SceneCameraAgeRequest scene_camera_age_request{};uint32_t scene_camera_seq=0;Clock::time_point scene_camera_sent{};
  HostMissionRoute host_route{};uint32_t route_seq=0;Clock::time_point route_sent{};
- MissionCoordinateSnapshot host_coordinates{};uint32_t coordinate_seq=0;Clock::time_point coordinate_sent{};
+ MissionCoordinateSnapshot host_coordinates{};MissionCoordinateAgeRequest coordinate_age_request{};uint32_t coordinate_seq=0;Clock::time_point coordinate_sent{};
  MissionCheckpointSnapshot host_checkpoints{};uint32_t checkpoint_seq=0;Clock::time_point checkpoint_sent{};
  EnvironmentState host_environment{};uint32_t environment_seq=0;uint16_t environment_nonce_=0;bool environment_published=false;
  HostWantedObservation observed_wanted{};uint32_t wanted_seq=0;Clock::time_point wanted_sent{};bool wanted_published=false;
@@ -2725,14 +2867,17 @@ class Client {
   if(++scene_camera_seq==0)++scene_camera_seq;sample.id=own;sample.epoch=h.epoch;sample.seq=scene_camera_seq;
   auto b=scene_camera_packet("LLSCUP01",sample);(void)send(fd,reinterpret_cast<const char*>(b.data()),static_cast<int>(b.size()),0);scene_camera_sent=now;
  }
- SceneCamera verified_scene_camera(Clock::time_point now)const{const auto v=scene_camera(now);return v.verified?v:SceneCamera{};}
+ SceneCamera verified_scene_camera(Clock::time_point now)const{const auto v=scene_camera(now);return v.verified&&v.age_stamped?v:SceneCamera{};}
  void send_verified_scene_camera(SceneCamera sample,Clock::time_point now){
   const auto h=story(now);if(fd==invalid||!own||!connected(now)||!h.id||!h.active||(scene_camera_sent!=Clock::time_point{}&&now-scene_camera_sent<std::chrono::milliseconds(50)))return;
   const auto revision=route_candidate_revision(sample.candidate,now);
   if(h.id!=own||terminal_attempt(now)||!valid_scene_camera(sample)||!revision||sample.candidate_revision!=revision)sample={};
   if(++scene_camera_seq==0)++scene_camera_seq;
   sample.id=own;sample.epoch=h.epoch;sample.seq=scene_camera_seq;sample.verified=true;
-  const auto b=verified_scene_camera_packet("LLSCUP02",sample);(void)send(fd,reinterpret_cast<const char*>(b.data()),static_cast<int>(b.size()),0);scene_camera_sent=now;
+  const auto b=verified_scene_camera_packet("LLSCUP03",sample);if(!scene_camera_age_request.mode)host_scene_camera={};
+  scene_camera_age_request.mode=true;scene_camera_age_request.sequence=0;scene_camera_age_request.sent={};
+  if(send(fd,reinterpret_cast<const char*>(b.data()),static_cast<int>(b.size()),0)==static_cast<int>(b.size()))scene_camera_age_request.begin(own,h,scene_camera_seq,now);
+  scene_camera_sent=now;
  }
  HostWantedObservation host_wanted(Clock::time_point now)const{
   const auto current=story(now);return connected(now)&&fresh_host_wanted(observed_wanted,current,now)?observed_wanted:HostWantedObservation{};
@@ -2879,15 +3024,17 @@ class Client {
  }
  MissionCoordinateSnapshot mission_coordinates(Clock::time_point now)const{
   const auto h=story(now);const auto& v=host_coordinates;
-  return !terminal_attempt(now)&&(h.id==own||!guest_mission_gate().independent_story_conflict())&&h.active&&h.id&&v.id==h.id&&v.epoch==h.epoch&&v.seen!=Clock::time_point{}&&now>=v.seen&&now-v.seen<std::chrono::milliseconds(1500)&&coordinate_candidate_matches(v,h,host_mission_candidate,now)?v:MissionCoordinateSnapshot{};
+  return !terminal_attempt(now)&&(h.id==own||!guest_mission_gate().independent_story_conflict())&&h.active&&h.id&&v.id==h.id&&v.epoch==h.epoch&&v.age_stamped&&v.seen!=Clock::time_point{}&&now>=v.seen&&now-v.seen<std::chrono::milliseconds(1500)&&coordinate_candidate_matches(v,h,host_mission_candidate,now)?v:MissionCoordinateSnapshot{};
  }
  bool coordinates_due(Clock::time_point now)const{return coordinate_sent==Clock::time_point{}||now-coordinate_sent>=std::chrono::milliseconds(250);}
  void send_mission_coordinates(uint8_t candidate,const std::vector<MissionCoordinate>& points,Clock::time_point now){
   const auto h=story(now);if(fd==invalid||!own||!connected(now)||!h.id||!h.active||!coordinates_due(now))return;
   const auto rev=h.id==own&&!terminal_attempt(now)?route_candidate_revision(candidate,now):0;
   if(++coordinate_seq==0)++coordinate_seq;
-  auto b=mission_coordinate_packet(own,h.epoch,coordinate_seq,rev?candidate:0,rev,rev?points:std::vector<MissionCoordinate>{});if(b.empty())return;
-  (void)send(fd,reinterpret_cast<const char*>(b.data()),static_cast<int>(b.size()),0);coordinate_sent=now;
+  auto b=mission_coordinate_packet(own,h.epoch,coordinate_seq,rev?candidate:0,rev,rev?points:std::vector<MissionCoordinate>{},true);if(b.empty())return;
+  coordinate_age_request={};
+  if(send(fd,reinterpret_cast<const char*>(b.data()),static_cast<int>(b.size()),0)==static_cast<int>(b.size()))coordinate_age_request.begin(own,h,coordinate_seq,now);
+  coordinate_sent=now;
  }
  bool route_due(Clock::time_point now)const{return route_sent==Clock::time_point{}||now-route_sent>=std::chrono::milliseconds(500);}
  void send_mission_route(bool present,Pose p,Clock::time_point now){
@@ -3026,7 +3173,7 @@ class Client {
   }
   chat_.reset();social_.reset();
   kicked_=false;kick_pending_={};kick_confirmed_={};kick_sent_=kick_confirmed_at_={};kick_sequence_=0;
-  own=0;seq=ack_seq=world_seq=story_seq=0;sent=attempt=ack=world_sent=nickname_sent=mission_sent=waypoint_sent=environment_sent=environment_requested={};host_environment={};environment_seq=0;environment_nonce_=0;environment_published=false;observed_wanted={};wanted_seq=0;wanted_sent={};wanted_published=false;modules_={};modules_seq=0;modules_sent={};cargo_handle_=cargo_model_=cargo_generation_=cargo_sent_seq_=0;cargo_announced_=false;taxi_generation_.reset();taxi_sent_seq_=0;human_previous_={};human_sent_seq_=0;acl_={};acl_write_={};acl_seq=0;acl_sent={};host_story={};story_samples_={};relay_incarnation_={};host_world_={};host_world_regions_={};host_seat_rosters_={};host_seats_out_.clear();vehicle_identity_={};vehicle_identity_asked_={};host_world_receipts_={};host_world_acked_={};host_world_ack_seq_=0;host_cars_={};snapshot_batch_.clear();complete_snapshots_={};host_world_bindings_={};host_world_request_=host_world_upload_seq_=0;host_world_polled_=host_world_uploaded_={};host_mission_candidate={};result_candidate_witness={};mission_seq=0;host_mission_cue={};cue_seq=0;cue_sent={};host_waypoint={};waypoint_seq=0;host_route={};route_seq=0;route_sent={};host_coordinates={};coordinate_seq=0;coordinate_sent={};host_checkpoints={};checkpoint_seq=0;checkpoint_sent={};host_result={};result_sent={};verified_result_epoch_sent_=verified_result_seq_sent_=0;host_actors={};actor_age_request={};actors_sent={};actors_seq=0;reset_hits();host_scene_camera={};scene_camera_seq=0;scene_camera_sent={};peers={};world_map.clear();snapshot_window={};parked_appearance_cap_seen={};parked_appearance_cap_batch=false;world_entities.clear();local_tracks.clear();local_entity_sequence=1;acknowledged={};acknowledged_at=seat_revoked_at={};history={};rtt=-1;
+  own=0;seq=ack_seq=world_seq=story_seq=0;sent=attempt=ack=world_sent=nickname_sent=mission_sent=waypoint_sent=environment_sent=environment_requested={};host_environment={};environment_seq=0;environment_nonce_=0;environment_published=false;observed_wanted={};wanted_seq=0;wanted_sent={};wanted_published=false;modules_={};modules_seq=0;modules_sent={};cargo_handle_=cargo_model_=cargo_generation_=cargo_sent_seq_=0;cargo_announced_=false;taxi_generation_.reset();taxi_sent_seq_=0;human_previous_={};human_sent_seq_=0;acl_={};acl_write_={};acl_seq=0;acl_sent={};host_story={};story_samples_={};relay_incarnation_={};host_world_={};host_world_regions_={};host_seat_rosters_={};host_seats_out_.clear();vehicle_identity_={};vehicle_identity_asked_={};host_world_receipts_={};host_world_acked_={};host_world_ack_seq_=0;host_cars_={};snapshot_batch_.clear();complete_snapshots_={};host_world_bindings_={};host_world_request_=host_world_upload_seq_=0;host_world_polled_=host_world_uploaded_={};host_mission_candidate={};result_candidate_witness={};mission_seq=0;host_mission_cue={};cue_seq=0;cue_sent={};host_waypoint={};waypoint_seq=0;host_route={};route_seq=0;route_sent={};host_coordinates={};coordinate_age_request={};coordinate_seq=0;coordinate_sent={};host_checkpoints={};checkpoint_seq=0;checkpoint_sent={};host_result={};result_sent={};verified_result_epoch_sent_=verified_result_seq_sent_=0;host_actors={};actor_age_request={};actors_sent={};actors_seq=0;reset_hits();host_scene_camera={};scene_camera_age_request={};scene_camera_seq=0;scene_camera_sent={};peers={};world_map.clear();snapshot_window={};parked_appearance_cap_seen={};parked_appearance_cap_batch=false;world_entities.clear();local_tracks.clear();local_entity_sequence=1;acknowledged={};acknowledged_at=seat_revoked_at={};history={};rtt=-1;
  }
  Client()=default;Client(const Client&)=delete;Client& operator=(const Client&)=delete;
  ~Client(){if(fd!=invalid)close_socket(fd);
@@ -3058,15 +3205,17 @@ class Client {
  HostWorldObservation host_world_status(Clock::time_point now=Clock::now())const{return connected(now)&&host_world_scope(host_world_,story(now),own,relay_incarnation_.value(),now)?host_world_:HostWorldObservation{};}
  // Host: occupants of the vehicles in the cut sent next, and only in that one.
  void host_seats(std::vector<HostSeat> seats){host_seats_out_=std::move(seats);}
- // Guest: nullopt = the host's seats are not known now (keep what is shown);
- // serial 0 = known, and nobody to show in that seat.
+ // Guest: nullopt = this current cut has no proven seat observation. Missing is not empty.
  std::optional<HostSeat> host_seat(uint64_t vehicle,uint8_t seat,Clock::time_point now=Clock::now())const{
-  const auto o=host_world_status(now);if(!vehicle||!own||!o.incarnation||!o.host||o.host==own)return std::nullopt;
-  const HostSeatRoster* best=nullptr;
-  for(const auto& r:host_seat_rosters_)if(r.complete()&&r.inc==o.incarnation&&r.host==o.host&&r.epoch==o.epoch&&now>=r.seen&&now-r.seen<=std::chrono::seconds(1)&&(!best||int32_t(r.commit-best->commit)>0))best=&r;
-  if(!best)return std::nullopt;
-  for(const auto& part:best->parts)for(const auto& s:part)if(s.vehicle==vehicle&&s.seat==seat)return s;
-  return HostSeat{vehicle,0,0,seat};
+  const auto o=host_world_status(now);if(!vehicle||seat>8||!own||!o.observation||!o.incarnation||!o.host||o.host==own)return std::nullopt;
+  const auto bound=newest_bound_snapshot(o,now);if(!bound.first||bound.second->commit!=o.committed||!std::binary_search(bound.second->ids.begin(),bound.second->ids.end(),vehicle))return std::nullopt;
+  const auto& e=bound.first->records.at(vehicle);const auto it=world_map.find(vehicle);
+  if(!moving_traffic_record(e)||e.owner!=o.host||e.op==WorldDespawn||it==world_map.end())return std::nullopt;
+  const auto& current=it->second;if(current.owner!=e.owner||current.kind!=e.kind||current.model!=e.model||current.flags!=e.flags||current.op!=e.op||current.x!=e.x||current.y!=e.y||current.z!=e.z||current.heading!=e.heading)return std::nullopt;
+  const auto& roster=host_seat_rosters_[o.committed%host_seat_rosters_.size()];
+  if(!roster.complete()||roster.commit!=o.committed||roster.inc!=o.incarnation||roster.host!=o.host||roster.epoch!=o.epoch||roster.seen==Clock::time_point{}||now<roster.seen||now-roster.seen>std::chrono::seconds(1))return std::nullopt;
+  for(const auto& part:roster.parts)for(const auto& s:part)if(s.vehicle==vehicle&&s.seat==seat)return s;
+  return std::nullopt;
  }
  // Deliberately not invoked by legacy local scanners. A platform adapter must
  // supply a complete, verified host observation rather than infer it from flags.
@@ -3099,6 +3248,16 @@ public:
   if(!own||!o.incarnation||!o.host||o.host==own||h.id!=o.host||h.active)return std::nullopt;
   const auto best=newest_bound_snapshot(o,now);if(!best.first)return std::nullopt;
   return best.second->ids;
+ }
+ // Source-age-corrected alive vitality from the exact complete current cut.
+ std::optional<uint16_t> host_ped_health(uint64_t id,uint32_t model,Clock::time_point now)const{
+  const auto o=host_world_status(now);const auto h=story(now);
+  if(!host_ped_vitality_enabled()||!o.vitality||!o.age_verified||!o.observation||!o.host||o.host==own||h.active||h.id!=o.host||now<o.seen||std::chrono::ceil<std::chrono::milliseconds>(now-o.seen).count()+o.age_ms>=600)return {};
+  const auto best=newest_bound_snapshot(o,now);if(!best.first||best.second->commit!=o.committed||!std::binary_search(best.second->ids.begin(),best.second->ids.end(),id))return {};
+  const auto& e=best.first->records.at(id);const auto it=world_map.find(id);
+  if(e.kind!=WorldPed||e.flags!=world_host_visual_ped||e.owner!=o.host||e.model!=model||e.op==WorldDespawn||e.state!=ped_vitality_alive_relay||!e.health||e.animation||e.target||it==world_map.end())return {};
+  const auto& current=it->second;if(current.kind!=e.kind||current.owner!=e.owner||current.model!=e.model||current.flags!=e.flags||current.op!=e.op||current.state!=e.state||current.health!=e.health||current.x!=e.x||current.y!=e.y||current.z!=e.z)return {};
+  return e.health;
  }
  // Guest: the same cut with its records and region, but only while no newer
  // cut is known to exist and both categories were observed. Nothing otherwise.
@@ -3266,7 +3425,7 @@ public:
    if(!packet.empty())(void)send(fd,reinterpret_cast<const char*>(packet.data()),static_cast<int>(packet.size()),0);
   }
   if(connected(now)&&(nickname_sent==Clock::time_point{}||now-nickname_sent>=seconds(1))){auto b=nickname_packet(own,nickname_);(void)send(fd,reinterpret_cast<const char*>(b.data()),static_cast<int>(b.size()),0);nickname_sent=now;}
-  if(connected(now)&&relay_incarnation_.value()&&(host_world_polled_==Clock::time_point{}||now-host_world_polled_>=milliseconds(250))){auto b=host_world_poll(own,relay_incarnation_.value(),++host_world_request_);if(send(fd,reinterpret_cast<const char*>(b.data()),static_cast<int>(b.size()),0)==static_cast<int>(b.size()))host_world_polled_=now;if(host_ped_vitality_enabled()){auto v=host_world_poll(own,relay_incarnation_.value(),host_world_request_,true);(void)send(fd,reinterpret_cast<const char*>(v.data()),static_cast<int>(v.size()),0);}}
+  if(connected(now)&&relay_incarnation_.value()&&(host_world_polled_==Clock::time_point{}||now-host_world_polled_>=milliseconds(250))){auto b=host_world_poll(own,relay_incarnation_.value(),++host_world_request_);if(send(fd,reinterpret_cast<const char*>(b.data()),static_cast<int>(b.size()),0)==static_cast<int>(b.size()))host_world_polled_=now;if(host_ped_vitality_enabled()){auto v=host_world_poll(own,relay_incarnation_.value(),host_world_request_,true);(void)send(fd,reinterpret_cast<const char*>(v.data()),static_cast<int>(v.size()),0);auto a=host_world_poll(own,relay_incarnation_.value(),host_world_request_,true,true);(void)send(fd,reinterpret_cast<const char*>(a.data()),static_cast<int>(a.size()),0);}}
   if(negotiate_extensions&&connected(now)&&relay_incarnation_.value()&&(vehicle_identity_asked_==Clock::time_point{}||now-vehicle_identity_asked_>=seconds(1))){
    // One optional query for both newer relay features; an old relay ignores it.
    std::array<uint8_t,24> b{};std::memcpy(b.data(),"LLV2QRY0",8);put64(b.data()+8,own);put64(b.data()+16,relay_incarnation_.value());
@@ -3284,9 +3443,7 @@ public:
    }
    if(n>=static_cast<decltype(n)>(host_seat_down_header)&&!std::memcmp(data.data(),"LLW2SD00",8)){
     HostSeatPart p{};if(connected(now)&&parse_host_seats(data.data(),size_t(n),own,p)&&p.inc==relay_incarnation_.value()){
-     auto& r=host_seat_rosters_[p.commit%host_seat_rosters_.size()];
-     if(r.commit!=p.commit||r.inc!=p.inc||r.host!=p.host||r.epoch!=p.epoch||r.chunks!=p.chunks){r={};r.inc=p.inc;r.host=p.host;r.epoch=p.epoch;r.commit=p.commit;r.chunks=p.chunks;}
-     r.parts[p.index]=std::move(p.seats);r.mask|=uint8_t(1u<<p.index);r.seen=now;
+     const auto h=story(now);if(h.id==p.host&&h.epoch==p.epoch&&!h.active)accept_host_seat_part(host_seat_rosters_[p.commit%host_seat_rosters_.size()],std::move(p),now);
     }continue;
    }
    if(n==24&&!std::memcmp(data.data(),"LLV2CAP0",8)){
@@ -3305,8 +3462,8 @@ public:
    if(n>=static_cast<decltype(n)>(host_world_receipt_header)&&!std::memcmp(data.data(),"LLW2RC00",8)){
     HostWorldReceipts r{};if(connected(now)&&parse_host_world_receipts(data.data(),size_t(n),own,r)){r.seen=now;host_world_receipts_=std::move(r);}continue;
    }
-   if(n==static_cast<decltype(n)>(host_world_status_size)&&(!std::memcmp(data.data(),"LLW2DN00",8)||!std::memcmp(data.data(),"LLW2DN01",8))){
-    HostWorldObservation o{};if(connected(now)&&parse_host_world_observation(data.data(),size_t(n),o)&&o.request==host_world_request_&&(host_world_.request!=o.request||(o.vitality&&!host_world_.vitality))&&host_world_polled_!=Clock::time_point{}&&now>=host_world_polled_&&now-host_world_polled_<=milliseconds(600)){o.seen=now;if(host_world_scope(o,story(now),own,relay_incarnation_.value(),now)){o.vitality=o.vitality||(host_world_.vitality&&host_world_.incarnation==o.incarnation&&host_world_.host==o.host&&host_world_.epoch==o.epoch);host_world_=o;}}continue;
+   if((n==static_cast<decltype(n)>(host_world_status_size)&&(!std::memcmp(data.data(),"LLW2DN00",8)||!std::memcmp(data.data(),"LLW2DN01",8)))||(n==static_cast<decltype(n)>(host_world_age_status_size)&&!std::memcmp(data.data(),"LLW2DN02",8))){
+    HostWorldObservation o{};if(connected(now)&&parse_host_world_observation(data.data(),size_t(n),o))accept_host_world_status(host_world_,o,host_world_request_,host_world_polled_,story(now),own,relay_incarnation_.value(),now);continue;
    }
    if(n==static_cast<decltype(n)>(kick_wire_size)&&!std::memcmp(data.data(),"LLK1DN00",8)){
     KickPacket k{};if(!parse_kick_notice(data.data(),size_t(n),k))continue;
@@ -3352,7 +3509,7 @@ public:
     EnvironmentState value{};const auto h=story(now);if(h.id==own&&parse_host_environment(data.data(),size_t(n),value))accept_host_environment(host_environment,value,h,now);
     continue;
    }
-   if((n==static_cast<decltype(n)>(scene_camera_size)&&!std::memcmp(data.data(),"LLSCDN01",8))||(n==static_cast<decltype(n)>(verified_scene_camera_size)&&!std::memcmp(data.data(),"LLSCDN02",8))){SceneCamera v{};const auto h=story(now);if(parse_scene_camera(data.data(),size_t(n),n==static_cast<decltype(n)>(verified_scene_camera_size)?"LLSCDN02":"LLSCDN01",v)&&accept_scene_camera(host_scene_camera,v,h,now))restrict_scene_camera_candidate(host_scene_camera,h,host_mission_candidate,now);continue;}
+   if((n==static_cast<decltype(n)>(scene_camera_size)&&!std::memcmp(data.data(),"LLSCDN01",8))||(n==static_cast<decltype(n)>(verified_scene_camera_size)&&!std::memcmp(data.data(),"LLSCDN02",8))||(n==static_cast<decltype(n)>(verified_scene_camera_size+12)&&!std::memcmp(data.data(),"LLSCDN03",8))){SceneCamera v{};const auto h=story(now);const auto magic=std::string_view(reinterpret_cast<const char*>(data.data()),8);if(parse_scene_camera(data.data(),size_t(n),magic,v)&&(scene_camera_age_request.mode?scene_camera_age_request.accept(host_scene_camera,v,h,Clock::now()):!v.age_stamped&&!v.verified&&accept_scene_camera(host_scene_camera,v,h,now)))restrict_scene_camera_candidate(host_scene_camera,h,host_mission_candidate,now);continue;}
    if((n==static_cast<decltype(n)>(mission_hit_size)&&!std::memcmp(data.data(),"LLS9EVT0",8))||(n==static_cast<decltype(n)>(verified_mission_hit_size)&&!std::memcmp(data.data(),"LLS9EVT1",8))){
     const bool verified=n==static_cast<decltype(n)>(verified_mission_hit_size);MissionHit v{};const auto h=story(now);
     if((verified?parse_verified_mission_hit(data.data(),size_t(n),"LLS9EVT1",v):parse_mission_hit(data.data(),size_t(n),"LLS9EVT0",v))&&!terminal_attempt(now)&&h.active&&h.id==own&&v.host==own&&v.epoch==h.epoch&&(!verified||verified_hit_poll_matches(v,hit_poll_nonce,hit_poll,now))){sync_hits(h);if(!same_mission_hit(v,incoming_hit)){v.seen=now;incoming_hit=v;}}continue;
@@ -3370,8 +3527,8 @@ public:
     HostMissionRoute v{};const auto h=story(now);if(parse_mission_route(data.data(),size_t(n),v)&&accept_mission_route(host_route,v,h,now))restrict_verified_route(host_route,h,host_mission_candidate,now);continue;
    }
    if(n>=static_cast<decltype(n)>(mission_checkpoint_header)&&!std::memcmp(data.data(),"LLSKDN00",8)){MissionCheckpointSnapshot v{};const auto h=story(now);if(parse_mission_checkpoints(data.data(),size_t(n),v)&&accept_mission_checkpoints(host_checkpoints,std::move(v),h,now))restrict_checkpoints(host_checkpoints,h,host_mission_candidate,now);continue;}
-   if(n>=static_cast<decltype(n)>(mission_coordinate_header)&&!std::memcmp(data.data(),"LLSBDN00",8)){
-    MissionCoordinateSnapshot v{};const auto h=story(now);if(parse_mission_coordinates(data.data(),size_t(n),v)&&accept_mission_coordinates(host_coordinates,std::move(v),h,now))restrict_coordinates(host_coordinates,h,host_mission_candidate,now);
+   if(n>=static_cast<decltype(n)>(mission_coordinate_header)&&!std::memcmp(data.data(),"LLSBDN01",8)){
+    MissionCoordinateSnapshot v{};const auto h=story(now);if(parse_mission_coordinates(data.data(),size_t(n),v)&&coordinate_age_request.accept(host_coordinates,std::move(v),h,Clock::now()))restrict_coordinates(host_coordinates,h,host_mission_candidate,now);
      restrict_checkpoints(host_checkpoints,h,host_mission_candidate,now);continue;
    }
    if(n==static_cast<decltype(n)>(waypoint_size)&&std::memcmp(data.data(),"LLS2DN00",8)==0){
