@@ -17,6 +17,7 @@ const (
 	extensionQuery          = "LLV2QRY0"
 	extensionReply          = "LLV2CAP0"
 	extensionQuerySize      = 24
+	extensionFeatures       = "LLV2CAPS" // query echo plus a bit set
 	extensionTTL            = 4 * time.Second
 	identifiedUp            = "LLN3UP01"
 	identifiedDown          = "LLN3DN01"
@@ -33,6 +34,16 @@ const (
 	hostSeatPerPacket       = 56
 	hostSeatMaxChunks       = 8
 )
+
+const relayEmergencyVehicles uint32 = 1
+
+func extensionFeaturesPacket(query []byte) []byte {
+	b := make([]byte, 28)
+	copy(b, extensionFeatures)
+	copy(b[8:24], query[8:24])
+	binary.BigEndian.PutUint32(b[24:], relayEmergencyVehicles)
+	return b
+}
 
 func posePacket(q nativePeer, identified bool) []byte {
 	if !identified {

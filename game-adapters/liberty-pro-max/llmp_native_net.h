@@ -401,15 +401,15 @@ void dispatch_remote_foot(RemoteMotionPlan plan,Pose current,Clock::time_point n
  if(dx*dx+dy*dy+dz*dz>max_error*max_error)correct(current);
 }
 inline constexpr uint16_t world_host_moving_vehicle=2;
-// Shared as ordinary traffic: any vehicle except emergency services, whose crews
-// the game scripts drive. Same rule as movingTrafficModel() in the relay.
-inline bool civilian_traffic_model(uint32_t model){
- if(!car_id(model))return false;
- for(const char* name:{"police","police2","polpatriot","noose","nstockade","pstockade","fbi","ambulance","firetruk","predator","polmav","annihilator"})if(model_hash(name)==model)return false;
- return true;
+inline bool emergency_vehicle_model(uint32_t model){
+ for(const char* name:{"police","police2","polpatriot","noose","nstockade","pstockade","fbi","ambulance","firetruk","predator","polmav","annihilator"})if(model_hash(name)==model)return true;
+ return false;
 }
+// Ordinary traffic. The guest may only ever give up its own vehicles of this
+// kind: its own police and rescue services stay whatever the host shows.
+inline bool civilian_traffic_model(uint32_t model){return car_id(model)&&!emergency_vehicle_model(model);}
 inline bool moving_traffic_record(const WorldEntity& e){return e.kind==WorldVehicle&&e.flags==world_host_moving_vehicle;}
-inline bool valid_moving_traffic(const WorldEntity& e){return civilian_traffic_model(e.model)&&std::hypot(e.vx,e.vy)<=65.f&&std::abs(e.vz)<=10.f&&!e.health&&!e.state&&!e.animation&&!e.target;}
+inline bool valid_moving_traffic(const WorldEntity& e){return car_id(e.model)&&std::hypot(e.vx,e.vy)<=65.f&&std::abs(e.vz)<=10.f&&!e.health&&!e.state&&!e.animation&&!e.target;}
 inline constexpr size_t world_header_size=28,world_record_size=64,world_max_records=14,world_max_chunks=40;
 inline bool valid_world(const WorldEntity& e){
  if(!e.id||!e.owner||e.kind<WorldPed||e.kind>WorldPlayer||e.op<WorldSpawn||e.op>WorldDespawn)return false;
@@ -839,7 +839,7 @@ inline bool parse_host_world_binding(const uint8_t* b,size_t n,uint64_t own,Host
 }
 // What the player can check in F10: is the world really shared, not merely the
 // connection acknowledged.
-struct SharedWorldStatus {bool enabled=false,host=false,guest=false,confirmed=false,thinned=false;const char* cut="idle";uint32_t sent_peds=0,sent_cars=0,offered=0,shown=0;Clock::time_point at{};};
+struct SharedWorldStatus {bool enabled=false,host=false,guest=false,confirmed=false,thinned=false;const char* cut="idle";uint32_t sent_peds=0,sent_cars=0,offered=0,shown=0,drivers=0,passengers=0;Clock::time_point at{};};
 inline SharedWorldStatus& shared_world_status(){static SharedWorldStatus s;return s;}
 // LLV1: hand-over of a parked host car to one guest; see llmp_host_car.h and
 // dedicated-server/host_car_claim.go.
@@ -2761,7 +2761,7 @@ class Client {
  WorldChunkWindow snapshot_window;Clock::time_point parked_appearance_cap_seen{};bool parked_appearance_cap_batch=false;
  HostStoryState host_story{};StorySampleQueue story_samples_{};RelayIncarnation relay_incarnation_{};
  HostWorldObservation host_world_{};uint32_t host_world_request_=0,host_world_upload_seq_=0;Clock::time_point host_world_polled_{},host_world_uploaded_{};
- Clock::time_point vehicle_identity_{},vehicle_identity_asked_{};
+ Clock::time_point vehicle_identity_{},vehicle_identity_asked_{};uint32_t relay_features_=0;
  HostWorldReceipts host_world_receipts_{};Clock::time_point host_world_acked_{};uint32_t host_world_ack_seq_=0;
  std::array<HostCarClaim,8> host_cars_{};uint32_t host_car_seq_=0;
  // Complete LLW1 snapshots (every chunk received) and their relay bindings,
@@ -3183,7 +3183,7 @@ class Client {
   }
   chat_.reset();social_.reset();
   kicked_=false;kick_pending_={};kick_confirmed_={};kick_sent_=kick_confirmed_at_={};kick_sequence_=0;
-  own=0;seq=ack_seq=world_seq=story_seq=0;sent=attempt=ack=world_sent=nickname_sent=mission_sent=waypoint_sent=environment_sent=environment_requested={};host_environment={};environment_seq=0;environment_nonce_=0;environment_published=false;observed_wanted={};wanted_seq=0;wanted_sent={};wanted_published=false;modules_={};modules_seq=0;modules_sent={};cargo_handle_=cargo_model_=cargo_generation_=cargo_sent_seq_=0;cargo_announced_=false;taxi_generation_.reset();taxi_sent_seq_=0;human_previous_={};human_sent_seq_=0;acl_={};acl_write_={};acl_seq=0;acl_sent={};host_story={};story_samples_={};relay_incarnation_={};host_world_={};host_world_regions_={};host_seat_rosters_={};host_seats_out_.clear();vehicle_identity_={};vehicle_identity_asked_={};host_world_receipts_={};host_world_acked_={};host_world_ack_seq_=0;host_cars_={};snapshot_batch_.clear();complete_snapshots_={};host_world_bindings_={};host_world_request_=host_world_upload_seq_=0;host_world_polled_=host_world_uploaded_={};host_mission_candidate={};result_candidate_witness={};mission_seq=0;host_mission_cue={};cue_seq=0;cue_sent={};host_waypoint={};waypoint_seq=0;host_route={};route_seq=0;route_sent={};host_coordinates={};coordinate_age_request={};coordinate_seq=0;coordinate_sent={};host_checkpoints={};checkpoint_seq=0;checkpoint_sent={};host_result={};result_sent={};verified_result_epoch_sent_=verified_result_seq_sent_=0;host_actors={};actor_age_request={};actors_sent={};actors_seq=0;reset_hits();host_scene_camera={};scene_camera_age_request={};scene_camera_seq=0;scene_camera_sent={};peers={};world_map.clear();snapshot_window={};parked_appearance_cap_seen={};parked_appearance_cap_batch=false;world_entities.clear();local_tracks.clear();local_entity_sequence=1;acknowledged={};acknowledged_at=seat_revoked_at={};history={};rtt=-1;
+  own=0;seq=ack_seq=world_seq=story_seq=0;sent=attempt=ack=world_sent=nickname_sent=mission_sent=waypoint_sent=environment_sent=environment_requested={};host_environment={};environment_seq=0;environment_nonce_=0;environment_published=false;observed_wanted={};wanted_seq=0;wanted_sent={};wanted_published=false;modules_={};modules_seq=0;modules_sent={};cargo_handle_=cargo_model_=cargo_generation_=cargo_sent_seq_=0;cargo_announced_=false;taxi_generation_.reset();taxi_sent_seq_=0;human_previous_={};human_sent_seq_=0;acl_={};acl_write_={};acl_seq=0;acl_sent={};host_story={};story_samples_={};relay_incarnation_={};host_world_={};host_world_regions_={};host_seat_rosters_={};host_seats_out_.clear();vehicle_identity_={};vehicle_identity_asked_={};relay_features_=0;host_world_receipts_={};host_world_acked_={};host_world_ack_seq_=0;host_cars_={};snapshot_batch_.clear();complete_snapshots_={};host_world_bindings_={};host_world_request_=host_world_upload_seq_=0;host_world_polled_=host_world_uploaded_={};host_mission_candidate={};result_candidate_witness={};mission_seq=0;host_mission_cue={};cue_seq=0;cue_sent={};host_waypoint={};waypoint_seq=0;host_route={};route_seq=0;route_sent={};host_coordinates={};coordinate_age_request={};coordinate_seq=0;coordinate_sent={};host_checkpoints={};checkpoint_seq=0;checkpoint_sent={};host_result={};result_sent={};verified_result_epoch_sent_=verified_result_seq_sent_=0;host_actors={};actor_age_request={};actors_sent={};actors_seq=0;reset_hits();host_scene_camera={};scene_camera_age_request={};scene_camera_seq=0;scene_camera_sent={};peers={};world_map.clear();snapshot_window={};parked_appearance_cap_seen={};parked_appearance_cap_batch=false;world_entities.clear();local_tracks.clear();local_entity_sequence=1;acknowledged={};acknowledged_at=seat_revoked_at={};history={};rtt=-1;
  }
  Client()=default;Client(const Client&)=delete;Client& operator=(const Client&)=delete;
  ~Client(){if(fd!=invalid)close_socket(fd);
@@ -3213,6 +3213,8 @@ class Client {
  // A missing feature heartbeat must not erase the identity of a moving car.
  bool vehicle_identity_ready(Clock::time_point now)const{return connected(now)&&vehicle_identity_!=Clock::time_point{}&&now>=vehicle_identity_;}
  HostWorldObservation host_world_status(Clock::time_point now=Clock::now())const{return connected(now)&&host_world_scope(host_world_,story(now),own,relay_incarnation_.value(),now)?host_world_:HostWorldObservation{};}
+ // A relay without this feature would refuse the whole cut over one police car.
+ bool relay_shares_emergency_vehicles(Clock::time_point now)const{return vehicle_identity_ready(now)&&(relay_features_&1u);}
  // Host: occupants of the vehicles in the cut sent next, and only in that one.
  void host_seats(std::vector<HostSeat> seats){host_seats_out_=std::move(seats);}
  // Guest: nullopt = this current cut has no proven seat observation. Missing is not empty.
@@ -3467,6 +3469,9 @@ public:
     HostSeatPart p{};if(connected(now)&&parse_host_seats(data.data(),size_t(n),own,p)&&p.inc==relay_incarnation_.value()){
      const auto h=story(now);if(h.id==p.host&&h.epoch==p.epoch&&!h.active)accept_host_seat_part(host_seat_rosters_[p.commit%host_seat_rosters_.size()],std::move(p),now);
     }continue;
+   }
+   if(n==28&&!std::memcmp(data.data(),"LLV2CAPS",8)){
+    if(connected(now)&&get64(data.data()+8)==own&&get64(data.data()+16)==relay_incarnation_.value()&&relay_incarnation_.value())relay_features_=host_world_u32(data.data()+24);continue;
    }
    if(n==24&&!std::memcmp(data.data(),"LLV2CAP0",8)){
     if(connected(now)&&get64(data.data()+8)==own&&get64(data.data()+16)==relay_incarnation_.value()&&relay_incarnation_.value())vehicle_identity_=now;continue;

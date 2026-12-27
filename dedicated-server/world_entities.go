@@ -79,20 +79,10 @@ func decodeWorldRecord(b []byte) (WorldEntity,bool) {
  return e,validWorldEntity(e)
 }
 
-// Must stay the same rule as civilian_traffic_model() in llmp_native_net.h: a
-// single record refused here refuses the host's whole cut. Any vehicle model
-// except emergency services, whose crews the game's own scripts drive.
-var emergencyModels=func()map[uint32]bool{
- m:=map[uint32]bool{}
- for _,name:=range []string{"police","police2","polpatriot","noose","nstockade","pstockade","fbi","ambulance","firetruk","predator","polmav","annihilator"}{
-  var hash uint32
-  for _,c:=range []byte(name){hash+=uint32(c);hash+=hash<<10;hash^=hash>>6}
-  hash+=hash<<3;hash^=hash>>11;hash+=hash<<15
-  m[hash]=true
- }
- return m
-}()
-func movingTrafficModel(model uint32)bool{return model>0xffff&&!emergencyModels[model]}
+// Any vehicle model. A single record refused here refuses the host's whole cut,
+// so a host asks for relayEmergencyVehicles before it sends police and rescue
+// vehicles: relays before it refused them.
+func movingTrafficModel(model uint32)bool{return model>0xffff}
 func movingTraffic(e WorldEntity)bool{return e.Kind==worldVehicle&&e.Flags==worldHostMovingVehicle}
 // Ped vitality tags are used only by strict LLW2 UP01. Values stamped by
 // the relay cannot be supplied by an owner or by a legacy world report.

@@ -74,9 +74,9 @@ int main(int argc,char** argv){if(argc!=2)return 2;const unsigned port=unsigned(
  // A city street through the actual relay: every civilian model as moving
  // traffic. One refused model would refuse the host's whole world.
  hp.car=0;hp.vehicle=0;hp.x=100;cars.clear();peds.clear();scope=host_world_all;
- std::vector<uint32_t> models;for(const char* name:{"admiral","airtug","banshee","benson","biff","blista","bobcat","boxville","buccaneer","burrito","bus","cabby","cavalcade","cognoscenti","comet","coquette","dilettante","dukes","emperor","esperanto","faction","feltzer","feroci","flatbed","forklift","fortune","futo","fxt","habanero","hakumai","huntley","infernus","ingot","intruder","landstalker","lokus","manana","marbella","merit","minivan","moonbeam","mrtasty","mule","oracle","packer","patriot","perennial","peyote","phantom","pinnacle","pmp600","pony","premier","pres","primo","rancher","rebla","ripley","romero","ruiner","sabre","sabregt","schafter","sentinel","solair","speedo","stalion","steed","stockade","stratum","stretch","sultan","supergt","taxi","taxi2","trash","turismo","uranus","vigero","vincent","virgo","voodoo","washington","willard","yankee","faggio","hellfury","nrg900","pcj","sanchez"})models.push_back(model_hash(name));
+ std::vector<uint32_t> models;for(const char* name:{"admiral","airtug","banshee","benson","biff","blista","bobcat","boxville","buccaneer","burrito","bus","cabby","cavalcade","cognoscenti","comet","coquette","dilettante","dukes","emperor","esperanto","faction","feltzer","feroci","flatbed","forklift","fortune","futo","fxt","habanero","hakumai","huntley","infernus","ingot","intruder","landstalker","lokus","manana","marbella","merit","minivan","moonbeam","mrtasty","mule","oracle","packer","patriot","perennial","peyote","phantom","pinnacle","pmp600","pony","premier","pres","primo","rancher","rebla","ripley","romero","ruiner","sabre","sabregt","schafter","sentinel","solair","speedo","stalion","steed","stockade","stratum","stretch","sultan","supergt","taxi","taxi2","trash","turismo","uranus","vigero","vincent","virgo","voodoo","washington","willard","yankee","faggio","hellfury","nrg900","pcj","sanchez","police","police2","ambulance","firetruk","noose"})models.push_back(model_hash(name));
  for(uint32_t i=0;i<models.size();++i)cars[(i+1)<<8|1]={60.f+float(i%10)*8,60.f+float(i/10)*8,5,0};
- traffic=&models;assert(until([&](auto now){const auto c=guest.host_world_coverage(now);return c&&c->records.size()==models.size();},6000));
+ assert(host.relay_shares_emergency_vehicles(Clock::now()));traffic=&models;assert(until([&](auto now){const auto c=guest.host_world_coverage(now);return c&&c->records.size()==models.size();},6000));
  const auto street=guest.host_world_coverage(Clock::now());assert(street);for(const auto& e:street->records)assert(moving_traffic_record(e));
  // Who drives them: every guest car gets the host's own person, two packets
  // long, and exactly the one car whose driver changed gets another.
@@ -95,16 +95,17 @@ int main(int argc,char** argv){if(argc!=2)return 2;const unsigned port=unsigned(
  peds.erase(driver_of.begin()->second.first);driver_of.begin()->second={0xA00001u,0x77777u};peds[driver_of.begin()->second.first]=cars.at(driver_of.begin()->first);
  assert(until([&](auto now){const auto next=drivers(now);if(next.size()!=first.size()||!roster_matches(now))return false;int changed=0;bool right=false;for(const auto& d:next)if(!(d.second==first.at(d.first))){++changed;right=d.second.model==0x77777u;}return changed==1&&right;},5000));
  assert(!guest.host_seat(123456,0));
- // Passengers, 270 of them with 90 drivers: beyond one packet and one half of
+ // Passengers, over 200 of them besides the drivers: beyond one packet and one half of
  // the list. Named, withheld, unread and empty seats stay four different things.
  using St=SeatRead::State;const uint32_t odd=cars.begin()->first,blind=std::next(cars.begin())->first,gone=std::next(cars.begin(),2)->first;
- for(const auto& x:cars){std::vector<SeatRead> v;for(uint8_t seat=1;seat<=3;++seat){const uint32_t ped=0xB00000u+(x.first>>8)*0x1000u+seat*0x100u+1;v.push_back({seat,St::Person,ped,0x20000u+x.first+seat});peds[ped]={};}riders_of[x.first]=v;}
+ size_t expected=0;
+ for(const auto& x:cars){std::vector<SeatRead> v;const uint8_t taken=x.first==odd||x.first==gone||(x.first>>8)%2?3:2;if(x.first!=odd&&x.first!=blind)expected+=taken;for(uint8_t seat=1;seat<=taken;++seat){const uint32_t ped=0xB00000u+(x.first>>8)*0x1000u+seat*0x100u+1;v.push_back({seat,St::Person,ped,0x20000u+x.first+seat});peds[ped]={};}riders_of[x.first]=v;}
  riders_of[odd]=std::vector<SeatRead>{{1,St::Withheld,0,0},{2,St::Unknown,0,0},{3,St::Person,0xB00000u+(odd>>8)*0x1000u+0x301u,0x20000u+odd+3}};
  riders_of[blind]=std::nullopt;peds.erase(0xB00000u+(gone>>8)*0x1000u+0x101u); // read, but no longer in the settled pool
  auto where=[&](auto now,uint32_t h)->uint64_t{const auto c=guest.host_world_coverage(now);if(c)for(const auto& e:c->records)if(e.x==cars.at(h).x&&e.y==cars.at(h).y)return e.id;return 0;};
  assert(until([&](auto now){std::map<uint32_t,int> people;size_t named=0;const auto c=guest.host_world_coverage(now);if(!c||c->records.size()!=cars.size())return false;
   for(const auto& e:c->records)for(uint8_t seat=1;seat<=3;++seat)if(const auto r=guest.host_passenger(e.id,seat,now);r&&r->serial){++named;++people[r->serial];}
-  return named==(cars.size()-2)*3-1+1&&people.size()==named;},6000));
+  return named==expected-1+1&&people.size()==named;},6000));
  {const auto now=Clock::now();frame(now);const auto o=where(now,odd),b=where(now,blind),g=where(now,gone);assert(o&&b&&g);
   const auto held=guest.host_passenger(o,1,now);assert(held&&!held->serial&&held->state==host_seat_withheld);assert(!guest.host_passenger(o,2,now));
   const auto third=guest.host_passenger(o,3,now);assert(third&&third->model==0x20000u+odd+3);

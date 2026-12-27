@@ -687,7 +687,7 @@ func nativeServeCount(c *net.UDPConn,count *atomic.Int32)error{
   }
   if n==extensionQuerySize&&string(buf[:8])==extensionQuery{
    key:=a.String();p,ok:=peers[key];if !ok||p.id!=binary.BigEndian.Uint64(buf[8:16])||incarnation!=binary.BigEndian.Uint64(buf[16:24])||now.Sub(p.seen)>nativeTTL{continue}
-   p.extensionsSeen=now;peers[key]=p;reply:=append([]byte(extensionReply),buf[8:24]...);_,_=c.WriteToUDP(reply,a);continue
+   p.extensionsSeen=now;peers[key]=p;reply:=append([]byte(extensionReply),buf[8:24]...);_,_=c.WriteToUDP(reply,a);_,_=c.WriteToUDP(extensionFeaturesPacket(buf[:n]),a);continue
   }
   if n==hostWorldRegionUpSize&&string(buf[:8])==hostWorldRegionUp{
    if p,ok:=peers[a.String()];ok{hostWorld.observeRegion(p,hostStory,buf[:n],incarnation,now)};continue
