@@ -578,12 +578,12 @@ func nativeServeCount(c *net.UDPConn,count *atomic.Int32)error{
    if sample.verified{_,_=c.WriteToUDP(verifiedMissionResultPacketForStory(result,hostStory,now),a)}else{_,_=c.WriteToUDP(missionResultPacketForStory(result,hostStory,now),a)}
    continue
   }
-  if (n==missionRouteSize&&string(buf[:8])=="LLS6UP00")||(n==missionRouteVerifiedSize&&string(buf[:8])=="LLS6UP01"){
+  if (n==missionRouteSize&&string(buf[:8])=="LLS6UP00")||(n==missionRouteVerifiedSize&&(string(buf[:8])=="LLS6UP01"||string(buf[:8])=="LLS6UP02")){
    if missionAttemptTerminal(result,hostStory){continue}
    sample,valid:=parseMissionRoute(buf[:n]);p,registered:=peers[a.String()]
    if !valid||!registered||p.id!=sample.id||now.Sub(p.seen)>nativeTTL{continue}
    _=applyVerifiedMissionRoute(&route,hostStory,missionCandidate,p,sample,now)
-   response:=missionRoutePacket(route);if sample.verified{response=verifiedMissionRoutePacket(route)}
+   response:=missionRoutePacket(route);if sample.ageReply{response=agedMissionRoutePacket(route,sample.id,sample.seq,now)}else if sample.verified{response=verifiedMissionRoutePacket(route)}
    _,_=c.WriteToUDP(response,a)
    continue
   }

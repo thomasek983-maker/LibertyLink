@@ -5,13 +5,13 @@ import pathlib, subprocess, sys, tempfile
 root=pathlib.Path(sys.argv[1]) if len(sys.argv)>1 and (pathlib.Path(sys.argv[1])/'game-client').is_dir() else pathlib.Path(__file__).resolve().parents[1];baseline=len(sys.argv)>2 and sys.argv[2]=='baseline'
 with tempfile.TemporaryDirectory() as tmp:
  for mac,path in ((True,'game-adapters/liberty-pro-max/llmp_native_frame.inc'),(False,'game-client/native_crossplay.inc')):
-  s=(root/path).read_text();i=s.index('auto parked_vehicle_occupancy=');j=s.index('auto parked_vehicle_identity=',i);occupancy=s[i:j];i=s.index('[&](uint32_t h,uint32_t model,const AmbientVehicleWitness& witness){',j);j=s.index('\n      });' if mac else '\n    });',i);release=s[i:j]+('\n      }' if mac else '\n    }')
+  s=(root/path).read_text();i=s.index('auto parked_vehicle_occupancy=');j=s.index('auto parked_vehicle_raw_identity=' if 'auto parked_vehicle_raw_identity=' in s else 'auto parked_vehicle_identity=',i);occupancy=s[i:j];i=s.index('[&](uint32_t h,uint32_t model,const AmbientVehicleWitness& witness){',j);j=s.index('\n      });' if mac else '\n    });',i);release=s[i:j]+('\n      }' if mac else '\n    }')
   mock=r'''
 #include "llmp_native_net.h"
 #include <cassert>
 #include <cstdio>
 using namespace llmp_native;using namespace std::chrono_literals;
-TrafficDrivers traffic_drivers;
+TrafficDrivers traffic_drivers;AmbientVehicleAllocations guest_vehicle_allocations;
 struct Mock {uint32_t ped=0,model_id=99,next=100;bool exists=true,known=true,foreign=false;unsigned dropped=0,foreign_dropped=0,deleted_car=0,opened=0;
  bool natives()const{return true;}uint64_t scope(uint32_t)const{return exists?123456:0;}
  std::optional<uint32_t> driver(uint32_t)const{if(!known)return std::nullopt;return ped;}
