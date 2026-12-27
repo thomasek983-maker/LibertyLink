@@ -281,8 +281,20 @@ void LLMPNativeFrame(bool trainer_toggle,bool phone_network=false) {
     const uint32_t participation_player=g.player;
     const bool participation_alive=natives::Find(*g_c,0x08274BA4u)&&natives::Find(*g_c,0x6A6B4F18u)&&B(0x08274BA4u,{participation_player})&&!B(0x12AE0E27u,{participation_player})&&!B(0x6A6B4F18u,{g.ped});
     const bool participation_ready=participation_alive&&natives::Find(*g_c,0x30CD2F1Fu)&&B(0x30CD2F1Fu,{participation_player});
+    // A guest must still be on foot to report an attributed hit. The host
+    // only receives an event targeting a proven mission NPC, not its own car.
     const bool combat_participation_ready=participation_ready&&natives::Find(*g_c,0x71184DA3u)&&natives::Find(*g_c,0x3E251ADEu)&&!B(0x71184DA3u,{g.ped})&&!B(0x3E251ADEu,{g.ped});
-    client.observe_mission_participation(combat_participation_ready,Clock::now());
+    const auto combat_sample=client.story(Clock::now());
+    auto host_combat_ready=[&](){
+      const auto at=Clock::now();const auto current=client.story(at);
+      if(!menu.active()||!client.connected(at)||!client.identity()||combat_sample.id!=client.identity()||!combat_sample.active||
+         !combat_sample.epoch||current.id!=combat_sample.id||current.epoch!=combat_sample.epoch||!current.active||
+         current.seen==Clock::time_point{}||at<current.seen||at-current.seen>std::chrono::milliseconds(750)||client.terminal_attempt(at))return false;
+      for(uint32_t hash:{uint32_t(exists),0x08274BA4u,0x12AE0E27u,0x6A6B4F18u,0x30CD2F1Fu,0x71184DA3u,0x3E251ADEu,0x2BC64736u})if(!natives::Find(*g_c,hash))return false;
+      return g.ped&&B(exists,{g.ped})&&B(0x08274BA4u,{participation_player})&&!B(0x12AE0E27u,{participation_player})&&!B(0x6A6B4F18u,{g.ped})&&
+        B(0x30CD2F1Fu,{participation_player})&&!B(0x3E251ADEu,{g.ped})&&B(0x2BC64736u,{});
+    };
+    client.observe_mission_participation(combat_participation_ready||host_combat_ready(),Clock::now());
     static auto last_cars_probe=Clock::time_point{};
     if(!car_natives&&menu.vehicles()&&(last_cars_probe==Clock::time_point{}||Clock::now()-last_cars_probe>=std::chrono::seconds(5))){last_cars_probe=Clock::now();car_natives=true;if(car_natives)for(uint32_t h:{car_exists,car_model,car_coords,car_heading,driver,delete_car,car_freeze,car_collision,car_move,uint32_t(CREATE_CAR),uint32_t(SET_CAR_HEADING),uint32_t(WARP_CHAR_INTO_CAR),uint32_t(SET_CAR_CAN_BE_DAMAGED),uint32_t(IS_CHAR_IN_ANY_CAR),uint32_t(GET_CAR_CHAR_IS_USING),0x172376FEu,0x6A77506Au,0x1BDA0DA5u,0x554014F1u,0x5E756B51u})if(!natives::Find(*g_c,h)){car_natives=false;WarnF("LLMP: vehicle native missing %08X; car replication disabled\n",h);}}
     const bool cars_ready=car_natives&&menu.vehicles();
@@ -1155,13 +1167,13 @@ void LLMPNativeFrame(bool trainer_toggle,bool phone_network=false) {
     if(mission_combat_enabled()&&menu.active())client.pump_mission_hits(now,[&](const MissionHit& hit){
       const auto story=client.story(now);
       for(uint32_t hash:{0x2BC64736u,0x590A6FF4u,0x5FD47B45u,0x59B425DAu,0x05801768u,0x37C85316u,0x6A6B4F18u,0x6045426Eu,0x1B731C3Fu,0x4B6C2256u,0x71184DA3u,0x0A3D60CEu,0x2B5C06E6u})if(!natives::Find(*g_c,hash))return;
-      if(!combat_participation_ready||B(IS_CHAR_IN_ANY_CAR,{g.ped})||client.route_candidate_revision(hit.candidate,now)!=hit.candidate_revision||story.id!=client.identity()||!story.active||story.epoch!=hit.epoch||!B(0x2BC64736u,{})||
+      if(!host_combat_ready()||client.route_candidate_revision(hit.candidate,now)!=hit.candidate_revision||story.id!=client.identity()||!story.active||story.epoch!=hit.epoch||!B(0x2BC64736u,{})||
          mission_observation().candidate(true,now)!=hit.candidate)return;
       const auto actor=verified_actor_hit_target(hit,client.verified_mission_actors(now),now);
       const auto ref=mission_actor_observation().reference(hit.serial,hit.candidate,now);const uint32_t h=ref.entity;
       auto witness=[&](bool before){
         const auto current=mission_actor_observation().reference(hit.serial,hit.candidate,now);
-        if(!actor.serial||!h||h==g.ped||ref.kind!=ActorPed||current.entity!=h||current.blip!=ref.blip||current.kind!=ref.kind||
+        if(!host_combat_ready()||!actor.serial||!h||h==g.ped||ref.kind!=ActorPed||current.entity!=h||current.blip!=ref.blip||current.kind!=ref.kind||
            !B(0x590A6FF4u,{ref.blip})||N(0x5FD47B45u,{ref.blip})!=h||N(0x1B731C3Fu,{ref.blip})!=2||
            B(0x37C85316u,{h})||!actor_ped_identity(h,actor.model,actor.pose,true)||!B(0x05801768u,{h})||B(IS_CHAR_IN_ANY_CAR,{h})||(before&&B(0x6A6B4F18u,{h})))return false;
         Wr32(Out(5),0xffffffffu);N(0x59B425DAu,{ref.blip,Out(5)});return OutVal(5)==1;

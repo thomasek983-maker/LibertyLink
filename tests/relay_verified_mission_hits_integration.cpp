@@ -48,5 +48,13 @@ int main(int argc,char** argv){
  // reconnection creates a new peer identity and cannot revive either event.
  assert(guest.queue_verified_mission_hit(actor,20,Clock::now()));assert(guest.queue_verified_mission_hit(actor,20,Clock::now()));const auto old_guest=guest.identity();guest.disconnect();
  assert(until([&](auto now){tick(now,true);},[&](auto now){return guest.connected(now)&&guest.identity()!=old_guest&&guest.verified_mission_actors(now).actors.size()==1;}));spin(600,true);assert(applied==3&&engine_health==40);
+ // The mission host may receive a guest's proven on-foot action while
+ // seated in a real host-owned vehicle; the target remains the NPC only.
+ hp.car=1;hp.owner=host.identity();hp.seat=0;spin(350,true);
+ assert(guest.queue_verified_mission_hit(actor,20,Clock::now()));assert(until([&](auto now){tick(now,true);},[&](auto){return applied==4;}));spin(400,true);assert(applied==4&&engine_health==20);
+ // Even a synthetic client that lies about readiness cannot be a seated
+ // sender: the relay independently checks the current LLN3 guest pose.
+ gp.car=1;gp.owner=guest.identity();gp.seat=0;spin(350,true);
+ assert(guest.queue_verified_mission_hit(actor,20,Clock::now()));spin(600,true);assert(applied==4&&engine_health==20);
  std::cout<<"Actual verified C++/Go UDP hit authority, dedup, host/guest control loss and candidate A-B-A retirement PASS\n";
 }

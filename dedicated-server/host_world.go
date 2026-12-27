@@ -224,20 +224,11 @@ func (s *hostWorldAuthority) apply(world map[uint64]WorldEntity, peers map[strin
 	if ownedNonPlayer >= worldPeerEntityCap {
 		return false
 	}
-	// Within one accepted batch there must not be overlapping duplicate moving traffic visuals.
-	for id, e := range next {
-		if movingTraffic(e) {
-			for other, v := range next {
-				if id >= other || !movingTraffic(v) || v.Model != e.Model {
-					continue
-				}
-				dx, dy, dz := e.X-v.X, e.Y-v.Y, e.Z-v.Z
-				if dx*dx+dy*dy+dz*dz < 4 {
-					return false
-				}
-			}
-		}
-	}
+	// Distinct generation IDs in an authoritative complete pool cut can be
+	// physically adjacent (motorcycles, traffic queues, collisions). The
+	// duplicate-ID and owner checks above are the identity proof; proximity
+	// alone must not reject an entire cut. Legacy LLW1 retains its separate
+	// incremental duplicate-visual heuristic.
 	// Commit the bounded host cut atomically in the relay read loop. Retire only network records,
 	// never game entities. WorldPlayer and WorldObject paths remain independent.
 	for id, e := range world {
