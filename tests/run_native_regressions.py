@@ -25,10 +25,10 @@ PURE=(
     'native_menu_layout_test','native_menu_layout_test_cs','trainer_ui_layout_test','trainer_ui_layout_test_cs','online_menu_controller_test','mac_draw_copy_guard_test',
     'trainer_permission_policy_test','moving_traffic_test','community_frame_bridge_test',
     'community_generation_replicas_test','community_pipe_codec_test','community_native_domain_test',
-    'community_menu_test','mac_community_frame_test','native_host_world_test','native_entity_pool_test','ambient_nearest_test','host_world_publisher_test','qa_flags_test','guest_population_test','remote_vehicle_wire_test','traffic_drivers_test','llv2_exact_replica_regression',
+    'community_menu_test','mac_community_frame_test','native_host_world_test','native_entity_pool_test','ambient_nearest_test','host_world_publisher_test','qa_flags_test','guest_population_test','remote_vehicle_wire_test','traffic_drivers_test','llv2_exact_replica_regression','environment_verified_age_test',
 )
 NETWORK=(
-    'relay_mission_cue_integration','relay_host_visual_ped_integration','relay_mission_route_integration',
+    'relay_mission_cue_integration','relay_host_visual_ped_integration','relay_mission_route_integration','relay_mission_checkpoint_reorder_integration',
     'relay_mission_result_integration','relay_mission_result_expiry_integration','relay_mission_actors_integration','relay_mission_vehicle_seats_integration',
     'relay_mission_hits_integration','relay_verified_mission_hits_integration','online_modules_client_test','host_permissions_client_test',
     'cops_robbers_client_test','relay_scene_camera_integration','vip_convoy_client_test',
@@ -36,7 +36,7 @@ NETWORK=(
     'relay_host_terminal_reconnect_integration',
     'zombie_preview_client_test','session_admin_client_test','relay_expanded_mission_coverage_integration',
     'taxi_job_client_test','f3_party_race_lifecycle','lan_menu_connection_test','online_minigame_config_relay_test',
-    'relay_waypoint_lifecycle_integration','f10_permission_visibility_test','f10_permission_visibility_test_cs','relay_host_world_integration','relay_host_world_cut_integration','relay_host_world_close_traffic_integration','relay_host_car_handover_integration',
+    'relay_waypoint_lifecycle_integration','f10_permission_visibility_test','f10_permission_visibility_test_cs','relay_host_world_integration','relay_host_world_cut_integration','relay_host_world_close_traffic_integration','relay_host_car_handover_integration','relay_environment_late_join_integration',
 )
 # The fault proxy uses POSIX sockets; on Windows it is not built (and not reported as passed).
 if os.name!='nt':

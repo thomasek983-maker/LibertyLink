@@ -291,6 +291,9 @@ func missionCuePacket(m hostMissionCue)[]byte{
 // Free-roam environment snapshots use the same host epoch as the story state.
 // Only the registered host may publish, with a retained sequence watermark.
 const environmentSize=32
+const environmentTTL=1500*time.Millisecond
+const environmentPollVerified="LLS4QY01"
+const environmentDownVerified="LLS4DN01"
 type environmentState struct {id uint64;epoch,seq uint32;present bool;hour,minute,weather byte;seen time.Time;sequenceSeen bool}
 func parseEnvironment(b []byte,magic string)(environmentState,bool){
  var v environmentState
@@ -310,7 +313,17 @@ func environmentPacket(v environmentState,magic string)[]byte{
 }
 func syncEnvironment(v *environmentState,h storyHost,now time.Time){
  if h.id==0||h.active||v.id!=h.id||v.epoch!=h.epoch{*v=environmentState{id:h.id,epoch:h.epoch};return}
- if !v.seen.IsZero()&&now.Sub(v.seen)>nativeTTL{v.present=false;v.hour,v.minute,v.weather=0,0,0}
+ if !v.seen.IsZero()&&(now.Before(v.seen)||now.Sub(v.seen)>=environmentTTL){v.present=false;v.hour,v.minute,v.weather=0,0,0}
+}
+// A verified read-only request carries a nonzero 16-bit nonce in seq.
+// Respond only to the registered requester; age is source age at relay send,
+// never fabricated from the guest receipt time.
+func verifiedEnvironmentPacket(v environmentState,nonce uint16,now time.Time)[]byte{
+ if v.present&&(v.seen.IsZero()||now.Before(v.seen)||now.Sub(v.seen)>=environmentTTL){v.present=false;v.hour,v.minute,v.weather=0,0,0}
+ b:=environmentPacket(v,environmentDownVerified)
+ if v.present{binary.BigEndian.PutUint16(b[28:30],uint16(now.Sub(v.seen)/time.Millisecond))}
+ binary.BigEndian.PutUint16(b[30:32],nonce)
+ return b
 }
 func applyEnvironment(v *environmentState,h storyHost,p nativePeer,s environmentState,now time.Time)bool{
  syncEnvironment(v,h,now)
@@ -597,6 +610,12 @@ func nativeServeCount(c *net.UDPConn,count *atomic.Int32)error{
    sample,valid:=parseWantedUp(buf[:n]);p,registered:=peers[a.String()]
    if !valid||!registered||p.id!=sample.id{continue}
    if applyWanted(&wanted,hostStory,p,sample,now){_,_=c.WriteToUDP(wantedPacket(wanted,now),a)}
+   continue
+  }
+  if n==environmentSize&&string(buf[:8])==environmentPollVerified{
+   sample,valid:=parseEnvironment(buf[:n],environmentPollVerified);p,registered:=peers[a.String()]
+   if !valid||!registered||p.id!=sample.id||sample.present||sample.seq==0||sample.seq>0xffff||sample.epoch!=hostStory.epoch||hostStory.id==0||hostStory.active||p.id==hostStory.id||p.seen.IsZero()||now.Before(p.seen)||now.Sub(p.seen)>nativeTTL{continue}
+   _,_=c.WriteToUDP(verifiedEnvironmentPacket(environment,uint16(sample.seq),now),a)
    continue
   }
   if n==environmentSize&&string(buf[:8])=="LLS4UP00"{
