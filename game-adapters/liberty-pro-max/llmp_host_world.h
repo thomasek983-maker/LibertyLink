@@ -24,6 +24,9 @@ template<class Pool,class Read,class Exists> EntityPoolCut driver_birth_cut(Pool
  else return pool.enumerate(read,exists,{local});
 }
 inline bool driver_birth_matches(const EntityPoolCut& before,const EntityPoolCut& after,uint32_t h){return h&&h!=0xffffffffu&&before.complete()&&after.complete()&&before.pool==after.pool&&before.objects==after.objects&&before.flags==after.flags&&before.count==after.count&&before.entry==after.entry&&!before.contains(h)&&after.contains(h);}
+// LocalPlayer: a player, or a car a player is driving; players describe
+// themselves in LLN3. Excluded: exists here but the contract cannot show it.
+// If its position could be read, record.seen is set and x/y/z are valid.
 enum class HostRead:uint8_t {Excluded,Eligible,Unreadable,LocalPlayer};
 enum class HostCut:uint8_t {Idle,Sent,PoolRefused,EntityUnreadable,PoolChanged,NotSent,NoStatus};
 struct HostWorldStats {
@@ -37,6 +40,8 @@ struct HostWorldStats {
  // legitimately grows under the read. rounds: passes the last cut needed;
  // joined/left: handles that appeared/disappeared while it was read.
  uint32_t rounds=0,joined=0,left=0,omitted=0;
+ // The part of omitted that is whole people and vehicles inside the region.
+ uint32_t outside_peds=0,outside_cars=0;
  float radius=0;                     // radius of the last attempted cut
  uint32_t sent_seq=0,relay_committed=0;bool confirmed=false;
 };
@@ -126,7 +131,7 @@ public:
   struct Verdict {HostRead read;WorldEntity record;};
   const struct {uint16_t flag;uint8_t kind;const EntityPoolCut& cut;} kinds[]={{host_world_peds,WorldPed,peds},{host_world_vehicles,WorldVehicle,cars}};
   const float radius=radius_; // frozen for this cut
-  stats_.radius=radius;stats_.pool=PoolFailure::None;stats_.kind=0;stats_.rounds=stats_.joined=stats_.left=stats_.omitted=0;
+  stats_.radius=radius;stats_.pool=PoolFailure::None;stats_.kind=0;stats_.rounds=stats_.joined=stats_.left=stats_.omitted=stats_.outside_peds=stats_.outside_cars=0;
   // Read until one complete enumeration is still unchanged after every one of
   // its members was read. A handle carries its slot generation, so what was
   // read of a surviving handle stays valid; new ones are read in the next
@@ -172,12 +177,16 @@ public:
   if(!settled)return finish(HostCut::PoolChanged);
   if((scope&host_world_peds)&&ped_layout_.pool)ped_cut_at_=now;else {ped_layout_={};ped_cut_at_={};}
   if(scope&host_world_peds)for(auto it=terminal_peds_.begin();it!=terminal_peds_.end();){if(!peds.contains(it->first))it=terminal_peds_.erase(it);else ++it;}
-  stats_.kind=0;std::vector<Candidate> eligible;
+  stats_.kind=0;std::vector<Candidate> eligible,left_out;
   for(const auto& k:kinds)if(scope&k.flag)for(uint32_t handle:k.cut.handles){
    const auto& v=verdicts.at(key(k.kind,handle));
    if(v.read==HostRead::Unreadable){stats_.kind=k.kind;return finish(HostCut::EntityUnreadable);}
-   if(v.read==HostRead::LocalPlayer)continue; // local human, not an ambient entity
-   if(v.read==HostRead::Excluded){++stats_.omitted;continue;}
+   if(v.read==HostRead::LocalPlayer)continue; // not an ambient entity
+   if(v.read==HostRead::Excluded){
+    const auto& at=v.record;const float dx=at.x-centre.x,dy=at.y-centre.y,dz=at.z-centre.z,d=std::sqrt(dx*dx+dy*dy+dz*dz);
+    // Without a position it might stand right here.
+    left_out.push_back({at.seen!=Clock::time_point{}&&std::isfinite(d)?d:0.f,k.kind,handle,at});continue;
+   }
    // Vitality is observational only: no guest health/death effect is yet verified.
    if(tagged_ped_vitality_source(v.record))++stats_.omitted;
    if(k.kind==WorldPed){
@@ -253,9 +262,15 @@ public:
   for(size_t i=0;i<rider_groups.size();++i){auto& g=rider_groups[i];const size_t rest=rider_groups.size()-i-1;
    if(seats.size()+g.second.size()+rest<=host_seat_max)seats.insert(seats.end(),g.second.begin(),g.second.end());
    else{seats.push_back({g.first,0,0,host_seat_all_passengers,host_seat_unknown});++stats_.omitted;}}
-  // A person named in the list was excluded only as somebody on foot. Everyone
-  // else the host has but does not name stays counted as omitted.
-  for(const auto& q:seats)if(q.state==host_seat_person&&stats_.omitted)--stats_.omitted;
+  // Everyone and everything the host has inside the claimed region but does not
+  // show counts as omitted. A person named in a seat was excluded only as
+  // somebody on foot; what is beyond the region is outside its claim.
+  std::vector<uint32_t> named;for(const auto& q:seats)if(q.state==host_seat_person)named.push_back(q.serial);
+  for(const auto& c:left_out){
+   if(c.distance>cut_radius)continue;
+   if(c.kind==WorldPed){const auto p=people_.find(c.handle);if(p!=people_.end()&&p->second.kept&&std::find(named.begin(),named.end(),p->second.serial)!=named.end())continue;}
+   ++stats_.omitted;++(c.kind==WorldPed?stats_.outside_peds:stats_.outside_cars);
+  }
   std::erase_if(people_,[&](const auto& p){return !p.second.kept||!driver_member(p.first);});
   driver_members_.clear();
   if constexpr(requires{client.host_seats(seats);})client.host_seats(std::move(seats));
@@ -293,6 +308,10 @@ struct GuestPopulationProof {
  std::optional<HostWorldCoverage> cover; // newest bound cut, or nothing
  std::vector<WorldEntity> proven;        // replicas read back against their received record this frame
 };
+// Why the guest's surroundings are not yet proven to be the host's.
+enum class MirrorBlock:uint8_t {None,Guest,Busy,Wanted,HostQuiet,NoScene,HostLeftOut,TooSmall,NotShown};
+inline const char* mirror_block_name(MirrorBlock b){switch(b){case MirrorBlock::None:return "nothing";case MirrorBlock::Guest:return "not a free-roam guest";case MirrorBlock::Busy:return "guest not freely playing";case MirrorBlock::Wanted:return "guest wanted";case MirrorBlock::HostQuiet:return "host silent";case MirrorBlock::NoScene:return "no whole host scene";case MirrorBlock::HostLeftOut:return "host left entities out";case MirrorBlock::TooSmall:return "host scene too small or too far";default:return "entities not on screen";}}
+struct MirrorVerdict {MirrorBlock block=MirrorBlock::None;unsigned count=0;uint32_t model=0;uint8_t kind=0;float away=0;};
 class GuestPopulation {
  bool thinned_=false;Clock::time_point asserted_{},proven_{};
 public:
@@ -304,13 +323,19 @@ public:
  bool thinned()const{return thinned_;}
  // Complete scene: both categories, a region that contains the guest's
  // surroundings, and every member of the newest cut inside them on screen.
- bool complete(const GuestPopulationProof& p)const{
-  if(!p.cover||p.cover->flags!=host_world_all||p.cover->region.omitted||!valid(p.own)||!(p.cover->region.radius>0))return false;
+ bool complete(const GuestPopulationProof& p)const{return scene(p).block==MirrorBlock::None;}
+ // The same judgement with its reason, for the log.
+ MirrorVerdict scene(const GuestPopulationProof& p)const{
+  if(!p.cover||p.cover->flags!=host_world_all||!valid(p.own)||!(p.cover->region.radius>0))return {MirrorBlock::NoScene};
+  if(p.cover->region.omitted)return {MirrorBlock::HostLeftOut,p.cover->region.omitted};
   const auto away=[&](float x,float y,float z){return std::sqrt((x-p.own.x)*(x-p.own.x)+(y-p.own.y)*(y-p.own.y)+(z-p.own.z)*(z-p.own.z));};
   const auto& r=p.cover->region;
-  if(!(away(r.x,r.y,r.z)+needed_m+(thinned_?0.f:enter_margin_m)<=r.radius))return false;
-  for(const auto& e:p.cover->records)if(away(e.x,e.y,e.z)<=needed_m&&std::none_of(p.proven.begin(),p.proven.end(),[&](const WorldEntity& got){return got.id==e.id&&got.owner==e.owner&&got.kind==e.kind&&got.model==e.model&&got.flags==e.flags&&got.x==e.x&&got.y==e.y&&got.z==e.z;}))return false;
-  return true;
+  if(!(away(r.x,r.y,r.z)+needed_m+(thinned_?0.f:enter_margin_m)<=r.radius))return {MirrorBlock::TooSmall,unsigned(r.radius)};
+  MirrorVerdict v;for(const auto& e:p.cover->records)if(away(e.x,e.y,e.z)<=needed_m&&std::none_of(p.proven.begin(),p.proven.end(),[&](const WorldEntity& got){return got.id==e.id&&got.owner==e.owner&&got.kind==e.kind&&got.model==e.model&&got.flags==e.flags&&got.x==e.x&&got.y==e.y&&got.z==e.z;})){++v.count;if(!v.model||(e.kind==WorldPed&&v.kind!=WorldPed)){v.model=e.model;v.kind=e.kind;v.away=away(e.x,e.y,e.z);}}
+  if(v.count)v.block=MirrorBlock::NotShown;return v;
+ }
+ MirrorVerdict verdict(const GuestPopulationProof& p)const{
+  if(!p.guest)return {MirrorBlock::Guest};if(!p.playable)return {MirrorBlock::Busy};if(!p.host_fresh)return {MirrorBlock::HostQuiet};if(!p.wanted_clear)return {MirrorBlock::Wanted};return scene(p);
  }
  bool wanted(const GuestPopulationProof& p,Clock::time_point now){
   if(!p.guest||!p.playable||!p.wanted_clear||!p.host_fresh){proven_={};return false;}
@@ -372,6 +397,27 @@ public:
  }
 };
 // Runs on every exit of the frame function, so an early return restores too.
+// Rehearsal: would the guest's own people and traffic have yielded? Reads only.
+// Every few seconds one line says how often, the longest interruption (the real
+// thing bridges only GuestPopulation::hold) and what stood in the way.
+class MirrorRehearsal {
+ Clock::time_point begun_{},last_{},good_{};unsigned frames_=0,ready_=0;std::chrono::milliseconds gap_{};std::array<unsigned,9> blocks_{};std::array<MirrorVerdict,9> sample_{};
+ void restart(Clock::time_point now){begun_=last_=good_=now;frames_=ready_=0;gap_={};blocks_={};sample_={};}
+public:
+ static constexpr std::chrono::seconds period{5};
+ std::optional<std::string> frame(const MirrorVerdict& v,Clock::time_point now){
+  if(begun_==Clock::time_point{}||now<last_||now-last_>std::chrono::seconds(2))restart(now);
+  last_=now;++frames_;const auto b=size_t(v.block);++blocks_[b];
+  if(v.block==MirrorBlock::None){++ready_;good_=now;}
+  else{gap_=std::max(gap_,std::chrono::duration_cast<std::chrono::milliseconds>(now-good_));if(v.count>=sample_[b].count)sample_[b]=v;}
+  if(now-begun_<period)return std::nullopt;
+  size_t worst=0;for(size_t i=1;i<blocks_.size();++i)if(blocks_[i]&&(!worst||blocks_[i]>blocks_[worst]))worst=i;
+  std::string text="ready "+std::to_string(ready_*100/frames_)+"% of "+std::to_string(frames_)+" frames, longest gap "+std::to_string(gap_.count())+" ms";
+  if(worst){const auto& s=sample_[worst];text+="; mostly: "+std::string(mirror_block_name(MirrorBlock(worst)));if(s.count)text+=" ("+std::to_string(s.count)+")";
+   if(s.model)text+=std::string("; e.g. ")+(s.kind==WorldPed?"person":"vehicle")+" model "+std::to_string(s.model)+" at "+std::to_string(int(s.away))+" m";}
+  restart(now);return text;
+ }
+};
 template<class Set> struct GuestPopulationFrame {
  GuestPopulation& state;Set set;bool want=false;
  GuestPopulationFrame(GuestPopulation& s,Set f):state(s),set(f){}

@@ -33,6 +33,8 @@ Sdílený svět je teď zapnutý sám u obou hráčů. Nic se nepíše do soubor
 5. Hru nepřepínejte na pozadí. Pozastavená hra nic neposílá a po 3 s se odpojí;
    po návratu se připojí sama.
 6. Pošlete logy z obou her. Každých 15 s je v nich řádek `LLMP shared world`.
+   U hosta (kdo se připojuje) je navíc každých 5 s `LLMP mirror rehearsal`: říká, jestli už by šlo
+   skrýt jeho vlastní lidi a auta, a co tomu případně brání. Tenhle řádek je pro další krok nejdůležitější.
 
 ## Nejkratší společný test
 

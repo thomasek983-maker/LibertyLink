@@ -868,9 +868,9 @@ void LLMPNativeFrame(bool trainer_toggle,bool phone_network=false) {
           [&](){std::vector<uint32_t> witness;if(local_car)witness.push_back(local_car);
             Wr32(Out(6),0);N(0x0A7E36E5,{Bits(own.x),Bits(own.y),Bits(own.z),Bits(60.f),0,0,Out(6)});if(OutVal(6))witness.push_back(OutVal(6));
             return host_car_pool.enumerate(LLMPGuestRead,[&](uint32_t h){return B(car_exists,{h});},witness);},
-          [&](uint8_t kind,uint32_t h,WorldEntity& e)->HostRead{
+          [&](uint8_t kind,uint32_t h,WorldEntity& e)->HostRead{const auto verdict=[&]()->HostRead{
           if(kind==WorldPed){
-            if(h==g.ped)return HostRead::LocalPlayer;
+            if(h==g.ped||std::any_of(avatars.begin(),avatars.end(),[&](const auto& a){return a.id&&a.ped==h;}))return HostRead::LocalPlayer;
             const bool vitality=host_ped_vitality_enabled()&&client.host_world_status(now).vitality;
             if(known_ped(h)||B(IS_CHAR_IN_ANY_CAR,{h})||B(0x05801768u,{h})||B(0x37C85316u,{h}))return HostRead::Excluded;
             if(!B(exists,{h}))return HostRead::Unreadable;
@@ -888,6 +888,7 @@ void LLMPNativeFrame(bool trainer_toggle,bool phone_network=false) {
           }
           // The player's own current car must be known to be excluded.
           const uint32_t current=CurrentCar();if(B(IS_CHAR_IN_ANY_CAR,{g.ped})&&!current)return HostRead::Unreadable;
+          if((h==local_car&&driving(own))||std::any_of(avatars.begin(),avatars.end(),[&](const auto& a){return a.id&&a.car==h;}))return HostRead::LocalPlayer;
           if(h==local_car||h==current||known_car(h)||B(0x7A422E14,{h})||B(0x2AAB340A,{h}))return HostRead::Excluded;
           const auto seats=occupancy(h);if(seats==Seats::Unknown)return HostRead::Unreadable;
           e.model=get_car_model(h);if(!e.model)return HostRead::Unreadable;if(!car_id(e.model))return HostRead::Excluded;
@@ -914,7 +915,7 @@ void LLMPNativeFrame(bool trainer_toggle,bool phone_network=false) {
             e.flags=world_host_moving_vehicle;
           }
           read_pose(car_coords,car_heading,h,e);e.vx=e.vy=e.vz=0;return HostRead::Eligible;
-        },[&](uint8_t kind,const EntityPoolCut& c){return (kind==WorldPed?host_ped_pool:host_car_pool).unchanged(LLMPGuestRead,c);});
+        }();if(verdict==HostRead::Excluded){if(kind==WorldPed)read_pose(coords,uint32_t(GET_CHAR_HEADING),h,e);else read_pose(car_coords,car_heading,h,e);if(std::isfinite(e.x)&&std::isfinite(e.y)&&std::isfinite(e.z))e.seen=now;}return verdict;},[&](uint8_t kind,const EntityPoolCut& c){return (kind==WorldPed?host_ped_pool:host_car_pool).unchanged(LLMPGuestRead,c);});
         if(world_damage_enabled()){
           static HostWorldHits host_world_hits;const auto host_state=client.story(now);const auto reports=client.take_world_hits();
           const uint32_t hit_ped=g.ped,hit_player=participation_player;
@@ -948,9 +949,9 @@ void LLMPNativeFrame(bool trainer_toggle,bool phone_network=false) {
         static Clock::time_point host_world_notice{};static HostCut host_world_noted=HostCut::Idle;
         if(result!=host_world_noted||host_world_notice==Clock::time_point{}||now<host_world_notice||now-host_world_notice>=std::chrono::seconds(5)){
           host_world_notice=now;host_world_noted=result;const auto& st=host_world.stats();
-          WarnF("LLMP: host world cut %s (pool %s); live peds=%u vehicles=%u; attempted peds=%u vehicles=%u radius=%.0f; sent seq=%u relay committed=%u confirmed=%d; left pool=%llu withdrawn=%llu renewed=%llu; guest receipts=%zu; passes=%u joined=%u left=%u outside contract=%u\n",
+          WarnF("LLMP: host world cut %s (pool %s); live peds=%u vehicles=%u; attempted peds=%u vehicles=%u radius=%.0f; sent seq=%u relay committed=%u confirmed=%d; left pool=%llu withdrawn=%llu renewed=%llu; guest receipts=%zu; passes=%u joined=%u left=%u outside contract=%u (people %u, vehicles %u)\n",
             host_cut_name(result),pool_failure_name(st.pool),st.live_peds,st.live_cars,st.peds,st.cars,double(st.radius),st.sent_seq,st.relay_committed,int(st.confirmed),
-            (unsigned long long)st.left_pool,(unsigned long long)st.withdrawn,(unsigned long long)st.renewed,client.host_world_receipts(now).size(),st.rounds,st.joined,st.left,st.omitted);
+            (unsigned long long)st.left_pool,(unsigned long long)st.withdrawn,(unsigned long long)st.renewed,client.host_world_receipts(now).size(),st.rounds,st.joined,st.left,st.omitted,st.outside_peds,st.outside_cars);
           for(const auto& g:client.host_world_receipts(now))WarnF("LLMP: guest verified %u of %u eligible host records (cut %u)\n",unsigned(g.applied),unsigned(g.eligible),g.committed);
         }
       }
@@ -1624,13 +1625,15 @@ void LLMPNativeFrame(bool trainer_toggle,bool phone_network=false) {
     // Both features that touch the guest's own world need the same evidence:
     // the host's whole scene around this player, read back in this frame.
     bool host_scene_complete=false;
-    if(guest_population_enabled()||host_car_sync_enabled()){const auto host_state=client.story(now);GuestPopulationProof proof{};proof.own=own;
+    static MirrorRehearsal mirror_rehearsal;
+    if(guest_population_enabled()||host_car_sync_enabled()||ambient_ped_guest){const auto host_state=client.story(now);GuestPopulationProof proof{};proof.own=own;
      proof.guest=ambient_ped_guest&&ambient_vehicle_guest_allowed(parked_allowed&&connected,client.identity(),parked_story);
      proof.playable=guest_cleanup_ready&&participation_ready&&LLMPMiniAccess(false)==MiniAccess::Ready;
      proof.cover=client.host_world_coverage(now);proof.proven=ambient_peds.verified_records();const auto placed_cars=parked_visuals.verified_records();proof.proven.insert(proof.proven.end(),placed_cars.begin(),placed_cars.end());
      for(const auto& r:client.peers)if(host_state.id&&r.id==host_state.id)proof.host_fresh=remote_pose_fresh(r.seen,now);
      if(natives::Find(*g_c,0x62E319C6u)&&natives::Find(*g_c,0x12AA6D71u)){const uint32_t local_player=N(0x62E319C6u,{});Wr32(Out(0),0xffffffffu);N(0x12AA6D71u,{local_player,Out(0)});proof.wanted_clear=OutVal(0)==0;}
-     const bool wanted=guest_population.wanted(proof,now);host_scene_complete=wanted&&guest_population.complete(proof);
+     if(const auto line=mirror_rehearsal.frame(guest_population.verdict(proof),now))WarnF("LLMP mirror rehearsal: %s\n",line->c_str());
+     const bool wanted=(guest_population_enabled()||host_car_sync_enabled())&&guest_population.wanted(proof,now);host_scene_complete=wanted&&guest_population.complete(proof);
      population_frame.want=guest_population_enabled()&&wanted;}
     const auto replica_ped=[&](uint32_t h){return traffic_drivers.uses(h,now,traffic_driver_ops)||traffic_passengers.uses(h,now,traffic_passenger_ops)||ambient_peds.uses(h)||objective_visuals.uses_ped(h)||online_zombie_wave().owns(h)||std::any_of(avatars.begin(),avatars.end(),[&](const auto& a){return uint32_t(a.ped)==h;});};
     const auto replica_car=[&](uint32_t h){return parked_visuals.uses(h)||objective_visuals.uses_vehicle(h)||std::any_of(avatars.begin(),avatars.end(),[&](const auto& a){return uint32_t(a.car)==h;});};

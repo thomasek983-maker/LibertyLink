@@ -35,6 +35,12 @@ int main(){
  natives=false;g.finish(false,now,set);assert(g.thinned()&&calls.size()==2);
  natives=true;g.finish(false,now,set);assert(!g.thinned()&&calls.back()==1.f&&calls.size()==3);
  g.finish(false,now,set);assert(calls.size()==3);
+ // The rehearsal names the obstacle and never thins anything.
+ {MirrorRehearsal r;GuestPopulation v;auto t=now+100s;std::optional<std::string> line;auto run=[&](const GuestPopulationProof& p,int ms){for(int i=0;i<ms;i+=20){t+=20ms;if(auto l=r.frame(v.verdict(p),t))line=l;}};
+  run(ok,5100);assert(line&&line->find("ready 100%")==0&&line->find("mostly")==std::string::npos);line.reset();
+  auto p=ok;p.cover->region.omitted=3;run(p,1000);run(ok,4100);assert(line&&line->find("host left entities out (3)")!=std::string::npos&&line->find("longest gap 1000 ms")!=std::string::npos);line.reset();
+  r={};p=ok;p.proven.erase(p.proven.begin());p.cover->records[0].model=77;run(p,5100);assert(line&&line->find("ready 0%")!=std::string::npos&&line->find("person model 77 at 9 m")!=std::string::npos);
+  r={};line.reset();p=ok;p.host_fresh=false;run(p,5100);assert(line&&line->find("host silent")!=std::string::npos);line.reset();t+=10s;run(ok,4000);assert(!line&&!v.thinned());}
  // Any early return from the frame restores.
  auto frame=[&](bool early){GuestPopulationFrame f{g,set};if(early)return;f.want=true;};
  frame(false);assert(g.thinned());frame(true);assert(!g.thinned()&&calls.back()==1.f);

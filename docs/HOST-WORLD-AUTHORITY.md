@@ -320,6 +320,14 @@ and every AI decision stay local, and nothing is chased or arrested through it.
 
 ## Guest's own population (`LLMP_SYNC_THIN_GUEST_POPULATION=1`)
 
+A free-roam guest always rehearses this decision without touching anything and
+logs `LLMP mirror rehearsal: ready N% of … frames, longest gap … ms; mostly: …`
+every 5 s. Turn the switch on only after a paired run shows a high percentage
+and gaps below 500 ms; otherwise the line says what to fix. `omitted` counts
+what the host has inside the claimed region but does not show. Players, their
+cars and anything beyond the region are not part of it.
+
+
 Off by default in both launchers until its proof is reviewed and seen in the
 game; until then a guest sees the host's people and cars in addition to its own.
 It acts only while every one of these is read in the

@@ -128,6 +128,21 @@ int main(){
   riders=std::vector<SeatRead>{{1,SeatRead::State::Person,77u<<8|1,0x222222u},{2,SeatRead::State::Withheld,0,0}};
   assert(cut()==HostCut::Sent&&sc.seats.size()==4&&sc.seats[2].seat==1&&sc.seats[2].state==host_seat_unknown&&!sc.seats[2].serial&&sc.seats[3].state==host_seat_withheld&&sp.stats().omitted==2);
   riders=std::nullopt;assert(cut()==HostCut::Sent&&sc.seats.size()==2&&sc.seats[1].state==host_seat_unknown&&sc.seats[1].seat==host_seat_all_passengers&&sp.stats().omitted==1);}
+ // 11. Two real players: the partner's body and both players' cars are not left
+ // out, nor is anybody beyond the region. Everybody else inside it is, and an
+ // unread position counts as here. The far car's driver must not hide a near one.
+ {HostWorldPublisher op;FakeClient oc;oc.status=c.status;oc.relay_committed(1);const uint32_t partner=3<<8|1,near_vendor=4<<8|1,far_vendor=5<<8|1,driver=6<<8|1,players_car=7<<8|1,near_car=8<<8|1;
+  std::vector<uint32_t> people{partner,far_vendor,driver},vehicles{players_car,near_car};float driver_at=60;bool lost=false;
+  auto pc=[&](){EntityPoolCut q;q.failure=PoolFailure::None;q.handles=people;return q;};auto cc=[&](){EntityPoolCut q;q.failure=PoolFailure::None;q.handles=vehicles;return q;};
+  auto rd=[&](uint8_t kind,uint32_t h,WorldEntity& e){if(h==partner||h==players_car)return HostRead::LocalPlayer;
+   if(kind==WorldPed){e.x=centre.x+(h==far_vendor?400.f:h==driver?driver_at:20.f);e.y=centre.y;e.z=centre.z;if(!(lost&&h==far_vendor))e.seen=now;return HostRead::Excluded;}
+   e.model=model_hash("futo");e.x=centre.x+driver_at;e.y=centre.y;e.z=centre.z;e.flags=world_host_moving_vehicle;if(op.driver_member(driver))op.driver(h,driver,0x123456u);op.passengers(h,std::vector<SeatRead>{});return HostRead::Eligible;};
+  auto cut=[&](){now+=200ms;assert(op.publish(oc,centre,host_world_all,now,pc,cc,rd,same)==HostCut::Sent);return op.stats().omitted;};
+  assert(cut()==0&&oc.seats.size()==2);
+  driver_at=300;assert(cut()==0&&oc.seats.empty());driver_at=60;
+  people={partner,near_vendor,far_vendor,driver};assert(cut()==1&&op.stats().outside_peds==1&&!op.stats().outside_cars);
+  driver_at=op.stats().radius+8;assert(cut()==1&&oc.seats.size()==2); // named just past the edge, inside the exit margin: hides nobody
+  people={partner,far_vendor,driver};lost=true;assert(cut()==1);}
  // 7. Authority loss resets; mission host never enumerates.
  c.host.active=true;const auto e0=enumerations;assert(step(200ms)==HostCut::Idle&&enumerations==e0);
  std::puts("Publisher: status gating before enumeration, bounded attempts, lost confirmation recovery, stale commit, unknown read, frozen radius PASS");
