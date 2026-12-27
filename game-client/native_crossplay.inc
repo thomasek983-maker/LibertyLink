@@ -960,7 +960,7 @@ void llmp_native_tick() {
     if(n::handler(0x2D432EABu)&&n::handler(0x46803CFAu)){n::invoke(0x2D432EABu,n::Vehicle(h),&p.x,&p.y,&p.z);n::invoke(0x46803CFAu,n::Vehicle(h),&p.h);}
     return p;
   };
-  struct {std::function<bool()> natives;std::function<uint64_t(uint32_t)> scope;std::function<std::optional<uint32_t>(uint32_t)> driver;std::function<uint32_t(uint32_t,uint32_t)> make;std::function<bool(uint32_t)> streaming;std::function<uint32_t(uint32_t,uint32_t)> model;std::function<void(uint32_t)> prepare,drop;} traffic_driver_ops{
+  struct {std::function<bool()> natives;std::function<uint64_t(uint32_t)> scope;std::function<std::optional<uint32_t>(uint32_t)> driver;std::function<uint32_t(uint32_t,uint32_t)> make;std::function<bool(uint32_t)> streaming;std::function<uint32_t(uint32_t,uint32_t)> model;std::function<void(uint32_t)> prepare,drop;std::function<EntityPoolLayout(uint32_t)> proof;} traffic_driver_ops{
     []{for(uint32_t h:{0x2702274Du,0x22457083u,0x46531797u,0x0A3D60CEu,0x37C85316u,0x6A6B4F18u,0x71184DA3u,0x21CC647Fu,0x76247429u,0x2A58578Bu,0x0E3B49BFu,0x67A42263u,0x5FF84497u})if(!n::handler(h))return false;return true;},
     [&](uint32_t h)->uint64_t{const auto car=n::Vehicle(h);if(!n::handler(0x67A42263u)||!n::handler(0x5FF84497u)||!n::DoesVehicleExist(car))return 0;const auto model=n::GetCarModel(car);const auto cut=guest_vehicle_cut();if(!guest_vehicle_allocations.verify(h,model,cut,vehicle_identity_now)||!guest_vehicle_unchanged(cut)){guest_vehicle_allocations.abandon(h);return 0;}const auto at=parked_vehicle_position(h);if(!guest_vehicle_unchanged(cut)){guest_vehicle_allocations.abandon(h);return 0;}return parked_visuals.vehicle_scope(h,model,at);},
     [](uint32_t car)->std::optional<uint32_t>{if(!n::handler(0x22457083u))return std::nullopt;n::Ped d=-1;n::invoke(0x22457083u,n::Vehicle(car),&d);if(d<0)return std::nullopt;return uint32_t(d);},
@@ -973,7 +973,10 @@ void llmp_native_tick() {
     [](uint32_t model){return ordinary_ped_model_allowed(model)&&n::IsModelInCdimage(model)&&n::IsThisModelAPed(model)&&!n::HasModelLoaded(model);},
     [&](uint32_t car,uint32_t h)->uint32_t{const auto ped=n::Ped(h);if(!h||ped==me||ambient_peds.uses(h)||objective_visuals.uses_ped(h)||online_zombie_wave().owns(h)||std::any_of(avatars.begin(),avatars.end(),[&](const auto& a){return uint32_t(a.ped)==h;})||!n::DoesCharExist(ped)||n::invoke<bool>(0x37C85316u,ped)||n::IsCharDead(ped)||!n::IsCharInAnyCar(ped)||uint32_t(n::StoreCarCharIsInNoSave(ped))!=car)return 0;return n::GetCharModel(ped);},
     [](uint32_t ped){n::SetBlockingOfNonTemporaryEvents(n::Ped(ped),true);n::SetCharInvincible(n::Ped(ped),true);},
-    [](uint32_t ped){n::Ped p=n::Ped(ped);n::DeleteChar(p);}};
+    [](uint32_t ped){n::Ped p=n::Ped(ped);n::DeleteChar(p);},
+      [&](uint32_t ped)->EntityPoolLayout{
+      EntityPoolReader pool{windows_entity_pools().peds};const auto has=[](uint32_t h){return n::DoesCharExist(n::Ped(h));};const auto cut=driver_birth_cut(pool,windows_guest_read,has,uint32_t(me));
+      if(!cut.complete()||!cut.contains(ped)||!has(ped)||!pool.unchanged(windows_guest_read,cut))return {};return EntityPoolReader::identity(cut);}};
   // Never ask who sits in a free seat: that native answers with garbage.
   TrafficPassengerOps traffic_passenger_ops{traffic_driver_ops,
     [](uint32_t car,uint8_t seat)->std::optional<uint32_t>{
@@ -986,7 +989,10 @@ void llmp_native_tick() {
       n::RequestModel(model);if(!n::HasModelLoaded(model))return 0;
       EntityPoolReader pool{windows_entity_pools().peds};const auto has=[](uint32_t h){return n::DoesCharExist(n::Ped(h));};const auto before=driver_birth_cut(pool,windows_guest_read,has,uint32_t(me));if(!before.complete())return 0;
       n::Ped d=-1;n::invoke(0x442B1C1Du,n::Vehicle(car),n::kPedTypeCivMale,model,uint32_t(seat-1),&d);n::MarkModelAsNoLongerNeeded(model);if(!d)return 0;
-      const auto after=driver_birth_cut(pool,windows_guest_read,has,uint32_t(me));return driver_birth_matches(before,after,uint32_t(d))?uint32_t(d):0xffffffffu;}};
+      const auto after=driver_birth_cut(pool,windows_guest_read,has,uint32_t(me));return driver_birth_matches(before,after,uint32_t(d))?uint32_t(d):0xffffffffu;},
+      [&](uint32_t ped)->EntityPoolLayout{
+      EntityPoolReader pool{windows_entity_pools().peds};const auto has=[](uint32_t h){return n::DoesCharExist(n::Ped(h));};const auto cut=driver_birth_cut(pool,windows_guest_read,has,uint32_t(me));
+      if(!cut.complete()||!cut.contains(ped)||!has(ped)||!pool.unchanged(windows_guest_read,cut))return {};return EntityPoolReader::identity(cut);}};
   static bool local_driver_natives=false;
   static Clock::time_point last_local_driver_probe{};
   const auto driver_probe_now=Clock::now();

@@ -5,12 +5,13 @@
 #include <cstdio>
 #include <map>
 using namespace llmp_native;using namespace std::chrono_literals;
-struct Game {std::map<uint32_t,uint32_t> seats;std::map<uint32_t,uint64_t> scopes;std::map<uint32_t,uint32_t> models;std::map<uint32_t,bool> actual_owned;bool ready=true,readable=true,misplace=false;uint32_t next=100;unsigned made=0,prepared=0,dropped=0,foreign_dropped=0;
+struct Game {std::map<uint32_t,uint32_t> seats;std::map<uint32_t,uint64_t> scopes;std::map<uint32_t,uint32_t> models;std::map<uint32_t,bool> actual_owned;bool ready=true,readable=true,misplace=false;EntityPoolLayout pool{1,2,3,4,5};uint32_t next=100;unsigned made=0,prepared=0,dropped=0,foreign_dropped=0;
  bool natives()const{return ready;}uint64_t scope(uint32_t car)const{auto i=scopes.find(car);return i==scopes.end()?0:i->second;}
  std::optional<uint32_t> driver(uint32_t car)const{if(!readable)return std::nullopt;auto i=seats.find(car);return i==seats.end()?0:i->second;}
  bool loaded=true;bool streaming(uint32_t)const{return !loaded;}
  uint32_t make(uint32_t car,uint32_t model){if(!loaded)return 0;++made;uint32_t h=++next;actual_owned[h]=true;models[h]=model;if(!misplace)seats[car]=h;return h;}
- uint32_t model(uint32_t car,uint32_t h)const{auto i=models.find(h);auto p=actual_owned.find(h);return i!=models.end()&&p!=actual_owned.end()&&p->second&&driver(car)==h?i->second:0;}
+ uint32_t model(uint32_t car,uint32_t h)const{auto i=models.find(h);auto p=actual_owned.find(h);return i!=models.end()&&p!=actual_owned.end()&&driver(car)==h?i->second:0;}
+ EntityPoolLayout proof(uint32_t h)const{return models.count(h)?pool:EntityPoolLayout{};}
  void prepare(uint32_t h){assert(actual_owned.at(h));++prepared;}
  void drop(uint32_t h){++dropped;if(!actual_owned.at(h))++foreign_dropped;actual_owned.erase(h);models.erase(h);for(auto& i:seats)if(i.second==h)i.second=0;}
 };
@@ -38,4 +39,6 @@ int main(){TrafficDrivers d;Game g;auto t=Clock::now();g.scopes={{1,10001},{2,10
   const auto a=g.seats[7];assert(a&&g.models[a]==0x123456);x.seat(7,std::nullopt,now+20ms,g);assert(g.seats[7]==a);
   const auto drops=g.dropped;x.seat(7,HostSeat{7007,6,0x654321,0},now+30ms,g);assert(g.dropped==drops+1);g.seats[7]=0;x.seat(7,HostSeat{7007,6,0x654321,0},now+40ms,g);
   const auto b=g.seats[7];assert(b&&b!=a&&g.models[b]==0x654321);x.seat(7,HostSeat{7007,0,0,0},now+50ms,g);assert(g.dropped==drops+2&&!x.count());}
+ {TrafficDrivers recycled;Game scenario;scenario.scopes[8]=8008;const HostSeat person{8008,1,0x123456,0};recycled.seat(8,person,t,scenario);const auto ped=scenario.seats[8];assert(ped);scenario.actual_owned[ped]=false;scenario.pool.objects++;/* actual engine still reports same model, handle, seat */ recycled.seat(8,HostSeat{8008,0,0,0},t+10ms,scenario);assert(!scenario.foreign_dropped&&scenario.models.count(ped));}
+ {TrafficDrivers uncertain;Game scenario;scenario.scopes[8]=8008;scenario.scopes[9]=9009;scenario.pool={};uncertain.seat(8,HostSeat{8008,1,0x123456,0},t,scenario);assert(scenario.made==1&&!scenario.prepared);scenario.seats.clear();scenario.pool={1,2,3,4,5};uncertain.seat(8,HostSeat{8008,1,0x123456,0},t+3s,scenario);assert(scenario.made==1);uncertain.seat(9,HostSeat{9009,1,0x123456,0},t+3s,scenario);assert(scenario.made==2&&scenario.prepared==1);}
  std::puts("traffic driver scope/seat/model continuity, recovery, abandonment, safe drop PASS");}

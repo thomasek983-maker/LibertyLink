@@ -5,11 +5,12 @@
 #include <cstdio>
 #include <map>
 using namespace llmp_native;using namespace std::chrono_literals;using St=SeatRead::State;
-struct Game{std::map<uint32_t,uint64_t> scopes;std::map<std::pair<uint32_t,uint8_t>,uint32_t> seats;std::map<uint32_t,uint32_t> people;bool readable=true,loaded=true,misplace=false;uint32_t next=100;unsigned made=0,prepared=0,dropped=0;
+struct Game{std::map<uint32_t,uint64_t> scopes;std::map<std::pair<uint32_t,uint8_t>,uint32_t> seats;std::map<uint32_t,uint32_t> people;bool readable=true,loaded=true,misplace=false;EntityPoolLayout pool{1,2,3,4,5};uint32_t next=100;unsigned made=0,prepared=0,dropped=0;
  bool natives(){return true;}uint64_t scope(uint32_t c){return scopes.count(c)?scopes[c]:0;}bool streaming(uint32_t){return !loaded;}
  std::optional<uint32_t> occupant(uint32_t c,uint8_t s){if(!readable)return std::nullopt;const auto i=seats.find({c,s});return i==seats.end()?0:i->second;}
  uint32_t model(uint32_t c,uint32_t p){for(const auto& s:seats)if(s.first.first==c&&s.second==p)return people.count(p)?people[p]:0;return 0;}
  uint32_t make(uint32_t c,uint8_t s,uint32_t m){if(!loaded)return 0;++made;people[++next]=m;if(!misplace)seats[{c,s}]=next;return next;}
+ EntityPoolLayout proof(uint32_t ped){return people.count(ped)?pool:EntityPoolLayout{};}
  void prepare(uint32_t){++prepared;}void drop(uint32_t p){++dropped;people.erase(p);for(auto& s:seats)if(s.second==p)s.second=0;}};
 static std::pair<uint32_t,uint8_t> at(uint32_t c,uint8_t s){return {c,s};}
 int main(){
@@ -52,5 +53,10 @@ int main(){
  // Bounded over all vehicles; leaving cleans exactly our own.
  TrafficPassengers many;many.limit=5;g.seats.clear();for(uint32_t c=10;c<20;++c){g.scopes[c]=c;for(uint8_t s=1;s<=3;++s)many.seat(c,s,HostSeat{c,c*10+s,0x40000,s,0},t+30s,g);}assert(many.count()==5);
  {const auto n=g.dropped;many.leave(10,t+30010ms,g);assert(g.dropped==n+3&&many.count()==2);}
+ // The raw slot can repeat across a pool replacement. The old witness may
+ // not delete or classify a foreign person even at the same car/seat/model.
+ {TrafficPassengers recycled;Game scenario;scenario.scopes[1]=1001;recycled.seat(1,1,a,t,scenario);const auto ped=scenario.seats[at(1,1)];assert(ped);scenario.pool.objects++;recycled.seat(1,1,nobody,t+10ms,scenario);assert(scenario.people.count(ped)&&scenario.dropped==0&&!recycled.uses(ped,t+20ms,scenario));recycled.seat(1,1,a,t+3s,scenario);assert(scenario.made==1);}
+ {TrafficPassengers uncertain;Game scenario;scenario.scopes[1]=1001;uncertain.seat(1,1,a,t,scenario);const auto ped=scenario.seats[at(1,1)];scenario.pool={};uncertain.leave(1,t+10ms,scenario);assert(scenario.people.count(ped)&&!scenario.dropped);}
+ {TrafficPassengers uncertain;Game scenario;scenario.scopes[1]=1001;scenario.pool={};uncertain.seat(1,1,a,t,scenario);assert(scenario.made==1&&!scenario.prepared);scenario.seats.clear();scenario.pool={1,2,3,4,5};uncertain.seat(1,1,a,t+3s,scenario);assert(scenario.made==1);scenario.scopes[2]=1002;uncertain.seat(2,1,a2,t+3s,scenario);assert(scenario.made==2&&scenario.prepared==1);}
  std::puts("traffic passengers: full seat read, states, exact person, unknown kept, foreign untouched, bounded PASS");
 }
