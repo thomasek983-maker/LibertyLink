@@ -3266,7 +3266,7 @@ class Client {
  WorldChunkWindow snapshot_window;Clock::time_point parked_appearance_cap_seen{};bool parked_appearance_cap_batch=false;
  HostStoryState host_story{};StorySampleQueue story_samples_{};RelayIncarnation relay_incarnation_{};
  HostWorldObservation host_world_{};uint32_t host_world_request_=0,host_world_upload_seq_=0;Clock::time_point host_world_polled_{},host_world_uploaded_{};
- Pose held_pose_{std::nanf(""),0,0,0};Clock::time_point vehicle_identity_{},vehicle_identity_asked_{};uint32_t relay_features_=0;
+ bool holding_=false,lease_pending_=false,held_pose_barrier_valid_=false;uint32_t lease_seq_=0,held_pose_barrier_=0;Clock::time_point lease_sent_{},lease_ack_{};Clock::time_point vehicle_identity_{},vehicle_identity_asked_{};uint32_t relay_features_=0;
  HostWorldReceipts host_world_receipts_{};Clock::time_point host_world_acked_{};uint32_t host_world_ack_seq_=0;
  std::array<HostCarClaim,8> host_cars_{};uint32_t host_car_seq_=0;
  HostCarReturnCaps return_caps_{};uint32_t return_nonce_=0;Clock::time_point return_asked_{};HostCarClaim return_out_{};
@@ -3719,6 +3719,7 @@ class Client {
    close_socket(fd);fd=invalid;
   }
   chat_.reset();social_.reset();
+  holding_=lease_pending_=held_pose_barrier_valid_=false;lease_seq_=held_pose_barrier_=0;lease_sent_=lease_ack_={};
   kicked_=false;kick_pending_={};kick_confirmed_={};kick_sent_=kick_confirmed_at_={};kick_sequence_=0;
   world_hits_.clear();world_hit_receipt_.reset();own=0;seq=ack_seq=world_seq=story_seq=0;sent=attempt=ack=world_sent=nickname_sent=mission_sent=waypoint_sent=environment_sent=environment_requested={};host_environment={};environment_seq=0;environment_nonce_=0;environment_published=false;observed_wanted={};wanted_seq=0;wanted_sent={};wanted_published=false;modules_={};modules_seq=0;modules_sent={};cargo_handle_=cargo_model_=cargo_generation_=cargo_sent_seq_=0;cargo_announced_=false;taxi_generation_.reset();taxi_sent_seq_=0;human_previous_={};human_sent_seq_=0;acl_={};acl_write_={};acl_seq=0;acl_sent={};host_story={};story_samples_={};relay_incarnation_={};host_world_={};host_world_regions_={};host_seat_rosters_={};host_seats_out_.clear();vehicle_identity_={};vehicle_identity_asked_={};relay_features_=0;crimes_.clear();crime_receipt_.reset();host_world_receipts_={};host_world_acked_={};host_world_ack_seq_=0;host_cars_={};reset_car_return_scope();snapshot_batch_.clear();complete_snapshots_={};host_world_bindings_={};host_world_request_=host_world_upload_seq_=0;host_world_polled_=host_world_uploaded_={};host_mission_candidate={};result_candidate_witness={};mission_seq=0;host_mission_cue={};cue_seq=0;cue_sent={};host_waypoint={};waypoint_age_request={};waypoint_seq=0;host_route={};route_age_request={};route_seq=0;route_sent={};host_coordinates={};coordinate_age_request={};coordinate_seq=0;coordinate_sent={};host_checkpoints={};checkpoint_age_request={};checkpoint_seq=0;checkpoint_sent={};host_result={};result_sent={};verified_result_epoch_sent_=verified_result_seq_sent_=0;host_actors={};actor_age_request={};actors_sent={};actors_seq=0;reset_hits();host_scene_camera={};scene_camera_age_request={};scene_camera_seq=0;scene_camera_sent={};peers={};world_map.clear();snapshot_window={};parked_appearance_cap_seen={};parked_appearance_cap_batch=false;world_entities.clear();local_tracks.clear();local_entity_sequence=1;acknowledged={};acknowledged_at=seat_revoked_at={};history={};rtt=-1;
  }
@@ -3743,7 +3744,7 @@ class Client {
   try {std::random_device r;own=(uint64_t(r())<<32)|r();}catch(...){close_socket(s);return false;}if(!own)own=1;
   fd=s;return true;
  }
- bool connected(Clock::time_point now)const{return ack!=Clock::time_point{}&&now-ack<std::chrono::seconds(3);}
+ bool connected(Clock::time_point now)const{const auto last=std::max(ack,lease_ack_);return last!=Clock::time_point{}&&now>=last&&now-last<std::chrono::seconds(3);}
  // False: behave as a client from before LLV2 (compatibility tests).
  bool negotiate_extensions=true;
  // The negotiated pose format remains valid for this connection/incarnation.
@@ -3992,20 +3993,23 @@ public:
   }
   world_sent=now;
  }
- // The game is running but not playing: pause menu or cutscene. Holds a live
- // session at the last real position and passes on the mission state read just
- // now, so the host does not vanish and its attempt keeps its epoch. Nothing
- // observed about bodies, people, vehicles or objectives is sent; their own
- // short lifetimes end as before. Never opens or reopens a connection.
+ // Held membership is distinct from a real position or seat observation.
+ // Older relays ignore this packet and expire the session; no fake pose fallback.
  void keep_alive(std::optional<bool> mission,uint8_t candidate,Clock::time_point now){
-  if(fd==invalid||!own||!connected(now)||!valid(held_pose_))return;
-  observe_mission_participation(false,now);tick(held_pose_,now);
+  if(fd==invalid||!own||!connected(now))return;
+  observe_mission_participation(false,now);if(!holding_){held_pose_barrier_valid_=true;held_pose_barrier_=seq;acknowledged_at=seat_revoked_at={};}holding_=true;
+  const auto inc=relay_incarnation_.value();
+  if(inc&&(lease_sent_==Clock::time_point{}||now-lease_sent_>=std::chrono::milliseconds(250))){
+   std::array<uint8_t,32> b{};std::memcpy(b.data(),"LLN3KU00",8);put64(b.data()+8,own);put64(b.data()+16,inc);actor_put32(b.data()+24,seq);if(++lease_seq_==0)++lease_seq_;actor_put32(b.data()+28,lease_seq_);
+   lease_pending_=send(fd,reinterpret_cast<const char*>(b.data()),static_cast<int>(b.size()),0)==static_cast<int>(b.size());lease_sent_=now;
+  }
+  tick({std::nanf(""),0,0,0},now);
   if(mission){send_story_sample(*mission,now);send_mission_candidate(*mission?candidate:0,now);}
  }
  void tick(Pose p,Clock::time_point now=Clock::now(),const char* host=nullptr,unsigned explicit_port=0){
   using namespace std::chrono;
   if(kicked_)return;
-  if(valid(p))held_pose_=p;
+  if(valid(p)){holding_=lease_pending_=false;lease_sent_={};}
   chat_.expire(now);social_.expire(now);
   restrict_mission_actor_candidate(host_actors,story(now),host_mission_candidate,now);
   for(auto& q:peers)if(q.id&&now-q.seen>seconds(3))q={};
@@ -4019,6 +4023,7 @@ public:
    const bool named=vehicle_identity_ready(now);std::array<uint8_t,identified_pose_size> b{};std::copy(legacy.begin(),legacy.end(),b.begin());
    if(named){std::memcpy(b.data(),"LLN3UP01",8);host_world_put32(b.data()+legacy.size(),p.car?p.vehicle:0);}
    (void)send(fd,reinterpret_cast<const char*>(b.data()),static_cast<int>(named?b.size():legacy.size()),0);sent=now;}
+  if(!holding_){
   // Only an acknowledged LLN3 gameplay identity may negotiate chat. This
   // is the same connected UDP socket, never a second endpoint or recipient.
   if(own&&connected(now))social_.observe(own);
@@ -4037,7 +4042,12 @@ public:
   if(return_disposition_.seq&&now>=return_disposition_at_&&now-return_disposition_at_<=seconds(1)&&now-return_ack_sent_>=milliseconds(150)&&return_binding_.state==host_car_bound)send_return_ack(return_disposition_,now);
   if(modules_sent==Clock::time_point{}||now-modules_sent>=milliseconds(500))send_module(ModuleCommand::Poll,now);
   if(acl_sent==Clock::time_point{}||now-acl_sent>=milliseconds(500))send_acl(ACLCommand::Poll,now);
+  }
   for(int i=0;i<32;++i){std::array<uint8_t,1200> data{};auto n=recv(fd,reinterpret_cast<char*>(data.data()),static_cast<int>(data.size()),0);if(n<0)break;
+   if(n==32&&!std::memcmp(data.data(),"LLN3KD00",8)){
+    if(holding_&&lease_pending_&&get64(data.data()+8)==own&&get64(data.data()+16)==relay_incarnation_.value()&&actor_get32(data.data()+24)==seq&&actor_get32(data.data()+28)==lease_seq_&&now>=lease_sent_&&now-lease_sent_<seconds(3)){lease_ack_=lease_sent_;lease_pending_=false;}
+    continue;
+   }
    if(n>=4&&!std::memcmp(data.data(),"LLC1",4)){if(connected(now)){if(n>=6&&data[5]>=8&&data[5]<=13){if(chat_ready(now))social_.accept(data.data(),size_t(n),now);}else chat_.accept(data.data(),size_t(n),own,now);}continue;}
    if(n>=static_cast<decltype(n)>(host_world_binding_size)&&!std::memcmp(data.data(),"LLW2SN00",8)){
     HostWorldBinding v{};if(connected(now)&&parse_host_world_binding(data.data(),size_t(n),own,v)){v.seen=now;host_world_bindings_[v.snapshot%host_world_bindings_.size()]=std::move(v);}continue;
@@ -4210,7 +4220,7 @@ public:
    const bool named=n==static_cast<decltype(n)>(identified_pose_size)&&!std::memcmp(data.data(),"LLN3DN01",8);
    if(!named&&n!=static_cast<decltype(n)>(Packet{}.size()))continue;Packet b{};std::copy_n(data.begin(),b.size(),b.begin());if((!named&&std::memcmp(b.data(),"LLN3DN00",8)!=0)||!id(b)||!wire_valid(pose(b),id(b)))continue;
    const uint32_t vehicle=named?host_world_u32(data.data()+Packet{}.size()):0;
-   if(id(b)==own){auto q=get32(b,16);const auto next=pose(b);if(int32_t(q-seq)<=0&&(ack==Clock::time_point{}||int32_t(q-ack_seq)>0)){ack=now;ack_seq=q;acknowledged=next;acknowledged_at=now;seat_revoked_at={};const auto& stamp=history[q%history.size()];if(stamp.seq==q&&stamp.at!=Clock::time_point{})rtt=static_cast<int>(duration_cast<milliseconds>(now-stamp.at).count());}else if(ack!=Clock::time_point{}&&q==ack_seq&&passenger_revocation(acknowledged,next)){acknowledged=next;seat_revoked_at=now;}continue;}
+   if(id(b)==own){auto q=get32(b,16);if(holding_||(held_pose_barrier_valid_&&int32_t(q-held_pose_barrier_)<=0))continue;const auto next=pose(b);if(int32_t(q-seq)<=0&&(ack==Clock::time_point{}||int32_t(q-ack_seq)>0)){ack=now;ack_seq=q;held_pose_barrier_valid_=false;acknowledged=next;acknowledged_at=now;seat_revoked_at={};const auto& stamp=history[q%history.size()];if(stamp.seq==q&&stamp.at!=Clock::time_point{})rtt=static_cast<int>(duration_cast<milliseconds>(now-stamp.at).count());}else if(ack!=Clock::time_point{}&&q==ack_seq&&passenger_revocation(acknowledged,next)){acknowledged=next;seat_revoked_at=now;}continue;}
    if(kick_confirmed(id(b),now))continue;
    Remote* q=nullptr;for(auto& x:peers)if(x.id==id(b)){q=&x;break;}if(!q)for(auto& x:peers)if(!x.id){q=&x;break;}if(!q)continue;
    auto nseq=get32(b,16);auto next=pose(b);if(next.car)next.vehicle=vehicle;

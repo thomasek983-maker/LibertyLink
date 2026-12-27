@@ -36,14 +36,17 @@ played or the pause menu was open. After three seconds the relay dropped the
 player: the host vanished, the story got a new epoch and the shared world ended.
 Mission cutscenes are much longer than that.
 
-`Client::keep_alive` now holds an already connected session at the last real
-position. It sends the mission flag read in that very frame and the candidate
-the script hook still reports, so a mission that really ends or restarts inside
-a cutscene is passed on. If the flag cannot be read, nothing is claimed and the
-host's authority expires as before. No body, people, vehicles, seats, objectives,
-camera or environment are sent; each ends after its own short lifetime, the body
-is marked stale by the relay, and hits and pickups are refused. It never opens
-or reopens a connection.
+`Client::keep_alive` now sends an independent, existing-member lease, not an
+LLN3 gameplay pose. The relay retires current body/seat/motion evidence without
+inventing an on-foot pose. Other peers receive no fresh held pose. The current
+host can still report the native mission flag and candidate observed in that
+frame; unknown flags claim nothing. A real newer gameplay pose resumes the
+session. No held peer can claim a new host role or renew actions, world entities,
+checkpoint progress or vehicle/seat proof. A relay that does not understand
+this lease simply expires the session; there is no stale pose fallback.
+The lease reserves the registered peer/body ID, not a live entity. Gameplay
+proofs and modes may expire or retire during the pause. It never opens or
+reopens a connection.
 
 Mac calls it in both states; Windows never stopped during cutscenes and calls it
 in the pause menu, which only helps if the engine still runs main's WAIT there –

@@ -30,7 +30,7 @@ Sdílený svět je teď zapnutý sám u obou hráčů. Nic se nepíše do soubor
    Cokoli jiného si opište: říká, co chybí.
 4. Každý ujede asi 1 km v autě, které si sám vybere. Druhý sleduje, jestli
    auto jede plynule, jestli v něm řidič sedí a jestli z něj vystoupí.
-5. Hru nepřepínejte na pozadí. Na Macu spojení vydrží i pauzu a filmovou scénu (hráč v nich jen stojí);
+5. Hru nepřepínejte na pozadí. Na Macu může spojení vydržet i pauzu a filmovou scénu (bez nové herní polohy a důkazu sedadla);
    na Windows to u pauzy není ověřené. Když se hra odpojí, po návratu se připojí sama.
 6. Pošlete logy z obou her. Každých 15 s je v nich řádek `LLMP shared world`.
    U připojeného hráče (guest, nikoli hostitele) je navíc po 5 s souvislého měření
