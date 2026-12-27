@@ -2086,8 +2086,8 @@ void llmp_native_tick() {
         // A target's own health is only a gauge; the host's says who lives.
         n::SetCharCollision(h,true);n::SetCharInvincible(h,false);uint32_t gauge=0xffffffffu;n::invoke(0x4B6C2256u,h,&gauge);
         guest_world_hits.placed(e.id,h,e.model,gauge,now,[&]{forget_world_hit(h);},[&](uint32_t health){n::SetCharHealth(h,health);});
-      }else if(placed&&ambient_ped_motion_safe&&n::handler(0x4B6C2256u)&&n::handler(0x575E2880u)){
-        if(world_damage_enabled()){n::SetCharCollision(h,false);n::SetCharInvincible(h,true);}
+      }else if(world_damage_enabled()){n::SetCharCollision(h,false);n::SetCharInvincible(h,true);}
+      if(placed&&ambient_ped_motion_safe&&!world_targets&&n::handler(0x4B6C2256u)&&n::handler(0x575E2880u)){
         witness.health(e.id,client.host_ped_health(e.id,e.model,now),now,[&](){return witness.matches(read_guest_ped(h,e.model),now);},
           [&](){uint32_t health=0xffffffffu;n::invoke(0x4B6C2256u,h,&health);return health;},[&](uint32_t health){n::SetCharHealth(h,health);});
       }

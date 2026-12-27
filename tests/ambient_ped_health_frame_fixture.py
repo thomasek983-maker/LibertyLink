@@ -8,7 +8,7 @@ def braces(text,start):
   d+=(text[j]=='{')-(text[j]=='}');j+=1
  return text[start:j]
 for mac,path in ((True,'game-adapters/liberty-pro-max/llmp_native_frame.inc'),(False,'game-client/native_crossplay.inc')):
- s=(root/path).read_text();i=s.index('const auto guest_ped_proof=');j=s.index('ambient_peds.tick',i);proof=s[i:j];k=s.index('if(placed&&ambient_ped_motion_safe',j);health=braces(s,k);k=s.index('[&](uint32_t h,uint32_t model,AmbientPedWitness& witness,bool suspend)->AmbientPedRetirement',k);release=braces(s,k)
+ s=(root/path).read_text();i=s.index('const auto guest_ped_proof=');j=s.index('ambient_peds.tick',i);proof=s[i:s.index('static GuestWorldHits',i)];k=s.index('if(placed&&ambient_ped_motion_safe',j);health=braces(s,k);k=s.index('[&](uint32_t h,uint32_t model,AmbientPedWitness& witness,bool suspend)->AmbientPedRetirement',k);release=braces(s,k)
  common=r'''
 #include "llmp_native_net.h"
 #include <cassert>
@@ -44,7 +44,7 @@ void invoke(uint32_t,uint32_t,float* x,float* y,float* z){*x=game.at.x;*y=game.a
 int main(){auto now=Clock::now();auto guest_ped_read_ready=[](){return game.ready;};auto guest_ped_active_ready=[](){return game.active&&game.ready;};auto guest_ped_cut=[](){return game.ready?game.cut:EntityPoolCut{};};
  game.cut.failure=PoolFailure::None;game.cut.pool=0x10000;game.cut.objects=0x20000;game.cut.flags=0x30000;game.cut.entry=0x100;game.cut.count=8;game.cut.handles={0x101,0x201};
 '''+proof+r'''
- const uint32_t h=game.handle;WorldEntity e{};e.id=100;e.model=game.model;e.x=game.at.x;e.y=game.at.y;e.z=game.at.z;bool placed=true,ambient_ped_motion_safe=true;
+ const uint32_t h=game.handle;WorldEntity e{};e.id=100;e.model=game.model;e.x=game.at.x;e.y=game.at.y;e.z=game.at.z;bool placed=true,ambient_ped_motion_safe=true;const bool world_targets=false;
  auto before=game.cut;before.handles.pop_back();AmbientPedWitness witness;
  auto allocate=[&](){witness={};return witness.allocate(e.id,before,game.cut,read_guest_ped(h,e.model),game.at,now);};
  auto apply=[&](){'''+health+r'''};auto release='''+release+r''';

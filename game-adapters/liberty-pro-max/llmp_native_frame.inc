@@ -1425,8 +1425,8 @@ void LLMPNativeFrame(bool trainer_toggle,bool phone_network=false) {
           // A target's own health is only a gauge; the host's says who lives.
           N(collision,{h,1});N(SET_CHAR_INVINCIBLE,{h,0});Wr32(Out(5),0xffffffffu);N(0x4B6C2256u,{h,Out(5)});
           guest_world_hits.placed(e.id,h,e.model,OutVal(5),now,[&]{forget_world_hit(h);},[&](uint32_t health){N(0x575E2880u,{h,health});});
-        }else if(placed&&ambient_ped_motion_safe&&natives::Find(*g_c,0x4B6C2256u)&&natives::Find(*g_c,0x575E2880u)){
-          if(world_damage_enabled()){N(collision,{h,0});N(SET_CHAR_INVINCIBLE,{h,1});}
+        }else if(world_damage_enabled()){N(collision,{h,0});N(SET_CHAR_INVINCIBLE,{h,1});}
+        if(placed&&ambient_ped_motion_safe&&!world_targets&&natives::Find(*g_c,0x4B6C2256u)&&natives::Find(*g_c,0x575E2880u)){
           witness.health(e.id,client.host_ped_health(e.id,e.model,now),now,[&](){return witness.matches(read_guest_ped(h,e.model),now);},
             [&](){Wr32(Out(5),0xffffffffu);N(0x4B6C2256u,{h,Out(5)});return OutVal(5);},[&](uint32_t health){N(0x575E2880u,{h,health});});
         }

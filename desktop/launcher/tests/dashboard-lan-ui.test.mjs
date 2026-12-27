@@ -87,15 +87,25 @@ test("integrated dashboard uses only explicit native LAN Play/Install and never 
     await waitFor(()=>w.document.body.textContent.includes("CURRENT · VERIFIED"));
     button("Servers").click();
     (await waitFor(()=>w.document.querySelector(".server-row"))).click();
+    const worldToggle=()=>w.document.querySelector('button[aria-label="Shared world (test)"]');
+    assert.equal((await waitFor(worldToggle)).getAttribute("aria-pressed"),"true","default remains enabled");
+    worldToggle().click();
+    await waitFor(()=>worldToggle()?.getAttribute("aria-pressed")==="false");
+    button("Settings").click();
+    assert.equal((await waitFor(worldToggle)).getAttribute("aria-pressed"),"false","same preference in Settings");
+    button("Servers").click();
+    assert.equal((await waitFor(worldToggle)).getAttribute("aria-pressed"),"false","saved choice survives page return");
+    await waitFor(()=>calls.some(x=>x.name==="save_settings" && x.args.settings.sharedWorldTest===false));
     const play=await waitFor(()=>button("PLAY / JOIN LAN")&&!button("PLAY / JOIN LAN").disabled&&button("PLAY / JOIN LAN"));
     assert.ok(!calls.some(x=>x.name==="lan_play"),"selection is not a launch");
     assert.equal(play.disabled,false);
     play.click();
     await waitFor(()=>calls.some(x=>x.name==="lan_play"));
     assert.deepEqual(calls.find(x=>x.name==="lan_play").args,
-      {gamePath:"C:\\Games\\GTAIV",host:"192.168.10.3",port:27890,nickname:"Player",bindIp:"192.168.10.2",language:"en",sharedWorld:true});
+      {gamePath:"C:\\Games\\GTAIV",host:"192.168.10.3",port:27890,nickname:"Player",bindIp:"192.168.10.2",language:"en",sharedWorld:false});
     await waitFor(()=>button("GAME STARTING / ACTIVE"));
     assert.equal(button("GAME STARTING / ACTIVE").disabled,true);
+    assert.equal(worldToggle().disabled,true,"active launch locks the next-start preference");
     assert.ok(!calls.some(x=>x.name==="connect_server"));
   } finally {
     w.close();

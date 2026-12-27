@@ -42,7 +42,7 @@ settings = section("private var settingsPage:", "private func unavailableNote(")
 for page in ("gameSetup", "community", "diagnostics", "keybinds"):
     assert "." + page in settings
 assert "model.autoResumeStory" in settings and "reducedMotion" in settings
-assert "$model.sharedWorldTest" in settings
+assert "sharedWorldControl" in settings
 # Both launchers must turn on exactly the same shared world.
 mac_world = set(re.findall(r'"(LLMP_SYNC_[A-Z_]+)"', re.search(r"static let launcherSharedWorldSwitches = \[(.*?)\]", (root / "desktop/macos/MacSaveProtection.swift").read_text(encoding="utf-8"), re.S).group(1)))
 win_world = set(re.findall(r"(LLMP_SYNC_[A-Z_]+)=1", re.search(r'SharedWorldSwitches = "(.*?)";', (root / "desktop/windows/GameInstall.cs").read_text(encoding="utf-8")).group(1)))
@@ -142,3 +142,32 @@ assert 'on the next game launch' in ui and 'ASCII transliteration' in ui
 assert play.index('let launchLanguage = MacLanguagePreference.current()') < play.index('playTask = Task')
 assert play.index('env = MacLanguagePreference.gameEnvironment(env, language: launchLanguage)') < play.index('p.environment = env') < play.index('try p.run()')
 assert 'env["LLMP_UI_LANGUAGE"] = UserDefaults.standard.string' not in installer
+
+# Shared-world QA choice appears before LAN Join and in Settings, using the
+# same persisted preference and snapshot as the existing launch path.
+world_control = section("private var sharedWorldControl:", "private var directFields:")
+assert "$model.sharedWorldTest" in world_control and "F10" in world_control
+assert ".disabled(model.busy || model.gameRunning)" in world_control
+assert "Local people and traffic may remain" in world_control
+quick_connect = section("private var directFields:", "private var hostCard:")
+assert quick_connect.index("sharedWorldControl") < quick_connect.index("Button { model.play() }")
+settings = section("private var settingsPage:", "private func unavailableNote")
+assert "sharedWorldControl" in settings
+assert 'UserDefaults.standard.object(forKey: "sharedWorldTest") as? Bool ?? true' in installer
+assert "launchSharedWorld = sharedWorldTest" in play
+assert "launcherSharedWorldEnvironment(env, offline: offline, enabled: launchSharedWorld)" in play
+
+# Modern Windows dashboard uses the exact same control on both pages;
+# launch IPC carries the stored preference unchanged.
+windows_ui = (root / "desktop/launcher/src/App.tsx").read_text(encoding="utf-8")
+windows_world = windows_ui.split("const sharedWorldControl =",1)[1].split("const canLaunchLan",1)[0]
+assert 'value={settings.sharedWorldTest !== false}' in windows_world
+assert 'patch({ sharedWorldTest: value })' in windows_world
+assert 'disabled={!!busy || nativeGameActive}' in windows_world
+assert 'Local people and traffic may remain' in windows_world
+windows_quick = windows_ui.split('title={tr("QUICK CONNECT","RYCHLÉ PŘIPOJENÍ")}',1)[1].split('serverStatus.running &&',1)[0]
+assert windows_quick.index('{sharedWorldControl}') < windows_quick.index('onClick={() => void launchLan()}')
+windows_settings = windows_ui.split('{page === "settings"',1)[1]
+assert '{sharedWorldControl}' in windows_settings
+assert 'sharedWorldTest: true' in windows_ui
+assert 'sharedWorld: settings.sharedWorldTest !== false' in windows_ui

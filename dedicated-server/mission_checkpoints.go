@@ -13,7 +13,7 @@ const missionCheckpointCap=6
 const missionCheckpointTTL=400*time.Millisecond
 
 type checkpointDrawRecord [missionCheckpointRecord]byte
-type missionCheckpointSample struct { id uint64; epoch,seq,candidateRevision uint32; candidate byte; points []checkpointDrawRecord }
+type missionCheckpointSample struct { id uint64; epoch,seq,candidateRevision uint32; candidate byte; points []checkpointDrawRecord; ageReply bool }
 type hostMissionCheckpoints struct { missionCheckpointSample; revision uint32; seen time.Time; sequenceSeen bool }
 func validCheckpointDraw(r []byte)bool{
  if len(r)!=missionCheckpointRecord||r[19]!=0{return false}
@@ -22,7 +22,9 @@ func validCheckpointDraw(r []byte)bool{
 }
 func parseMissionCheckpoints(b []byte)(missionCheckpointSample,bool){
  var s missionCheckpointSample
- if len(b)<missionCheckpointHeader||string(b[:8])!="LLSKUP00"||b[24]>missionCheckpointCap||b[25]>maxMissionCandidate||b[26]!=0||b[27]!=0||len(b)!=missionCheckpointHeader+int(b[24])*missionCheckpointRecord{return s,false}
+ if len(b)<missionCheckpointHeader{return s,false}
+ s.ageReply=string(b[:8])=="LLSKUP01"
+ if (!s.ageReply&&string(b[:8])!="LLSKUP00")||b[24]>missionCheckpointCap||b[25]>maxMissionCandidate||b[26]!=0||b[27]!=0||len(b)!=missionCheckpointHeader+int(b[24])*missionCheckpointRecord{return s,false}
  s.id=binary.BigEndian.Uint64(b[8:16]);s.epoch=binary.BigEndian.Uint32(b[16:20]);s.seq=binary.BigEndian.Uint32(b[20:24]);s.candidate=b[25];s.candidateRevision=binary.BigEndian.Uint32(b[28:32])
  if s.id==0||s.epoch==0||s.seq==0||b[24]!=0&&(s.candidate==0||s.candidateRevision==0)||b[24]==0&&(s.candidate!=0||s.candidateRevision!=0){return s,false}
  seen:=map[checkpointDrawRecord]bool{}
@@ -61,4 +63,20 @@ func missionCheckpointsPacket(s hostMissionCheckpoints)[]byte{
  b:=make([]byte,missionCheckpointHeader+len(s.points)*missionCheckpointRecord);copy(b,"LLSKDN00");binary.BigEndian.PutUint64(b[8:16],s.id);binary.BigEndian.PutUint32(b[16:20],s.epoch);binary.BigEndian.PutUint32(b[20:24],s.revision);b[24]=byte(len(s.points))
  if len(s.points)>0{b[25]=s.candidate;binary.BigEndian.PutUint32(b[28:32],s.candidateRevision)}
  for i,rec:=range s.points{copy(b[missionCheckpointHeader+i*missionCheckpointRecord:],rec[:])};return b
+}
+
+// The aged response echoes the querying member/sequence and reports conservative
+// relay observation age. Never restamp a cached checkpoint on a new guest scene.
+func agedMissionCheckpointsPacket(s hostMissionCheckpoints,requester uint64,request uint32,now time.Time)[]byte{
+ age:=uint16(0)
+ if len(s.points)>0{
+  elapsed:=now.Sub(s.seen)
+  if s.seen.IsZero()||elapsed<0||elapsed>=missionCheckpointTTL{s.points=nil;s.candidate=0;s.candidateRevision=0}else{
+   age=uint16((elapsed+time.Millisecond-1)/time.Millisecond)
+   if age>=uint16(missionCheckpointTTL/time.Millisecond){s.points=nil;s.candidate=0;s.candidateRevision=0;age=0}
+  }
+ }
+ legacy:=missionCheckpointsPacket(s);b:=make([]byte,len(legacy)+12);copy(b[:32],legacy[:32]);copy(b,"LLSKDN01")
+ binary.BigEndian.PutUint16(b[26:28],age);binary.BigEndian.PutUint32(b[32:36],request);binary.BigEndian.PutUint64(b[36:44],requester)
+ copy(b[44:],legacy[32:]);return b
 }

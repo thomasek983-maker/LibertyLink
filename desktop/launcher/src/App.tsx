@@ -329,6 +329,7 @@ function App() {
     current:tr("CURRENT · VERIFIED","AKTUÁLNÍ · OVĚŘENO"),repairRequired:tr("REPAIR REQUIRED","VYŽADOVÁNA OPRAVA"),
     bridgeUnavailable:tr("PACKAGE UNAVAILABLE","BALÍČEK NEDOSTUPNÝ")
   } satisfies Record<GameInstallState,string>)[gameStatus.state];
+  const sharedWorldControl = <ToggleRow title={tr("Shared world (test)","Sdílený svět (test)")} detail={tr("Tests host environment, people and vehicle sharing. Enable on both launchers before starting. Local people and traffic may remain; check actual status in F10.","Test sdílení prostředí, lidí a aut hostitele. Zapněte u obou hráčů před spuštěním. Vlastní lidé a provoz mohou zůstat; skutečný stav ověřte v F10.")} value={settings.sharedWorldTest !== false} disabled={!!busy || nativeGameActive} onChange={value => patch({ sharedWorldTest: value })} />;
   const canLaunchLan = nativeLanReady && !nativeGameActive && !busy &&
     moduleReady && !selectionStale && !!settings.gamePath.trim() && trustedLanAddress(settings.host) && validLanNickname(settings.nickname) &&
     Number.isInteger(settings.port) && settings.port >= 1024 && settings.port <= 65535 && settings.port!==27891 &&
@@ -505,6 +506,7 @@ function App() {
                   <Field label={tr("NICKNAME","PŘEZDÍVKA")}><input value={settings.nickname} onChange={event => patch({nickname:event.target.value})} maxLength={24} /></Field>
                   {selectionStale && <div className="notice-box" role="status"><AlertTriangle size={17}/><span>{tr("LAN list changed. Select a current server again, or explicitly use this direct address.","Seznam LAN se změnil. Znovu vyber aktuální server nebo potvrď přímou adresu.")}</span></div>}
                   {selectionStale && <button className="button button-secondary server-connect-button" onClick={()=>setSelectedLan(null)} disabled={!!busy}>{tr("USE DIRECT ADDRESS","POUŽÍT PŘÍMOU ADRESU")}</button>}
+                  {sharedWorldControl}
                   <button className="button button-primary server-connect-button" disabled={!canLaunchLan} title={tr("Verify module, LAN and local story-save snapshot, then request GTA IV launch.","Ověřit modul, LAN a zálohu příběhového savu, poté spustit GTA IV.")} onClick={() => void launchLan()}>{nativeLanReady ? <Play size={16}/> : <LockKeyhole size={16}/>} {busy === "launch" ? tr("PREPARING GAME","PŘIPRAVUJI HRU") : nativeGameActive ? tr("GAME STARTING / ACTIVE","HRA STARTUJE / BĚŽÍ") : nativeLanReady ? tr("PLAY / JOIN LAN","HRÁT / PŘIPOJIT LAN") : tr("LAUNCH LOCKED","SPUŠTĚNÍ UZAMČENO")}</button>
                   <div className="server-browser-note" role="status">{!nativeLanReady ? tr("Integrated Windows package required.","Je vyžadován integrovaný Windows balíček.") : !settings.gamePath.trim() ? tr("Choose your GTA IV folder first.","Nejprve vyber složku GTA IV.") : !moduleReady ? tr("Verify and install the current module in Game Setup.","Ověř a nainstaluj aktuální modul v Nastavení hry.") : selectionStale ? tr("Confirm the current endpoint before joining.","Před připojením potvrď aktuální adresu.") : !trustedLanAddress(settings.host) ? tr("Enter a private LAN address.","Zadej privátní LAN adresu.") : settings.port===27891 ? tr("27891 is the discovery port, not a game port.","27891 je vyhledávací port, ne herní port.") : !validLanNickname(settings.nickname) ? tr("Use up to 24 ASCII letters, digits, spaces, - or _ without leading or trailing spaces.","Přezdívka může mít nejvýše 24 ASCII znaků, bez mezery na začátku či konci.") : !interfaces.some(item => trustedLanAddress(item.ip) && (!settings.bindIp || settings.bindIp === item.ip)) ? tr("Choose an available network interface in Settings.","Vyber dostupný síťový adaptér v Nastavení.") : tr("LAN uses your Windows account’s normal saves. A snapshot is a backup, not isolation. Guest story isolation and full co-op are not verified.","LAN používá běžné savy tvého účtu Windows. Snímek je záloha, ne izolace. Izolace hostů a plný co-op nejsou ověřeny.")}</div>
                   <button className="button button-secondary server-connect-button" disabled={!!busy || !trustedLanAddress(settings.host) || settings.port < 1024 || settings.port > 65535 || settings.port===27891 || !Number.isInteger(settings.port)} onClick={() => void runDiagnostics()}><Activity size={15}/>{tr("TEST CONNECTION","OTESTOVAT SPOJENÍ")}</button>
@@ -604,7 +606,7 @@ function App() {
                 <Field label={tr("NICKNAME","PŘEZDÍVKA")}><input value={settings.nickname} maxLength={24} onChange={e => patch({ nickname: e.target.value })} /></Field>
                 <Field label={tr("LANGUAGE","JAZYK")}><select value={settings.language} onChange={e => patch({ language: e.target.value })}><option value="cs">Čeština</option><option value="en">English</option></select></Field>
                 <ToggleRow title={tr("Reduced motion","Omezení animací")} detail={tr("Reduce animated transitions and movement.","Omez animované přechody a pohyb.")} value={settings.reducedMotion} onChange={value => patch({ reducedMotion: value })} />
-                <ToggleRow title={tr("Shared world (test)","Sdílený svět (test)")} detail={tr("Adds the host's people and cars; your own still stay for now. Keep it on for both players; F10 shows what is really shared.","Přidá do hry lidi a auta hostitele, vlastní zatím zůstávají. Nechte zapnuté u obou hráčů; F10 ukáže, co se opravdu sdílí.")} value={settings.sharedWorldTest !== false} onChange={value => patch({ sharedWorldTest: value })} />
+                {sharedWorldControl}
               </Panel>
               <Panel>
                 <PanelTitle title={tr("NETWORK DEFAULTS","VÝCHOZÍ SÍŤ")} detail={tr("CONNECTION PREFERENCES","PŘEDVOLBY PŘIPOJENÍ")} />
@@ -689,8 +691,8 @@ function ModuleRow({ icon, title, detail, state, good = false }: { icon: React.R
 function DiagnosticRow({ title, item }: { title: string; item: PortDiagnostic }) {
   return <div className="diagnostic-row"><span>{title}</span><strong className={item.ok ? "good-text" : "bad-text"}>{item.ok ? "PASS · " + item.latencyMs + " ms" : "FAIL · " + (item.error || "No response")}</strong></div>;
 }
-function ToggleRow({ title, detail, value, onChange }: { title: string; detail: string; value: boolean; onChange: (value: boolean) => void }) {
-  return <div className="toggle-row"><span><strong>{title}</strong><small>{detail}</small></span><button className={"switch " + (value ? "on" : "")} onClick={() => onChange(!value)} aria-pressed={value}><i /></button></div>;
+function ToggleRow({ title, detail, value, onChange, disabled = false }: { title: string; detail: string; value: boolean; onChange: (value: boolean) => void; disabled?: boolean }) {
+  return <div className="toggle-row"><span><strong>{title}</strong><small>{detail}</small></span><button className={"switch " + (value ? "on" : "")} onClick={() => onChange(!value)} aria-label={title} aria-pressed={value} disabled={disabled}><i /></button></div>;
 }
 function AboutItem({ icon, label, value }: { icon: React.ReactNode; label: string; value: string }) {
   return <div className="about-item"><span>{icon}</span><small>{label}</small><strong>{value}</strong></div>;

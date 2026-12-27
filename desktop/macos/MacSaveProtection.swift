@@ -87,9 +87,11 @@ enum MacSaveProtection {
         "LLMP_SYNC_MOVING_TRAFFIC_VISUAL_TEST"
     ]
     static func launcherSharedWorldEnvironment(_ inherited: [String:String], offline: Bool, enabled: Bool) -> [String:String] {
-        let controlled = Set(launcherSharedWorldSwitches + ["LLMP_SYNC_THIN_GUEST_POPULATION","LLMP_SYNC_TAKE_HOST_CARS"])
+        let controlled = Set(launcherSharedWorldSwitches + ["LLMP_SYNC_THIN_GUEST_POPULATION","LLMP_SYNC_TAKE_HOST_CARS",
+                                                            "LLMP_SYNC_LAW","LLMP_SYNC_WANTED_HUD"])
         // Never inherit an old launcher/QA environment into this choice. The
-        // now-separate thinning/take-car experiments are not enabled here.
+        // separate thinning, take-car, law and wanted-HUD experiments are not
+        // enabled here; explicit direct native QA launches bypass this helper.
         var result = inherited.filter { !controlled.contains($0.key.uppercased()) }
         if !offline && enabled {
             for name in launcherSharedWorldSwitches { result[name] = "1" }

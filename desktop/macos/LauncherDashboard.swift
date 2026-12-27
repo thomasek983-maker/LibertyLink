@@ -592,6 +592,13 @@ private struct DashboardStaticFieldReadout: View {
         TextField(placeholder, text: text)
         #endif
     }
+    private var sharedWorldControl: some View {
+        VStack(alignment: .leading, spacing: 5) {
+            Toggle(cz ? "Sdílený svět (test)" : "Shared world (test)", isOn: $model.sharedWorldTest).tint(Color.llGold)
+            Text(cz ? "Test sdílení prostředí, lidí a aut hostitele. Zapněte u obou hráčů před spuštěním. Vlastní lidé a provoz mohou zůstat; skutečný stav ověřte v F10." : "Tests host environment, people and vehicle sharing. Enable on both launchers before starting. Local people and traffic may remain; check actual status in F10.")
+                .font(.system(size: 10)).foregroundStyle(Color.llMuted).fixedSize(horizontal: false, vertical: true)
+        }.disabled(model.busy || model.gameRunning)
+    }
     private var directFields: some View {
         VStack(alignment: .leading, spacing: 12) {
             VStack(alignment: .leading, spacing: 5) {
@@ -626,6 +633,7 @@ private struct DashboardStaticFieldReadout: View {
                     Label(cz ? "Potvrdit zadanou adresu" : "Confirm direct address", systemImage: "checkmark")
                 }.buttonStyle(ActionButtonStyle()).disabled(model.busy || model.gameRunning)
             }
+            sharedWorldControl
             Button { model.play() } label: { Label(cz ? "PŘIPOJIT LAN" : "JOIN LAN", systemImage: "arrow.right").frame(maxWidth: .infinity) }
                 .buttonStyle(ActionButtonStyle(primary: true))
                 .disabled(model.joinBlock != nil)
@@ -824,9 +832,7 @@ private struct DashboardStaticFieldReadout: View {
                         .font(.system(size: 10)).foregroundStyle(Color.llMuted)
                 }
                 LibertyCard(title: cz ? "SDÍLENÝ SVĚT (TEST)" : "SHARED WORLD (TEST)") {
-                    Toggle(cz ? "Zapnout sdílený svět hostitele" : "Use the host's shared world", isOn: $model.sharedWorldTest).tint(Color.llGold)
-                    Text(cz ? "Přidá do hry lidi a auta hostitele. Tvoje vlastní zatím zůstávají. Nechte zapnuté u obou hráčů; F10 ukáže, co se opravdu sdílí." : "Adds the host's people and cars. Your own still stay for now. Keep it on for both players; F10 shows what is really shared.")
-                        .font(.system(size: 10)).foregroundStyle(Color.llMuted)
+                    sharedWorldControl
                 }
                 LibertyCard(title: cz ? "PŘÍBĚH A ULOŽENÉ POZICE" : "STORY & SAVES") {
                     Toggle(cz ? "Automaticky načíst poslední uloženou pozici" : "Automatically resume the latest story save", isOn: $model.autoResumeStory).tint(Color.llGold)
