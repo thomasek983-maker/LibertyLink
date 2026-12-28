@@ -1508,23 +1508,21 @@ void LLMPNativeFrame(bool trainer_toggle,bool phone_network=false) {
     const bool combat_guest=combat_participation_ready&&objective_guest&&mission_combat_enabled()&&guest_mission_gate().confirmed_guest()&&!B(IS_CHAR_IN_ANY_CAR,{g.ped})&&
       natives::Find(*g_c,0x1DD624A0u)&&natives::Find(*g_c,0x0AB9317Bu)&&natives::Find(*g_c,0x440D0A91u)&&natives::Find(*g_c,0x6A6B4F18u);
     auto combat_snapshot=objective_snapshot;if(!combat_guest)for(auto& actor:combat_snapshot.actors)actor.flags&=uint8_t(~ActorCombat);
+    // Preserve the full marker snapshot, but do not schedule unsupported vehicle allocations.
+    std::erase_if(combat_snapshot.actors,[](const MissionActor& actor){return actor.kind!=ActorPed;});
     if(guest_cleanup_ready)objective_visuals.tick(objective_guest,combat_snapshot,own,now,
       [&](const MissionActor& a,bool& requested,bool& invalid)->uint32_t{
-        if(!B(IS_MODEL_IN_CDIMAGE,{a.model})||(a.kind==ActorPed?!B(is_ped,{a.model}):(!cars_ready||!natives::Find(*g_c,0x6EA92FD5u)||!B(0x6EA92FD5u,{a.model}))))return 0;
+        // The Mac CREATE_CAR allocator faulted in the native. Mission opt-ins must not bypass that gate.
+        if(a.kind!=ActorPed)return 0;
+        if(!B(IS_MODEL_IN_CDIMAGE,{a.model})||!B(is_ped,{a.model}))return 0;
         N(REQUEST_MODEL,{a.model});requested=true;if(!B(HAS_MODEL_LOADED,{a.model}))return 0;
         Wr32(Out(4),0);
-        if(a.kind==ActorPed){N(create,{4,a.model,Bits(a.pose.x),Bits(a.pose.y),Bits(a.pose.z),Out(4),replica_register_with_gta_network});const uint32_t h=OutVal(4);
-          if(h&&(objective_visuals.uses_ped(h)||actor_usable(ActorPed,h,a.model,a.pose,true)!=MissionActorContinuity::Ready)){invalid=true;return h;}
-          if(!h)return 0;
-          N(block,{h,1});N(freeze,{h,1});N(collision,{h,0});N(SET_CHAR_INVINCIBLE,{h,1});
-          if(combat_guest&&(a.flags&ActorCombat)){N(0x575E2880u,{h,1000});N(0x440D0A91u,{h,1});N(0x0AB9317Bu,{h});N(collision,{h,1});N(SET_CHAR_INVINCIBLE,{h,0});}
-          return h;
-        }
-        if(!natives::Find(*g_c,uint32_t(CREATE_CAR))||!natives::Find(*g_c,car_freeze)||!natives::Find(*g_c,car_collision)||!natives::Find(*g_c,uint32_t(SET_CAR_CAN_BE_DAMAGED)))return 0;
-        N(CREATE_CAR,{a.model,Bits(a.pose.x),Bits(a.pose.y),Bits(a.pose.z),Out(4),replica_register_with_gta_network});const uint32_t h=OutVal(4);
-        if(h&&(objective_visuals.uses_vehicle(h)||actor_usable(ActorCar,h,a.model,a.pose,true)!=MissionActorContinuity::Ready)){invalid=true;return h;}
+        N(create,{4,a.model,Bits(a.pose.x),Bits(a.pose.y),Bits(a.pose.z),Out(4),replica_register_with_gta_network});const uint32_t h=OutVal(4);
+        if(h&&(objective_visuals.uses_ped(h)||actor_usable(ActorPed,h,a.model,a.pose,true)!=MissionActorContinuity::Ready)){invalid=true;return h;}
         if(!h)return 0;
-        N(car_freeze,{h,1});N(car_collision,{h,0});N(SET_CAR_CAN_BE_DAMAGED,{h,0});return h;
+        N(block,{h,1});N(freeze,{h,1});N(collision,{h,0});N(SET_CHAR_INVINCIBLE,{h,1});
+        if(combat_guest&&(a.flags&ActorCombat)){N(0x575E2880u,{h,1000});N(0x440D0A91u,{h,1});N(0x0AB9317Bu,{h});N(collision,{h,1});N(SET_CHAR_INVINCIBLE,{h,0});}
+        return h;
       },
       actor_usable,
       [&](uint32_t h,const MissionActor& a){if(a.kind==ActorPed){N(move,{h,Bits(a.pose.x),Bits(a.pose.y),Bits(a.pose.z)});
