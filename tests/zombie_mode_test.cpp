@@ -96,11 +96,11 @@ int main(){
  assert(!zombie_mode_on()&&!cutscene.erased.count(100)&&cutscene.entities.count(100)&&!suspended.has_work());
  // Position continuity guards actual attack/erase/death accounting. A
  // same-model recycled handle at an unrelated position cannot be killed or deleted.
- ZombieMode escaped;Fake far;set_zombie_mode(true);
- escaped.tick(true,1,player,start,far);
- escaped.tick(true,1,{700,500,20,0},start+std::chrono::seconds(1),far);
- assert(far.erased.count(100)&&zombie_kill_count()==0&&escaped.has_work());
- set_zombie_mode(false);escaped.tick(true,1,player,start+std::chrono::seconds(2),far);
+ ZombieMode escaped;Fake distant_actor;set_zombie_mode(true);
+ escaped.tick(true,1,player,start,distant_actor);
+ escaped.tick(true,1,{700,500,20,0},start+std::chrono::seconds(1),distant_actor);
+ assert(distant_actor.erased.count(100)&&zombie_kill_count()==0&&escaped.has_work());
+ set_zombie_mode(false);escaped.tick(true,1,player,start+std::chrono::seconds(2),distant_actor);
  ZombieMode recycled;Fake replacement;set_zombie_mode(true);
  recycled.tick(true,1,player,start,replacement);auto previous=replacement.attacks;
  replacement.entities[100].pos={900,900,20,0};replacement.entities[100].dead=true;
