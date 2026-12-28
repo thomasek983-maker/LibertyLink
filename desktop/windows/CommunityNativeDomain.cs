@@ -51,14 +51,7 @@ internal static class CommunityNativeDomain
         }
         else if (op[0] == (byte)'W' && sceneFixture && !domainFixture && key.Valid && transport.SupportsScenePipeFixture)
         {
-            var scene = await transport.ReadSceneFixtureAsync(key,ct).ConfigureAwait(false);
-            await transport.EnsureActiveFixtureAsync(ct,key).ConfigureAwait(false);
-            reply = new byte[36];
-            reply[0] = (byte)'w';
-            WriteKey(reply.AsSpan(1,24),key);
-            BinaryPrimitives.WriteUInt64BigEndian(reply.AsSpan(25,8),scene.Tick);
-            BinaryPrimitives.WriteUInt16BigEndian(reply.AsSpan(33,2),scene.MinuteOfDay);
-            reply[35] = (byte)scene.Weather;
+            reply = await ExchangeSceneAsync(transport,key,ct).ConfigureAwait(false);
         }
         else if (op[0] == (byte)'D' && domainFixture && !sceneFixture && key.Valid && transport.SupportsSharedDomainFixture)
         {
@@ -73,6 +66,19 @@ internal static class CommunityNativeDomain
         else throw Invalid();
         await stream.WriteAsync(reply.AsMemory(),ct).ConfigureAwait(false);
         return true;
+    }
+
+    internal static async Task<byte[]> ExchangeSceneAsync(CommunityTransport transport, CommunityTransport.PeerKey key, CancellationToken ct)
+    {
+        var scene = await transport.ReadSceneFixtureAsync(key,ct).ConfigureAwait(false);
+        await transport.EnsureActiveFixtureAsync(ct,key).ConfigureAwait(false);
+        var reply = new byte[36];
+        reply[0] = (byte)'w';
+        WriteKey(reply.AsSpan(1,24),key);
+        BinaryPrimitives.WriteUInt64BigEndian(reply.AsSpan(25,8),scene.Tick);
+        BinaryPrimitives.WriteUInt16BigEndian(reply.AsSpan(33,2),scene.MinuteOfDay);
+        reply[35] = (byte)scene.Weather;
+        return reply;
     }
 
     private static bool Id(string s, bool property=false, bool ownership=false)

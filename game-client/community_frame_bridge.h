@@ -1,9 +1,9 @@
 // SPDX-License-Identifier: GPL-3.0-only
 #pragma once
 #include "community_pipe_client.h"
+#include "community_session_budget.h"
 #include <atomic>
 #include <chrono>
-#include <cmath>
 #include <mutex>
 #include <optional>
 #include <thread>
@@ -134,6 +134,7 @@ private:
     std::atomic<bool> generation_wire_{false};
     std::atomic<bool> read_only_preview_{false};
     std::atomic<bool> was_live_{false};
+    std::atomic<bool> leave_sent_{false};
     std::atomic<const char*> ended_{nullptr}; // first static reason wins
     void end(const char* why)noexcept{const char* none=nullptr;ended_.compare_exchange_strong(none,why);}
 
@@ -166,41 +167,47 @@ private:
             }
         }
     }
-    // Draw-only preview. The server retires a player after two seconds without
-    // a pose, or on movement it cannot accept, and then blocks a fresh join for
-    // up to 90 s. Leave cleanly first, so the game can simply rejoin later.
-    // A stale reply is only dropped: the server already accepted that pose.
+    // Draw-only preview. After an unclean end the server can hold the old
+    // binding for up to 90 s, so always leave with Q while the server still
+    // considers this player live. All waits are bounded by SessionBudget.
     void preview(PipeClient& pipe){
         using Clock=FrameMailbox::Clock;using namespace std::chrono_literals;
-        auto published=Clock::now(),answered=published;
+        const auto left=[](Clock::time_point until){
+            const auto ms=std::chrono::duration_cast<std::chrono::milliseconds>(until-Clock::now()).count();
+            return DWORD(ms>0?ms:0);
+        };
+        const auto started=Clock::now();
+        auto published=started;
         FrameMailbox::Moment lastScene{};
-        std::optional<Pose> sent;
+        SessionBudget budget;
         while(WaitForSingleObject(stop_,25)==WAIT_TIMEOUT){
             auto capture=mailbox_.take();
             const auto now=Clock::now();
-            if(sent&&now-published>5s){end("Server replies are too slow");return;}
-            if(now-answered>(sent?PreviewHold:std::chrono::milliseconds(10000))){end("No safe player position");return;}
+            if(budget.expired(now)||(!budget.active()&&now-started>10s)){end("No safe player position");return;}
+            if(budget.active()&&now-published>5s){end("Server replies are too slow");return;}
             if(!capture||!mailbox_.can_send(*capture))continue;
-            if(sent){
-                const auto dx=capture->position.x-sent->x,dy=capture->position.y-sent->y,dz=capture->position.z-sent->z;
-                const float seconds=std::chrono::duration<float>(now-answered).count();
-                if(std::sqrt(dx*dx+dy*dy+dz*dz)>PreviewMaxSpeed*seconds+PreviewSlack){end("Player was moved far away");return;}
-            }
+            const auto& at=capture->position;
+            const auto verdict=budget.check(at.x,at.y,at.z,now);
+            if(verdict==SessionBudget::Verdict::Expired){end("No safe player position");return;}
+            if(verdict==SessionBudget::Verdict::Moved){end("Player was moved far away");return;}
             Snapshot response{};
-            if(!pipe.exchange(capture->position,response)){end("Launcher or server closed the session");return;}
-            sent=capture->position;answered=Clock::now();
-            if(mailbox_.publish(*capture,response))published=answered;
-            if((lastScene==FrameMailbox::Moment{}||answered-lastScene>=1050ms)&&mailbox_.can_send(*capture)){
+            budget.sending(at.x,at.y,at.z,Clock::now());
+            if(!pipe.exchange(at,response,left(budget.deadline()))){
+                end(budget.expired(Clock::now())?"Server reply is late":"Launcher or server closed the session");return;}
+            // A stale reply is only dropped: the server already has that pose.
+            if(mailbox_.publish(*capture,response))published=Clock::now();
+            // Never start a scene read that could eat the time for the next P.
+            if((lastScene==FrameMailbox::Moment{}||Clock::now()-lastScene>=1050ms)&&
+               mailbox_.can_send(*capture)&&left(budget.deadline())>800){
                 SceneView scene{};
-                if(!pipe.read_scene(scene)){end("Launcher or server closed the session");return;}
+                if(!pipe.read_scene(scene,left(budget.deadline()))){
+                    end(budget.expired(Clock::now())?"Server reply is late":"Launcher or server closed the session");return;}
                 (void)mailbox_.publish_scene(*capture,scene);
                 lastScene=Clock::now();
             }
         }
     }
 public:
-    static constexpr std::chrono::milliseconds PreviewHold{1500};
-    static constexpr float PreviewMaxSpeed=90.f,PreviewSlack=5.f; // server: 90 m/s, up to 15 m slack
     FrameBridge()=default;
     FrameBridge(const FrameBridge&)=delete;
     FrameBridge& operator=(const FrameBridge&)=delete;
@@ -208,6 +215,8 @@ public:
     State state()const noexcept{return state_.load(std::memory_order_acquire);}
     bool generation_live()const noexcept{return state()==State::Live&&generation_wire_.load(std::memory_order_acquire);}
     bool legacy_live()const noexcept{return state()==State::Live&&!generation_wire_.load(std::memory_order_acquire);}
+    // Q reached the launcher. This is not proof that the server closed.
+    bool leave_sent()const noexcept{return leave_sent_.load(std::memory_order_acquire);}
     bool was_live()const noexcept{return was_live_.load(std::memory_order_acquire);}
     // A worker that never started has nothing to close or join.
     void abandon()noexcept{end("Session could not start");state_.store(State::Closed,std::memory_order_release);}
@@ -228,7 +237,7 @@ public:
                 else if(state_.compare_exchange_strong(starting,State::Live)){
                     was_live_.store(true,std::memory_order_release);
                     if(read_only_preview)preview(pipe);else strict(pipe,scene_fixture);
-                    pipe.leave();
+                    if(pipe.leave())leave_sent_.store(true,std::memory_order_release);
                 }
                 mailbox_.suspend();
                 state_.store(State::Closed,std::memory_order_release);

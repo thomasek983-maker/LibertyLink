@@ -19,13 +19,22 @@ gate are unchanged.
 
 Getting into, driving and leaving a vehicle keep the session; only the
 position is sent, never a claimed seat or vehicle. The server retires a player
-after two seconds without a position, and an unclean drop blocks a fresh join
-for up to 90 seconds. The game therefore leaves cleanly after 1.5 seconds in a
-mission, interior, cutscene, pause or long hitch, and after a teleport or a
-changed player character. It rejoins by itself, through a new one-use pipe and
-ticket, once outdoor free roam is stable again. The log line
-`LLMP Community: session ended` names the reason. A changed account, a wrong
-game process or cancelling in the launcher still ends the preview.
+after two seconds without a position. The game measures its 1.5 second budget
+from the start of the previous send, so a late reply never extends it, and says
+`Q` even while a reply is still pending: in a mission, interior, cutscene,
+pause or long hitch, after a teleport or with a changed player character. It
+rejoins by itself through a new one-use pipe once outdoor free roam is stable.
+
+There is no close acknowledgement on the wire. The launcher therefore reports
+only whether the server ended the stream after `Q`. If that is uncertain, it
+says so and first tries to resume the same binding; the issuer decides, so one
+account never has two bindings. If neither is possible, the old lease ends
+after at most 90 seconds. All rejoins use the account, server and sign-in that
+started the game; a sign-out or account switch ends the preview.
+
+The log line `LLMP Community: session ended` names the reason and whether the
+leave was sent. `community-server/transport/verify-preview-session.py` runs the
+shipped client code against the real issuer and relay on loopback.
 
 The player explicitly accepts that the normal GTA process can modify its
 own story saves even though the Community preview does not. A verified

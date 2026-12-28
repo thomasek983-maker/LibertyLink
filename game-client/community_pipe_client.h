@@ -144,6 +144,7 @@ class PipeClient {
     bool domain_fixture_=false;
     bool scene_fixture_=false;
     std::optional<SceneView> scene_;
+    bool failed_=false;
     struct PendingIo {
         OVERLAPPED ov{};
         std::array<std::uint8_t,122> bytes{};
@@ -153,10 +154,12 @@ class PipeClient {
     bool stopping() const noexcept {
         return stop_ && WaitForSingleObject(stop_,0)!=WAIT_TIMEOUT;
     }
-    bool exact(void* data, DWORD size, bool write, ULONGLONG deadline) noexcept {
+    // farewell: the final one-byte leave. A stop request is the usual reason
+    // for leaving, so it must not cancel this bounded write.
+    bool exact(void* data, DWORD size, bool write, ULONGLONG deadline, bool farewell=false) noexcept {
         auto* p=static_cast<std::uint8_t*>(data);
         while(size) {
-            if(stopping()||GetTickCount64()>=deadline||size>122||io_quarantined_.load()) return false;
+            if((!farewell&&stopping())||GetTickCount64()>=deadline||size>122||io_quarantined_.load()) return false;
             auto pending=std::unique_ptr<PendingIo>(new(std::nothrow) PendingIo{});
             if(!pending) return false;
             pending->ov.hEvent=CreateEventW(nullptr,TRUE,FALSE,nullptr);
@@ -168,7 +171,7 @@ class PipeClient {
                 const auto now=GetTickCount64();
                 const DWORD wait=now>=deadline?0:static_cast<DWORD>(deadline-now);
                 HANDLE events[]{pending->ov.hEvent,stop_};
-                const DWORD result=WaitForMultipleObjects(stop_?2u:1u,events,FALSE,wait);
+                const DWORD result=WaitForMultipleObjects(stop_&&!farewell?2u:1u,events,FALSE,wait);
                 if(result==WAIT_OBJECT_0)
                     ok=GetOverlappedResult(pipe_,&pending->ov,&pending->moved,FALSE);
                 else {
@@ -189,7 +192,7 @@ class PipeClient {
                     return false;
                 }
             }
-            if(!ok||stopping()||pending->moved==0||pending->moved>size) return false;
+            if(!ok||(!farewell&&stopping())||pending->moved==0||pending->moved>size) return false;
             if(!write) std::memcpy(p,pending->bytes.data(),pending->moved);
             p+=pending->moved;size-=pending->moved;
         }
@@ -204,7 +207,7 @@ public:
         if(pipe_!=INVALID_HANDLE_VALUE) {CloseHandle(pipe_);pipe_=INVALID_HANDLE_VALUE;}
     }
     bool connect(std::wstring_view name,DWORD launcherPid,bool generation_wire=false,bool domain_fixture=false,bool scene_fixture=false,bool official_preview=false) {
-        close();self_={};generation_wire_=generation_wire;domain_fixture_=domain_fixture;
+        close();failed_=false;self_={};generation_wire_=generation_wire;domain_fixture_=domain_fixture;
         scene_fixture_=scene_fixture;scene_.reset();
         if(scene_fixture_&&(!generation_wire_||domain_fixture_))return false;
         if(official_preview&&(!generation_wire_||!scene_fixture_||domain_fixture_))return false;
@@ -231,31 +234,33 @@ public:
         }
         return true;
     }
-    bool exchange(Pose pose,Snapshot& output) noexcept {
+    // A failed exchange or scene read is terminal for poses, but leaves the
+    // pipe open: the caller still owes the launcher an explicit leave().
+    bool exchange(Pose pose,Snapshot& output,DWORD budget_ms=10000) noexcept {
         std::array<std::uint8_t,13> message{};
-        if(pipe_==INVALID_HANDLE_VALUE||!encode_pose(pose,message)) return false;
-        const auto deadline=GetTickCount64()+10000;
+        if(pipe_==INVALID_HANDLE_VALUE||failed_||!encode_pose(pose,message)) return false;
+        const auto deadline=GetTickCount64()+budget_ms;
         std::array<std::uint8_t,122> reply{};
         const DWORD row_size=generation_wire_?40u:17u;
         if(!exact(message.data(),DWORD(message.size()),true,deadline)||
            !exact(reply.data(),2,false,deadline)||reply[0]!=(generation_wire_?'T':'S')||reply[1]>3||
            (reply[1]&&!exact(reply.data()+2,row_size*reply[1],false,deadline))) {
-            close();return false;
+            failed_=true;return false;
         }
         const auto bytes=std::span<const std::uint8_t>(reply.data(),2+row_size*reply[1]);
         if(!(generation_wire_?decode_generation_snapshot(bytes,self_,output):decode_snapshot(bytes,output))) {
-            close();return false;
+            failed_=true;return false;
         }
         return true;
     }
     // Private scene-only fixture; no implicit negotiation, no world mutation.
     // Called on the dedicated IPC worker, never the main script callback.
-    bool read_scene(SceneView& output) noexcept {
-        if(pipe_==INVALID_HANDLE_VALUE||!generation_wire_||!scene_fixture_||domain_fixture_)return false;
+    bool read_scene(SceneView& output,DWORD budget_ms=2000) noexcept {
+        if(pipe_==INVALID_HANDLE_VALUE||failed_||!generation_wire_||!scene_fixture_||domain_fixture_)return false;
         std::uint8_t request='W';std::array<std::uint8_t,36> reply{};
-        const auto until=GetTickCount64()+2000;
+        const auto until=GetTickCount64()+budget_ms;
         if(!exact(&request,1,true,until)||!exact(reply.data(),DWORD(reply.size()),false,until)||
-           !decode_scene(reply,self_,scene_,output)){close();return false;}
+           !decode_scene(reply,self_,scene_,output)){failed_=true;return false;}
         scene_=output;return true;
     }
 #ifdef LLCT1_NATIVE_DOMAIN_FIXTURE
@@ -295,12 +300,16 @@ public:
         return true;
     }
 #endif
-    void leave() noexcept {
-        if(pipe_!=INVALID_HANDLE_VALUE) {
-            std::uint8_t op='Q';
-            exact(&op,1,true,GetTickCount64()+1000);
-            close();
-        }
+    // Valid at any time, also while the launcher still works on P or W: it
+    // reads operations concurrently and treats an early Q as a cancel.
+    // True means only that Q was written to the launcher, not that the server
+    // closed the binding. The caller must not report more than that.
+    bool leave() noexcept {
+        if(pipe_==INVALID_HANDLE_VALUE)return false;
+        std::uint8_t op='Q';
+        const bool written=exact(&op,1,true,GetTickCount64()+1000,true);
+        close();
+        return written;
     }
 };
 } // namespace llct1

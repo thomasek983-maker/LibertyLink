@@ -824,7 +824,7 @@ static void LLMPCommunityPublicPreviewTick(){
   if(ready)previous=local->scene;
   if(bridge&&bridge->state()==FrameBridge::State::Closed){
     ended=bridge->end_reason();
-    log::info("LLMP Community: session ended: {} (game: {})",ended,reason);
+    log::info("LLMP Community: session ended: {} (game: {}; {})",ended,reason,bridge->leave_sent()?"leave sent":"leave not sent");
     failures=bridge->was_live()?0:std::min(failures+1,3u);
     delete bridge;bridge=nullptr;stable=0;
     retry_at=now+std::chrono::seconds(5u<<failures); // 5 s, then 10/20/40 s: below the ticket limit

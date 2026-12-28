@@ -27,8 +27,8 @@ internal sealed class CommunityNativePipe : IAsyncDisposable
     {
         if (!OperatingSystem.IsWindows()) throw new PlatformNotSupportedException("Windows native pipe only");
         if (officialPreview) {
-            if (!connected.IsOfficialBeta || connected.State != CommunityTransport.ConnectionState.New || !sceneFixture || domainFixture)
-                throw new InvalidOperationException("Official preview requires a fresh account-bound transport");
+            if (!connected.IsOfficialBeta || !connected.CanEnterPreview || !sceneFixture || domainFixture)
+                throw new InvalidOperationException("Official preview requires an idle account-bound transport");
         } else if (connected.IsOfficialBeta || connected.State != CommunityTransport.ConnectionState.Connected)
             throw new InvalidOperationException("Authenticated Community fixture connection required");
         this.officialPreview=officialPreview;
@@ -125,20 +125,57 @@ internal sealed class CommunityNativePipe : IAsyncDisposable
             // free-roam frame; no server slot is reserved during startup.
             using var join=CancellationTokenSource.CreateLinkedTokenSource(ct);
             join.CancelAfter(TimeSpan.FromSeconds(30));
-            await transport.JoinOfficialBetaAsync(join.Token).ConfigureAwait(false);
+            await transport.EnterPreviewAsync(null,join.Token).ConfigureAwait(false);
             var admission=await transport.ClaimPipeFixtureAsync(join.Token).ConfigureAwait(false);
             if(game.HasExited||!GetNamedPipeClientProcessId(pipe.SafePipeHandle,out uint again)||again!=pid)
                 throw new UnauthorizedAccessException("Game handoff changed during admission");
             await pipe.WriteAsync(CommunityNativeDomain.Greeting(admission,false,true).AsMemory(),join.Token).ConfigureAwait(false);
             connected();
-            while(!game.HasExited) {
-                using var frame=CancellationTokenSource.CreateLinkedTokenSource(ct);
-                frame.CancelAfter(TimeSpan.FromSeconds(15));
-                if(!await CommunityNativeDomain.ExchangeFrameAsync(pipe,transport,admission,false,frame.Token,true).ConfigureAwait(false))break;
-            }
+            await PumpPreviewAsync(pipe,transport,admission,ct).ConfigureAwait(false);
         }finally{
             pipe.Dispose();
             await transport.LeaveAsync().ConfigureAwait(false);
+        }
+    }
+
+    // Serves P and W while always listening for the next operation, so that the
+    // game can leave during a slow server reply. The game sends nothing before
+    // the previous reply except Q; the caller then sends Q to the server.
+    internal static async Task PumpPreviewAsync(Stream pipe, CommunityTransport transport,
+        CommunityTransport.PeerKey admission, CancellationToken ct)
+    {
+        async Task<byte> Operation()
+        {
+            var one=new byte[1];
+            await pipe.ReadExactlyAsync(one.AsMemory(),ct).ConfigureAwait(false);
+            return one[0];
+        }
+        static void Observe(Task task)=>_=task.ContinueWith(t=>_=t.Exception,CancellationToken.None,
+            TaskContinuationOptions.OnlyOnFaulted,TaskScheduler.Default);
+        var next=Operation();
+        Observe(next);
+        while(true) {
+            using var frame=CancellationTokenSource.CreateLinkedTokenSource(ct);
+            frame.CancelAfter(TimeSpan.FromSeconds(15));
+            byte operation=await next.WaitAsync(frame.Token).ConfigureAwait(false);
+            if(operation==(byte)'Q')return;
+            Task<byte[]> work;
+            if(operation==(byte)'P') {
+                var position=new byte[12];
+                await pipe.ReadExactlyAsync(position.AsMemory(),frame.Token).ConfigureAwait(false);
+                work=ExchangePositionAsync(transport,admission,position,frame.Token);
+            }
+            else if(operation==(byte)'W')work=CommunityNativeDomain.ExchangeSceneAsync(transport,admission,frame.Token);
+            else throw new InvalidDataException("Invalid Community preview operation");
+            Observe(work);
+            next=Operation();
+            Observe(next);
+            if(await Task.WhenAny(work,next).ConfigureAwait(false)==next&&!work.IsCompleted) {
+                if(await next.ConfigureAwait(false)==(byte)'Q')return;
+                throw new InvalidDataException("Unexpected Community preview operation");
+            }
+            var reply=await work.ConfigureAwait(false);
+            await pipe.WriteAsync(reply.AsMemory(),frame.Token).ConfigureAwait(false);
         }
     }
 
@@ -182,9 +219,13 @@ internal sealed class CommunityNativePipe : IAsyncDisposable
         return reply;
     }
 
+    // A pipe that was never advertised: nobody can be connected to it.
+    internal void Abandon()=>pipe.Dispose();
+
     public async ValueTask DisposeAsync()
     {
         pipe.Dispose();
+        // A preview transport outlives this one-use pipe and may still resume.
         await transport.LeaveAsync().ConfigureAwait(false);
     }
 }

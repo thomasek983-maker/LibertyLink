@@ -47,6 +47,28 @@ internal sealed partial class CommunityTransport : IAsyncDisposable
     private long sceneResponse;
     private int scenePending;
     private readonly SemaphoreSlim gate = new(1, 1);
+
+    // Preview sessions (official beta and its private stage) must be able to
+    // say Q while a P or W is still unanswered. One TLS read and one TLS write
+    // may overlap, so writes have their own gate and a reply wait can be given
+    // up without cancelling the underlying read.
+    private bool PreviewWire => stageSceneClock;
+    private readonly SemaphoreSlim writeGate = new(1, 1);
+    private CancellationTokenSource leaving = new();
+    private Task inbound = Task.CompletedTask;
+    private long lastPoseSent;
+    private bool disposed;
+    // The server retires a player on two receipts more than 2 s apart. Its
+    // receipt is never before our send; a late reply does not extend this.
+    internal static readonly TimeSpan PoseHold = TimeSpan.FromMilliseconds(1700);
+    // There is no close acknowledgement on the wire. ServerEnded means Q was
+    // written and the server then ended the stream, never "binding closed".
+    internal enum LeaveOutcome { NotConnected, ServerEnded, Uncertain }
+    internal LeaveOutcome LastLeave { get; private set; }
+    private sealed class PoseExpiredException : IOException
+    {
+        internal PoseExpiredException() : base("Pose is too late for this Community session") { }
+    }
     private TcpClient? tcp;
     private SslStream? tls;
     private string? binding; // Memory only. Never return it to game IPC, logs, or callers.
@@ -93,6 +115,8 @@ internal sealed partial class CommunityTransport : IAsyncDisposable
     {
         if (identityCurrent()) return;
         binding = null;
+        // The original admission may still say Q; it can never be resumed.
+        if (PreviewWire) throw new InvalidOperationException("Community account or origin changed; fresh session required");
         DropSocket();
         state = ConnectionState.Closed;
         throw new InvalidOperationException("Community account or origin changed; fresh session required");
@@ -148,6 +172,35 @@ internal sealed partial class CommunityTransport : IAsyncDisposable
     private static async Task ReadFull(Stream stream, Memory<byte> data, CancellationToken ct)
         => await stream.ReadExactlyAsync(data, ct).ConfigureAwait(false);
 
+    private async Task WriteWire(byte[] frame, CancellationToken ct)
+    {
+        await writeGate.WaitAsync(ct).ConfigureAwait(false);
+        try
+        {
+            ct.ThrowIfCancellationRequested();
+            // Never cancel a partial TLS record: Q may have to follow it.
+            using var limit = new CancellationTokenSource(TimeSpan.FromSeconds(2));
+            await tls!.WriteAsync(frame.AsMemory(), limit.Token).ConfigureAwait(false);
+        }
+        finally { writeGate.Release(); }
+    }
+    private async Task ReadReply(byte[] data, CancellationToken ct)
+    {
+        ct.ThrowIfCancellationRequested();
+        if (!PreviewWire) { await ReadFull(tls!, data, ct).ConfigureAwait(false); return; }
+        var read = tls!.ReadExactlyAsync(data.AsMemory(), CancellationToken.None).AsTask();
+        inbound = read;
+        _ = read.ContinueWith(t => _ = t.Exception, CancellationToken.None, TaskContinuationOptions.OnlyOnFaulted, TaskScheduler.Default);
+        await read.WaitAsync(ct).ConfigureAwait(false);
+    }
+    // After a timeout or cancel the stream still carries an unread reply, so
+    // no further request is possible, but the socket stays open for Q.
+    private void RequestFailed(Exception e)
+    {
+        if (PreviewWire && tls != null && (e is OperationCanceledException || !identityCurrent())) leaving.Cancel();
+        else Interrupted();
+    }
+
     private void DropSocket()
     {
         // Close the underlying socket immediately rather than await TLS close on hostile peers.
@@ -176,6 +229,29 @@ internal sealed partial class CommunityTransport : IAsyncDisposable
         if (!officialBeta) throw new InvalidOperationException("Official beta account required");
         return JoinEndpointAsync(OfficialBetaPort, cancellationToken);
     }
+
+    // Preview entry and re-entry on the SAME instance, which pins the original
+    // account, endpoint and auth generation for its whole life. The issuer
+    // remains the only judge of an old binding: a fresh ticket is refused with
+    // 409 while it lives, a reconnect ticket with 403 once it is gone.
+    internal async Task EnterPreviewAsync(int? stagePort = null, CancellationToken cancellationToken = default)
+    {
+        if (!PreviewWire || officialBeta == stagePort.HasValue) throw new InvalidOperationException("Preview endpoint required");
+        await gate.WaitAsync(cancellationToken).ConfigureAwait(false);
+        try
+        {
+            RequireIdentity();
+            if (disposed || state == ConnectionState.Connected) throw new InvalidOperationException("Preview session is not available");
+            var target = stagePort ?? OfficialBetaPort;
+            if (target is < 1024 or > 65535 || port is { } pinned && pinned != target) throw new ArgumentOutOfRangeException(nameof(stagePort));
+            port = target;
+            DropSocket();
+            pipeClaimed = false;
+            await OpenAsync(null, cancellationToken, binding, LastLeave == LeaveOutcome.ServerEnded).ConfigureAwait(false);
+        }
+        finally { gate.Release(); }
+    }
+    internal bool CanEnterPreview => PreviewWire && !disposed && state != ConnectionState.Connected;
 
     private async Task JoinEndpointAsync(int tlsPort, CancellationToken cancellationToken)
     {
@@ -207,12 +283,17 @@ internal sealed partial class CommunityTransport : IAsyncDisposable
         finally { gate.Release(); }
     }
 
-    private async Task OpenAsync(string? previous, CancellationToken cancellationToken)
+    private async Task OpenAsync(string? previous, CancellationToken cancellationToken, string? prior = null, bool preferFresh = false)
     {
         byte[] response = new byte[generationWire ? 68 : 45];
         byte[] greeting = new byte[47];
         byte[]? frame = null;
         bool admissionAttempted = false;
+        leaving = new();
+        inbound = Task.CompletedTask;
+        lastPoseSent = 0;
+        lastScene = null;
+        sceneResponse = 0;
         using var admission = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
         admission.CancelAfter(TimeSpan.FromSeconds(25));
         try
@@ -252,7 +333,21 @@ internal sealed partial class CommunityTransport : IAsyncDisposable
             var challenge = Encoding.ASCII.GetString(greeting, 4, 43);
             if (!ValidOpaque(challenge)) throw new InvalidDataException("Invalid Community challenge");
             RequireIdentity();
-            var ticket = await issueTicket(challenge, previous, admission.Token).WaitAsync(admission.Token).ConfigureAwait(false);
+            string ticket;
+            if (prior != null)
+            {
+                previous = preferFresh ? null : prior;
+                // Only ticket issuance is tried both ways. It admits nobody;
+                // exactly one J or R frame is ever sent on this connection.
+                try { ticket = await issueTicket(challenge, previous, admission.Token).WaitAsync(admission.Token).ConfigureAwait(false); }
+                catch (HttpRequestException e) when (e.StatusCode == (previous is null ? HttpStatusCode.Conflict : HttpStatusCode.Forbidden))
+                {
+                    RequireIdentity();
+                    previous = previous is null ? prior : null;
+                    ticket = await issueTicket(challenge, previous, admission.Token).WaitAsync(admission.Token).ConfigureAwait(false);
+                }
+            }
+            else ticket = await issueTicket(challenge, previous, admission.Token).WaitAsync(admission.Token).ConfigureAwait(false);
             RequireIdentity();
             if (!ValidOpaque(ticket)) throw new InvalidDataException("Invalid Community entry");
             frame = Encoding.ASCII.GetBytes(previous is null ? (generationWire ? "j" : "J") + ticket : (generationWire ? "r" : "R") + previous + ticket);
@@ -265,6 +360,7 @@ internal sealed partial class CommunityTransport : IAsyncDisposable
             {
                 var key = new PeerKey(new Guid(response.AsSpan(1,16)), BinaryPrimitives.ReadUInt64BigEndian(response.AsSpan(17,8)));
                 if (response[0] != (byte)'B' || !key.Valid || !ValidOpaque(next) ||
+                    key == selfKey || next == prior ||
                     (previous != null && (key.Epoch != selfKey.Epoch || key.Generation <= selfKey.Generation || next == previous)))
                     throw new InvalidDataException("Invalid generation admission");
                 selfKey = key;
@@ -282,6 +378,7 @@ internal sealed partial class CommunityTransport : IAsyncDisposable
             lastVisible.Clear();
             sequence = 0;
             lastResponse = 0;
+            LastLeave = LeaveOutcome.Uncertain; // until Q and the stream end
             state = ConnectionState.Connected;
         }
         catch
@@ -290,7 +387,7 @@ internal sealed partial class CommunityTransport : IAsyncDisposable
             // means the previous binding may be consumed. Never retry a stale R
             // or fall back to J; wait for revocation/expiry and require a new
             // user-confirmed session outside this transport instance.
-            if (admissionAttempted) binding = null;
+            if (admissionAttempted) { binding = null; LastLeave = LeaveOutcome.Uncertain; }
             Interrupted();
             throw;
         }
@@ -316,7 +413,7 @@ internal sealed partial class CommunityTransport : IAsyncDisposable
                 throw new InvalidOperationException("Shared session requires a claimed generation");
             if (expected is { } key && selfKey != key) throw new InvalidOperationException("Community admission changed");
             if (sequence == uint.MaxValue) throw new InvalidOperationException("Community sequence exhausted");
-            using var timeout = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+            using var timeout = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken, leaving.Token);
             timeout.CancelAfter(TimeSpan.FromSeconds(8));
             try
             {
@@ -327,15 +424,18 @@ internal sealed partial class CommunityTransport : IAsyncDisposable
                 }
                 RequireIdentity();
                 var frame = new byte[17];
+                // Leave with Q instead of sending a pose the server must refuse.
+                if (PreviewWire && lastPoseSent != 0 && Stopwatch.GetElapsedTime(lastPoseSent) > PoseHold) throw new PoseExpiredException();
                 frame[0] = (byte)'P';
                 BinaryPrimitives.WriteUInt32BigEndian(frame.AsSpan(1), ++sequence);
                 BinaryPrimitives.WriteSingleBigEndian(frame.AsSpan(5), pose.X);
                 BinaryPrimitives.WriteSingleBigEndian(frame.AsSpan(9), pose.Y);
                 BinaryPrimitives.WriteSingleBigEndian(frame.AsSpan(13), pose.Z);
-                await tls.WriteAsync(frame.AsMemory(), timeout.Token).ConfigureAwait(false);
+                lastPoseSent = Stopwatch.GetTimestamp();
+                await WriteWire(frame, timeout.Token).ConfigureAwait(false);
 
                 var hdr = new byte[2];
-                await ReadFull(tls, hdr, timeout.Token).ConfigureAwait(false);
+                await ReadReply(hdr, timeout.Token).ConfigureAwait(false);
                 if (hdr[0] != (byte)(generationWire ? 'T' : 'S') || hdr[1] > 3)
                     throw new InvalidDataException("Invalid Community snapshot");
                 var samples = new PeerSample[hdr[1]];
@@ -344,7 +444,7 @@ internal sealed partial class CommunityTransport : IAsyncDisposable
                 var generations = new HashSet<ulong>();
                 for (int i = 0; i < samples.Length; i++)
                 {
-                    await ReadFull(tls, row, timeout.Token).ConfigureAwait(false);
+                    await ReadReply(row, timeout.Token).ConfigureAwait(false);
                     var peer = generationWire ? (byte)0 : row[0];
                     var peerKey = generationWire
                         ? new PeerKey(new Guid(row.AsSpan(0,16)), BinaryPrimitives.ReadUInt64BigEndian(row.AsSpan(16,8)))
@@ -387,9 +487,10 @@ internal sealed partial class CommunityTransport : IAsyncDisposable
                 lastResponse = Stopwatch.GetTimestamp();
                 return samples;
             }
-            catch
+            catch (PoseExpiredException) { throw; } // nothing was written, Q still works
+            catch (Exception e)
             {
-                Interrupted();
+                RequestFailed(e);
                 throw;
             }
         }
@@ -436,29 +537,73 @@ internal sealed partial class CommunityTransport : IAsyncDisposable
                 RequireIdentity();
                 if (state != ConnectionState.Connected || tls == null || !pipeClaimed || expected != selfKey || !expected.Valid)
                     throw new InvalidOperationException("Community scene requires the exact claimed admission");
-                using var timeout = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+                using var timeout = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken, leaving.Token);
                 timeout.CancelAfter(TimeSpan.FromMilliseconds(500));
                 try
                 {
                     RequireIdentity();
-                    await tls.WriteAsync(new byte[]{(byte)'W'}.AsMemory(),timeout.Token).ConfigureAwait(false);
+                    await WriteWire(new byte[]{(byte)'W'},timeout.Token).ConfigureAwait(false);
                     var frame = new byte[36];
-                    await ReadFull(tls,frame,timeout.Token).ConfigureAwait(false);
+                    await ReadReply(frame,timeout.Token).ConfigureAwait(false);
                     RequireIdentity();
                     var scene = DecodeSceneFrame(frame,expected,lastScene);
                     lastScene = scene;
                     sceneResponse = Stopwatch.GetTimestamp();
                     return scene;
                 }
-                catch { Interrupted(); throw; }
+                catch (Exception e) { RequestFailed(e); throw; }
             }
             finally { gate.Release(); }
         }
         finally { Interlocked.Exchange(ref scenePending,0); }
     }
 
-    internal async Task LeaveAsync()
+    private readonly SemaphoreSlim leaveGate = new(1, 1);
+    // Q goes out first, without waiting for a P or W in progress: the server
+    // reads it right after that request. Only then is the wait for the reply
+    // given up. The socket is not closed with unread data before the server
+    // ends the stream, because a TCP reset could discard Q in transit.
+    private async Task<LeaveOutcome> LeavePreviewAsync()
     {
+        await leaveGate.WaitAsync().ConfigureAwait(false);
+        try
+        {
+            var stream = tls;
+            if (state != ConnectionState.Connected || stream == null) return LastLeave;
+            using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(3));
+            bool written = false, ended = false, owned = false;
+            try
+            {
+                await WriteWire(new byte[] { (byte)'Q' }, timeout.Token).ConfigureAwait(false);
+                written = true;
+                leaving.Cancel(); // no P or W may start or keep waiting now
+                await gate.WaitAsync(timeout.Token).ConfigureAwait(false);
+                owned = true;
+                await inbound.WaitAsync(timeout.Token).ConfigureAwait(false);
+                var rest = new byte[256];
+                while (await stream.ReadAsync(rest.AsMemory(), timeout.Token).ConfigureAwait(false) != 0) { }
+                ended = true;
+            }
+            // The relay closes TCP without a TLS close_notify.
+            catch (IOException) { ended = written; }
+            catch (Exception e) when (e is SocketException or OperationCanceledException or ObjectDisposedException or InvalidOperationException) { }
+            finally
+            {
+                leaving.Cancel();
+                DropSocket(); // releases a P or W that still holds the gate
+                if (!owned) await gate.WaitAsync().ConfigureAwait(false);
+                LastLeave = written && ended ? LeaveOutcome.ServerEnded : LeaveOutcome.Uncertain;
+                state = binding is null ? ConnectionState.Closed : ConnectionState.Interrupted;
+                gate.Release();
+            }
+            return LastLeave;
+        }
+        finally { leaveGate.Release(); }
+    }
+
+    internal async Task<LeaveOutcome> LeaveAsync()
+    {
+        if (PreviewWire) return await LeavePreviewAsync().ConfigureAwait(false);
         await gate.WaitAsync().ConfigureAwait(false);
         try
         {
@@ -476,9 +621,15 @@ internal sealed partial class CommunityTransport : IAsyncDisposable
             state = ConnectionState.Closed;
             gate.Release();
         }
+        return LeaveOutcome.NotConnected;
     }
 
-    public async ValueTask DisposeAsync() => await LeaveAsync().ConfigureAwait(false);
+    public async ValueTask DisposeAsync()
+    {
+        await LeaveAsync().ConfigureAwait(false);
+        disposed = true;
+        if (PreviewWire) { binding = null; state = ConnectionState.Closed; }
+    }
 }
 
 internal sealed partial class Launcher

@@ -531,3 +531,35 @@ func TestQueuedReceiptCannotRestamp(t *testing.T) {
 		t.Fatal("valid queued receipt restamped", err)
 	}
 }
+
+// The client budget (game-client/community_session_budget.h) relies on these
+// exact receipt boundaries. An unclosed grant survives the actor's retirement,
+// so only an explicit reconnect grant can replace it before its lease ends.
+func TestReceiptGapBoundariesUsedByClientBudget(t *testing.T) {
+	for _, c := range []struct {
+		gap  time.Duration
+		live bool
+	}{{1490 * time.Millisecond, true}, {1510 * time.Millisecond, true}, {1990 * time.Millisecond, true}, {2 * time.Second, true}, {2010 * time.Millisecond, false}, {8 * time.Second, false}} {
+		r, issuer, clock := fixture(t, nil)
+		h := admit(t, r, issuer, grant(1, 1, 1))
+		if _, e := r.Observe(ctx, h, RawObservation{Sequence: 1}); e != nil {
+			t.Fatal(e)
+		}
+		clock.step(c.gap)
+		_, e := r.Observe(ctx, h, RawObservation{Sequence: 2})
+		if (e == nil) != c.live || (!c.live && e != ErrFreshness) {
+			t.Fatal(c.gap, e)
+		}
+		if _, e = r.BoundActor(ctx, h); (e == nil) != c.live {
+			t.Fatal("actor state", c.gap, e)
+		}
+		if !c.live {
+			if _, e = r.Admit(ctx, grant(1, 1, 1)); e != ErrBindingUsed {
+				t.Fatal("old binding must not be readmitted", e)
+			}
+			if next := admit(t, r, issuer, grant(1, 1, 2)); next.Peer().Generation <= h.Peer().Generation {
+				t.Fatal("generation reused")
+			}
+		}
+	}
+}

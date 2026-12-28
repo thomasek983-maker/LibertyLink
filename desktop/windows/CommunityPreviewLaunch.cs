@@ -73,16 +73,18 @@ internal sealed partial class Launcher
                 parked=config+".community-preview-"+Guid.NewGuid().ToString("N")+".saved";
                 File.Move(config,parked);
             }
-            // Refuse a signed-out account before starting the game.
-            await using(var signedIn=CreateOfficialCommunityBeta()){}
+            // One transport for the whole game run. It pins the account, origin
+            // and sign-in generation captured here; a later sign-out, switch or
+            // switch back can never be adopted by an automatic rejoin.
+            await using var transport=CreateOfficialCommunityBeta();
             // Steam and Rockstar may already be running. Do not rely on
             // their child process inheriting environment variables.
             ct.ThrowIfCancellationRequested();GameInstall.EnsureClosed();
             var earliest=DateTime.UtcNow.AddSeconds(-1);
             // The handoff must exist before GTA starts. Every later admission
-            // gets its own fresh transport, random pipe and descriptor.
-            var first=new CommunityPreviewHandoff(CreateOfficialCommunityBeta());
-            await using var firstLifetime=first;
+            // gets its own random pipe and descriptor on the same transport.
+            var handoff=CommunityPreviewHandoff.Create(transport);
+            await using var lifetime=new CommunityPreviewHandoff.Owner(()=>handoff);
             string launcher=Path.Combine(folder,"PlayGTAIV.exe");
             if(!File.Exists(launcher))launcher=expectedGame;
             var psi=new ProcessStartInfo(launcher){UseShellExecute=false,WorkingDirectory=folder};
@@ -102,7 +104,6 @@ internal sealed partial class Launcher
             message.Text=cz?"Spusť volnou hru a vyjdi ven. Pokud se GTA neotevře, stiskni Hrát ve Steamu.":"Enter outdoor free roam. If GTA does not open, press Play in Steam/Rockstar.";
             Append("Community preview armed; Steam/Rockstar may stay open. No LAN fallback. Wait for 120 stable outdoor game frames.");
             CommunityDashboardStatus(message.Text);
-            var handoff=first;
             bool renewed=false;
             while(true) {
                 string ended;
@@ -125,13 +126,16 @@ internal sealed partial class Launcher
                 catch(System.Net.Http.HttpRequestException e) when(CommunityPreviewHandoff.Retryable(e)) {ended="entry service: "+(e.StatusCode?.ToString()??"unreachable");}
                 catch(Exception e) when(CommunityPreviewHandoff.Retryable(e)) {ended=e.GetType().Name+": "+e.Message;}
                 finally {session.Cancel();await handoff.DisposeAsync();}
-                Append("Community session ended: "+ended+".");
+                bool uncertain=transport.LastLeave==CommunityTransport.LeaveOutcome.Uncertain;
+                Append("Community session ended: "+ended+(uncertain?"; server close not confirmed.":"."));
                 ct.ThrowIfCancellationRequested();
                 if(!CommunityPreviewHandoff.GameRunning())break;
-                string waiting=cz?"Community čeká na hru. Připojí se sama, až budeš venku ve volné hře.":"Community is waiting for the game. It rejoins once you are in outdoor free roam.";
+                string waiting=uncertain
+                    ?(cz?"Konec předchozí relace není potvrzený. Návrat do Community může trvat až 90 sekund.":"The previous session's end is not confirmed. Rejoining Community can take up to 90 seconds.")
+                    :(cz?"Community čeká na hru. Připojí se sama, až budeš venku ve volné hře.":"Community is waiting for the game. It rejoins once you are in outdoor free roam.");
                 if(!message.IsDisposed)message.Text=waiting;
                 CommunityDashboardStatus(waiting);
-                handoff=await CommunityPreviewHandoff.RenewAsync(CreateOfficialCommunityBeta,ct);
+                handoff=await CommunityPreviewHandoff.RenewAsync(transport,ct);
                 renewed=true;
             }
             if(!message.IsDisposed)message.Text=cz?"Community odpojeno.":"Community disconnected.";
@@ -161,26 +165,35 @@ internal sealed partial class Launcher
     }
 }
 
-// One admission: fresh account-bound transport, one-use pipe and descriptor.
+// One admission's local handoff: one-use random pipe and its descriptor.
 internal sealed class CommunityPreviewHandoff : IAsyncDisposable
 {
-    private readonly CommunityTransport transport;
     private readonly CommunityPreviewRendezvous rendezvous;
     internal CommunityNativePipe Pipe { get; }
-    internal CommunityPreviewHandoff(CommunityTransport transport)
+    private CommunityPreviewHandoff(CommunityNativePipe pipe, CommunityPreviewRendezvous rendezvous)
     {
-        this.transport=transport;
-        Pipe=new CommunityNativePipe(transport,sceneFixture:true,officialPreview:true);
-        rendezvous=new CommunityPreviewRendezvous(Pipe.Name);
+        Pipe=pipe;
+        this.rendezvous=rendezvous;
+    }
+    internal static CommunityPreviewHandoff Create(CommunityTransport transport)
+    {
+        var pipe=new CommunityNativePipe(transport,sceneFixture:true,officialPreview:true);
+        try {return new CommunityPreviewHandoff(pipe,new CommunityPreviewRendezvous(pipe.Name));}
+        catch {pipe.Abandon();throw;}
     }
     // The game may hold the previous descriptor for an instant while reading.
-    internal static async Task<CommunityPreviewHandoff> RenewAsync(Func<CommunityTransport> create, CancellationToken ct)
+    internal static async Task<CommunityPreviewHandoff> RenewAsync(CommunityTransport transport, CancellationToken ct)
     {
         for(int attempt=0;;++attempt) {
             await Task.Delay(attempt==0?250:1000,ct);
-            try {return new CommunityPreviewHandoff(create());}
+            try {return Create(transport);}
             catch(IOException) when(attempt<5) { }
         }
+    }
+    // Disposes whichever handoff is current on every exit path.
+    internal sealed class Owner(Func<CommunityPreviewHandoff> current) : IAsyncDisposable
+    {
+        public ValueTask DisposeAsync()=>current().DisposeAsync();
     }
     internal static bool Retryable(Exception e)=>e switch {
         System.Net.Http.HttpRequestException http=>http.StatusCode is null or System.Net.HttpStatusCode.Conflict or
@@ -206,6 +219,5 @@ internal sealed class CommunityPreviewHandoff : IAsyncDisposable
     {
         rendezvous.Dispose();
         await Pipe.DisposeAsync();
-        await transport.DisposeAsync();
     }
 }
