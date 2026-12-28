@@ -14,9 +14,18 @@ This preview displays the positions of real concurrent connected players
 as in-world screen markers and distance labels, plus read-only server
 clock. It does NOT spawn avatars, synchronize NPCs/cars/police or implement
 jobs, rewards, apartments or campaign. No LAN/trainer fallback, no game
-state mutations from Community. A mission, vehicle transition, unsafe
-scene, disconnect, logout or invalid identity terminates the connection.
-The full physical replica and isolated save gate are unchanged.
+state mutations from Community. The full physical replica and isolated save
+gate are unchanged.
+
+Getting into, driving and leaving a vehicle keep the session; only the
+position is sent, never a claimed seat or vehicle. The server retires a player
+after two seconds without a position, and an unclean drop blocks a fresh join
+for up to 90 seconds. The game therefore leaves cleanly after 1.5 seconds in a
+mission, interior, cutscene, pause or long hitch, and after a teleport or a
+changed player character. It rejoins by itself, through a new one-use pipe and
+ticket, once outdoor free roam is stable again. The log line
+`LLMP Community: session ended` names the reason. A changed account, a wrong
+game process or cancelling in the launcher still ends the preview.
 
 The player explicitly accepts that the normal GTA process can modify its
 own story saves even though the Community preview does not. A verified
@@ -36,6 +45,6 @@ gameplay; this is a separate, visibly limited experimental entry.
 
 In GTA, the Community HUD reports the current connection stage, including
 the reason for waiting. F10 opens or closes the read-only session card,
-not LAN or trainer controls. Wait outdoors on foot and out of a mission.
-If the status says disconnected, exit the game and rejoin from the dashboard.
+not LAN or trainer controls. Stay outdoors and out of a mission.
+Keep the launcher open; if the HUD asks for it, close GTA and join again there.
 The native log records stage transitions without credentials or coordinates.

@@ -741,6 +741,41 @@ static std::optional<llct1::LocalFrame> LLMPCommunityReadOnFoot(const char** rea
   return llct1::LocalFrame{*before,position};
 }
 
+// Position-only reader for the draw-only preview: outdoors, on foot or in a
+// vehicle, including getting in and out. It claims no seat, vehicle or on-foot
+// evidence, so it must never feed activities or physical replicas.
+static std::optional<llct1::LocalFrame> LLMPCommunityReadPose(const char** reason){
+  auto reject=[&](const char* why)->std::optional<llct1::LocalFrame>{*reason=why;return {};};
+  if(!n::available())return reject("Waiting for GTA natives");
+  for(uint32_t h:{0x30CD2F1Fu,0x2BC64736u,0x028227F7u,0x59EE3A11u,0x5DE43980u,0x4ECE1AD2u,0x0A3D60CEu,0x2B5C06E6u})
+    if(!n::handler(h)){
+      static uint32_t reported=0;if(reported!=h){reported=h;log::warn("LLMP Community: required observer native unavailable {:08X}",h);}
+      return reject("Required GTA observer unavailable");
+    }
+  auto scene=[&]()->std::optional<llct1::LocalScene>{
+    auto blocked=[&](const char* why)->std::optional<llct1::LocalScene>{*reason=why;return {};};
+    const auto player=n::GetPlayerId();
+    if(!n::IsPlayerPlaying(player))return blocked("Load your save");
+    if(n::IsPlayerDead(player))return blocked("Wait until respawn");
+    if(n::invoke<bool>(0x2BC64736u))return blocked("Leave the story mission");
+    if(n::invoke<bool>(0x59EE3A11u)||(n::invoke<bool>(0x5DE43980u)&&!n::invoke<bool>(0x4ECE1AD2u))||
+      llmp_native::scene_camera_observation().local_scene())return blocked("Wait for the scene to finish");
+    if(!n::invoke<bool>(0x30CD2F1Fu,player))return blocked("Wait until you have control");
+    const auto ped=n::GetPlayerChar(player);
+    if(ped<=0||!n::DoesCharExist(ped)||n::IsCharDead(ped))return blocked("Wait until player is ready");
+    uint32_t interior=0xffffffffu;n::invoke(0x028227F7u,ped,&interior);if(interior!=0)return blocked("Go outside");
+    const auto model=n::GetCharModel(ped);if(!model)return blocked("Player model is not ready");
+    return llct1::LocalScene{uint32_t(player),uint32_t(ped),model};
+  };
+  const auto before=scene();if(!before)return {};
+  const float nan=std::nanf("");llct1::Pose position{nan,nan,nan};
+  n::invoke(0x2B5C06E6u,n::Ped(before->ped),&position.x,&position.y,&position.z);
+  const auto after=scene();if(!after)return {};
+  if(*before!=*after||!position.valid())return reject("Waiting for a stable player position");
+  *reason="Outdoor free roam";
+  return llct1::LocalFrame{*before,position};
+}
+
 // Future private-stage read-only coordinator entry, intentionally unbound.
 // A reviewed process-lifetime coordinator must establish the actual same
 // process/profile confinement and immutable closed pose-only staging endpoint.
@@ -762,38 +797,54 @@ template<class StageBridge>
 // change their normal saved game and creates a snapshot before starting.
 static void LLMPCommunityPublicPreviewTick(){
   using llct1::FrameBridge;using Clock=llct1::FrameMailbox::Clock;
-  static FrameBridge* bridge=nullptr;
-  static bool attempted=false;
-  static unsigned stable=0;
+  static FrameBridge* bridge=nullptr; // deleted only once its worker is closed
+  static unsigned stable=0,failures=0;
   static std::optional<llct1::LocalScene> previous;
-  static Clock::time_point last{};
+  static Clock::time_point last{},retry_at{};
+  static const char* ended="";
   const auto now=Clock::now();
   const auto& discovery=llmp_preview_discovery();
   static bool announced=false;
   if(!announced){announced=true;log::info("LLMP Community: preview requested, descriptor {}",discovery.descriptor?"valid":(discovery.requested?"invalid":"legacy"));}
   const char* reason="Waiting for outdoor free roam";
-  auto local=LLMPCommunityReadOnFoot(&reason);
-  const bool same_scene=local&&local->valid()&&(!previous||*previous==local->scene);
-  const bool coherent=same_scene&&
-    (last==Clock::time_point{}||(now>last&&now-last<=std::chrono::milliseconds(250)));
-  // A streaming hitch or short pause with the very same player and scene is
-  // not a scene change. Withhold poses for 30 new coherent frames, but keep
-  // the one-use admission. The bridge itself still expires after five seconds.
-  if(!coherent&&same_scene&&previous&&bridge&&now>last){
-    reason="Waiting for stable game frames";stable=90;last=now;bridge->pause();
-  }else if(!coherent){if(local)reason="Waiting for stable game frames";stable=0;previous.reset();last=now;if(bridge)bridge->request_stop();}
-  else{previous=local->scene;last=now;if(stable<120)++stable;}
-  if(stable>=120&&!attempted){
-    attempted=true;
-    if(discovery.descriptor&&llct1::preview_launcher_live(*discovery.descriptor)){
-      const auto& request=*discovery.descriptor;
+  auto local=LLMPCommunityReadPose(&reason);
+  const bool ready=local&&local->valid();
+  const bool in_time=last==Clock::time_point{}||(now>last&&now-last<=std::chrono::milliseconds(250));
+  last=now;
+  if(ready&&previous&&*previous!=local->scene){
+    // A different player ped or model never inherits this session.
+    stable=0;reason="Player character changed";if(bridge)bridge->request_stop(reason);
+  }else if(!ready||!in_time){
+    // Withhold poses at once. The worker leaves cleanly if this lasts longer
+    // than the server allows; a brief gap needs only five coherent frames.
+    if(ready)reason="Waiting for stable game frames";
+    stable=bridge&&bridge->generation_live()?115:0;
+    if(bridge)bridge->pause();
+  }else if(stable<120)++stable;
+  if(ready)previous=local->scene;
+  if(bridge&&bridge->state()==FrameBridge::State::Closed){
+    ended=bridge->end_reason();
+    log::info("LLMP Community: session ended: {} (game: {})",ended,reason);
+    failures=bridge->was_live()?0:std::min(failures+1,3u);
+    delete bridge;bridge=nullptr;stable=0;
+    retry_at=now+std::chrono::seconds(5u<<failures); // 5 s, then 10/20/40 s: below the ticket limit
+  }
+  bool launcher_missing=false;
+  if(!bridge&&stable>=120&&now>=retry_at){
+    // Read the volatile descriptor again: every admission uses a new pipe.
+    const auto fresh=discovery.requested?llct1::discover_preview():llct1::PreviewDiscovery{};
+    if(fresh.descriptor){
+      const auto& request=*fresh.descriptor;
       bridge=new FrameBridge;
       if(!bridge->start(std::wstring(request.pipe.begin(),request.pipe.end()),DWORD(request.launcher_pid),false,true,true,true))
-        bridge->request_stop();
-    }else if(!discovery.requested){
+        bridge->abandon();
+    }else if(discovery.requested){
+      launcher_missing=true;retry_at=now+std::chrono::seconds(5);
+    }else{
       // Compatibility with the previous explicit environment-based preview.
       const char* pipe=std::getenv("LLCT1_PIPE");
       const char* pidtext=std::getenv("LLCT1_LAUNCHER_PID");
+      retry_at=Clock::time_point::max(); // its pipe is one-use, no rejoin
       if(pipe&&pidtext){
         std::string name(pipe),pid(pidtext);
         if(name.size()==38&&pid.size()<=10&&!pid.empty()&&
@@ -802,21 +853,21 @@ static void LLMPCommunityPublicPreviewTick(){
           if(parsed>0&&parsed<=0xffffffffu){
             bridge=new FrameBridge;
             if(!bridge->start(std::wstring(name.begin(),name.end()),DWORD(parsed),false,true,true,true))
-              bridge->request_stop();
+              bridge->abandon();
           }
         }
       }
     }
   }
-  const char* state=discovery.requested&&!discovery.descriptor?"Launcher handoff invalid - restart GTA":
-    bridge&&bridge->terminal()?"Disconnected - rejoin from launcher":
-    bridge&&bridge->generation_live()&&coherent&&stable>=120?"Connected":
-    bridge&&bridge->generation_live()?"Waiting for stable game frames":
-    bridge?"Connecting to Community":
-    attempted?"Connection unavailable - rejoin":stable<120?reason:"Connecting to Community";
+  static bool no_launcher=false;
+  if(launcher_missing)no_launcher=true;else if(bridge)no_launcher=false;
+  const bool connected=bridge&&bridge->generation_live()&&ready&&stable>=120;
+  const char* state=connected?"Connected":
+    !ready||stable<120?reason:
+    bridge&&!bridge->terminal()?"Connecting to Community":
+    no_launcher?"Open the LibertyLink launcher and join again":"Rejoining Community";
   static std::string_view previous_state;
   if(previous_state!=state){previous_state=state;log::info("LLMP Community: {}",state);}
-  const bool connected=bridge&&bridge->generation_live()&&coherent&&stable>=120;
   // Rendering availability must not suppress otherwise valid pose transport.
   if(connected)(void)bridge->offer(llct1::FrameInput{false,true,true,true,local->position,true},now);
   // Status display must not depend on admission or peer projection. Only
@@ -852,7 +903,8 @@ static void LLMPCommunityPublicPreviewTick(){
     label(.025f,.110f,"F10  |  COMMUNITY SESSION",240,240,245);
     label(.025f,.140f,state,connected?130:255,connected?240:190,connected?190:115);
     label(.025f,.170f,"Official server  |  Pose preview",200,205,215);
-    label(.025f,.200f,"No avatars, vehicles or jobs yet",200,205,215);
+    if(*ended){char line[96]{};std::snprintf(line,sizeof line,"Last session: %s",ended);label(.025f,.200f,line,200,205,215);}
+    else label(.025f,.200f,"No avatars, vehicles or jobs yet",200,205,215);
   }else label(.356f,.045f,"F10",180,185,195);
   if(!connected)return;
   llct1::Snapshot snap{};llct1::FrameMailbox::Moment at{};

@@ -3,6 +3,7 @@
 #include "community_pipe_client.h"
 #include <atomic>
 #include <chrono>
+#include <cmath>
 #include <mutex>
 #include <optional>
 #include <thread>
@@ -132,7 +133,74 @@ private:
     std::atomic<State> state_{State::New};
     std::atomic<bool> generation_wire_{false};
     std::atomic<bool> read_only_preview_{false};
+    std::atomic<bool> was_live_{false};
+    std::atomic<const char*> ended_{nullptr}; // first static reason wins
+    void end(const char* why)noexcept{const char* none=nullptr;ended_.compare_exchange_strong(none,why);}
+
+    // Isolated modes: any discontinuity ends the session at once.
+    void strict(PipeClient& pipe,bool scene_fixture){
+        auto last=FrameMailbox::Clock::now();
+        FrameMailbox::Moment lastScene{};
+        while(WaitForSingleObject(stop_,25)==WAIT_TIMEOUT){
+            auto capture=mailbox_.take();
+            if(!capture){
+                if(FrameMailbox::Clock::now()-last>std::chrono::seconds(5))break;
+                continue;
+            }
+            // Recheck the current frame heartbeat immediately
+            // before starting an otherwise non-recallable IPC P.
+            if(!mailbox_.can_send(*capture))break;
+            Snapshot response{};
+            if(!pipe.exchange(capture->position,response))break;
+            if(!mailbox_.publish(*capture,response))break;
+            last=FrameMailbox::Clock::now();
+            // CWS2 is an explicit private fixture. All scene I/O is
+            // on this dedicated worker, after a fresh P/T. Do not
+            // pace on the frame thread or publish after a stale
+            // heartbeat/epoch. No native time/weather mutation.
+            if(scene_fixture&&(lastScene==FrameMailbox::Moment{}||
+               last-lastScene>=std::chrono::milliseconds(1050))&&mailbox_.can_send(*capture)){
+                SceneView scene{};
+                if(!pipe.read_scene(scene)||!mailbox_.publish_scene(*capture,scene))break;
+                lastScene=FrameMailbox::Clock::now();
+            }
+        }
+    }
+    // Draw-only preview. The server retires a player after two seconds without
+    // a pose, or on movement it cannot accept, and then blocks a fresh join for
+    // up to 90 s. Leave cleanly first, so the game can simply rejoin later.
+    // A stale reply is only dropped: the server already accepted that pose.
+    void preview(PipeClient& pipe){
+        using Clock=FrameMailbox::Clock;using namespace std::chrono_literals;
+        auto published=Clock::now(),answered=published;
+        FrameMailbox::Moment lastScene{};
+        std::optional<Pose> sent;
+        while(WaitForSingleObject(stop_,25)==WAIT_TIMEOUT){
+            auto capture=mailbox_.take();
+            const auto now=Clock::now();
+            if(sent&&now-published>5s){end("Server replies are too slow");return;}
+            if(now-answered>(sent?PreviewHold:std::chrono::milliseconds(10000))){end("No safe player position");return;}
+            if(!capture||!mailbox_.can_send(*capture))continue;
+            if(sent){
+                const auto dx=capture->position.x-sent->x,dy=capture->position.y-sent->y,dz=capture->position.z-sent->z;
+                const float seconds=std::chrono::duration<float>(now-answered).count();
+                if(std::sqrt(dx*dx+dy*dy+dz*dz)>PreviewMaxSpeed*seconds+PreviewSlack){end("Player was moved far away");return;}
+            }
+            Snapshot response{};
+            if(!pipe.exchange(capture->position,response)){end("Launcher or server closed the session");return;}
+            sent=capture->position;answered=Clock::now();
+            if(mailbox_.publish(*capture,response))published=answered;
+            if((lastScene==FrameMailbox::Moment{}||answered-lastScene>=1050ms)&&mailbox_.can_send(*capture)){
+                SceneView scene{};
+                if(!pipe.read_scene(scene)){end("Launcher or server closed the session");return;}
+                (void)mailbox_.publish_scene(*capture,scene);
+                lastScene=Clock::now();
+            }
+        }
+    }
 public:
+    static constexpr std::chrono::milliseconds PreviewHold{1500};
+    static constexpr float PreviewMaxSpeed=90.f,PreviewSlack=5.f; // server: 90 m/s, up to 15 m slack
     FrameBridge()=default;
     FrameBridge(const FrameBridge&)=delete;
     FrameBridge& operator=(const FrameBridge&)=delete;
@@ -140,6 +208,9 @@ public:
     State state()const noexcept{return state_.load(std::memory_order_acquire);}
     bool generation_live()const noexcept{return state()==State::Live&&generation_wire_.load(std::memory_order_acquire);}
     bool legacy_live()const noexcept{return state()==State::Live&&!generation_wire_.load(std::memory_order_acquire);}
+    bool was_live()const noexcept{return was_live_.load(std::memory_order_acquire);}
+    // A worker that never started has nothing to close or join.
+    void abandon()noexcept{end("Session could not start");state_.store(State::Closed,std::memory_order_release);}
     bool terminal()const noexcept{const auto current=state();return current==State::Closed||current==State::Stopping;}
     // No implicit fallback, auto-reconnect or second start.
     bool start(std::wstring name,DWORD launcher_pid,bool verified_profile,bool generation_wire=false,bool scene_fixture=false,bool read_only_preview=false) {
@@ -152,39 +223,11 @@ public:
             worker_=std::thread([this,name=std::move(name),launcher_pid,generation_wire,scene_fixture,read_only_preview]{
                 PipeClient pipe(stop_);
                 State starting=State::Starting;
-                if(pipe.connect(name,launcher_pid,generation_wire,false,scene_fixture,read_only_preview)&&state_.compare_exchange_strong(starting,State::Live)){
-                    auto last=FrameMailbox::Clock::now();
-                    FrameMailbox::Moment lastScene{};
-                    // Draw-only preview: a frame hitch or late reply drops
-                    // that one result. Five seconds without a fresh published
-                    // reply still ends the session. Other modes stop at once.
-                    const auto give_up=[&]{return !read_only_preview||
-                        FrameMailbox::Clock::now()-last>std::chrono::seconds(5);};
-                    while(WaitForSingleObject(stop_,25)==WAIT_TIMEOUT){
-                        auto capture=mailbox_.take();
-                        if(!capture){
-                            if(FrameMailbox::Clock::now()-last>std::chrono::seconds(5))break;
-                            continue;
-                        }
-                        // Recheck the current frame heartbeat immediately
-                        // before starting an otherwise non-recallable IPC P.
-                        if(!mailbox_.can_send(*capture)){if(give_up())break;continue;}
-                        Snapshot response{};
-                        if(!pipe.exchange(capture->position,response))break;
-                        if(!mailbox_.publish(*capture,response)){if(give_up())break;continue;}
-                        last=FrameMailbox::Clock::now();
-                        // CWS2 is an explicit private fixture. All scene I/O is
-                        // on this dedicated worker, after a fresh P/T. Do not
-                        // pace on the frame thread or publish after a stale
-                        // heartbeat/epoch. No native time/weather mutation.
-                        if(scene_fixture&&(lastScene==FrameMailbox::Moment{}||
-                           last-lastScene>=std::chrono::milliseconds(1050))&&mailbox_.can_send(*capture)){
-                            SceneView scene{};
-                            if(!pipe.read_scene(scene))break;
-                            if(!mailbox_.publish_scene(*capture,scene)&&give_up())break;
-                            lastScene=FrameMailbox::Clock::now();
-                        }
-                    }
+                if(!pipe.connect(name,launcher_pid,generation_wire,false,scene_fixture,read_only_preview))
+                    end("Launcher or server did not accept the session");
+                else if(state_.compare_exchange_strong(starting,State::Live)){
+                    was_live_.store(true,std::memory_order_release);
+                    if(read_only_preview)preview(pipe);else strict(pipe,scene_fixture);
                     pipe.leave();
                 }
                 mailbox_.suspend();
@@ -207,13 +250,16 @@ public:
     bool try_scene(SceneView& output,FrameMailbox::Moment now=FrameMailbox::Clock::now()) noexcept {
         return generation_live()&&mailbox_.try_scene(output,now);
     }
+    // Static text, set once when the session ends. Never contains player data.
+    const char* end_reason()const noexcept{const char* why=ended_.load(std::memory_order_acquire);return why?why:"Session ended";}
     // Draw-only preview, frame-safe: withdraw the current pose and any reply
     // to it without ending the admission. Only a fresh offer resumes sending.
     void pause() noexcept {
         if(read_only_preview_.load(std::memory_order_acquire)&&state()==State::Live)mailbox_.suspend();
     }
     // Safe for a frame callback. The owner joins later, off the game thread.
-    void request_stop() noexcept {
+    void request_stop(const char* why="Session stopped by the game") noexcept {
+        if(!terminal())end(why);
         auto current=state_.load(std::memory_order_acquire);
         while((current==State::Starting||current==State::Live)&&!state_.compare_exchange_weak(current,State::Stopping)){}
         mailbox_.suspend();

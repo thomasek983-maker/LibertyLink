@@ -73,13 +73,16 @@ internal sealed partial class Launcher
                 parked=config+".community-preview-"+Guid.NewGuid().ToString("N")+".saved";
                 File.Move(config,parked);
             }
-            await using var transport=CreateOfficialCommunityBeta();
-            await using var pipe=new CommunityNativePipe(transport,sceneFixture:true,officialPreview:true);
+            // Refuse a signed-out account before starting the game.
+            await using(var signedIn=CreateOfficialCommunityBeta()){}
             // Steam and Rockstar may already be running. Do not rely on
             // their child process inheriting environment variables.
             ct.ThrowIfCancellationRequested();GameInstall.EnsureClosed();
             var earliest=DateTime.UtcNow.AddSeconds(-1);
-            using var rendezvous=new CommunityPreviewRendezvous(pipe.Name);
+            // The handoff must exist before GTA starts. Every later admission
+            // gets its own fresh transport, random pipe and descriptor.
+            var first=new CommunityPreviewHandoff(CreateOfficialCommunityBeta());
+            await using var firstLifetime=first;
             string launcher=Path.Combine(folder,"PlayGTAIV.exe");
             if(!File.Exists(launcher))launcher=expectedGame;
             var psi=new ProcessStartInfo(launcher){UseShellExecute=false,WorkingDirectory=folder};
@@ -96,16 +99,41 @@ internal sealed partial class Launcher
                 CommunityDashboardStatus(cz?"Spusť GTA IV tlačítkem Hrát ve Steamu nebo Rockstar Launcheru.":"Start GTA IV using Play in Steam or Rockstar Launcher.");
             }
             using var launchedLifetime=launched;
-            message.Text=cz?"Spusť volnou hru pěšky. Pokud se GTA neotevře, stiskni Hrát ve Steamu.":"Enter on-foot free roam. If GTA does not open, press Play in Steam/Rockstar.";
-            Append("Community preview armed; Steam/Rockstar may stay open. No LAN fallback. Wait for 120 stable on-foot game frames.");
+            message.Text=cz?"Spusť volnou hru a vyjdi ven. Pokud se GTA neotevře, stiskni Hrát ve Steamu.":"Enter outdoor free roam. If GTA does not open, press Play in Steam/Rockstar.";
+            Append("Community preview armed; Steam/Rockstar may stay open. No LAN fallback. Wait for 120 stable outdoor game frames.");
             CommunityDashboardStatus(message.Text);
-            await pipe.RunOfficialPreviewAsync(expectedGame,expectedHash,earliest,()=>{
-                if(!IsDisposed&&IsHandleCreated)BeginInvoke(new Action(()=>{
-                    if(!message.IsDisposed)message.Text=cz?"Připojeno: Community beta":"Connected: Community beta";
-                    Append("Actual GTA process admitted to official Community beta.");
-                    CommunityDashboardStatus(cz?"Připojeno: Community beta.":"Connected: Community beta.");
-                }));
-            },ct);
+            var handoff=first;
+            bool renewed=false;
+            while(true) {
+                string ended;
+                using var session=CancellationTokenSource.CreateLinkedTokenSource(ct);
+                // Once GTA has run, do not keep waiting for it after it exits.
+                if(renewed)_=CommunityPreviewHandoff.CancelWhenGameExitsAsync(session);
+                try {
+                    await handoff.Pipe.RunOfficialPreviewAsync(expectedGame,expectedHash,earliest,()=>{
+                        if(!IsDisposed&&IsHandleCreated)BeginInvoke(new Action(()=>{
+                            if(!message.IsDisposed)message.Text=cz?"Připojeno: Community beta":"Connected: Community beta";
+                            Append("Actual GTA process admitted to official Community beta.");
+                            CommunityDashboardStatus(cz?"Připojeno: Community beta.":"Connected: Community beta.");
+                        }));
+                    },session.Token);
+                    ended="game left";
+                }
+                // Transport failures may be retried. A wrong game process, a
+                // changed account or an explicit cancel still ends the preview.
+                catch(OperationCanceledException) when(!ct.IsCancellationRequested) {ended="timed out";}
+                catch(System.Net.Http.HttpRequestException e) when(CommunityPreviewHandoff.Retryable(e)) {ended="entry service: "+(e.StatusCode?.ToString()??"unreachable");}
+                catch(Exception e) when(CommunityPreviewHandoff.Retryable(e)) {ended=e.GetType().Name+": "+e.Message;}
+                finally {session.Cancel();await handoff.DisposeAsync();}
+                Append("Community session ended: "+ended+".");
+                ct.ThrowIfCancellationRequested();
+                if(!CommunityPreviewHandoff.GameRunning())break;
+                string waiting=cz?"Community čeká na hru. Připojí se sama, až budeš venku ve volné hře.":"Community is waiting for the game. It rejoins once you are in outdoor free roam.";
+                if(!message.IsDisposed)message.Text=waiting;
+                CommunityDashboardStatus(waiting);
+                handoff=await CommunityPreviewHandoff.RenewAsync(CreateOfficialCommunityBeta,ct);
+                renewed=true;
+            }
             if(!message.IsDisposed)message.Text=cz?"Community odpojeno.":"Community disconnected.";
             CommunityDashboardStatus("Community disconnected.");
         } catch(OperationCanceledException){Append("Community preview cancelled.");CommunityDashboardStatus("Community preview cancelled.");}
@@ -130,5 +158,54 @@ internal sealed partial class Launcher
             exclusive?.Dispose();launchCts?.Dispose();launchCts=null;launchPendingUntil=0;
             if(!closing){SetWorking(false);RefreshState();}
         }
+    }
+}
+
+// One admission: fresh account-bound transport, one-use pipe and descriptor.
+internal sealed class CommunityPreviewHandoff : IAsyncDisposable
+{
+    private readonly CommunityTransport transport;
+    private readonly CommunityPreviewRendezvous rendezvous;
+    internal CommunityNativePipe Pipe { get; }
+    internal CommunityPreviewHandoff(CommunityTransport transport)
+    {
+        this.transport=transport;
+        Pipe=new CommunityNativePipe(transport,sceneFixture:true,officialPreview:true);
+        rendezvous=new CommunityPreviewRendezvous(Pipe.Name);
+    }
+    // The game may hold the previous descriptor for an instant while reading.
+    internal static async Task<CommunityPreviewHandoff> RenewAsync(Func<CommunityTransport> create, CancellationToken ct)
+    {
+        for(int attempt=0;;++attempt) {
+            await Task.Delay(attempt==0?250:1000,ct);
+            try {return new CommunityPreviewHandoff(create());}
+            catch(IOException) when(attempt<5) { }
+        }
+    }
+    internal static bool Retryable(Exception e)=>e switch {
+        System.Net.Http.HttpRequestException http=>http.StatusCode is null or System.Net.HttpStatusCode.Conflict or
+            System.Net.HttpStatusCode.TooManyRequests || (int)http.StatusCode.Value>=500,
+        IOException or System.Net.Sockets.SocketException or ObjectDisposedException or TimeoutException=>true,
+        _=>false
+    };
+    internal static bool GameRunning()
+    {
+        var all=Process.GetProcessesByName("GTAIV");
+        foreach(var p in all)p.Dispose();
+        return all.Length!=0;
+    }
+    internal static async Task CancelWhenGameExitsAsync(CancellationTokenSource session)
+    {
+        try {
+            var stop=session.Token;
+            while(GameRunning())await Task.Delay(2000,stop).ConfigureAwait(false);
+            session.Cancel();
+        } catch(OperationCanceledException) { } catch(ObjectDisposedException) { }
+    }
+    public async ValueTask DisposeAsync()
+    {
+        rendezvous.Dispose();
+        await Pipe.DisposeAsync();
+        await transport.DisposeAsync();
     }
 }

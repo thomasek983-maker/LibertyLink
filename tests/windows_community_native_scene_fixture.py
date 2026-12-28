@@ -62,7 +62,10 @@ void invoke(uint32_t h,Ped,float* x,float* y,float* z){
  if(changeControlDuringRead)control=false;
 }
 }
+namespace quiet_log{template<class... A>void warn(A&&...){}}
+#define log quiet_log
 ''' + actual + r'''
+#undef log
 struct StagePipe {
     llct1::FrameMailbox mailbox;
     bool stopped=false;
@@ -96,6 +99,17 @@ int main(){
     n::missing=h;const auto before=n::native_reads;assert(!LLMPCommunityReadOnFoot()&&before==n::native_reads);
  }
  n::missing=0;assert(LLMPCommunityReadOnFoot());
+ // Draw-only preview reader: a vehicle is allowed, every other unsafe scene is not.
+ const char* why="";auto pose=[&]{return LLMPCommunityReadPose(&why);};
+ assert(pose());n::car=true;n::usingCar=5;assert(pose()&&!LLMPCommunityReadOnFoot());n::car=false;n::usingCar=0;
+ n::ragdoll=true;assert(pose());n::ragdoll=false;
+ auto hold=[&](bool& value,bool set){const auto old=value;value=set;assert(!pose()&&*why);value=old;};
+ hold(n::ready,false);hold(n::playing,false);hold(n::control,false);hold(n::dead,true);hold(n::pedExists,false);
+ hold(n::pedDead,true);hold(n::mission,true);hold(n::faded,true);hold(n::positionKnown,false);
+ n::loaded=true;n::finished=false;assert(!pose());n::loaded=false;n::finished=true;
+ n::interior=7;assert(!pose());n::interior=0xffffffffu;assert(!pose());n::interior=0;
+ n::changePedDuringRead=true;assert(!pose());n::changePedDuringRead=false;n::ped=9;
+ llmp_native::scene_camera_observation().scripted("main",true);assert(!pose());llmp_native::scene_camera_observation().scripted("main",false);
  // Exact generated coherent pose sampler -> private observer -> real mailbox
  // -> native wire encoding. No entity creation, movement, domain or game writes.
  using namespace std::chrono_literals;using O=llct1::PrivatePoseObserver::Status;
