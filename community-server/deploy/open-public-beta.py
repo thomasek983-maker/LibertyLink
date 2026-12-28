@@ -14,7 +14,7 @@ BINARY_SHA='9a97352880667a0dcb14ed1c9a72bfaabad8718f9e417735d248c4c3f5143672'
 BASE=Path('/etc/libertylink')
 ENV=BASE/'public-beta.env'
 TLS=BASE/'public-beta-tls'
-BIN=Path('/usr/local/libexec/libertylink-lct1-public-beta')
+BIN=Path('/usr/local/bin/libertylink-lct1-public-beta')
 REFRESH=Path('/usr/local/libexec/libertylink-beta-tls-refresh')
 UNIT=Path('/etc/systemd/system/libertylink-public-beta.service')
 REFUNIT=Path('/etc/systemd/system/libertylink-public-beta-refresh.service')
@@ -87,6 +87,8 @@ def main():
     matches=list(re.finditer(r'(?m)^([ \t]*@public path[^\r\n]* /v1/login[^\r\n]*)$',text))
     if len(matches)!=1 or '/health' not in matches[0].group(1):raise RuntimeError('Account proxy allowlist changed')
     new=text[:matches[0].end()]+' /v1/entry'+text[matches[0].end():]
+    # DynamicUser must traverse the executable's parent. Avoid creating a root-only libexec with umask 077.
+    run('runuser','-u','nobody','--','/usr/bin/test','-x',str(BIN.parent))
     # Check certificate and backup before making any change.
     certs();run('systemctl','start','libertylink-backup.service',timeout=180)
     state=capture('systemctl','show','libertylink-backup.service','-p','Result','--value').strip()
