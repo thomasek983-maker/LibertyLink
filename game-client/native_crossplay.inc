@@ -1,10 +1,19 @@
 // SPDX-License-Identifier: GPL-3.0-only
 // LLMP native-port interoperability mode. Separate from iv-coop's ENet sessions.
 struct LLMPNativeConfig {std::string host;unsigned port=0;bool cars=false;bool requested=false;std::string bind,token,nickname;std::filesystem::path request;};
+// Discover the real launcher even if Steam/Rockstar has a different process
+// ancestry. The immutable per-process decision also suppresses LAN/trainer.
+static const llct1::PreviewDiscovery& llmp_preview_discovery(){
+  static const auto result=llct1::discover_preview();return result;
+}
+static bool llmp_community_requested(){
+  static const bool requested=llmp_preview_discovery().requested||std::getenv("LLCT1_MODE")!=nullptr;
+  return requested;
+}
 // Private paired tests: plugins/llmp-qa.txt next to the game. Read once, before
 // any experiment switch is sampled; never in a Community start. No file = off.
 static void llmp_load_qa_switches(){
-  if(std::getenv("LLCT1_MODE"))return;
+  if(llmp_community_requested())return;
   wchar_t exe[MAX_PATH]{};const DWORD len=GetModuleFileNameW(nullptr,exe,MAX_PATH);
   if(!len||len>=MAX_PATH)return;
   std::ifstream in(std::filesystem::path(exe).parent_path()/"plugins"/"llmp-qa.txt");
@@ -17,6 +26,7 @@ const LLMPNativeConfig& llmp_native_config(){
   static const LLMPNativeConfig cfg=[] {
     llmp_load_qa_switches();
     LLMPNativeConfig c;
+    if(llmp_community_requested()){c.requested=true;return c;}
     if(const char* env=std::getenv("LLMP_NATIVE_HOST");env){c.requested=true;c.host=env;c.cars=llmp_native::vehicles_enabled();c.nickname=llmp_native::configured_nickname();return c;}
     wchar_t exe[MAX_PATH]{};DWORD len=GetModuleFileNameW(nullptr,exe,MAX_PATH);
     if(!len||len>=MAX_PATH)return c;
@@ -33,12 +43,6 @@ const LLMPNativeConfig& llmp_native_config(){
   }();return cfg;
 }
 const std::string& llmp_native_host(){return llmp_native_config().host;}
-// Community has a separate startup context. A malformed or unavailable
-// Community configuration must NEVER fall through to LAN/story/trainer.
-static bool llmp_community_requested(){
-  static const bool requested=std::getenv("LLCT1_MODE")!=nullptr;
-  return requested;
-}
 // Owned by the future isolated native startup coordinator, with process
 // lifetime. The current build intentionally has no setter/launch integration:
 // verifying only an environment variable or an IAT redirect is not save proof.
@@ -767,19 +771,26 @@ static void LLMPCommunityPublicPreviewTick(){
   }
   if(!attempted){
     attempted=true;
-    const char* pipe=std::getenv("LLCT1_PIPE");
-    const char* pidtext=std::getenv("LLCT1_LAUNCHER_PID");
-    if(pipe&&pidtext){
-      std::string name(pipe),pid(pidtext);
-      if(name.size()==38&&pid.size()<=10&&!pid.empty()&&
-         std::all_of(pid.begin(),pid.end(),[](char c){return c>='0'&&c<='9';})){
-        unsigned long parsed=0;try{parsed=std::stoul(pid);}catch(...){}
-        if(parsed>0&&parsed<=0xffffffffu){
-          // A distinct explicit preview flag; no profile proof is fabricated.
-          // Process-lifetime worker, never joined under the game frame lock.
-          bridge=new FrameBridge;
-          if(!bridge->start(std::wstring(name.begin(),name.end()),DWORD(parsed),false,true,true,true))
-            bridge->request_stop();
+    const auto& discovery=llmp_preview_discovery();
+    if(discovery.descriptor&&llct1::preview_launcher_live(*discovery.descriptor)){
+      const auto& request=*discovery.descriptor;
+      bridge=new FrameBridge;
+      if(!bridge->start(std::wstring(request.pipe.begin(),request.pipe.end()),DWORD(request.launcher_pid),false,true,true,true))
+        bridge->request_stop();
+    }else if(!discovery.requested){
+      // Compatibility with the previous explicit environment-based preview.
+      const char* pipe=std::getenv("LLCT1_PIPE");
+      const char* pidtext=std::getenv("LLCT1_LAUNCHER_PID");
+      if(pipe&&pidtext){
+        std::string name(pipe),pid(pidtext);
+        if(name.size()==38&&pid.size()<=10&&!pid.empty()&&
+           std::all_of(pid.begin(),pid.end(),[](char c){return c>='0'&&c<='9';})){
+          unsigned long parsed=0;try{parsed=std::stoul(pid);}catch(...){}
+          if(parsed>0&&parsed<=0xffffffffu){
+            bridge=new FrameBridge;
+            if(!bridge->start(std::wstring(name.begin(),name.end()),DWORD(parsed),false,true,true,true))
+              bridge->request_stop();
+          }
         }
       }
     }
@@ -829,7 +840,10 @@ static void LLMPCommunityPublicPreviewTick(){
 }
 static void llmp_community_tick(){
   const char* mode=std::getenv("LLCT1_MODE");
-  if(mode&&std::string_view(mode)=="public-preview"){LLMPCommunityPublicPreviewTick();return;}
+  const auto& discovery=llmp_preview_discovery();
+  if(discovery.descriptor||(!discovery.requested&&mode&&std::string_view(mode)=="public-preview")){
+    LLMPCommunityPublicPreviewTick();return;
+  }
 
   static llct1::NativeFrameDriver driver;
   auto* worker=llmp_community_worker.load(std::memory_order_acquire);

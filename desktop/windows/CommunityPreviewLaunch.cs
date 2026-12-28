@@ -52,11 +52,6 @@ internal sealed partial class Launcher
         try {
             exclusive=WindowsDashboardBridge.ExclusiveOperation();
             GameInstall.EnsureClosed();
-            foreach(string name in new[]{"PlayGTAIV","steam","Launcher","LauncherPatcher","RockstarGamesLauncher"}) {
-                var processes=Process.GetProcessesByName(name);
-                foreach(var p in processes)p.Dispose();
-                if(processes.Length!=0)throw new IOException(cz?"Před Community zavři Steam a Rockstar Launcher, aby nová hra převzala správný kontext.":"Close Steam and Rockstar Launcher so the new game receives the correct context.");
-            }
             string folder=GameInstall.Normalize(game.Text);
             string expectedGame=Path.Combine(folder,"GTAIV.exe");
             string expectedHash=GameInstall.Check(folder);
@@ -80,21 +75,30 @@ internal sealed partial class Launcher
             }
             await using var transport=CreateOfficialCommunityBeta();
             await using var pipe=new CommunityNativePipe(transport,sceneFixture:true,officialPreview:true);
+            // Steam and Rockstar may already be running. Do not rely on
+            // their child process inheriting environment variables.
+            ct.ThrowIfCancellationRequested();GameInstall.EnsureClosed();
+            var earliest=DateTime.UtcNow.AddSeconds(-1);
+            using var rendezvous=new CommunityPreviewRendezvous(pipe.Name);
             string launcher=Path.Combine(folder,"PlayGTAIV.exe");
             if(!File.Exists(launcher))launcher=expectedGame;
             var psi=new ProcessStartInfo(launcher){UseShellExecute=false,WorkingDirectory=folder};
-            // No bearer or SSH material crosses the process boundary.
-            psi.Environment.Remove("LLMP_NATIVE_HOST");
-            psi.Environment["LLCT1_MODE"]="public-preview";
-            psi.Environment["LLCT1_PIPE"]=pipe.Name;
-            psi.Environment["LLCT1_LAUNCHER_PID"]=Environment.ProcessId.ToString(System.Globalization.CultureInfo.InvariantCulture);
-            var earliest=DateTime.UtcNow.AddSeconds(-1);
+            // No Community credential or discovery record is in the game env.
+            foreach(string key in new[]{"LLMP_NATIVE_HOST","LLCT1_MODE","LLCT1_PIPE","LLCT1_LAUNCHER_PID"})
+                psi.Environment.Remove(key);
             ct.ThrowIfCancellationRequested();
-            using var launched=Process.Start(psi)??throw new IOException("Official game launch did not return a process.");
-            started=true;launchPendingUntil=Environment.TickCount64+180000;
-            message.Text=cz?"Spusť volnou hru pěšky. Čekám na připojení GTA…":"Enter on-foot free roam. Waiting for GTA connection…";
-            Append("Community preview started; no LAN fallback. Wait for 120 stable on-foot game frames.");
-            CommunityDashboardStatus(cz?"Spusť volnou hru pěšky. Čekám na GTA.":"Enter on-foot free roam. Waiting for GTA.");
+            started=true;launchPendingUntil=Environment.TickCount64+CommunityPreviewRendezvous.WindowMs;
+            Process? launched=null;
+            try {launched=Process.Start(psi);}
+            catch(System.ComponentModel.Win32Exception) {
+                // The normal Steam/Rockstar Play button can finish this exact
+                // launch handoff. No process is killed and no DRM is bypassed.
+                CommunityDashboardStatus(cz?"Spusť GTA IV tlačítkem Hrát ve Steamu nebo Rockstar Launcheru.":"Start GTA IV using Play in Steam or Rockstar Launcher.");
+            }
+            using var launchedLifetime=launched;
+            message.Text=cz?"Spusť volnou hru pěšky. Pokud se GTA neotevře, stiskni Hrát ve Steamu.":"Enter on-foot free roam. If GTA does not open, press Play in Steam/Rockstar.";
+            Append("Community preview armed; Steam/Rockstar may stay open. No LAN fallback. Wait for 120 stable on-foot game frames.");
+            CommunityDashboardStatus(message.Text);
             await pipe.RunOfficialPreviewAsync(expectedGame,expectedHash,earliest,()=>{
                 if(!IsDisposed&&IsHandleCreated)BeginInvoke(new Action(()=>{
                     if(!message.IsDisposed)message.Text=cz?"Připojeno: Community beta":"Connected: Community beta";

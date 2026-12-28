@@ -21,6 +21,7 @@ internal sealed class CommunityNativePipe : IAsyncDisposable
     private readonly bool officialPreview;
     internal string Name { get; }
     internal const string Prefix = "llct1-";
+    internal const int OfficialPreviewWindowMs = 5*60*1000;
 
     internal CommunityNativePipe(CommunityTransport connected, bool domainFixture = false, bool sceneFixture = false, bool officialPreview = false)
     {
@@ -93,8 +94,8 @@ internal sealed class CommunityNativePipe : IAsyncDisposable
         }
     }
 
-    // Official launcher starts its selected game through PlayGTAIV.exe.
-    // The random pipe name is inherited only by that launch. Accept the OS
+    // Official launcher starts the selected game via its normal launcher.
+    // The random pipe name is advertised through volatile local discovery. Accept the OS
     // connecting PID only after exact executable path/hash, process creation
     // window and interactive session checks. The account stays in the launcher.
     internal async Task RunOfficialPreviewAsync(string expectedGame, string expectedHash, DateTime earliestUtc,
@@ -104,8 +105,11 @@ internal sealed class CommunityNativePipe : IAsyncDisposable
             throw new InvalidOperationException("Official preview pipe already used or unavailable");
         try {
             using var wait=CancellationTokenSource.CreateLinkedTokenSource(ct);
-            wait.CancelAfter(TimeSpan.FromMinutes(3));
-            await pipe.WaitForConnectionAsync(wait.Token).ConfigureAwait(false);
+            wait.CancelAfter(TimeSpan.FromMilliseconds(OfficialPreviewWindowMs));
+            try {await pipe.WaitForConnectionAsync(wait.Token).ConfigureAwait(false);}
+            catch(OperationCanceledException) when(!ct.IsCancellationRequested) {
+                throw new IOException("GTA IV did not connect within five minutes. Start the selected game through Steam/Rockstar and enter on-foot free roam.");
+            }
             if(!GetNamedPipeClientProcessId(pipe.SafePipeHandle,out uint pid) || pid==0 ||
                !GetNamedPipeClientSessionId(pipe.SafePipeHandle,out uint sid))
                 throw new UnauthorizedAccessException("GTA IV did not provide its process identity");

@@ -336,7 +336,7 @@ function App() {
     interfaces.some(item => trustedLanAddress(item.ip) && (!settings.bindIp || settings.bindIp === item.ip));
   async function launchCommunityPreview() {
     if (!nativeLanReady || nativeGameActive || busy || !settings.gamePath.trim()) return;
-    if (!window.confirm(tr("Experimental Community: on-foot player markers only. GTA can modify or cloud-sync ordinary saves. LibertyLink creates a backup, not isolation. Disable autosave and cloud saves manually; close Steam and Rockstar Launcher before continuing. Continue?", "Experimentální Community: pouze značky hráčů pěšky. GTA může měnit nebo synchronizovat běžné savy. LibertyLink vytvoří zálohu, ne izolaci. Ručně vypni autosave a cloudové savy; zavři Steam a Rockstar Launcher. Pokračovat?"))) return;
+    if (!window.confirm(tr("Experimental Community: on-foot player markers only. GTA can modify or cloud-sync ordinary saves. LibertyLink creates a backup, not isolation. Disable autosave and cloud saves manually. Steam and Rockstar Launcher can stay open; close GTA IV itself first. Continue?", "Experimentální Community: pouze značky hráčů pěšky. GTA může měnit nebo synchronizovat běžné savy. LibertyLink vytvoří zálohu, ne izolaci. Ručně vypni autosave a cloudové savy. Steam a Rockstar Launcher mohou zůstat spuštěné; zavři jen samotné GTA IV. Pokračovat?"))) return;
     setBusy("launch");
     try {
       const result=await invoke<string>("community_preview_join",{gamePath:settings.gamePath,language:settings.language,confirmed:true});
