@@ -114,6 +114,22 @@ int main(int argc,char** argv){if(argc!=2)return 2;const unsigned port=unsigned(
  // More people than the list holds: the farthest vehicles become unknown,
  // never empty, and every driver is still there.
  for(const auto& x:cars){std::vector<SeatRead> v;for(uint8_t seat=1;seat<=8;++seat){const uint32_t ped=0x4000000u+(x.first>>8)*0x1000u+seat*0x100u+1;v.push_back({seat,St::Person,ped,0x20000u+x.first+seat});peds[ped]={};}riders_of[x.first]=v;}
+ // The old fixture accidentally retained dummy peds from the first rider
+ // generation when replacing every rider with its second-generation ID.
+ // That impossible 1083-person complete mock cut exceeds the actual pool
+ // reader's 1024 slots. Require explicit refusal and no upload first; then
+ // simulate retiring the replaced occupants, preserving the 86 actual
+ // driver IDs and 95*8 current riders. 846 live peds still deliberately
+ // overflow the seat WIRE roster, which is the purpose of this test.
+ assert(peds.size()==1083&&peds.size()>EntityPoolReader::slot_limit());
+ const auto impossible_upload=host.host_world_upload_sequence();
+ assert(until([&](auto){const auto& stats=pub.stats();return stats.last==HostCut::PoolRefused&&stats.pool==PoolFailure::Header&&stats.kind==WorldPed;},1200));
+ assert(host.host_world_upload_sequence()==impossible_upload);
+ peds.clear();
+ for(const auto& [h,d]:driver_of)peds[d.first]=cars.at(h);
+ for(const auto& [h,v]:riders_of){assert(v&&v->size()==8);for(const auto& r:*v){assert(r.ped&&r.state==St::Person);peds[r.ped]=cars.at(h);}}
+ assert(peds.size()==846&&peds.size()<=EntityPoolReader::slot_limit());
+ std::puts("Impossible 1083-ped mock cut refused/no upload; 846 live peds retain real seat-wire overflow test");
  assert(until([&](auto now){size_t full=0,unknown=0,drivers_seen=0;const auto c=guest.host_world_coverage(now);if(!c||c->records.size()!=cars.size())return false;
   for(const auto& e:c->records){const auto d=guest.host_seat(e.id,0,now);drivers_seen+=d&&d->serial;const auto p=guest.host_passenger(e.id,8,now);if(!p)++unknown;else if(p->serial)++full;else return false;}
   return drivers_seen==driver_of.size()&&full+unknown==cars.size()&&full>=30&&unknown>=30;},6000));

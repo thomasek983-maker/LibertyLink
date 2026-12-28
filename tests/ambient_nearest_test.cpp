@@ -6,6 +6,7 @@
 #include <map>
 #include <set>
 using namespace llmp_native;
+using namespace std::chrono_literals;
 int main(){
  auto now=Clock::now();AmbientPedVisuals peds;std::map<uint32_t,uint64_t> handles;uint32_t next=100;unsigned released=0;
  std::vector<WorldEntity> world;
@@ -116,5 +117,48 @@ int main(){
   assert(placed<17.f&&v.verified_records().empty());
   for(int i=0;i<120;++i){now+=std::chrono::milliseconds(16);w[0].seen=now;t();}
   assert(std::abs(placed-20.f)<=3.f&&v.verified_records().size()==1&&v.verified_records()[0].x==20.f);}
+ // 40/32 production-like caps, two crowded street clusters. A stream
+ // crossing/jitter at the ranking boundary must not repeatedly retire and
+ // recreate the same proven IDs every frame. After a stable move the nearer
+ // cluster still wins gradually; genuine withdrawals bypass rebalance delay.
+ auto churn=[&]<uint8_t kind>(size_t cap){
+  AmbientVisuals<kind> visual;visual.capacity(cap);std::map<uint32_t,uint64_t> owned;std::map<uint64_t,unsigned> births;uint32_t next=10000;unsigned released=0;std::vector<WorldEntity> w;std::vector<uint64_t> members;
+  for(uint64_t i=0;i<2*cap;++i){WorldEntity e{};e.id=100000+i;e.owner=7;e.kind=kind;e.op=WorldSpawn;e.flags=kind==WorldPed?world_host_visual_ped:0;e.model=kind==WorldPed?5:model_hash("futo");e.x=i<cap?10.f+float(i)*.1f:110.f+float(i-cap)*.1f;e.seen=now;w.push_back(e);members.push_back(e.id);}
+  auto t=[&](float x,bool bound=true,bool fresh=true){now+=16ms;if(fresh)for(auto& e:w)e.seen=now;visual.focus({x,0,0,0});visual.members(bound?std::optional{members}:std::nullopt);
+   visual.tick(true,7,w,now,[&](const WorldEntity& e){++births[e.id];owned[++next]=e.id;return next;},[&](uint32_t h,uint32_t){return owned.count(h)!=0;},[&](uint32_t,const WorldEntity&){return true;},[&](uint32_t h,uint32_t){assert(owned.erase(h)==1);++released;});assert(owned.size()<=cap);};
+  t(0);assert(owned.size()==cap);const auto original=visual.live_ids();
+  for(int i=0;i<120;++i)t(i%2?0.f:120.f);
+  assert(released==0&&visual.stats().evicted==0&&visual.live_ids()==original&&births.size()==cap);
+  // Previously bound LLW2 membership is now unavailable; holding old
+  // observations is not permission for discretionary allocation/eviction.
+  for(int i=0;i<70;++i)t(120,false);
+  assert(released==0&&visual.live_ids()==original);
+  // A real stable priority change begins; at most 4 probes per second after
+  // a 200 ms continuous preference. Unused slots need no such delay.
+  for(int i=0;i<60;++i)t(120);assert(released>0&&released<=4);
+  for(size_t i=0;i<cap*20;++i)t(120);assert(owned.size()==cap&&visual.stats().live==cap&&released==cap);
+  const auto settled=visual.live_ids();assert(settled.front()==100000+cap);
+  // A deliberate tombstone removes a record despite same-frame cooldown;
+  // another current record can fill that genuinely free slot immediately.
+  const auto retired=settled.front();auto it=std::find_if(w.begin(),w.end(),[&](const auto& e){return e.id==retired;});assert(it!=w.end());it->op=WorldDespawn;members.erase(std::find(members.begin(),members.end(),retired));t(120);assert(owned.size()==cap&&std::none_of(owned.begin(),owned.end(),[&](const auto& r){return r.second==retired;}));
+ };
+ churn.template operator()<WorldPed>(40);churn.template operator()<WorldVehicle>(32);
+ // No stale candidate/victim can trigger a capacity swap. The same full
+ // cap later has a fresh sustained priority; true expiry still releases
+ // immediately and a host/authority transition clears the dwell and probe.
+ {AmbientPedVisuals v;v.capacity(1);v.focus({0,0,0,0});std::map<uint32_t,uint64_t> owned;uint32_t n=25000;unsigned releases=0;
+  WorldEntity a=world[1],b=world[1];a.id=400001;a.x=100;a.seen=now;b.id=400002;b.x=1;b.seen=now;
+  auto t=[&](uint64_t host,const std::vector<WorldEntity>& w){v.tick(true,host,w,now,[&](const WorldEntity& e){owned[++n]=e.id;return n;},[&](uint32_t h,uint32_t){return owned.count(h)!=0;},[](uint32_t,const WorldEntity&){return true;},[&](uint32_t h,uint32_t){assert(owned.erase(h));++releases;});};
+  t(7,{a});assert(v.live_ids()==std::vector<uint64_t>{a.id});
+  b.seen=now-700ms;for(int i=0;i<5;++i){now+=200ms;a.seen=now;t(7,{a,b});}assert(releases==0); // candidate stale but still within 3 s visibility TTL
+  // Start fresh priority only after the stale victim can be witnessed again.
+  now+=700ms;b.seen=now;t(7,{a,b});assert(releases==0&&v.live_ids()==std::vector<uint64_t>{a.id});
+  now+=50ms;a.seen=b.seen=now;t(7,{a,b});assert(releases==0);
+  now+=100ms;t(7,{a,b});assert(releases==0);
+  now+=100ms;t(7,{a,b});assert(releases==0); // repeated render of one fresh sample isn't a second observation
+  now+=16ms;a.seen=b.seen=now;t(7,{a,b});assert(releases==1&&v.live_ids()==std::vector<uint64_t>{b.id});
+  a.owner=b.owner=8;now+=1ms;a.seen=b.seen=now;t(8,{a,b});assert(releases==2&&v.live_ids()==std::vector<uint64_t>{b.id});
+ }
+
  std::puts("Guest replicas: nearest-first within cap, hysteresis, far handover, despawn and authority release PASS");
 }

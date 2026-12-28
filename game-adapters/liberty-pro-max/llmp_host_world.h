@@ -70,6 +70,10 @@ struct HostWorldStats {
  // legitimately grows under the read. rounds: passes the last cut needed;
  // joined/left: handles that appeared/disappeared while it was read.
  uint32_t rounds=0,joined=0,left=0,omitted=0;
+ // Conservative scheduling units, not elapsed time or a count of every
+ // native inside read_entity: existence + entity callback per handle,
+ // plus fixed enumeration witness and final slot recheck per pool.
+ uint32_t settlement_work=0;bool settlement_deferred=false;
  // The part of omitted that is whole people and vehicles inside the region.
  uint32_t outside_peds=0,outside_cars=0;
  float radius=0;                     // radius of the last attempted cut
@@ -101,7 +105,7 @@ private:
  std::unordered_map<uint32_t,Person> people_;std::unordered_map<uint32_t,Driver> drivers_;std::vector<uint32_t> driver_members_;uint32_t next_person_=0;
  std::unordered_map<uint32_t,std::optional<std::vector<SeatRead>>> passengers_;
  uint32_t person(uint32_t ped,uint32_t model){auto& p=people_[ped];if(!p.serial||p.model!=model){if(!++next_person_)++next_person_;p={next_person_,model,false};}return p.serial;}
- EntityPoolLayout ped_layout_{};Clock::time_point ped_cut_at_{};
+ EntityPoolLayout ped_layout_{},car_layout_{};Clock::time_point ped_cut_at_{},car_cut_at_{};
  Clock::time_point attempt_{},complete_{};float radius_=max_radius;HostWorldStats stats_{};
  static uint64_t key(uint8_t kind,uint32_t handle){return uint64_t(kind)<<32|handle;}
  HostCut finish(HostCut value){stats_.last=value;return value;}
@@ -149,7 +153,7 @@ public:
  // Called by read_entity() for the same vehicle: read_passengers(...).
  void passengers(uint32_t car,std::optional<std::vector<SeatRead>> seats){if(car)passengers_[car]=std::move(seats);}
  // IDs from a lost/ceded/expired authority are terminal at the relay.
- void reset(){renew_ids();terminal_peds_.clear();complete_={};ped_layout_={};ped_cut_at_={};own_=incarnation_=0;epoch_=0;}
+ void reset(){renew_ids();terminal_peds_.clear();complete_={};ped_layout_=car_layout_={};ped_cut_at_=car_cut_at_={};own_=incarnation_=0;epoch_=0;}
  // peds()/cars() -> EntityPoolCut are called only after the authority and
  // status gates hold, at most once per attempt_interval.
  // read_entity(kind,handle,record)->HostRead fills model, flags and pose;
@@ -178,13 +182,33 @@ public:
   const struct {uint16_t flag;uint8_t kind;const EntityPoolCut& cut;} kinds[]={{host_world_peds,WorldPed,peds},{host_world_vehicles,WorldVehicle,cars}};
   const float radius=radius_; // frozen for this cut
   stats_.radius=radius;stats_.pool=PoolFailure::None;stats_.kind=0;stats_.rounds=stats_.joined=stats_.left=stats_.omitted=stats_.outside_peds=stats_.outside_cars=0;
+  stats_.settlement_work=0;stats_.settlement_deferred=false;
+  // Each enabled pool can grow to the reader's absolute slot limit before
+  // its next enumeration. Reserve BOTH existence and entity callbacks
+  // for that worst case, plus one closest/witness read and one final
+  // unchanged check per category (ped has no separate closest native).
+  // Allow the initial full pass and at most one additional saturated pass;
+  // small cuts may use the existing five rounds while units remain.
+  const uint32_t pool_count=uint32_t(bool(scope&host_world_peds))+uint32_t(bool(scope&host_world_vehicles));
+  const uint32_t max_pass_work=pool_count*(2u*EntityPoolReader::slot_limit()+2u);
+  const uint32_t cut_work_budget=2u*max_pass_work;
   // Read until one complete enumeration is still unchanged after every one of
-  // its members was read. A handle carries its slot generation, so what was
-  // read of a surviving handle stays valid; new ones are read in the next
-  // pass and vanished ones are dropped. Not settling is still no cut at all.
-  std::unordered_map<uint64_t,Verdict> verdicts;bool settled=false;drivers_.clear();passengers_.clear();
+  // its members was read. A handle's generation proves identity, not current
+  // occupancy. On an unsettled pass all observations must be re-read, even
+  // if only an unrelated slot changed and the surviving handle is identical.
+  // Keep the previous pass's keys only for the joined/left counters: no
+  // verdict or seat observation may cross a pass boundary.
+  std::unordered_map<uint64_t,Verdict> verdicts;bool settled=false;
   while(!settled&&stats_.rounds<max_rounds){
-   ++stats_.rounds;
+   // Do not invoke either enumeration/native reader on a speculative retry
+   // which could exceed the work budget even if the previous pool was small.
+   // Defer the whole unresolved cut to the existing 200ms throttle. A cached
+   // parked claim proof must not survive observed but unresolved instability.
+   if(stats_.settlement_work>cut_work_budget-max_pass_work){
+    stats_.settlement_deferred=true;parked_publications_={};drivers_.clear();passengers_.clear();
+    return finish(HostCut::PoolChanged);
+   }
+   ++stats_.rounds;drivers_.clear();passengers_.clear();
    peds=(scope&host_world_peds)?peds_cut():empty;cars=(scope&host_world_vehicles)?cars_cut():empty;
    // Same raw handle after a pool replacement is not the same allocation.
    // A long gap also loses continuity; retire pedestrian tracks only, leaving
@@ -193,35 +217,59 @@ public:
     const auto layout=EntityPoolReader::identity(peds);
     if(ped_layout_.pool&&layout.pool&&(layout!=ped_layout_|| (ped_cut_at_!=Clock::time_point{}&&(now<ped_cut_at_||now-ped_cut_at_>std::chrono::milliseconds(600))))){
      std::erase_if(tracks_,[](const auto& t){return (t.first>>32)==WorldPed;});people_.clear();drivers_.clear();passengers_.clear();terminal_peds_.clear();
-     std::erase_if(verdicts,[](const auto& t){return (t.first>>32)==WorldPed;});ped_cut_at_={};
+     // Read both categories below regardless of which layout changed.
+     ped_cut_at_={};
     }
     ped_layout_=layout;
+   }
+   // Vehicle handles also contain only a slot and a short generation. A
+   // replacement pool (even the same raw handle/model) is a new allocation,
+   // not the old parked or moving network vehicle. Keep pedestrian IDs and
+   // serials, invalidate the old parked proofs even if no cut can be sent,
+   // and do not infer velocity or use cached vehicle reads across layouts.
+   if((scope&host_world_vehicles)&&cars.complete()){
+    const auto layout=EntityPoolReader::identity(cars);
+    if(car_layout_.pool&&layout.pool&&(layout!=car_layout_||(car_cut_at_!=Clock::time_point{}&&(now<car_cut_at_||now-car_cut_at_>std::chrono::milliseconds(600))))){
+     std::erase_if(tracks_,[](const auto& t){return (t.first>>32)==WorldVehicle;});parked_publications_={};drivers_.clear();passengers_.clear();
+     // The other category's observations are also re-read below.
+     car_cut_at_={};
+    }
+    car_layout_=layout;
    }
    driver_members_=(scope&host_world_peds)&&peds.complete()?peds.handles:std::vector<uint32_t>{};
    std::erase_if(people_,[&](const auto& person){return !driver_member(person.first);});
    for(const auto& k:kinds){
     if(!(scope&k.flag))continue;
-    if(!k.cut.complete()){stats_.pool=k.cut.failure;stats_.kind=k.kind;return finish(HostCut::PoolRefused);}
+    if(!k.cut.complete()||k.cut.handles.size()>EntityPoolReader::slot_limit()){
+     // Failed enumeration may already have consumed many existence checks;
+     // charge the reserved worst case and refuse, never try another pass.
+     stats_.settlement_work+=max_pass_work;
+     stats_.pool=k.cut.complete()?PoolFailure::Header:k.cut.failure;stats_.kind=k.kind;return finish(HostCut::PoolRefused);
+    }
     (k.kind==WorldPed?stats_.live_peds:stats_.live_cars)=uint32_t(k.cut.handles.size());
    }
+   // Complete readers made one existence call per handle. Reserve its
+   // entity read and the category witness/check even if that pass fails.
+   // This is a conservative abstract count: entity readers themselves can
+   // invoke several engine natives and do not have a measured time cost.
+   stats_.settlement_work+=2u*uint32_t(peds.handles.size()+cars.handles.size())+2u*pool_count;
    if(stats_.rounds>1)for(const auto& v:verdicts){const auto& cut=(v.first>>32)==WorldPed?peds:cars;if(!cut.contains(uint32_t(v.first)))++stats_.left;}
+   std::unordered_map<uint64_t,Verdict> current;
+   current.reserve(peds.handles.size()+cars.handles.size());
    for(const auto& k:kinds)if(scope&k.flag)for(uint32_t handle:k.cut.handles){
-    const auto id=key(k.kind,handle);const auto known=verdicts.find(id);
-    // Querying vehicle occupants can instantiate their peds during a read.
-    // Re-read moving cars in every bounded settlement pass, so a newly
-    // witnessed generation in the final ped cut can name the actual driver.
-    if(known!=verdicts.end()&&known->second.read!=HostRead::Unreadable&&!(k.kind==WorldVehicle&&moving_traffic_record(known->second.record)))continue;
-    if(k.kind==WorldVehicle){drivers_.erase(handle);passengers_.erase(handle);}
-    if(known==verdicts.end()&&stats_.rounds>1)++stats_.joined;
+    const auto id=key(k.kind,handle);
+    if(!verdicts.count(id)&&stats_.rounds>1)++stats_.joined;
     WorldEntity e{};auto verdict=read_entity(k.kind,handle,e);
     e.id=e.owner=1;e.kind=k.kind;e.op=WorldSpawn;
     if(verdict==HostRead::Eligible&&(!valid_world(e)||(k.kind==WorldPed&&e.flags!=world_host_visual_ped)))verdict=HostRead::Unreadable;
-    verdicts[id]={verdict,e};
+    current.emplace(id,Verdict{verdict,e});
    }
+   verdicts=std::move(current);
    settled=true;for(const auto& k:kinds)if((scope&k.flag)&&!unchanged(k.kind,k.cut)){settled=false;stats_.kind=k.kind;}
   }
   if(!settled)return finish(HostCut::PoolChanged);
   if((scope&host_world_peds)&&ped_layout_.pool)ped_cut_at_=now;else {ped_layout_={};ped_cut_at_={};}
+  if((scope&host_world_vehicles)&&car_layout_.pool)car_cut_at_=now;else {car_layout_={};car_cut_at_={};parked_publications_={};}
   if(scope&host_world_peds)for(auto it=terminal_peds_.begin();it!=terminal_peds_.end();){if(!peds.contains(it->first))it=terminal_peds_.erase(it);else ++it;}
   stats_.kind=0;std::vector<Candidate> eligible,left_out;
   for(const auto& k:kinds)if(scope&k.flag)for(uint32_t handle:k.cut.handles){

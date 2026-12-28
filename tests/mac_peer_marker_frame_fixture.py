@@ -50,7 +50,7 @@ def build(rev):
 #include <vector>
 using namespace llmp_native;
 struct Blip{float x,y,z;int colour=0,sprite=0;uint32_t display=0,type=4;};
-static std::map<uint32_t,Blip> blips;static uint32_t next=40;static bool colour_broken=false,move_broken=false,delete_broken=false,move_partial=false,coords_unknown=false,recycle_on_style=false;static uint32_t unknown_handle=0;
+static std::map<uint32_t,Blip> blips;static uint32_t next=40;static bool colour_broken=false,move_broken=false,delete_broken=false,move_partial=false,coords_unknown=false,recycle_on_style=false,byte_display=false;static uint32_t forced_display=0;static bool use_forced_display=false;static uint32_t unknown_handle=0;
 struct Ctx{};Ctx ctx;Ctx* g_c=&ctx;namespace natives{bool Find(Ctx&,uint32_t){return true;}}
 static uint32_t outs[8]{};uint32_t Out(int i){return unsigned(i);}uint32_t OutVal(int i){return outs[i];}void Wr32(uint32_t i,uint32_t v){outs[i]=v;}
 uint32_t Bits(float f){return fbits(f);}float Float(uint32_t f){return unbits(f);}
@@ -66,7 +66,7 @@ uint32_t N(uint32_t h,std::initializer_list<uint32_t> v){std::vector<uint32_t> a
  case 0x59B425DAu:Wr32(a[1],uint32_t(b.colour));return 0;        // GET_BLIP_COLOUR
  case 0x4C1E75DBu:if(coords_unknown&&a[0]==unknown_handle)return 0;Wr32(a[1],Bits(b.x));Wr32(a[1]+1,Bits(b.y));Wr32(a[1]+2,Bits(b.z));return 0; // GET_BLIP_COORDS
  case 0x3D91564Eu:if(move_partial)b.x=(b.x+Float(a[1]))/2;else if(!move_broken){b.x=Float(a[1]);b.y=Float(a[2]);b.z=Float(a[3]);}return 0; // CHANGE_BLIP_COORDS
- case 0x1B731C3Fu:return b.display;                              // GET_BLIP_INFO_ID_DISPLAY
+ case 0x1B731C3Fu:return use_forced_display?forced_display:(byte_display?(a[0]&0xffffff00u)|b.display:b.display);                              // GET_BLIP_INFO_ID_DISPLAY
  case 0x6A9E5CE5u:return b.type;                                 // GET_BLIP_INFO_ID_TYPE
  case 0x7BBF3625u:if(!delete_broken)blips.erase(a[0]);return 0;                    // REMOVE_BLIP
  }
@@ -185,6 +185,26 @@ int main(){
   if(blips.size()!=1||!at(40)||LLMPPeerRadarTypes().count(old)){std::puts("same-peer quarantined handle witness leaked");++bugs;}
   now+=std::chrono::seconds(4);t8();
  }
+ // 1.0.x ScriptHook reads GET_BLIP_INFO_ID_DISPLAY as byte; LPM
+ // returns the full arg/result word. Simulate a high-generation handle.
+ {blips.clear();PeerPlayerMarkers r9;std::array<Remote,2> ps{};ps[0].id=9801;ps[0].goal={10,0,5,0};ps[0].seen=now;
+  next=0x10020020u;byte_display=true;
+  auto t9=[&]{r9.tick(ps,true,now,''' + radar_lambdas + r''',LLMPPeerRadarMatches);};
+  t9();if(blips.size()!=1||!at(10)){std::puts("byte-return display: valid allocated marker lost");++bugs;}
+  else {
+   const auto h=blips.begin()->first;
+   ps[0].goal.x=30;ps[0].seen=now+=std::chrono::milliseconds(300);t9();
+   if(blips.size()!=1||!at(30)||!blips.count(h)){std::puts("byte-return display: live marker move failed");++bugs;}
+   // Arbitrary unrelated garbage, untouched argument, and failure sentinel
+   // must not be interpreted as a proven display or permit unsafe mutation.
+   const uint32_t bad[]={0xabcd0002u,h,0xffffffffu};
+   for(const auto raw:bad){use_forced_display=true;forced_display=raw;
+    if(LLMPPeerRadarMatches(h,{30,0,5,0})==PeerMarkerProof::Owned){std::puts("bad display recognized as ownership");++bugs;}}
+   use_forced_display=false;
+   now+=std::chrono::seconds(4);t9();if(!blips.empty()){std::puts("byte-return display: expiry cleanup failed");++bugs;}
+  }
+  byte_display=false;blips.clear();
+ }
  // Story marker: created, styled, proven, else removed.
  const bool coordinate_read_natives=true;(void)coordinate_read_natives;
  ''' + read_coordinate + r'''
@@ -204,7 +224,7 @@ def run(rev):
         header = header_source(rev)
         if header is not None:
             (tmp / 'inc').mkdir()
-            for name in ('llmp_chat.h', 'llmp_social.h'):
+            for name in ('llmp_chat.h', 'llmp_social.h', 'llmp_entity_pool.h'):
                 (tmp / 'inc' / name).write_text(subprocess.check_output(['git', '-C', str(ROOT), 'show', f'{rev}:game-adapters/liberty-pro-max/{name}'], text=True))
             (tmp / 'inc' / 'llmp_native_net.h').write_text(header)
             include = tmp / 'inc'
