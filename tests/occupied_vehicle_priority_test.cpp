@@ -28,10 +28,10 @@ static EntityPoolCut pool(bool ped,const std::vector<uint32_t>& handles){
 }
 static void host_priority(bool mixed=false){
  Relay c;HostWorldPublisher pub;auto now=Clock::now();
- const uint32_t driver=0x101,moving=0x7101,far=0x7201;
+ const uint32_t driver=0x101,moving=0x7101,far_car=0x7201;
  std::vector<uint32_t> cars,peds{driver};if(mixed)peds.insert(peds.end(),{0x201,0x301});
  for(uint32_t i=1;i<=112;++i)cars.push_back((i<<8)|1);
- cars.push_back(moving);cars.push_back(far);
+ cars.push_back(moving);cars.push_back(far_car);
  auto pc=[&](){return pool(true,peds);};
  auto cc=[&](){return pool(false,cars);};
  // Driver belongs to the settled ped cut; it is excluded only as a walking
@@ -44,8 +44,8 @@ static void host_priority(bool mixed=false){
    if(h==0x301){e.state=ped_vitality_alive_source;e.health=100;}
    return HostRead::Eligible;
   }
-  e.model=model_hash("futo");e.x=h==moving?55.f:h==far?111.f:float(h>>8)*.4f;
-  if(h==moving||h==far){e.flags=world_host_moving_vehicle;if(h==moving)pub.driver(h,driver,0x123456u);pub.passengers(h,std::vector<SeatRead>{});}
+  e.model=model_hash("futo");e.x=h==moving?55.f:h==far_car?111.f:float(h>>8)*.4f;
+  if(h==moving||h==far_car){e.flags=world_host_moving_vehicle;if(h==moving)pub.driver(h,driver,0x123456u);pub.passengers(h,std::vector<SeatRead>{});}
   return HostRead::Eligible;
  };
  auto same=[](uint8_t,const EntityPoolCut&){return true;};

@@ -372,7 +372,10 @@ void LLMPNativeFrame(bool trainer_toggle,bool phone_network=false) {
     static bool ready=false, car_natives=false;
     static auto last_probe=Clock::time_point{};
     static bool first=true;
-    if(first){first=false;::signal(SIGPIPE,SIG_IGN); // a closed socket or log pipe is an error code, not the end of the game
+    if(first){first=false;
+#ifndef _WIN32
+     ::signal(SIGPIPE,SIG_IGN); // a closed POSIX socket or log pipe is an error code, not the end of the game
+#endif
      WarnF("LLMP: native crossplay frame active (LLN3)\n");}
     if(!ready){auto t=Clock::now();if(last_probe!=Clock::time_point{}&&t-last_probe<std::chrono::seconds(2))return;last_probe=t;ready=true;for(uint32_t h:{coords,exists,create,erase,heading,freeze,collision,block,move,is_ped,get_model,uint32_t(GET_CHAR_HEADING),uint32_t(IS_MODEL_IN_CDIMAGE),uint32_t(REQUEST_MODEL),uint32_t(HAS_MODEL_LOADED),uint32_t(MARK_MODEL_AS_NO_LONGER_NEEDED),uint32_t(SET_CHAR_INVINCIBLE),0x3B977FD4u,0x4B6C2256u,0x5AB8289Fu,0x324D1594u,0x3E251ADEu,0x665F6BB7u,0x12AE0E27u,0x19591255u,0x4AB470F3u,0x0AA202B0u,0x25BB7D67u,0x03E90416u,0x6CF44DD6u,0x6BA520F0u,0x575E2880u,0x0F4B0239u})if(!natives::Find(*g_c,h)){ready=false;WarnF("LLMP: missing native %08X; retrying\n",h);}}
     if(!ready||!B(exists,{g.ped})){LLMPPeerRadarClear();client.observe_mission_participation(false,Clock::now());if(environment_sync_enabled())client.withdraw_environment(Clock::now());if(wanted_hud_enabled())client.withdraw_wanted(Clock::now());race_marker_reset_requested=true;return;}
@@ -1323,9 +1326,9 @@ void LLMPNativeFrame(bool trainer_toggle,bool phone_network=false) {
       }
       if(!a.ped||!ours(a))continue;
       if(a.id==r.id&&fresh_peer_visual(r,now)&&a.screen_probe.due(now)){
-        const bool near=peer_tag_position(r,a.id,avatar_position(a.ped),now);
+        const bool pose_near=peer_tag_position(r,a.id,avatar_position(a.ped),now);
         const char* screen=natives::Find(*g_c,0x59471B11u)?(B(0x59471B11u,{a.ped})?"yes":"no"):"unavailable";
-        WarnF("LLMP: remote avatar screen observation (visual=%08X pose-near=%u on-screen=%s; drawing unverified)\n",a.model,unsigned(near),screen);
+        WarnF("LLMP: remote avatar screen observation (visual=%08X pose-near=%u on-screen=%s; drawing unverified)\n",a.model,unsigned(pose_near),screen);
       }
       if(!r.goal.seat||!cars_ready)
         a.seat_hold.set(false,[&](bool hold){N(freeze,{a.ped,uint32_t(hold)});});
