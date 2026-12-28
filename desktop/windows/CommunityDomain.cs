@@ -131,7 +131,7 @@ internal sealed partial class CommunityTransport
     private async Task<DomainResult<T>> DomainAsync<T>(byte[] request, Func<JsonElement, T> parse, CancellationToken ct,
         ulong? expectedRevision = null, bool activityMutation = false) where T : class
     {
-        if (!generationWire || (!domainOnly && !sharedGeneration))
+        if (stageSceneClock || !generationWire || (!domainOnly && !sharedGeneration))
             throw new InvalidOperationException("Explicit domain generation session required");
         if (!sharedGeneration)
             return await ExchangeDomainAsync(request, parse, ct, expectedRevision, activityMutation).ConfigureAwait(false);

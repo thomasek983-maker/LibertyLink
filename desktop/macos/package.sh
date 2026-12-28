@@ -40,7 +40,7 @@ python3 tests/mac_community_profile_probe.py "$test_stage/community-profile-prob
 xcrun swiftc -disable-sandbox -swift-version 5 -parse-as-library desktop/macos/MacCommunityProfile.swift tests/macos_community_profile_test.swift -o "$test_stage/community-profile-test"
 "$test_stage/community-profile-test" "$test_stage/community-profile-probe"
 rm -rf "$test_stage"
-xcrun swiftc -disable-sandbox -swift-version 5 -parse-as-library -O -target arm64-apple-macos15.0 desktop/macos/LibertyLink.swift desktop/macos/MacSaveProtection.swift desktop/macos/LauncherDashboard.swift desktop/macos/StructuredDiagnostics.swift desktop/macos/MacCommunityProfile.swift -o "$app/Contents/MacOS/LibertyLink"
+xcrun swiftc -disable-sandbox -swift-version 5 -parse-as-library -O -target arm64-apple-macos15.0 -D LL_OFFICIAL_BETA desktop/macos/LibertyLink.swift desktop/macos/MacSaveProtection.swift desktop/macos/LauncherDashboard.swift desktop/macos/StructuredDiagnostics.swift desktop/macos/MacCommunityProfile.swift desktop/macos/CommunityFixtureWire.swift desktop/macos/CommunityFixtureTransport.swift desktop/macos/CommunityFixtureTLS.swift desktop/macos/CommunityOfficialBeta.swift -o "$app/Contents/MacOS/LibertyLink"
 (cd dedicated-server && go build -trimpath -o "$app/Contents/Resources/project/bin/LibertyLink-Server" .)
 # Archive only the audited tracked sources (no untracked cache, keys or old outputs).
 git archive HEAD tools game-adapters LICENSE VERSION docs/THIRD-PARTY-NOTICES.md | tar -xf - -C "$app/Contents/Resources/project"

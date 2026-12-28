@@ -946,7 +946,26 @@ enum CommunityDirectoryState { case unknown, checking, offline, entryClosed, uns
     @Published var busy = false
     @Published private(set) var registrationOpen = false
     @Published private(set) var directoryVerified = false
-    @Published private var token: String?
+    @Published private var token: String? {
+        didSet {
+            #if LL_OFFICIAL_BETA
+            if token != oldValue { officialBetaAccount?.invalidate(); officialBetaAccount=nil; verifiedBetaAccountID=nil }
+            #endif
+        }
+    }
+    #if LL_OFFICIAL_BETA
+    private var verifiedBetaAccountID: String?
+    private var officialBetaAccount: LLOfficialBetaAccount?
+    // Called by the dedicated native launch coordinator, not the LAN Play
+    // path. Logout/rotation invalidates the exact previously captured account.
+    func makeOfficialBetaTransport() throws -> LLFixtureTransport {
+        guard !previewOnly,!busy,let origin,let token,let accountID=verifiedBetaAccountID else{throw LLFixtureFailure.refused}
+        officialBetaAccount?.invalidate()
+        let account=try LLOfficialBetaAccount(accountID:accountID,bearer:token,origin:origin)
+        officialBetaAccount=account
+        return account.makeTransport()
+    }
+    #endif
     var signedIn: Bool { token != nil }
     let origin: URL?
     private static func configuredOrigin() -> URL? {
@@ -1140,6 +1159,9 @@ enum CommunityDirectoryState { case unknown, checking, offline, entryClosed, uns
                 guard profile.id == login.account.id, profile.username == login.account.username,
                       Self.modes.contains(profile.preferredMode) else { throw URLError(.badServerResponse) }
                 username = profile.username; mode = profile.preferredMode; token = login.token
+                #if LL_OFFICIAL_BETA
+                verifiedBetaAccountID=profile.id
+                #endif
                 message = cz ? "Přihlášeno" : "Signed in"
             default: throw URLError(.badURL)
             }

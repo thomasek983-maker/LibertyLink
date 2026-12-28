@@ -28,11 +28,27 @@ type pilotEdge struct {
 	bind, identity netip.Addr
 	mu             sync.Mutex
 	peers          map[netip.Addr]*pilotPeer
+	publicBeta     bool
 }
 
 const pilotMaxConcurrent = 6
 const pilotMaxAttempts = 24
 const pilotAttemptWindow = time.Minute
+
+// Public beta is opt-in and separate from the closed pilot. The only public
+// operations are authenticated generation P/T and server W; domain/rewards
+// remain off. TCP addresses are never taken from headers.
+func parsePublicBeta(bind, identity string, generation, scene, domain bool, pair tls.Certificate, now time.Time) (*pilotEdge, error) {
+	// Reuse the exact interface, IP-SAN and validity verifier without a
+	// real allowlist; replace that temporary map only after validation.
+	edge, err := parsePilot(bind, identity, identity, generation, scene, domain, pair, now)
+	if err != nil || edge == nil {
+		return nil, errors.New("invalid public beta configuration")
+	}
+	edge.publicBeta = true
+	edge.peers = make(map[netip.Addr]*pilotPeer)
+	return edge, nil
+}
 
 func parsePilot(bind, identity, allow string, generation, scene, domain bool, pair tls.Certificate, now time.Time) (*pilotEdge, error) {
 	if bind == "" && identity == "" && allow == "" {
@@ -103,6 +119,21 @@ func (e *pilotEdge) take(addr net.Addr, now time.Time) (func(), bool) {
 	ip = ip.Unmap()
 	e.mu.Lock()
 	p := e.peers[ip]
+	if p == nil && e.publicBeta && publicPilotIPv4(ip) {
+		// Bound memory even under distributed connection attempts; remove
+		// only inactive expired buckets. Never evict an active reservation.
+		if len(e.peers) >= 1024 {
+			for key, peer := range e.peers {
+				if peer.active == 0 && now.Sub(peer.window) >= pilotAttemptWindow {
+					delete(e.peers, key)
+				}
+			}
+		}
+		if len(e.peers) < 1024 {
+			p = &pilotPeer{}
+			e.peers[ip] = p
+		}
+	}
 	if p == nil {
 		e.mu.Unlock()
 		return nil, false

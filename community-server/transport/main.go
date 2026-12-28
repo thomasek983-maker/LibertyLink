@@ -387,6 +387,8 @@ func main() {
 	pilotBind := flag.String("pilot-bind", "", "closed pilot: exact private IPv4 interface")
 	pilotIdentity := flag.String("pilot-identity", "", "closed pilot: expected public IP in TLS certificate")
 	pilotAllow := flag.String("pilot-allow", "", "closed pilot: comma-separated exact tester public IPv4s (max 4)")
+	betaBind := flag.String("public-beta-bind", "", "explicit public beta: exact private IPv4 interface")
+	betaIdentity := flag.String("public-beta-identity", "", "explicit public beta: public IPv4 certificate identity")
 	flag.Parse()
 	pair, err := tls.LoadX509KeyPair(*cert, *key)
 	secret := os.Getenv("LL_COMMUNITY_ENTRY_KEY")
@@ -412,13 +414,20 @@ func main() {
 		}
 	}
 	pilot, err := parsePilot(*pilotBind, *pilotIdentity, *pilotAllow, *generationOnly, *sceneEnabled, *domainEnabled, pair, time.Now())
+	if *betaBind != "" || *betaIdentity != "" {
+		if *pilotBind != "" || *pilotIdentity != "" || *pilotAllow != "" {
+			fmt.Fprintln(os.Stderr, "cannot combine public beta and closed pilot")
+			os.Exit(2)
+		}
+		pilot, err = parsePublicBeta(*betaBind, *betaIdentity, *generationOnly, *sceneEnabled, *domainEnabled, pair, time.Now())
+	}
 	if err != nil {
 		fmt.Fprintln(os.Stderr, err)
 		os.Exit(2)
 	}
 	address := local(*port)
 	if pilot != nil {
-		if !pilotIssuerReady(r.verifier) {
+		if !pilot.publicBeta && !pilotIssuerReady(r.verifier) {
 			fmt.Fprintln(os.Stderr, "closed pilot issuer unavailable or registration open")
 			os.Exit(2)
 		}
@@ -431,6 +440,8 @@ func main() {
 	}
 	if pilot == nil {
 		fmt.Println("LCT1 test listener ready on loopback")
+	} else if pilot.publicBeta {
+		fmt.Println("LCT1 public beta listener ready (authenticated pose/scene only)")
 	} else {
 		fmt.Println("LCT1 closed dedicated pilot listener ready (not public join)")
 	}
@@ -454,7 +465,7 @@ func main() {
 		case slots <- struct{}{}:
 			go func() {
 				defer func() { <-slots; release() }()
-				if pilot != nil && !pilotIssuerReady(r.verifier) {
+				if pilot != nil && !pilot.publicBeta && !pilotIssuerReady(r.verifier) {
 					c.Close()
 					return
 				}

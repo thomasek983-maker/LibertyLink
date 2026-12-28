@@ -37,6 +37,12 @@ internal sealed partial class CommunityTransport : IAsyncDisposable
     private readonly bool sharedGeneration;
     private readonly byte[]? stageLeafDer;
     private readonly bool stageSceneClock;
+    // Official public beta uses only the operator-owned HTTPS IP and fixed
+    // transport port. It never uses the fixture trust override or an arbitrary
+    // address from a directory response.
+    private readonly bool officialBeta;
+    internal const string OfficialBetaHost = "144.24.204.196";
+    internal const int OfficialBetaPort = 9443;
     private SceneState? lastScene;
     private long sceneResponse;
     private int scenePending;
@@ -56,11 +62,11 @@ internal sealed partial class CommunityTransport : IAsyncDisposable
     private int? port;
     private volatile ConnectionState state;
     internal ConnectionState State => state;
-    internal bool SupportsSharedDomainFixture => sharedGeneration && generationWire && !domainOnly;
+    internal bool SupportsSharedDomainFixture => sharedGeneration && generationWire && !domainOnly && !stageSceneClock;
     internal bool SupportsScenePipeFixture => stageSceneClock && sharedGeneration && generationWire && !domainOnly;
 
     internal CommunityTransport(Func<string, string?, CancellationToken, Task<string>> issueTicket,
-        Func<bool>? identityCurrent = null, bool generationWire = false, bool domainOnly = false, bool sharedGeneration = false, byte[]? stageLeafDer = null, bool stageSceneClock = false)
+        Func<bool>? identityCurrent = null, bool generationWire = false, bool domainOnly = false, bool sharedGeneration = false, byte[]? stageLeafDer = null, bool stageSceneClock = false, bool officialBeta = false)
     {
         this.issueTicket = issueTicket ?? throw new ArgumentNullException(nameof(issueTicket));
         this.identityCurrent = identityCurrent ?? (() => true); // synthetic fixtures only
@@ -69,8 +75,11 @@ internal sealed partial class CommunityTransport : IAsyncDisposable
             throw new ArgumentException("A dedicated, identity-bound generation is required", nameof(sharedGeneration));
         if (stageLeafDer != null && (!generationWire || !sharedGeneration || identityCurrent == null || stageLeafDer.Length is < 128 or > 16384))
             throw new ArgumentException("Pinned certificate is restricted to explicit identity-bound staging", nameof(stageLeafDer));
-        if (stageSceneClock && (stageLeafDer == null || !sharedGeneration || !generationWire || domainOnly))
-            throw new ArgumentException("Scene clock requires an explicitly pinned generation-only stage", nameof(stageSceneClock));
+        if (officialBeta && (stageLeafDer != null || !sharedGeneration || !generationWire || domainOnly || identityCurrent == null || !stageSceneClock))
+            throw new ArgumentException("Official beta requires system-trusted generation-only admission", nameof(officialBeta));
+        if (stageSceneClock && ((!officialBeta && stageLeafDer == null) || !sharedGeneration || !generationWire || domainOnly))
+            throw new ArgumentException("Scene clock requires an explicit generation-only endpoint", nameof(stageSceneClock));
+        this.officialBeta = officialBeta;
         this.stageSceneClock = stageSceneClock;
         this.stageLeafDer = stageLeafDer?.ToArray();
         this.sharedGeneration = sharedGeneration;
@@ -155,7 +164,19 @@ internal sealed partial class CommunityTransport : IAsyncDisposable
 
     // Only the fixed, local fixture endpoint is accepted. A future remote Community endpoint
     // needs a separate reviewed configuration and dedicated native save isolation gate.
-    internal async Task JoinFixtureAsync(int tlsPort, CancellationToken cancellationToken = default)
+    internal Task JoinFixtureAsync(int tlsPort, CancellationToken cancellationToken = default)
+    {
+        if (officialBeta) throw new InvalidOperationException("Official beta requires its fixed endpoint");
+        return JoinEndpointAsync(tlsPort, cancellationToken);
+    }
+
+    internal Task JoinOfficialBetaAsync(CancellationToken cancellationToken = default)
+    {
+        if (!officialBeta) throw new InvalidOperationException("Official beta account required");
+        return JoinEndpointAsync(OfficialBetaPort, cancellationToken);
+    }
+
+    private async Task JoinEndpointAsync(int tlsPort, CancellationToken cancellationToken)
     {
         await gate.WaitAsync(cancellationToken).ConfigureAwait(false);
         try
@@ -200,14 +221,14 @@ internal sealed partial class CommunityTransport : IAsyncDisposable
             using (var handshake = CancellationTokenSource.CreateLinkedTokenSource(admission.Token))
             {
                 handshake.CancelAfter(TimeSpan.FromSeconds(5));
-                await tcp.ConnectAsync(IPAddress.Loopback, port!.Value, handshake.Token).ConfigureAwait(false);
+                await tcp.ConnectAsync(officialBeta ? IPAddress.Parse(OfficialBetaHost) : IPAddress.Loopback, port!.Value, handshake.Token).ConfigureAwait(false);
                 // Normal fixtures use system trust; the explicit private-stage variant
                 // uses only its supplied leaf as the trust anchor. Exact IP SAN remains mandatory.
                 tls = new SslStream(tcp.GetStream(), leaveInnerStreamOpen: false);
                 using var stagingCertificate = stageLeafDer == null ? null : new X509Certificate2(stageLeafDer);
                 var options = new SslClientAuthenticationOptions
                 {
-                    TargetHost = IPAddress.Loopback.ToString(),
+                    TargetHost = officialBeta ? OfficialBetaHost : IPAddress.Loopback.ToString(),
                     EnabledSslProtocols = SslProtocols.Tls13,
                     CertificateRevocationCheckMode = X509RevocationMode.NoCheck
                 };
@@ -472,6 +493,26 @@ internal sealed partial class Launcher
     // Explicit opt-in for the local CIP2 + domain integration harness only.
     internal CommunityTransport CreateCommunitySharedFixture() =>
         CaptureCommunityTransportFixture(true, false, sharedGeneration: true);
+
+    // Account-backed production transport factory. The caller must retain it
+    // for the exact isolated native game lifetime; no ordinary LAN fallback.
+    internal CommunityTransport CreateOfficialCommunityBeta()
+    {
+        var captured = CaptureCommunityIdentity();
+        if (captured.Session == null || captured.Endpoint == null ||
+            captured.Endpoint.AbsoluteUri != "https://" + CommunityTransport.OfficialBetaHost + "/" ||
+            !IsCommunityIdentityCurrent(captured))
+            throw new InvalidOperationException("Official Community sign-in required");
+        return new CommunityTransport(async (challenge, previous, ct) =>
+        {
+            if (!IsCommunityIdentityCurrent(captured)) throw new InvalidOperationException("Community account changed");
+            var ticket = await IssueCommunityTicket(captured.Endpoint, captured.Session, challenge, previous)
+                .WaitAsync(ct).ConfigureAwait(false);
+            if (!IsCommunityIdentityCurrent(captured)) throw new InvalidOperationException("Community account changed");
+            return ticket;
+        }, () => IsCommunityIdentityCurrent(captured), generationWire:true, sharedGeneration:true,
+           stageSceneClock:true, officialBeta:true);
+    }
 
     private CommunityTransport CaptureCommunityTransportFixture(bool generationWire, bool domainOnly,
         bool sharedGeneration = false)

@@ -92,18 +92,27 @@ final class LLFixtureMacTLSChannel: LLFixtureChannel {
     private let queue: DispatchQueue
     private var buffered = [UInt8]()
     private var eof = false
-    init(port: UInt16, certificateDER: Data, until: LLFixtureDeadline) throws {
+    init(port: UInt16, certificateDER: Data?, until: LLFixtureDeadline, officialBeta: Bool = false) throws {
+        let host=officialBeta ? "144.24.204.196" : "127.0.0.1"
         guard port >= 1024, let endpointPort = NWEndpoint.Port(rawValue:port),
-              let certificate = SecCertificateCreateWithData(nil,certificateDER as CFData),
-              let address = IPv4Address("127.0.0.1") else { throw LLFixtureFailure.invalid }
+              let address = IPv4Address(host),
+              officialBeta ? (port == 9443 && certificateDER == nil) : (certificateDER != nil) else { throw LLFixtureFailure.invalid }
+        let certificate=certificateDER.flatMap { SecCertificateCreateWithData(nil,$0 as CFData) }
+        if !officialBeta && certificate == nil { throw LLFixtureFailure.invalid }
         let ioQueue = DispatchQueue(label:"libertylink.fixture.tls")
         let tls = NWProtocolTLS.Options(), opts = tls.securityProtocolOptions
         sec_protocol_options_set_min_tls_protocol_version(opts,.TLSv13)
         sec_protocol_options_set_max_tls_protocol_version(opts,.TLSv13)
-        sec_protocol_options_set_tls_server_name(opts,"127.0.0.1")
+        sec_protocol_options_set_tls_server_name(opts,host)
         sec_protocol_options_set_verify_block(opts,{ _,trust,done in
             let t = sec_trust_copy_ref(trust).takeRetainedValue()
-            guard SecTrustSetPolicies(t,SecPolicyCreateSSL(true,"127.0.0.1" as CFString)) == errSecSuccess,
+            guard SecTrustSetPolicies(t,SecPolicyCreateSSL(true,host as CFString)) == errSecSuccess else { done(false); return }
+            if officialBeta {
+                // Default system trust and exact IP SAN. Never add a
+                // user-supplied certificate or custom root in public mode.
+                done(SecTrustEvaluateWithError(t,nil));return
+            }
+            guard let certificate,let certificateDER,
                   SecTrustSetAnchorCertificates(t,[certificate] as CFArray) == errSecSuccess,
                   SecTrustSetAnchorCertificatesOnly(t,true) == errSecSuccess,
                   SecTrustSetNetworkFetchAllowed(t,false) == errSecSuccess,
