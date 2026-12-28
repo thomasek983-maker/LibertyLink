@@ -70,6 +70,10 @@ struct SceneWitness {
     }
     bool operator==(const SceneWitness&)const=default;
 };
+struct DedicatedScene {
+    uint64_t tick=0;uint16_t minute=0;uint8_t weather=0;
+    bool valid()const noexcept{return tick<=9223372036ULL&&minute==(480+(tick/2)%1440)%1440&&weather==(tick/360)%3;}
+};
 struct Capture {Position position; Clock::time_point at; uint64_t generation,epoch; SceneWitness scene;};
 struct Received {Snapshot snapshot;Clock::time_point at;uint64_t generation,epoch;Clock::time_point requestAt;};
 
@@ -81,7 +85,7 @@ public:
         std::scoped_lock lock(mutex_);
         if((!self.empty()&&!self.valid())||!generation||generation<=last_||generation<=revokedThrough_.load()||generation_.load()!=0)return false;
         last_=generation;self_=self;
-        capture_.reset(); peers_.reset(); safe_=false;
+        capture_.reset(); peers_.reset(); scene_.reset(); safe_=false;
         ++epoch_;
         generation_=generation;
         return true;
@@ -92,7 +96,7 @@ public:
         generation_=0;self_={};
         safe_=false;
         ++epoch_;
-        capture_.reset();peers_.reset();
+        capture_.reset();peers_.reset();scene_.reset();
         return true;
     }
     void end() { (void)end(generation_.load()); }
@@ -191,6 +195,23 @@ public:
            now<peers_->at||now-peers_->at>std::chrono::milliseconds(500))return std::nullopt;
         return peers_->snapshot;
     }
+    // Dedicated scene evidence is descriptive, not a game native setter.
+    bool publish_scene(const Capture& request,const DedicatedScene& scene,Clock::time_point now) {
+        std::scoped_lock lock(mutex_);
+        if(!self_.valid()||!scene.valid()||!capture_current(request,now)||
+           now-request.at>std::chrono::milliseconds(750))return false;
+        if(scene_&&scene_->generation==request.generation&&scene_->epoch==request.epoch&&
+           (request.at<=scene_->requestAt||scene.tick<scene_->scene.tick))return false;
+        scene_=ReceivedScene{scene,now,request.generation,request.epoch,request.at};return true;
+    }
+    std::optional<DedicatedScene> dedicated_scene(Clock::time_point now) noexcept {
+        std::unique_lock lock(mutex_,std::try_to_lock);
+        if(!lock||!scene_||!heartbeat_fresh(now,read_heartbeat())||!generation_.load()||
+           scene_->generation!=generation_.load()||scene_->generation<=revokedThrough_.load()||
+           scene_->epoch!=epoch_.load()||now<scene_->at||now<scene_->requestAt||
+           now-scene_->requestAt>std::chrono::milliseconds(1500))return {};
+        return scene_->scene;
+    }
 private:
     static constexpr auto FrameWindow=std::chrono::milliseconds(250);
     static_assert(std::atomic<Clock::duration::rep>::is_always_lock_free,
@@ -225,6 +246,8 @@ private:
     unsigned stable_=0; // frame thread only
     std::optional<Capture> capture_;
     std::optional<Received> peers_;
+    struct ReceivedScene{DedicatedScene scene;Clock::time_point at;uint64_t generation,epoch;Clock::time_point requestAt;};
+    std::optional<ReceivedScene> scene_;
 };
 inline FrameMailbox& mailbox(){static FrameMailbox instance;return instance;}
 }

@@ -137,6 +137,13 @@ int main(){
     generated.rows[0]={0,1,{7,2,3},peer};
     assert(m.publish(*gen,generated,now+2ms));
     assert(m.peers(now+3ms)->rows[0].key==peer);
+    // Scene evidence is bound to the exact live capture and expires with it.
+    assert(!m.publish_scene(*gen,{2,480,0},now+3ms));
+    assert(m.publish_scene(*gen,{2,481,0},now+3ms));
+    assert(m.dedicated_scene(now+4ms)->tick==2);
+    assert(!m.publish_scene(*gen,{4,482,0},now+5ms));
+    assert(!m.dedicated_scene(now+251ms));
+
     assert(!m.publish(*gen,response,now+4ms)); // legacy downgrade
     auto bad=generated;bad.self.generation=3;
     assert(!m.publish(*gen,bad,now+4ms));
@@ -144,7 +151,7 @@ int main(){
     assert(!m.publish(*gen,bad,now+4ms));
     bad=generated;bad.rows[0].key.epoch[0]=2;
     assert(!m.publish(*gen,bad,now+4ms));
-    assert(m.end(4));assert(m.begin(5,self));assert(!m.publish(*gen,generated,now+5ms));assert(m.end(5));
+    assert(m.end(4));assert(!m.dedicated_scene(now+5ms));assert(m.begin(5,self));assert(!m.publish(*gen,generated,now+5ms));assert(m.end(5));
 
     auto& hook=mailbox();assert(hook.begin(1));
     auto native=qualify_native(hook);assert(native&&native->position.x==1&&native->position.z==3&&native->scene==outside);

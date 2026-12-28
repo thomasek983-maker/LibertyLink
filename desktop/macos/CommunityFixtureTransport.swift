@@ -34,6 +34,9 @@ final class LLFixtureTransport {
     private var sequence: UInt32 = 0
     private var lastPose: UInt64?
     private var lastDomain: UInt64? // deliberately retained across R
+    let sceneOnly: Bool
+    private var sceneWatermark: LLFixtureScene?
+    private var lastScene: UInt64?
     private var peerSamples = [LLFixturePeer: LLFixtureSample]()
     private var peerHighWater = [LLFixturePeer: LLFixtureSample]()
     private var nativeClaimed = false
@@ -42,8 +45,8 @@ final class LLFixtureTransport {
     private var routes: LLTimed<[LLFixtureRoute]>?
     private var activity: LLTimed<LLFixtureActivity>?
 
-    init(session: LLFixtureSession, connect: @escaping (LLFixtureDeadline) throws -> LLFixtureChannel, clock: @escaping () -> UInt64 = llFixtureNow) {
-        self.session = session; self.connect = connect; self.clock = clock
+    init(session: LLFixtureSession, connect: @escaping (LLFixtureDeadline) throws -> LLFixtureChannel, clock: @escaping () -> UInt64 = llFixtureNow, sceneOnly: Bool = false) {
+        self.session = session; self.connect = connect; self.clock = clock; self.sceneOnly = sceneOnly
     }
     deinit { cancel() }
     private func exclusive<T>(_ action: () throws -> T) throws -> T {
@@ -69,7 +72,7 @@ final class LLFixtureTransport {
     }
     private func clearViews() { properties = nil; catalog = nil; routes = nil; activity = nil }
     private func resetVisuals() { sequence = 0; lastPose = nil; peerSamples.removeAll(); peerHighWater.removeAll(); clearViews(); nativeClaimed = false }
-    private func terminal() { dropSocket(); admission = nil; resetVisuals(); state = .closed }
+    private func terminal() { dropSocket(); admission = nil; resetVisuals(); sceneWatermark = nil; lastScene = nil; state = .closed }
     private func interrupted() {
         dropSocket(); resetVisuals()
         if !live || !session.current { terminal() } else { state = admission == nil ? .closed : .interrupted }
@@ -113,7 +116,7 @@ final class LLFixtureTransport {
             let admit = try LLFixtureAdmission.parse(s.readExactly(68,until:until),previous:previous)
             try requireIdentity()
             guard channel() === s else { throw LLFixtureFailure.refused }
-            admission = admit; resetVisuals(); state = .connected; return admit.peer
+            admission = admit; resetVisuals(); lastScene = nil; state = .connected; return admit.peer
         } catch {
             if admissionSent || previous == nil { terminal() } else { interrupted() }
             throw LLFixtureFailure.uncertain
@@ -212,6 +215,7 @@ final class LLFixtureTransport {
     }
     func domain(_ c: LLFixtureCommand, native key: LLFixturePeer? = nil) throws -> LLFixtureDomainReply {
         try exclusive {
+            guard !sceneOnly else { throw LLFixtureFailure.refused }
             let (s,a) = try requireConnected(key)
             guard nativeClaimed == (key != nil) else { throw LLFixtureFailure.refused }
             let now = clock()
@@ -333,6 +337,28 @@ final class LLFixtureTransport {
             return out
         }
     }
+    // Explicit isolated scene worker; caller paces W. Never wait for cadence
+    // under the gate or accept a stale generation. No native effects.
+    func nativeScene(key: LLFixturePeer) throws -> [UInt8] {
+        try exclusive {
+            let (s,a) = try requireConnected(key)
+            guard sceneOnly, nativeClaimed, a.peer == key else { throw LLFixtureFailure.refused }
+            let now = clock()
+            if let last = lastScene {
+                guard now >= last else { interrupted(); throw LLFixtureFailure.stale }
+                guard now-last >= 1_000_000_000 else { throw LLFixtureFailure.concurrent }
+            }
+            do {
+                let until = llDeadline(500)
+                try s.write([87],until:until)
+                let next = try LLFixtureScene.parse(s.readExactly(36,until:until),peer:key,previous:sceneWatermark)
+                _ = try requireConnected(key)
+                guard nativeClaimed else { throw LLFixtureFailure.refused }
+                sceneWatermark = next; lastScene = clock()
+                return next.wire(key)
+            } catch { interrupted(); throw LLFixtureFailure.uncertain }
+        }
+    }
     func requireNative(_ key: LLFixturePeer) throws {
         try exclusive { _ = try requireConnected(key); guard nativeClaimed else { throw LLFixtureFailure.refused } }
     }
@@ -342,9 +368,10 @@ final class LLFixtureTransport {
 // listener or actual game identity). The caller must establish parent/child
 // identity. The native worker never sees a bearer, ticket, binding or JSON.
 func llFixtureServeNative(transport: LLFixtureTransport, child: LLFixtureChannel, rendered: Bool = false) throws {
+    guard !(rendered && transport.sceneOnly) else { throw LLFixtureFailure.refused }
     let key = try transport.claimNative()
     defer { child.close(); try? transport.releaseNative(key) }
-    try child.write(Array("CID2".utf8)+key.wire,until:llDeadline(2_000))
+    try child.write(Array((transport.sceneOnly ? "CWS2" : "CID2").utf8)+key.wire,until:llDeadline(2_000))
     while true {
         try transport.requireNative(key)
         let until = llDeadline(8_000), code = try child.readExactly(1,until:until)
@@ -355,7 +382,9 @@ func llFixtureServeNative(transport: LLFixtureTransport, child: LLFixtureChannel
             var r = LLFixtureReader(try child.readExactly(12,until:until))
             let pose = try LLFixturePose.read(&r); guard r.done else { throw LLFixtureFailure.invalid }
             reply = try transport.nativePose(pose,key:key)
-        } else if op == 68 {
+        } else if op == 87 && transport.sceneOnly {
+            reply = try transport.nativeScene(key:key)
+        } else if op == 68 && !transport.sceneOnly {
             var r = LLFixtureReader(try child.readExactly(2,until:until))
             let size = try Int(r.u16()); guard (1...89).contains(size) else { throw LLFixtureFailure.invalid }
             let command = try LLFixtureCommand.parse(child.readExactly(size,until:until))

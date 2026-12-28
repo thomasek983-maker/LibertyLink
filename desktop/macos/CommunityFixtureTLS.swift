@@ -154,13 +154,13 @@ final class LLFixtureMacTLSChannel: LLFixtureChannel {
     }
 }
 
-func llMacCommunityFixture(accountID: String, bearer: String, apiPort: UInt16, transportPort: UInt16, certificateDER: Data) throws -> (LLFixtureAccountSession,LLFixtureTransport) {
+func llMacCommunityFixture(accountID: String, bearer: String, apiPort: UInt16, transportPort: UInt16, certificateDER: Data, sceneOnly: Bool = false) throws -> (LLFixtureAccountSession,LLFixtureTransport) {
     guard apiPort >= 1024, transportPort >= 1024, apiPort != transportPort else { throw LLFixtureFailure.invalid }
     let account = try LLFixtureAccountSession(accountID:accountID,bearer:bearer,apiPort:apiPort) { until in
         try LLFixtureMacTLSChannel(port:apiPort,certificateDER:certificateDER,until:until)
     }
     return (account,LLFixtureTransport(session:account,connect:{ until in
         try LLFixtureMacTLSChannel(port:transportPort,certificateDER:certificateDER,until:until)
-    }))
+    },sceneOnly:sceneOnly))
 }
 #endif

@@ -69,6 +69,7 @@ swiftc -swift-version 5 -parse-as-library \
   desktop/macos/CommunityFixtureWire.swift \
   desktop/macos/CommunityFixtureTransport.swift \
   desktop/macos/CommunityFixtureTLS.swift \
+  desktop/macos/MacCommunityProfile.swift \
   tests/macos_community_transport_fixture.swift -o "$tmp/swift-fixture"
 (cd community-server/transport && go build -trimpath -o "$tmp/lct1" .)
 python3 community-server/transport/verify-macos-swift-domain.py "$tmp/lct1" "$tmp/swift-fixture" "$tmp/native-child"

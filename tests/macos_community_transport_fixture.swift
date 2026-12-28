@@ -76,7 +76,7 @@ private final class LLFixtureOpenSSLChannel: LLFixtureChannel {
 }
 #endif
 
-private func llRunNative(_ path:String,transport:LLFixtureTransport,rendered:Bool)throws{
+private func llRunNative(_ path:String,transport:LLFixtureTransport,rendered:Bool,profileEnv:[String:String]?=nil)throws{
     var fd:[Int32]=[-1,-1]
 #if os(Linux)
     let stream=Int32(SOCK_STREAM.rawValue)
@@ -94,14 +94,15 @@ private func llRunNative(_ path:String,transport:LLFixtureTransport,rendered:Boo
     let child=Process()
     child.executableURL=URL(fileURLWithPath:path)
     child.arguments=[String(getpid())]+(rendered ? ["rendered"] : [])
-    child.environment=["PATH":"/usr/bin:/bin"]
+    child.environment=profileEnv ?? ["PATH":"/usr/bin:/bin"]
     child.standardInput=inherited;child.standardOutput=inherited
     // The test child has no account/bearer or user data. Its rendered-mode
     // diagnostics are typed op/status/assertion categories only.
     child.standardError=rendered ? FileHandle.standardError : FileHandle.nullDevice
     try child.run();try inherited.close()
     defer{channel.close();if child.isRunning{child.terminate()};child.waitUntilExit()}
-    try llFixtureServeNative(transport:transport,child:channel,rendered:rendered)
+    do { try llFixtureServeNative(transport:transport,child:channel,rendered:rendered) }
+    catch LLFixtureFailure.unavailable where transport.sceneOnly { /* exact child exit below */ }
     let end=llFixtureNow()+3_000_000_000
     while child.isRunning && llFixtureNow()<end{Thread.sleep(forTimeInterval:0.01)}
     guard !child.isRunning,child.terminationStatus==0 else {throw LLFixtureFailure.refused}
@@ -110,29 +111,43 @@ private func llRunNative(_ path:String,transport:LLFixtureTransport,rendered:Boo
 @main struct LLFixtureExecutable {
     static func main(){
         signal(SIGPIPE,SIG_IGN)
-        do {try run();print("PASS real Swift account HTTPS + LCT1 TLS B/T + generation-bound CID2 inherited native child; virtual claim/garage transfer and no raw-pose rewards")}
+        do {let scene=try run();print(scene ? "PASS Swift CWS2 inherited scene worker" : "PASS real Swift account HTTPS + LCT1 TLS B/T + generation-bound CID2 inherited native child; virtual claim/garage transfer and no raw-pose rewards")}
         catch {
             if let category=error as? LLFixtureFailure {fputs("Swift Community fixture refused: \(category)\n",stderr)}
             else {fputs("Swift Community fixture refused (external error)\n",stderr)}
             exit(2)
         }
     }
-    private static func run()throws{
+    private static func run()throws->Bool{
         let args=CommandLine.arguments
         let rendered=args.count==7&&args[6]=="--rendered"
-        guard (args.count==6||rendered),let api=UInt16(args[1]),let relay=UInt16(args[2]),api>=1024,relay>=1024,api != relay,
+        let sceneOnly=args.count==7&&args[6]=="--scene"
+        guard (args.count==6||rendered||sceneOnly),let api=UInt16(args[1]),let relay=UInt16(args[2]),api>=1024,relay>=1024,api != relay,
               let account=readLine(),let bearer=readLine(),llFixtureOpaque(bearer),llFixtureID(account,.ownership) else {throw LLFixtureFailure.invalid}
 #if os(macOS)
         let der=try Data(contentsOf:URL(fileURLWithPath:args[3]),options:.mappedIfSafe)
-        let (auth,transport)=try llMacCommunityFixture(accountID:account,bearer:bearer,apiPort:api,transportPort:relay,certificateDER:der)
+        let (auth,transport)=try llMacCommunityFixture(accountID:account,bearer:bearer,apiPort:api,transportPort:relay,certificateDER:der,sceneOnly:sceneOnly)
 #elseif os(Linux)
         let auth=try LLFixtureAccountSession(accountID:account,bearer:bearer,apiPort:api){_ in try LLFixtureOpenSSLChannel(port:api,pem:args[4])}
-        let transport=LLFixtureTransport(session:auth,connect:{_ in try LLFixtureOpenSSLChannel(port:relay,pem:args[4])})
+        let transport=LLFixtureTransport(session:auth,connect:{_ in try LLFixtureOpenSSLChannel(port:relay,pem:args[4])},sceneOnly:sceneOnly)
 #else
         throw LLFixtureFailure.unavailable
 #endif
         defer{auth.invalidate();transport.cancel()}
         let first=try transport.join(),pose=try LLFixturePose(x:0,y:0,z:0)
+        if sceneOnly {
+            let fm=FileManager.default
+            let temp=fm.temporaryDirectory.resolvingSymlinksInPath().appendingPathComponent("ll-mac-scene-"+UUID().uuidString.lowercased(),isDirectory:true)
+            try fm.createDirectory(at:temp,withIntermediateDirectories:false,attributes:[.posixPermissions:0o700])
+            defer { try? fm.removeItem(at:temp) } // only our unique synthetic test root
+            let source=temp.appendingPathComponent("fictional-story",isDirectory:true)
+            let base=temp.appendingPathComponent("private",isDirectory:true)
+            try fm.createDirectory(at:source,withIntermediateDirectories:false,attributes:[.posixPermissions:0o700])
+            let prepared=try MacCommunityProfile.prepare(accountID:account,sourceDataHome:source,protectionRoot:base,baseEnvironment:[:])
+            let env=try prepared.validatedProbeEnvironment(currentAccountID:account)
+            try llRunNative(args[5],transport:transport,rendered:false,profileEnv:env)
+            return true
+        }
         _ = try transport.pose(pose)
         let view=try LLFixtureCommand(.properties)
         let initial=try transport.domain(view)
@@ -146,5 +161,6 @@ private func llRunNative(_ path:String,transport:LLFixtureTransport,rendered:Boo
         guard next.epoch==first.epoch,next.generation>first.generation else {throw LLFixtureFailure.stale}
         Thread.sleep(forTimeInterval:0.32)
         try llRunNative(args[5],transport:transport,rendered:rendered)
+        return false
     }
 }

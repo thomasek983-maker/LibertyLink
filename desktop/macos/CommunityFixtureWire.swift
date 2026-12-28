@@ -70,6 +70,25 @@ struct LLFixturePeer: Equatable, Hashable {
         return try LLFixturePeer(epoch: epoch, generation: generation)
     }
 }
+// The dedicated relay provides semantic time/weather, never an engine enum.
+struct LLFixtureScene: Equatable {
+    let tick: UInt64
+    let minute: UInt16
+    let weather: UInt8
+    static func parse(_ bytes: [UInt8], peer: LLFixturePeer, previous: LLFixtureScene?) throws -> LLFixtureScene {
+        var r = LLFixtureReader(bytes)
+        guard bytes.count == 36, try r.u8() == 119, try LLFixturePeer.read(&r) == peer else { throw LLFixtureFailure.invalid }
+        let tick = try r.u64(), minute = try r.u16(), weather = try r.u8()
+        guard r.done, tick <= 9_223_372_036, minute == UInt16((480 + (tick / 2) % 1440) % 1440),
+              weather == UInt8((tick / 360) % 3) else { throw LLFixtureFailure.invalid }
+        let next = LLFixtureScene(tick:tick,minute:minute,weather:weather)
+        if let old = previous, tick < old.tick || (tick == old.tick && next != old) { throw LLFixtureFailure.stale }
+        return next
+    }
+    func wire(_ peer: LLFixturePeer) -> [UInt8] {
+        [119] + peer.wire + llFixtureBE(tick,8) + llFixtureBE(UInt64(minute),2) + [weather]
+    }
+}
 struct LLFixturePose: Equatable {
     let x: Float, y: Float, z: Float
     init(x: Float, y: Float, z: Float) throws {

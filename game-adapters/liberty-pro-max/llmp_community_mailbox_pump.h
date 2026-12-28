@@ -50,12 +50,12 @@ public:
     // True means this fixture worker acquired mailbox ownership initially,
     // not that a later exchange or account operation succeeded.
     template<class Channel>
-    bool run_fixture(Channel& channel,uint64_t local_generation,PeerKey admitted_self={}) {
+    bool run_fixture(Channel& channel,uint64_t local_generation,PeerKey admitted_self={},bool scene_enabled=false) {
         State expected=State::New;
         if(!state_.compare_exchange_strong(expected,State::Starting))return false;
         bool started=false;
         try {
-            if(!stop_.load()&&local_generation&&valid_probe_environment()&&
+            if(!stop_.load()&&local_generation&&(!scene_enabled||admitted_self.valid())&&valid_probe_environment()&&
                channel.authorized()&&box_.begin(local_generation,admitted_self)){
                 started=true;
                 owned_.store(local_generation);
@@ -64,7 +64,7 @@ public:
                     const auto alive=[&]() noexcept {
                         return !stop_.load()&&state()==State::Live&&channel.authorized();
                     };
-                    auto last=Clock::now(), next=last;
+                    auto last=Clock::now(), next=last, lastScene=Clock::time_point{};
                     while(alive()){
                         const auto now=Clock::now();
                         if(now<next){
@@ -91,7 +91,16 @@ public:
                         if(!snapshot||!mayReceive()||!valid_snapshot(*snapshot)||
                            !box_.publish_now(*captured,*snapshot))break;
                         last=Clock::now();
-                        next=last+std::chrono::milliseconds(100);
+                        if(scene_enabled&&(lastScene==Clock::time_point{}||last-lastScene>=std::chrono::milliseconds(1050))&&box_.can_send_now(*captured)){
+                            // Only an explicit CWS2 channel supplies this method.
+                            // Ordinary CIP1/2 or CID2 channels never issue W.
+                            if constexpr(requires { channel.scene(deadline,maySend,mayReceive); }){
+                                auto view=channel.scene(std::min(deadline,Clock::now()+std::chrono::milliseconds(500)),maySend,mayReceive);
+                                if(!view||!mayReceive()||!box_.publish_scene(*captured,*view,Clock::now()))break;
+                                lastScene=Clock::now();
+                            }else break;
+                        }
+                        next=scene_enabled?Clock::now()+std::chrono::milliseconds(120):last+std::chrono::milliseconds(100);
                     }
                 }
             }
