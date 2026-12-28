@@ -209,6 +209,7 @@ class OnlineRaceMarker {
  }
  public:
  bool engaged()const{return handle!=0||creation_uncertain;}
+ bool tracks(uint32_t h)const{return h&&handle==h;}
  template<class Remove,class Read> void clear(Remove remove,Read read){
   if(owns(read))remove(handle);
   forget();epoch=0;host=0;creation_uncertain=false;retry={};

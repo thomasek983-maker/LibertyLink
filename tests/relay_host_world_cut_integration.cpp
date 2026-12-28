@@ -13,8 +13,11 @@ int main(int argc,char** argv){if(argc!=2)return 2;const unsigned port=unsigned(
  // Fake engine pools: one byte per slot, as the engine stores them.
  std::map<uint32_t,uint8_t> mem;const uint32_t pvar=0x1000,phdr=0x20000,pflags=0x30000,cvar=0x2000,chdr=0x40000,cflags=0x50000,slots=256;
  std::map<uint32_t,Entity> live; // handle -> entity
+ uint32_t car_objects=0x60000;
  auto put32=[&](uint32_t a,uint32_t v){for(int i=0;i<4;++i)mem[a+i]=uint8_t(v>>(8*i));};
- auto sync=[&](){for(auto [var,hdr,fl,kind]:{std::tuple{pvar,phdr,pflags,WorldPed},std::tuple{cvar,chdr,cflags,WorldVehicle}}){put32(var,hdr);put32(hdr,0x60000);put32(hdr+4,fl);put32(hdr+8,slots);put32(hdr+12,0x1000);put32(hdr+16,0);
+ struct PoolSpec {uint32_t var,hdr,fl;uint8_t kind;};
+ const PoolSpec pools[]={{pvar,phdr,pflags,WorldPed},{cvar,chdr,cflags,WorldVehicle}};
+ auto sync=[&](){for(const auto& [var,hdr,fl,kind]:pools){put32(var,hdr);put32(hdr,kind==WorldVehicle?car_objects:0x60000);put32(hdr+4,fl);put32(hdr+8,slots);put32(hdr+12,0x1000);put32(hdr+16,0);
   uint32_t used=0;for(uint32_t i=0;i<slots;++i)mem[fl+i]=0x81;for(auto& [h,e]:live)if(e.kind==kind){mem[fl+(h>>8)]=uint8_t(h&0x7f);++used;}put32(hdr+20,used);}};
  auto read=[&](uint32_t a,uint8_t* o,uint32_t n){for(uint32_t i=0;i<n;++i){auto it=mem.find(a+i);if(it==mem.end())return false;o[i]=it->second;}return true;};
  EntityPoolReader peds(pvar),cars(cvar);HostWorldPublisher pub;
@@ -44,6 +47,14 @@ int main(int argc,char** argv){if(argc!=2)return 2;const unsigned port=unsigned(
  assert(guest.host_world_receipts().empty()&&!host.send_host_world_receipt({}));
  // The slot is freed in the pool (destroyed or streamed out by the engine). Exactly that record retires.
  auto id_of=[&](Pose p){for(const auto& e:guest.world_entities)if(e.owner==host.identity()&&e.op!=WorldDespawn&&e.x==p.x&&e.y==p.y)return e.id;return uint64_t(0);};
+ // The same raw vehicle handles and models in a different engine pool are
+ // replacement allocations. Both share complete LLW2 cuts via real UDP:
+ // old car IDs must retire, new cars arrive, unchanged peds retain their IDs.
+ {std::vector<uint64_t> old_cars;for(uint32_t i=0;i<3;++i){const auto id=id_of(live[(20+i)<<8|1].p);assert(id);old_cars.push_back(id);}
+  const auto ped_id=id_of(live[10<<8|1].p);assert(ped_id);
+  car_objects+=0x10000;sync();
+  assert(until([&](auto now){const auto s=guest.host_world_status(now);if(!s.observation||guest_live(WorldVehicle)!=3||!guest_has(ped_id))return false;
+   for(uint32_t i=0;i<3;++i){const auto id=id_of(live[(20+i)<<8|1].p);if(!id||id==old_cars[i]||guest_has(old_cars[i]))return false;}return true;}));}
  const uint64_t killed=id_of(live[11<<8|1].p);assert(killed);
  live.erase(11<<8|1);sync();
  assert(until([&](auto){return !guest_has(killed)&&guest_live(WorldPed)==9;}));assert(pub.stats().left_pool==1&&pub.stats().withdrawn==0);

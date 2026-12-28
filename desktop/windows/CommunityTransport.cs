@@ -31,6 +31,8 @@ internal sealed partial class CommunityTransport : IAsyncDisposable
 
     private readonly Func<string, string?, CancellationToken, Task<string>> issueTicket;
     private readonly Func<bool> identityCurrent;
+    // One sign-in generation, never a new account during automatic reconnect.
+    internal CancellationToken IdentityChanged { get; }
     private readonly bool generationWire;
     private PeerKey selfKey;
     private bool pipeClaimed;
@@ -89,17 +91,18 @@ internal sealed partial class CommunityTransport : IAsyncDisposable
     internal bool SupportsScenePipeFixture => stageSceneClock && sharedGeneration && generationWire && !domainOnly;
 
     internal CommunityTransport(Func<string, string?, CancellationToken, Task<string>> issueTicket,
-        Func<bool>? identityCurrent = null, bool generationWire = false, bool domainOnly = false, bool sharedGeneration = false, byte[]? stageLeafDer = null, bool stageSceneClock = false, bool officialBeta = false)
+        Func<bool>? identityCurrent = null, bool generationWire = false, bool domainOnly = false, bool sharedGeneration = false, byte[]? stageLeafDer = null, bool stageSceneClock = false, bool officialBeta = false, CancellationToken identityChanged = default)
     {
         this.issueTicket = issueTicket ?? throw new ArgumentNullException(nameof(issueTicket));
         this.identityCurrent = identityCurrent ?? (() => true); // synthetic fixtures only
+        IdentityChanged = identityChanged;
         if (domainOnly && !generationWire) throw new ArgumentException("Domain requires explicit generation admission", nameof(domainOnly));
         if (sharedGeneration && (!generationWire || domainOnly || identityCurrent == null))
             throw new ArgumentException("A dedicated, identity-bound generation is required", nameof(sharedGeneration));
         if (stageLeafDer != null && (!generationWire || !sharedGeneration || identityCurrent == null || stageLeafDer.Length is < 128 or > 16384))
             throw new ArgumentException("Pinned certificate is restricted to explicit identity-bound staging", nameof(stageLeafDer));
-        if (officialBeta && (stageLeafDer != null || !sharedGeneration || !generationWire || domainOnly || identityCurrent == null || !stageSceneClock))
-            throw new ArgumentException("Official beta requires system-trusted generation-only admission", nameof(officialBeta));
+        if (officialBeta && (stageLeafDer != null || !sharedGeneration || !generationWire || domainOnly || identityCurrent == null || !stageSceneClock || !identityChanged.CanBeCanceled))
+            throw new ArgumentException("Official beta requires system-trusted, generation-notified admission", nameof(officialBeta));
         if (stageSceneClock && ((!officialBeta && stageLeafDer == null) || !sharedGeneration || !generationWire || domainOnly))
             throw new ArgumentException("Scene clock requires an explicit generation-only endpoint", nameof(stageSceneClock));
         this.officialBeta = officialBeta;
@@ -113,7 +116,7 @@ internal sealed partial class CommunityTransport : IAsyncDisposable
     // Called with gate ownership. Identity changes are terminal, not reconnectable.
     private void RequireIdentity()
     {
-        if (identityCurrent()) return;
+        if (!IdentityChanged.IsCancellationRequested && identityCurrent()) return;
         binding = null;
         // The original admission may still say Q; it can never be resumed.
         if (PreviewWire) throw new InvalidOperationException("Community account or origin changed; fresh session required");
@@ -663,7 +666,7 @@ internal sealed partial class Launcher
             if (!IsCommunityIdentityCurrent(captured)) throw new InvalidOperationException("Community account changed");
             return ticket;
         }, () => IsCommunityIdentityCurrent(captured), generationWire:true, sharedGeneration:true,
-           stageSceneClock:true, officialBeta:true);
+           stageSceneClock:true, officialBeta:true, identityChanged:captured.Changed);
     }
 
     private CommunityTransport CaptureCommunityTransportFixture(bool generationWire, bool domainOnly,
@@ -681,6 +684,6 @@ internal sealed partial class Launcher
             if (!IsCommunityIdentityCurrent(captured))
                 throw new InvalidOperationException("Community account changed");
             return ticket;
-        }, () => IsCommunityIdentityCurrent(captured), generationWire, domainOnly, sharedGeneration);
+        }, () => IsCommunityIdentityCurrent(captured), generationWire, domainOnly, sharedGeneration, identityChanged:captured.Changed);
     }
 }

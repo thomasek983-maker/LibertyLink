@@ -17,7 +17,15 @@ struct Game{
  uint32_t make(uint32_t,uint8_t seat,uint32_t m){if(!loaded)return 0;seats[seat]=++next;models[next]=m;++creates;return next;}
  void prepare(uint32_t){++prepares;}void drop(uint32_t ped){++drops;models.erase(ped);if(driver_handle==ped)driver_handle=0;for(auto& s:seats)if(s==ped)s=0;}
 };
-int main(){setenv("LLMP_SYNC_MOVING_TRAFFIC","1",1);setenv("LLMP_SYNC_MOVING_TRAFFIC_VISUAL_TEST","1",1);auto now=Clock::now();WorldEntity e{};e.id=100;e.owner=9;e.kind=WorldVehicle;e.op=WorldSpawn;e.flags=world_host_moving_vehicle;e.model=car_hash(1);e.x=10;e.seen=now;
+int main(){
+#ifdef _WIN32
+ assert(_putenv_s("LLMP_SYNC_MOVING_TRAFFIC","1")==0);
+ assert(_putenv_s("LLMP_SYNC_MOVING_TRAFFIC_VISUAL_TEST","1")==0);
+#else
+ assert(setenv("LLMP_SYNC_MOVING_TRAFFIC","1",1)==0);
+ assert(setenv("LLMP_SYNC_MOVING_TRAFFIC_VISUAL_TEST","1",1)==0);
+#endif
+ auto now=Clock::now();WorldEntity e{};e.id=100;e.owner=9;e.kind=WorldVehicle;e.op=WorldSpawn;e.flags=world_host_moving_vehicle;e.model=car_hash(1);e.x=10;e.seen=now;
  AmbientVehicleVisuals visual;visual.tick(true,9,{e},now,[](const WorldEntity&){return 1u;},[](uint32_t,uint32_t,AmbientVehicleWitness&){return true;},[](uint32_t,const WorldEntity& a,AmbientVehicleWitness& w){Pose p{a.x,a.y,a.z,a.heading};return w.observe_move(p,p);},[](uint32_t,uint32_t,const AmbientVehicleWitness&){});
  GuestPopulationProof p{};p.guest=p.playable=p.host_fresh=p.wanted_clear=true;HostWorldCoverage c{};c.flags=host_world_all;c.commit=1;c.region.commit=1;c.region.inc=2;c.region.epoch=3;c.region.radius=100;c.region.host=9;c.records={e};p.cover=c;p.proven=visual.verified_records();assert(p.proven.size()==1&&visual.verified_vehicle_handle(e.id)==1);
  GuestPopulation pop;assert(!pop.complete(p)); // baseline incorrectly credited the moving car alone

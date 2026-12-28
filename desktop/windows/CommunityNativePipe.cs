@@ -103,6 +103,8 @@ internal sealed class CommunityNativePipe : IAsyncDisposable
     {
         if (!officialPreview || Interlocked.Exchange(ref started,1)!=0)
             throw new InvalidOperationException("Official preview pipe already used or unavailable");
+        using var identity=CancellationTokenSource.CreateLinkedTokenSource(ct,transport.IdentityChanged);
+        ct=identity.Token;
         try {
             using var wait=CancellationTokenSource.CreateLinkedTokenSource(ct);
             wait.CancelAfter(TimeSpan.FromMilliseconds(OfficialPreviewWindowMs));
@@ -132,6 +134,8 @@ internal sealed class CommunityNativePipe : IAsyncDisposable
             await pipe.WriteAsync(CommunityNativeDomain.Greeting(admission,false,true).AsMemory(),join.Token).ConfigureAwait(false);
             connected();
             await PumpPreviewAsync(pipe,transport,admission,ct).ConfigureAwait(false);
+        }catch(OperationCanceledException) when(transport.IdentityChanged.IsCancellationRequested) {
+            throw new InvalidOperationException("Community account or origin changed; fresh session required");
         }finally{
             pipe.Dispose();
             await transport.LeaveAsync().ConfigureAwait(false);
@@ -142,6 +146,18 @@ internal sealed class CommunityNativePipe : IAsyncDisposable
     // game can leave during a slow server reply. The game sends nothing before
     // the previous reply except Q; the caller then sends Q to the server.
     internal static async Task PumpPreviewAsync(Stream pipe, CommunityTransport transport,
+        CommunityTransport.PeerKey admission, CancellationToken ct)
+    {
+        // Identity is a cancellation event, not something we discover only on the next P.
+        // The caller's finally still owns the original transport and sends its Q.
+        using var identity=CancellationTokenSource.CreateLinkedTokenSource(ct,transport.IdentityChanged);
+        try { await PumpPreviewCoreAsync(pipe,transport,admission,identity.Token).ConfigureAwait(false); }
+        catch(OperationCanceledException) when(transport.IdentityChanged.IsCancellationRequested) {
+            throw new InvalidOperationException("Community account or origin changed; fresh session required");
+        }
+    }
+
+    private static async Task PumpPreviewCoreAsync(Stream pipe, CommunityTransport transport,
         CommunityTransport.PeerKey admission, CancellationToken ct)
     {
         async Task<byte> Operation()

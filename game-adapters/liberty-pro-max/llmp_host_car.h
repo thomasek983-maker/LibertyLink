@@ -153,11 +153,19 @@ public:
 class HostCarGrants {
  struct Grant {
   uint64_t guest=0,entity=0,inc=0,host=0,new_id=0;
-  uint32_t seq=0,handle=0,model=0,epoch=0,instance=0,driver_seq=0,map_cut=0;
-  Clock::time_point since{},seen{},proof_at{},map_sent{},exit_at{};
+  uint32_t seq=0,handle=0,model=0,epoch=0,instance=0,driver_seq=0,map_cut=0,boarding_ped=0;
+  Clock::time_point since{},seen{},proof_at{},map_sent{},exit_at{},boarding_at{};
   EntityPoolLayout pool{};bool adopted=false,mode=false,valid_return=false,driver_proven=false,at_wheel_now=false,exited=false;uint8_t state=0;
  };
  std::array<Grant,3> grants_{};
+ // Local task lifetime is separate from network authority. On disconnect
+ // or grant replacement it may still be entering; never retire that ped
+ // before the bounded native request has had time to finish.
+ struct BoardingHold {uint32_t ped=0;Clock::time_point at{};};
+ std::array<BoardingHold,3> boarding_holds_{};
+ Clock::time_point boarding_overflow_{};
+ static bool boarding_hold_recent(Clock::time_point at,Clock::time_point now){return at!=Clock::time_point{}&&(now<at||now-at<std::chrono::milliseconds(6000));}
+
  Grant* of(uint64_t guest){for(auto& g:grants_)if(g.guest&&g.guest==guest)return &g;return nullptr;}
  template<class Claim> static bool mode_of(const Claim& c){if constexpr(requires{c.return_capable;})return c.return_capable;else return false;}
  template<class C> static bool scope(C& c,const Grant& g,Clock::time_point now){
@@ -243,6 +251,37 @@ public:
  }
  bool boarding(uint64_t guest,Clock::time_point now)const{
   for(const auto& g:grants_)if(g.guest&&g.guest==guest)return !g.adopted&&(!g.mode||g.valid_return)&&now>=g.since&&now-g.since<std::chrono::milliseconds(7000);
+  return false;
+ }
+ // The host's existing TASK_ENTER_CAR_AS_DRIVER must not be interrupted by
+ // a seated advertisement from the guest. The task is local-only evidence,
+ // never a seat commitment. Only reciprocal actual readback may finish it.
+ // DanOSG/iv-coop @ c81bc1e and diegoredi/iv-coop @ 06741b5 (MIT) similarly
+ // let a near, on-foot enter task finish before a corrective seat operation.
+ void note_boarding_task(uint64_t guest,uint32_t handle,uint32_t ped,Clock::time_point now){
+  auto* g=of(guest);if(!g||g->adopted||g->handle!=handle||!ped||g->boarding_ped||now<g->since||now-g->since>std::chrono::milliseconds(6000))return;
+  g->boarding_ped=ped;g->boarding_at=now;
+  for(auto& q:boarding_holds_)if(q.ped==ped){q.at=now;return;}
+  for(auto& q:boarding_holds_)if(!boarding_hold_recent(q.at,now)){q={ped,now};return;}
+  boarding_overflow_=now;
+
+ }
+ bool boarding_retirement_pending(uint32_t ped,Clock::time_point now)const{
+  return ped&&(boarding_hold_recent(boarding_overflow_,now)||std::any_of(boarding_holds_.begin(),boarding_holds_.end(),[&](const auto& q){return q.ped==ped&&boarding_hold_recent(q.at,now);}));
+ }
+ bool boarding_task_pending(uint64_t guest,uint32_t ped,Clock::time_point now)const{
+  for(const auto& g:grants_)if(g.guest&&g.guest==guest&&g.boarding_ped==ped&&ped)
+   return !g.adopted&&(!g.mode||g.valid_return)&&now>=g.boarding_at&&now-g.boarding_at<std::chrono::milliseconds(6000)&&now>=g.seen&&now-g.seen<=std::chrono::milliseconds(2500);
+  return false;
+ }
+ template<class ReadSeat> bool boarding_adoption_ready(uint64_t guest,uint32_t ped,Clock::time_point now,ReadSeat read)const{
+  for(const auto& g:grants_)if(g.guest&&g.guest==guest){
+   // Preserve the usual no-animation path only if no native enter task was
+   // issued. For an issued task, unknown, conflict, changed ped or timeout
+   // cannot be converted into a warp or an ownership/freeze mutation.
+   if(!g.boarding_ped)return true;
+   return boarding_task_pending(guest,ped,now)&&read(g.handle,g.mode,g.pool);
+  }
   return false;
  }
  bool needs_driver_proof(uint64_t guest)const{for(const auto& g:grants_)if(g.guest==guest)return g.mode&&!g.adopted;return false;}

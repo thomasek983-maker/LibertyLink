@@ -24,7 +24,8 @@ uint32_t out[8]={};
 uint32_t Out(int i){return uint32_t(i);} void Wr32(uint32_t i,uint32_t v){out[i]=v;}
 uint32_t OutVal(int i){return out[i];}float Float(uint32_t v){return std::bit_cast<float>(v);}
 struct Entity{uint32_t handle=0,model=0; Pose pos{};bool present=true,human=false,seated=false,position_readable=true;} ped{10,42,{10,20,3,0}},car{20,43,{10,20,3,0}};
-uint32_t occupant=0,capacity=2,local_car=0,current_car=0;bool driver_readable=true,passengers_free=true,car_natives=true,cars_ready=true;
+uint32_t occupant=0,capacity=2,local_car=0,current_car=0;bool driver_readable=true,passengers_free=true,car_natives=true,cars_ready=true,local_seated=false,local_readable=true;
+unsigned driver_reads=0,switch_namespace_at=0;
 uint32_t CurrentCar(){return current_car;}uint32_t get_car_model(uint32_t h){return h==car.handle&&car.present?car.model:0;}
 uint32_t raw_seats(uint32_t){return capacity;}bool seat_free(uint32_t,uint32_t){return passengers_free;}
 struct Registry{uint32_t h=0;bool uses(uint32_t v)const{return v&&v==h;}bool owns(uint32_t v)const{return uses(v);}} ambient_peds,parked_visuals,zombie;
@@ -34,13 +35,13 @@ bool B(uint32_t hash,std::initializer_list<uint32_t> vals){const auto h=*vals.be
  if(hash==exists)return h==ped.handle&&ped.present;
  if(hash==car_exists)return h==car.handle&&car.present;
  if(hash==0x37C85316u)return h==ped.handle&&ped.human;
- if(hash==IS_CHAR_IN_ANY_CAR)return (h==ped.handle&&ped.seated)||(h==g.ped&&current_car!=0);
+ if(hash==IS_CHAR_IN_ANY_CAR)return (h==ped.handle&&ped.seated)||(h==g.ped&&(local_seated||current_car!=0));
  return false;
 }
 uint32_t N(uint32_t hash,std::initializer_list<uint32_t> vals){auto v=vals.begin();const uint32_t h=v[0];
  if(hash==get_model&&h==ped.handle&&ped.present)Wr32(v[1],ped.model);
- if(hash==GET_CAR_CHAR_IS_USING&&h==g.ped)Wr32(v[1],current_car);
- if(hash==driver&&h==car.handle&&driver_readable)Wr32(v[1],occupant);
+ if(hash==GET_CAR_CHAR_IS_USING&&h==g.ped&&local_readable)Wr32(v[1],current_car);
+ if(hash==driver&&h==car.handle){if(driver_readable)Wr32(v[1],occupant);if(++driver_reads==switch_namespace_at)parked_visuals.h=car.handle;}
  if(hash==coords||hash==car_coords){const auto& e=hash==coords?ped:car;if(h==e.handle&&e.present&&e.position_readable){Wr32(v[1],std::bit_cast<uint32_t>(e.pos.x));Wr32(v[2],std::bit_cast<uint32_t>(e.pos.y));Wr32(v[3],std::bit_cast<uint32_t>(e.pos.z));}}
  return 0;
 }
@@ -66,6 +67,10 @@ checks=r"""
  local_car=20;assert(actor_usable(ActorCar,20,43,expected,true)==MissionActorContinuity::Unproven);local_car=0;
  current_car=20;assert(actor_usable(ActorCar,20,43,expected,true)==MissionActorContinuity::Unproven);current_car=0;
  driver_readable=false;assert(actor_usable(ActorCar,20,43,expected,true)==MissionActorContinuity::Unproven);driver_readable=true;
+ // Readback tests are separate from the deliberately disabled allocation.
+ local_seated=true;local_readable=false;assert(actor_usable(ActorCar,20,43,expected,true)==MissionActorContinuity::Unproven);local_seated=false;local_readable=true;
+ switch_namespace_at=driver_reads+1;assert(actor_usable(ActorCar,20,43,expected,true)==MissionActorContinuity::Unproven);assert(parked_visuals.h==car.handle);parked_visuals.h=0;switch_namespace_at=0;
+
  capacity=0xffffffffu;assert(actor_usable(ActorCar,20,43,expected,true)==MissionActorContinuity::Unproven);capacity=2;
  occupant=99;assert(actor_usable(ActorCar,20,43,expected,true)==MissionActorContinuity::Blocked);occupant=0;
  passengers_free=false;assert(actor_usable(ActorCar,20,43,expected,true)==MissionActorContinuity::Blocked);passengers_free=true;

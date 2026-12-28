@@ -79,6 +79,9 @@ class EntityPoolReader {
  }
  static EntityPoolLayout layout(const EntityPoolCut& c){return {c.pool,c.objects,c.flags,c.count,c.entry};}
 public:
+ // The publisher reserves this same finite upper bound before starting a
+ // fresh enumeration/recheck pass; never duplicate the reader's limit.
+ static constexpr uint32_t slot_limit(){return max_slots;}
  explicit EntityPoolReader(uint32_t variable=0):variable_(variable){}
  // Read-only membership for a newly allocated guest ped. This does not claim
  // all slots pass native existence: caller validates only the independently

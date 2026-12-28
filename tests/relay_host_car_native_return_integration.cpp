@@ -29,6 +29,9 @@ struct Game{
 // 1: the guest, 2: the host opens the pause menu between leaving the car and the
 // return. Client::keep_alive then holds its last pose, which stays fresh on the
 // wire although no game looked at anything: it must never pass for a proof.
+#ifndef LL_IDENTITY_TRANSFER
+#define LL_IDENTITY_TRANSFER 0
+#endif
 #ifndef LL_FRAME_MS
 #define LL_FRAME_MS 8
 #endif
@@ -54,6 +57,7 @@ int main(int argc,char** argv){
    if(local)add_driver_seat_map(self,{kind,instance,3,0});
    guest.send_world({self},now);
   }
+  if(LL_IDENTITY_TRANSFER){if(paused!=2)host.poll_host_identity_transfer(now);if(guest_on&&paused!=1){guest.poll_host_identity_transfer(now);guest.poll_host_identity(now);}}
   if(paused!=2){
   const Remote* peer=nullptr;
   for(const auto& r:host.peers)if(r.id&&r.id==guest.identity()&&remote_pose_fresh(r.seen,now))peer=&r;
@@ -101,6 +105,8 @@ int main(int argc,char** argv){
  guest_on=true;
  assert(until([&](auto t){return host.host_car_return_capable(t)&&guest.host_car_return_capable(t)&&host.host_world_status(t).observation&&visuals.nearest_parked(gp,5).has_value()&&G.cars.size()==2;}));
  old_id=visuals.nearest_parked(gp,5)->id;
+ uint64_t canonical_token=0;uint64_t receipt_host=0,receipt_inc=0;uint32_t receipt_epoch=0;
+ if(LL_IDENTITY_TRANSFER){assert(until([&](auto t){if(!host.host_identity_transfer_supported(t)||!guest.host_identity_transfer_supported(t))return false;auto ids=guest.host_identity_projection(t);if(!ids)return false;for(const auto& row:ids->rows)if(row.projection==old_id&&row.kind==WorldVehicle){canonical_token=row.token;receipt_host=ids->host;receipt_inc=ids->incarnation;receipt_epoch=ids->epoch;return true;}return false;}));assert(canonical_token);until([](auto){return false;},350);}
  const auto made=G.made;
  key=true;assert(until([&](auto){return take.state()==S::Entering;}));mine=take.handle();
  assert(mine&&boards==1&&G.entered==mine&&G.made==made);
@@ -108,6 +114,8 @@ int main(int argc,char** argv){
  assert(until([&](auto t){return given==7&&guest.host_car_answer(old_id,1,t,true)==host_car_taken;}));
  assert(taken==1&&take.state()==S::Driving&&G.made==made);
  assert(until([&](auto t){return host.host_world_status(t).observation&&host.host_world_status(t).cars==1;}));
+ if(LL_IDENTITY_TRANSFER){assert(until([&](auto t){auto a=guest.host_identity_transfer(guest.identity(),old_id,1,t);auto b=host.host_identity_transfer(guest.identity(),old_id,1,t);auto ids=guest.host_identity_projection(t);return a&&b&&ids&&a->state==host_car_taken&&b->state==host_car_taken&&a->token==canonical_token&&b->token==canonical_token&&a->instance==instance&&a->guest==guest.identity()&&a->inc==receipt_inc&&a->host==receipt_host&&a->epoch==receipt_epoch&&std::none_of(ids->rows.begin(),ids->rows.end(),[&](const auto& e){return e.token==canonical_token;});}));}
+
  G.cars[mine].driver=0;local=0;gp.car=gp.vehicle=0;release_at=Clock::now();notice=N::None;
  if(LL_PAUSE_SIDE){
   assert(until([&](auto){return take.state()==S::Returning;},1500)&&!G.rebounds);
@@ -124,5 +132,6 @@ int main(int argc,char** argv){
  assert(new_id&&new_id!=old_id&&G.rebounds==1&&G.places==1&&deferred>0&&deferred_unmapped_id==new_id&&G.made==made&&G.deleted==0&&G.forgotten==0&&G.abandoned==0&&visuals.uses(mine)&&!given&&H.cars[7].driver==0);
  assert(until([&](auto t){return guest.host_car_answer(old_id,1,t,true)==host_car_applied;},1500));
  assert(G.rebounds==1&&G.places==1&&G.cars.size()==2);
+ if(LL_IDENTITY_TRANSFER){uint32_t activated=0;assert(until([&](auto t){auto a=guest.host_identity_transfer(guest.identity(),old_id,1,t);auto b=host.host_identity_transfer(guest.identity(),old_id,1,t);auto ids=guest.host_identity_projection(t);if(!a||!b||!ids||a->state!=host_car_applied||b->state!=host_car_applied||a->token!=canonical_token||b->token!=canonical_token||a->new_id!=new_id||a->instance!=instance||!a->after_cut||int32_t(ids->commit-a->after_cut)<=0)return false;unsigned matches=0;for(auto& row:ids->rows)if(row.token==canonical_token&&row.kind==WorldVehicle&&row.projection==new_id)++matches;activated=a->after_cut;return matches==1;}));assert(activated&&G.rebounds==1&&G.places==1);const auto g=guest.identity();guest.disconnect();assert(!guest.host_identity_transfer(g,old_id,1,Clock::now()));assert(until([&](auto t){return guest.connected(t)&&guest.identity()!=g&&!guest.host_identity_transfer(g,old_id,1,t);}));std::puts("LLW3 explicit LLV3 transfer: same scoped token through host cut absence and once-only native-witnessed return; old guest receipt cleared PASS");}
  std::puts("LLV3 actual host/guest native classes + real Go relay: capability, physical wheel, retired old ID, delayed mapping, same local handle, ACK PASS");
 }

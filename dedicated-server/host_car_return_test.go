@@ -646,7 +646,9 @@ func TestHostCarReturnExpiryConcurrentAndWire(t *testing.T) {
 	}
 }
 
-func TestHostCarReturnActualUDP(t *testing.T) {
+func TestHostCarReturnActualUDP(t *testing.T)        { runHostCarReturnActualUDP(t, false) }
+func TestHostIdentityTransferActualUDP(t *testing.T) { runHostCarReturnActualUDP(t, true) }
+func runHostCarReturnActualUDP(t *testing.T, identity bool) {
 	relay, err := net.ListenUDP("udp4", &net.UDPAddr{IP: net.IPv4(127, 0, 0, 1)})
 	if err != nil {
 		t.Fatal(err)
@@ -728,6 +730,68 @@ func TestHostCarReturnActualUDP(t *testing.T) {
 	cap(g, 2, 2, 3)
 	cap(k, 3, 1, 3)
 	model := returnCarModel(5)
+	identityUpload := func(seq uint32, ids ...uint64) {
+		if !identity {
+			return
+		}
+		b := make([]byte, hostIdentityHeader+len(ids)*hostIdentityRow)
+		copy(b, hostIdentityUp)
+		binary.BigEndian.PutUint64(b[8:], 1)
+		binary.BigEndian.PutUint64(b[16:], inc)
+		binary.BigEndian.PutUint64(b[24:], 1)
+		binary.BigEndian.PutUint32(b[32:], epoch)
+		binary.BigEndian.PutUint32(b[36:], seq)
+		binary.BigEndian.PutUint16(b[40:], uint16(len(ids)))
+		b[43] = 1
+		for i, id := range ids {
+			r := b[hostIdentityHeader+i*hostIdentityRow:]
+			binary.BigEndian.PutUint64(r, id-99)
+			binary.BigEndian.PutUint64(r[8:], id)
+			binary.BigEndian.PutUint32(r[16:], model)
+			r[24], r[25] = worldVehicle, 255
+		}
+		send(h, b)
+	}
+	nonce := uint32(0)
+	identityQuery := func(p *net.UDPConn, id uint64, expect byte) []byte {
+		time.Sleep(85 * time.Millisecond)
+		nonce++
+		b := make([]byte, transferQuerySize)
+		copy(b, transferQuery)
+		binary.BigEndian.PutUint64(b[8:], id)
+		binary.BigEndian.PutUint64(b[16:], inc)
+		binary.BigEndian.PutUint64(b[24:], 1)
+		binary.BigEndian.PutUint32(b[32:], epoch)
+		binary.BigEndian.PutUint32(b[36:], nonce)
+		send(p, b)
+		if expect == 0 {
+			return nil
+		}
+		return want(p, transferReply, func(b []byte) bool {
+			return len(b) == transferReplySize && b[84] == expect && binary.BigEndian.Uint32(b[88:]) == nonce
+		})
+	}
+	if identity {
+		identityQuery(h, 1, 0)
+		identityQuery(g, 2, 0)
+		cap(g, 2, 3, 3)
+		pose(h, 1, 2, 0, 0, 0, 0)
+		pose(g, 2, 2, 0, 0, 0, 0)
+		b := make([]byte, 24)
+		copy(b, extensionQuery)
+		binary.BigEndian.PutUint64(b[8:], 2)
+		binary.BigEndian.PutUint64(b[16:], inc)
+		send(g, b)
+		want(g, extensionReply, nil)
+	}
+	identityRows := func(cut uint32) []byte {
+		b := make([]byte, 24)
+		copy(b, hostIdentityPoll)
+		binary.BigEndian.PutUint64(b[8:], 2)
+		binary.BigEndian.PutUint64(b[16:], inc)
+		send(g, b)
+		return want(g, hostIdentityDown, func(b []byte) bool { return binary.BigEndian.Uint32(b[36:]) == cut })
+	}
 	car := func(id uint64) WorldEntity {
 		return WorldEntity{ID: id, Owner: 1, Kind: worldVehicle, Op: worldSpawn, Model: model, X: 2}
 	}
@@ -740,6 +804,7 @@ func TestHostCarReturnActualUDP(t *testing.T) {
 		send(h, b)
 		return want(h, hostWorldDown, func(b []byte) bool { return binary.BigEndian.Uint32(b[36:40]) == seq })
 	}
+	identityUpload(1, 100, 101)
 	send(h, hostWorldWire(1, inc, epoch, 1, hostWorldVehicle, 0, 1, []WorldEntity{car(100), car(101)}))
 	if poll(1)[50] != 1 {
 		t.Fatal("initial cut")
@@ -751,10 +816,26 @@ func TestHostCarReturnActualUDP(t *testing.T) {
 	state(g, hostCarPending)
 	send(h, carWire(hostCarReturnDecision, 2, inc, 1, epoch, 1, 100, hostCarGranted))
 	state(g, hostCarGranted)
-	pose(g, 2, 2, 5, 2, 0, 41)
+	if identity {
+		r := identityQuery(g, 2, hostCarGranted)
+		if binary.BigEndian.Uint64(r[56:]) != 1 {
+			t.Fatal("wrong reserved token")
+		}
+	}
+	seq := uint32(2)
+	if identity {
+		seq = 3
+	}
+	pose(g, 2, seq, 5, 2, 0, 41)
 	send(h, carWire(hostCarReturnDecision, 2, inc, 1, epoch, 1, 100, hostCarTaken))
 	state(g, hostCarTaken)
-	pose(g, 2, 3, 0, 0, 0, 0)
+	if identity {
+		r := identityQuery(h, 1, hostCarTaken)
+		if binary.BigEndian.Uint64(r[56:]) != 1 || binary.BigEndian.Uint32(r[76:]) != 41 {
+			t.Fatal("wrong taken identity")
+		}
+	}
+	pose(g, 2, seq+1, 0, 0, 0, 0)
 	state(g, hostCarReturning)
 	v := carReturnMapWire{host: 1, inc: inc, guest: 2, oldEntity: 100, newEntity: 102, epoch: epoch, seq: 1, cut: 2, model: model, instance: 41}
 	send(h, returnMapWire(v))
@@ -767,6 +848,13 @@ func TestHostCarReturnActualUDP(t *testing.T) {
 	records := []WorldEntity{car(101)}
 	for id := uint64(103); len(records) < worldMaxRecords; id++ {
 		records = append(records, car(id))
+	}
+	if identity {
+		ids := []uint64{102}
+		for _, e := range records {
+			ids = append(ids, e.ID)
+		}
+		identityUpload(2, ids...)
 	}
 	send(h, hostWorldWire(1, inc, epoch, 2, hostWorldVehicle, 0, 2, records))
 	send(h, returnMapWire(v))
@@ -796,12 +884,13 @@ func TestHostCarReturnActualUDP(t *testing.T) {
 	for cut := uint32(3); cut <= 6; cut++ {
 		time.Sleep(200 * time.Millisecond)
 		send(h, story)
+		identityUpload(cut, 101, 102)
 		send(h, hostWorldWire(1, inc, epoch, cut, hostWorldVehicle, 0, 1, []WorldEntity{car(101), car(102)}))
 		if b := poll(cut); b[50] != 1 || binary.BigEndian.Uint32(b[40:44]) != cut {
 			t.Fatal("newer cut", cut)
 		}
 		pose(h, 1, cut, 0, 0, 0, 0)
-		pose(g, 2, cut+1, 0, 0, 0, 0)
+		pose(g, 2, cut+1+uint32(seq-2), 0, 0, 0, 0)
 	}
 	applied := func(b []byte) bool { return len(b) == 64 && b[56] == hostCarApplied }
 	unsent, foreign := v, v
@@ -812,7 +901,40 @@ func TestHostCarReturnActualUDP(t *testing.T) {
 	if b := read(g, hostCarReturnState, applied, 100*time.Millisecond); b != nil {
 		t.Fatal("unsent cut or foreign incarnation accepted")
 	}
+	if identity {
+		r := identityQuery(g, 2, hostCarBound)
+		if binary.BigEndian.Uint32(r[80:]) != 0 {
+			t.Fatal("unsent/wrong-scope ACK activated alias")
+		}
+	}
 	send(g, returnAckWire(v, hostCarApplied))
 	state(h, hostCarApplied)
 	state(g, hostCarApplied)
+	if identity {
+		r := identityQuery(g, 2, hostCarApplied)
+		after := binary.BigEndian.Uint32(r[80:])
+		if after != 6 || binary.BigEndian.Uint64(r[56:]) != 1 || binary.BigEndian.Uint64(r[48:]) != 102 {
+			t.Fatal("late exact ACK did not activate original token", after)
+		}
+		// The already-published cut must retain its old raw token; next cut becomes canonical.
+		b := identityRows(6)
+		if binary.BigEndian.Uint64(b[hostIdentityHeader+hostIdentityRow:]) != 3 {
+			t.Fatal("same commit rewritten")
+		}
+		identityUpload(7, 101, 102)
+		send(h, hostWorldWire(1, inc, epoch, 7, hostWorldVehicle, 0, 1, []WorldEntity{car(101), car(102)}))
+		if poll(7)[50] != 1 {
+			t.Fatal("new cut")
+		}
+		time.Sleep(85 * time.Millisecond)
+		b = identityRows(7)
+		if binary.BigEndian.Uint64(b[hostIdentityHeader:]) != 2 || binary.BigEndian.Uint64(b[hostIdentityHeader+hostIdentityRow:]) != 1 {
+			t.Fatal("canonical alias missing or duplicate")
+		}
+		send(g, returnAckWire(v, hostCarApplied))
+		r = identityQuery(g, 2, hostCarApplied)
+		if binary.BigEndian.Uint32(r[80:]) != after {
+			t.Fatal("duplicate ACK remapped alias")
+		}
+	}
 }

@@ -113,25 +113,43 @@ internal sealed partial class Launcher
     private string? selectedCommunitySession;
     private Uri? selectedCommunityEndpoint;
     private long communityIdentityGeneration;
+    private CancellationTokenSource communityIdentityChanged = new();
     private string? communitySession
     {
         get { lock (communityIdentityGate) return selectedCommunitySession; }
-        set { lock (communityIdentityGate) { if (selectedCommunitySession == value) return; selectedCommunitySession = value; ++communityIdentityGeneration; } }
+        set {
+            CancellationTokenSource old;
+            lock (communityIdentityGate) {
+                if (selectedCommunitySession == value) return;
+                selectedCommunitySession = value; ++communityIdentityGeneration;
+                old = communityIdentityChanged; communityIdentityChanged = new();
+            }
+            // Cancel outside the identity lock: callbacks may inspect identity.
+            old.Cancel();
+        }
     }
     private Uri? communityEndpoint
     {
         get { lock (communityIdentityGate) return selectedCommunityEndpoint; }
-        set { lock (communityIdentityGate) { if (selectedCommunityEndpoint == value) return; selectedCommunityEndpoint = value; ++communityIdentityGeneration; } }
+        set {
+            CancellationTokenSource old;
+            lock (communityIdentityGate) {
+                if (selectedCommunityEndpoint == value) return;
+                selectedCommunityEndpoint = value; ++communityIdentityGeneration;
+                old = communityIdentityChanged; communityIdentityChanged = new();
+            }
+            old.Cancel();
+        }
     }
-    private (string? Session, Uri? Endpoint, long Generation) CaptureCommunityIdentity()
+    private (string? Session, Uri? Endpoint, long Generation, CancellationToken Changed) CaptureCommunityIdentity()
     {
         lock (communityIdentityGate)
-            return (selectedCommunitySession, selectedCommunityEndpoint, communityIdentityGeneration);
+            return (selectedCommunitySession, selectedCommunityEndpoint, communityIdentityGeneration, communityIdentityChanged.Token);
     }
-    private bool IsCommunityIdentityCurrent((string? Session, Uri? Endpoint, long Generation) captured)
+    private bool IsCommunityIdentityCurrent((string? Session, Uri? Endpoint, long Generation, CancellationToken Changed) captured)
     {
         lock (communityIdentityGate)
-            return captured == (selectedCommunitySession, selectedCommunityEndpoint, communityIdentityGeneration)
+            return captured == (selectedCommunitySession, selectedCommunityEndpoint, communityIdentityGeneration, communityIdentityChanged.Token) && !captured.Changed.IsCancellationRequested
                 && captured.Endpoint is not null && CommunityOrigin() == captured.Endpoint;
     }
 

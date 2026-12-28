@@ -56,6 +56,7 @@ type hostCarReturnProof struct {
 	cut                            uint32
 	sent                           [hostCarReturnSentCuts]sentReturnCut
 	sentCount                      uint32
+	transfer                       identityTransfer
 }
 
 // One binding this relay really handed to the socket for the claim's guest
@@ -203,7 +204,15 @@ func (s *hostCarClaims) requestReturn(p nativePeer, h storyHost, peers map[strin
 			return false
 		}
 	}
-	return s.requestMode(p, h, w, v, inc, now, true)
+	old, had := s.claims[p.id]
+	if !s.requestMode(p, h, w, v, inc, now, true) {
+		return false
+	}
+	if c, ok := s.claims[p.id]; ok && (!had || old.seq != c.seq) {
+		s.reserveIdentityTransfer(&c, peers, h, w, p.id, now)
+		s.claims[p.id] = c
+	}
+	return true
 }
 func sameReturnClaim(c hostCarClaim, v carReturnMapWire) bool {
 	return c.returnMode && c.seq == v.seq && c.entity == v.oldEntity && c.returnProof.model == v.model && c.returnProof.instance == v.instance
@@ -259,6 +268,9 @@ func (s *hostCarClaims) syncReturn(peers map[string]nativePeer, h storyHost, now
 			continue
 		}
 		g, present := returnPeer(peers, id)
+		if c.returnProof.transfer.token != 0 && !mutuallyTransfer(peers, h, id, now) {
+			c.returnProof.transfer.failed = true
+		}
 		next := byte(0)
 		if !present || !returnClaimEndpoints(c, g, h) || !mutuallyReturning(peers, h, id, now) || s.owner != h.id || s.epoch != h.epoch || now.Before(c.since) || now.Before(c.polled) {
 			if c.state == hostCarPending || c.state == hostCarGranted {
@@ -415,6 +427,7 @@ func (s *hostCarClaims) ackReturn(p nativePeer, h storyHost, peers map[string]na
 		return false
 	}
 	c.state, c.since = v.disposition, now
+	s.finishIdentityTransfer(&c, peers, h, w, v.guest, now)
 	// Remember which cut was answered. Its proof time stays as it was, so a
 	// receipt for an overtaken cut is never re-aged; LLV3ST00 tells the result.
 	c.returnProof.cut = v.cut

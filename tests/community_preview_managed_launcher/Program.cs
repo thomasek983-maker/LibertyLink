@@ -28,7 +28,10 @@ internal static class ManagedLauncher
         using var leaf = X509Certificate2.CreateFromPem(await File.ReadAllTextAsync(args[3]));
         using var http = new HttpClient { BaseAddress = new Uri($"http://127.0.0.1:{issuer}/"), Timeout = TimeSpan.FromSeconds(5) };
         http.DefaultRequestHeaders.Authorization = new("Bearer", token);
-        int generation = 0; // "identity" on stdin switches the account away, for good
+        // Exercise the real Launcher generation setters and capture; no official network calls.
+        Environment.SetEnvironmentVariable("LL_COMMUNITY_ORIGIN", "https://127.0.0.1");
+        var launcher = new Launcher();
+        var identity = launcher.CaptureLocalTestIdentity(token);
         string kind = "";
         await using var transport = new CommunityTransport(async (challenge, previous, ct) =>
         {
@@ -38,10 +41,10 @@ internal static class ManagedLauncher
             if (!reply.IsSuccessStatusCode) throw new HttpRequestException(null, null, reply.StatusCode);
             var value = await reply.Content.ReadFromJsonAsync<System.Text.Json.JsonElement>(ct);
             return value.GetProperty("ticket").GetString()!;
-        }, () => Volatile.Read(ref generation) == 0, generationWire: true, sharedGeneration: true,
-           stageLeafDer: leaf.RawData, stageSceneClock: true);
+        }, identity.Current, generationWire: true, sharedGeneration: true,
+           stageLeafDer: leaf.RawData, stageSceneClock: true, identityChanged: identity.Changed);
         var binding = typeof(CommunityTransport).GetField("binding", BindingFlags.NonPublic | BindingFlags.Instance)!;
-        _ = Task.Run(() => { while (Console.ReadLine() is { } line) if (line == "identity") Interlocked.Increment(ref generation); Environment.Exit(0); });
+        _ = Task.Run(() => { while (Console.ReadLine() is { } line) if (line == "identity") identity.SwitchAwayAndBack(); Environment.Exit(0); });
 
         while (true)
         {
@@ -102,5 +105,18 @@ internal static class ManagedLauncher
         public override long Seek(long offset, SeekOrigin origin) => throw new NotSupportedException();
         public override void SetLength(long value) => throw new NotSupportedException();
         public override void Write(byte[] buffer, int offset, int count) => throw new NotSupportedException();
+    }
+}
+
+// Fixture-only helper: uses production selection setters and capture exactly as
+// CreateOfficialCommunityBeta does, but does NOT construct the official transport.
+internal sealed partial class Launcher
+{
+    internal (Func<bool> Current, CancellationToken Changed, Action SwitchAwayAndBack) CaptureLocalTestIdentity(string token)
+    {
+        communityEndpoint = CommunityOrigin(); communitySession = token;
+        var captured = CaptureCommunityIdentity();
+        return (() => IsCommunityIdentityCurrent(captured), captured.Changed,
+            () => { communitySession = null; communitySession = token; });
     }
 }

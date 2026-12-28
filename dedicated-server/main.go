@@ -55,6 +55,7 @@ type nativePeer struct {
  reportedVehicle bool // raw accepted LLN3 claim, before seat arbitration
  returnPose rawCarReturnPose // actual accepted pre-arbitration wire pose, never sanitized
  returnCap hostCarReturnCapability
+ transferOpt identityTransferOpt
  identified bool
  extensionsSeen time.Time
 }
@@ -745,7 +746,7 @@ func nativeServeCount(c *net.UDPConn,count *atomic.Int32)error{
   // Negotiated complete host visual cut; old LLW1 clients never send this path.
   if n>=hostWorldHeader&&(string(buf[:8])==hostWorldUp||string(buf[:8])==hostWorldVitalityUp){
    p,ok:=peers[a.String()];v,valid:=parseHostWorldChunk(buf[:n]);if !ok||!valid{continue}
-   if hostWorld.apply(world,peers,hostStory,p,v,incarnation,movingTrafficEnabled,now){snapshotClock.request();flushWorld(now)}
+   if hostWorld.apply(world,peers,hostStory,p,v,incarnation,movingTrafficEnabled,now){_=hostWorld.identityPackets(0,incarnation,hostStory,now);snapshotClock.request();flushWorld(now)}
    continue
   }
   if n==hostWorldPollSize&&(string(buf[:8])==hostWorldPoll||string(buf[:8])==hostWorldVitalityPoll||string(buf[:8])==hostWorldVitalityAgePoll){
@@ -754,6 +755,7 @@ func nativeServeCount(c *net.UDPConn,count *atomic.Int32)error{
    if r:=hostWorld.receiptPacket(p.id,incarnation,hostStory,peers,now);r!=nil{_,_=c.WriteToUDP(r,a)}
    continue
   }
+  if n==transferQuerySize&&string(buf[:8])==transferQuery{if p,ok:=transferQueryPeer(peers,a.String(),hostStory,buf[:n],incarnation,now);ok{for _,b:=range hostCars.transferPackets(p,peers,hostStory,incarnation,now){_,_=c.WriteToUDP(b,a)}};continue}
   if n==hostCarReturnQuerySize&&string(buf[:8])==hostCarReturnQuery{
    if reply:=updateCarReturnCapability(peers,a.String(),hostStory,buf[:n],incarnation,now);reply!=nil{_,_=c.WriteToUDP(reply,a)}
    continue
@@ -818,8 +820,10 @@ func nativeServeCount(c *net.UDPConn,count *atomic.Int32)error{
   if n==hostWorldRegionUpSize&&string(buf[:8])==hostWorldRegionUp{
    if p,ok:=peers[a.String()];ok{hostWorld.observeRegion(p,hostStory,buf[:n],incarnation,now)};continue
   }
+  if n>=hostIdentityHeader&&string(buf[:8])==hostIdentityUp{if p,ok:=peers[a.String()];ok{if hostWorld.observeIdentity(p,hostStory,buf[:n],incarnation,now){_=hostWorld.identityPackets(0,incarnation,hostStory,now)}};continue}
+  if n==24&&string(buf[:8])==hostIdentityPoll{if p,ok:=peers[a.String()];ok&&p.id==binary.BigEndian.Uint64(buf[8:16])&&incarnation==binary.BigEndian.Uint64(buf[16:24])&&p.address!=nil&&!now.Before(p.seen)&&now.Sub(p.seen)<=nativeTTL&&!p.extensionsSeen.IsZero()&&!now.Before(p.extensionsSeen)&&now.Sub(p.extensionsSeen)<=extensionTTL&&hostWorld.identityPollAllowed(p.id,now){for _,b:=range hostWorld.identityPackets(p.id,incarnation,hostStory,now){_,_=c.WriteToUDP(b,a)}};continue}
   if n>=hostSeatUpHeader&&string(buf[:8])==hostSeatsUp{
-   if p,ok:=peers[a.String()];ok&&hostWorld.observeSeats(p,hostStory,buf[:n],incarnation,now){snapshotClock.request();flushWorld(now)};continue
+   if p,ok:=peers[a.String()];ok&&hostWorld.observeSeats(p,hostStory,buf[:n],incarnation,now){_=hostWorld.identityPackets(0,incarnation,hostStory,now);snapshotClock.request();flushWorld(now)};continue
   }
   // LLN3UP01 is LLN3UP00 plus the driver's car incarnation.
   var instance uint32;identified:=false

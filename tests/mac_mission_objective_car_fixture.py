@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: GPL-3.0-only
-"""Compile actual Mac objective-car frame against pinned native-call mocks."""
+"""Exercise Mac objective-car hard gate against pinned inert native-call mocks."""
 from pathlib import Path
 import os,subprocess,sys,tempfile
 root=Path(__file__).resolve().parents[1]
@@ -21,7 +21,7 @@ constexpr uint32_t allocation=50,model=43;
 uint32_t missing=0;namespace natives{bool Find(int&,uint32_t h){return h!=missing;}}
 std::array<uint32_t,8> out{};uint32_t Out(int i){return uint32_t(i);}void Wr32(uint32_t i,uint32_t v){out[i]=v;}uint32_t OutVal(int i){return out[i];}float Float(uint32_t v){return std::bit_cast<float>(v);}uint32_t Bits(float f){return std::bit_cast<uint32_t>(f);}
 Pose pos{10,20,3,0};bool present=false,position_readable=true,local_seated=false,local_readable=true,driver_readable=true,passengers_free=true,reuse_return=false,move_readback=true,car_natives=true,cars_ready=true;
-uint32_t occupant=0,capacity=2,local_car=0,current_car=0;unsigned created=0,mutated=0,moved=0,headed=0,deleted=0,driver_reads=0,switch_namespace_at=0;
+uint32_t occupant=0,capacity=2,local_car=0,current_car=0;unsigned model_requests=0,model_releases=0,created=0,mutated=0,moved=0,headed=0,deleted=0,driver_reads=0,switch_namespace_at=0;
 struct Registry{uint32_t h=0;bool uses(uint32_t v)const{return v&&v==h;}bool owns(uint32_t v)const{return uses(v);}} ambient_peds,parked_visuals,zombie;Registry& online_zombie_wave(){return zombie;}
 struct Peer{uint32_t ped=0,car=0;};std::array<Peer,3> avatars{};
 uint32_t get_car_model(uint32_t h){return h==allocation&&present?model:0;}uint32_t raw_seats(uint32_t){return capacity;}bool seat_free(uint32_t,uint32_t){return passengers_free;}
@@ -35,7 +35,7 @@ uint32_t N(uint32_t hash,std::initializer_list<uint32_t> vals){const auto* v=val
  else if(hash==car_move){assert(h==allocation);++moved;if(move_readback)pos={Float(v[1]),Float(v[2]),Float(v[3]),0};}
  else if(hash==SET_CAR_HEADING){assert(h==allocation);++headed;}
  else if(hash==delete_car){assert(OutVal(h)==allocation);++deleted;present=false;Wr32(h,0);}
- else if(hash==REQUEST_MODEL||hash==MARK_MODEL_AS_NO_LONGER_NEEDED){}else assert(false);
+ else if(hash==REQUEST_MODEL){++model_requests;}else if(hash==MARK_MODEL_AS_NO_LONGER_NEEDED){++model_releases;}else assert(false);
  return 0;
 }
 [[maybe_unused]] uint32_t CurrentCar(){if(!B(IS_CHAR_IN_ANY_CAR,{g.ped}))return 0;Wr32(Out(0),0);N(GET_CAR_CHAR_IS_USING,{g.ped,Out(0)});return OutVal(0);}
@@ -48,41 +48,24 @@ int main(){using namespace std::chrono;auto t=Clock::now(),now=t;bool combat_par
 '''
 checks=r'''
  };
- objective_guest=false;step(0);assert(created==0);objective_guest=true;step(300);assert(created==1&&mutated==3&&moved==1&&headed==1);
-#ifdef EXPECT_OLD_NAMESPACE
- switch_namespace_at=driver_reads+2;step(450);assert(parked_visuals.h==allocation&&moved==2&&headed==1);std::cout<<"Original Mac post-occupancy namespace change still allowed movement REPRO\n";return 0;
-#endif
- // Pinned local CurrentCar wrapper prezeros a no-write result; the local
- // player is known seated, but the current car identity is unknown.
- local_seated=true;local_readable=false;step(450);
-#ifdef EXPECT_OLD
- assert(moved==2&&headed==2);std::cout<<"Original Mac unknown local-current-car witness allowed mutation REPRO\n";return 0;
-#else
- assert(moved==1&&headed==1&&mutated==3&&deleted==0);local_seated=false;step(600);assert(created==1&&moved==1);
- auto scope=[&](){++objective_snapshot.candidate_revision;};scope();step(900);assert(created==2&&mutated==6&&moved==2&&headed==2);local_readable=true;
- // Namespace changes during the *second* occupancy proof, immediately
- // before a regular movement; the actual move callback must never run.
- switch_namespace_at=driver_reads+2;step(1050);assert(parked_visuals.h==allocation&&moved==2&&headed==2&&mutated==6&&deleted==0);parked_visuals.h=0;switch_namespace_at=0;
- scope();step(1350);assert(created==3&&mutated==9&&moved==3&&headed==3);
- // Known local vehicle must be excluded even if cached local_car is zero.
- local_seated=true;current_car=allocation;step(1500);assert(moved==3&&headed==3&&mutated==9&&deleted==0);local_seated=false;current_car=0;
- scope();step(1800);assert(created==4&&moved==4&&headed==4&&mutated==12);
- driver_readable=false;step(1950);assert(moved==4&&headed==4&&mutated==12&&deleted==0);driver_readable=true;
- scope();step(2250);assert(created==5&&moved==5&&headed==5&&mutated==15);
- occupant=77;step(2400);assert(moved==5&&headed==5&&mutated==18&&deleted==0);occupant=0;
- scope();step(2700);assert(created==6&&moved==6&&headed==6&&mutated==21);
- // No move readback, no subsequent heading, no deletion of the abandoned handle.
- objective_snapshot.actors[0].pose.x=30;move_readback=false;step(2850);assert(moved==7&&headed==6&&pos.x==10);step(3000);assert(moved==7&&headed==6&&deleted==0);move_readback=true;objective_snapshot.actors[0].pose=a.pose;
- scope();step(3300);assert(created==7&&moved==8&&mutated==24);
- // During control/loading loss no native cleanup runs; after recovery a
- // now-foreign namespace must not receive any release mutations.
- guest_cleanup_ready=false;objective_guest=false;parked_visuals.h=allocation;step(3450);assert(mutated==24&&deleted==0);guest_cleanup_ready=true;step(3600);assert(mutated==24&&deleted==0);parked_visuals.h=0;
- objective_guest=true;scope();step(3900);assert(created==8&&mutated==27);objective_guest=false;step(4050);assert(deleted==1&&mutated==27);
- std::cout<<"Mac objective vehicle actual local exclusion, recheck after occupancy, post-move and safe cleanup PASS\n";
-#endif
+ auto blocked=[&](){assert(model_requests==0&&model_releases==0&&created==0&&mutated==0&&moved==0&&headed==0&&deleted==0&&driver_reads==0);};
+ unsetenv("LLMP_SYNC_MISSION_ACTORS");unsetenv("LLMP_SYNC_MISSION_COMBAT");
+ objective_guest=false;step(0);blocked();
+ // An explicit QA actor or combat opt-in must not bypass the hard gate.
+ setenv("LLMP_SYNC_MISSION_ACTORS","1",1);assert(mission_actors_enabled());
+ objective_guest=true;step(300);blocked();
+ unsetenv("LLMP_SYNC_MISSION_ACTORS");setenv("LLMP_SYNC_MISSION_COMBAT","1",1);assert(mission_actors_enabled());
+ objective_snapshot.actors[0].flags|=ActorCombat;step(600);blocked();
+ ++objective_snapshot.candidate_revision;step(900);blocked();
+ guest_cleanup_ready=false;step(1200);blocked();guest_cleanup_ready=true;step(1500);blocked();
+ local_seated=true;local_readable=false;step(1800);blocked();local_seated=false;
+ objective_guest=false;step(2100);blocked();unsetenv("LLMP_SYNC_MISSION_COMBAT");
+ assert(objective_snapshot.actors.size()==1&&objective_snapshot.actors[0].kind==ActorCar);
+ std::cout<<"Mac objective vehicle actual frame hard block under both opt-ins, recovery and scope changes PASS\n";
 }
 '''
+
 with tempfile.TemporaryDirectory(prefix='llmp-mac-objective-car-') as name:
  d=Path(name);cpp=d/'fixture.cpp';exe=d/'fixture';cpp.write_text(mock+actual+checks)
- subprocess.run([os.environ.get('CXX','clang++'),'-std=c++20','-Wall','-Wextra','-Werror',*(['-DEXPECT_OLD']if '--old'in sys.argv else []),*(['-DEXPECT_OLD_NAMESPACE']if '--old-namespace'in sys.argv else []),'-I'+str(root/'game-adapters/liberty-pro-max'),str(cpp),'-o',str(exe)],check=True)
+ subprocess.run([os.environ.get('CXX','clang++'),'-std=c++20','-Wall','-Wextra','-Werror','-I'+str(root/'game-adapters/liberty-pro-max'),str(cpp),'-o',str(exe)],check=True)
  subprocess.run([str(exe)],check=True)

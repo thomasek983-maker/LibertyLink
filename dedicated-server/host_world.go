@@ -108,10 +108,17 @@ type hostWorldAuthority struct {
 	// Highest record ID ever committed for this owner and epoch. A record
 	// not in the current cut must exceed it: retired IDs can never revive,
 	// in O(1) memory and without a lifetime cap (host IDs are monotonic).
-	maxID    uint64
-	receipts map[uint64]hostWorldReceipt
-	ackMarks map[uint64]hostWorldAckMark
-	bindings map[uint64]map[uint32]hostWorldSnapshotBinding // per guest: snapshot seq -> membership
+	maxID           uint64
+	receipts        map[uint64]hostWorldReceipt
+	ackMarks        map[uint64]hostWorldAckMark
+	bindings        map[uint64]map[uint32]hostWorldSnapshotBinding // per guest: snapshot seq -> membership
+	identities      [2]identityParts
+	identityCommit  uint32
+	identityMax     uint64
+	identityActive  map[uint64]identityMeta
+	identityRows    map[uint64]uint64
+	identityAliases map[uint64]identityAlias
+	identityPolls   map[uint64]time.Time
 }
 
 func (s *hostWorldAuthority) retire(world map[uint64]WorldEntity, now time.Time) bool {
@@ -129,6 +136,11 @@ func (s *hostWorldAuthority) retire(world map[uint64]WorldEntity, now time.Time)
 	s.bindings = nil
 	s.regions = [2]hostWorldRegion{}
 	s.seats = [2]hostSeats{}
+	s.identities = [2]identityParts{}
+	s.identityActive = nil
+	s.identityRows = nil
+	s.identityAliases = nil
+	s.identityPolls = nil
 	s.seen = time.Time{}
 	s.flags = 0
 	return changed

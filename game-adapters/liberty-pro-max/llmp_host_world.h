@@ -70,6 +70,10 @@ struct HostWorldStats {
  // legitimately grows under the read. rounds: passes the last cut needed;
  // joined/left: handles that appeared/disappeared while it was read.
  uint32_t rounds=0,joined=0,left=0,omitted=0;
+ // Conservative scheduling units, not elapsed time or a count of every
+ // native inside read_entity: existence + entity callback per handle,
+ // plus fixed enumeration witness and final slot recheck per pool.
+ uint32_t settlement_work=0;bool settlement_deferred=false;
  // The part of omitted that is whole people and vehicles inside the region.
  uint32_t outside_peds=0,outside_cars=0;
  float radius=0;                     // radius of the last attempted cut
@@ -86,6 +90,9 @@ private:
  std::array<VehiclePublication,4> parked_publications_{};
  struct Track {uint64_t id=0;uint32_t model=0;uint16_t flags=0;bool kept=false;Pose last{};Clock::time_point at{};bool terminal=false;};
  std::unordered_map<uint64_t,Track> tracks_;
+ // Independent stable virtual identity, only across consecutive fully settled
+ // and projected observations of the exact host handle generation/model.
+ struct StableProjection{uint64_t token=0;uint32_t model=0;};std::unordered_map<uint64_t,StableProjection> stable_;uint64_t next_stable_=0;
  std::unordered_map<uint32_t,uint32_t> terminal_peds_;
  uint64_t own_=0,incarnation_=0;uint32_t epoch_=0;
  // Correlation of our uploads with the relay's committed sequence. IDs in
@@ -101,11 +108,11 @@ private:
  std::unordered_map<uint32_t,Person> people_;std::unordered_map<uint32_t,Driver> drivers_;std::vector<uint32_t> driver_members_;uint32_t next_person_=0;
  std::unordered_map<uint32_t,std::optional<std::vector<SeatRead>>> passengers_;
  uint32_t person(uint32_t ped,uint32_t model){auto& p=people_[ped];if(!p.serial||p.model!=model){if(!++next_person_)++next_person_;p={next_person_,model,false};}return p.serial;}
- EntityPoolLayout ped_layout_{};Clock::time_point ped_cut_at_{};
+ EntityPoolLayout ped_layout_{},car_layout_{};Clock::time_point ped_cut_at_{},car_cut_at_{};
  Clock::time_point attempt_{},complete_{};float radius_=max_radius;HostWorldStats stats_{};
  static uint64_t key(uint8_t kind,uint32_t handle){return uint64_t(kind)<<32|handle;}
- HostCut finish(HostCut value){stats_.last=value;return value;}
- void renew_ids(){parked_publications_={};tracks_.clear();people_.clear();drivers_.clear();passengers_.clear();driver_members_.clear();ids_first_seq_=last_sent_seq_=0;ids_since_=confirmed_={};}
+ HostCut finish(HostCut value){if(value!=HostCut::Sent)stable_.clear();stats_.last=value;return value;}
+ void renew_ids(){stable_.clear();parked_publications_={};tracks_.clear();people_.clear();drivers_.clear();passengers_.clear();driver_members_.clear();ids_first_seq_=last_sent_seq_=0;ids_since_=confirmed_={};}
 public:
  static constexpr unsigned max_rounds=5;
  static constexpr float max_radius=110.f,exit_margin=15.f,radius_step=5.f;
@@ -149,7 +156,7 @@ public:
  // Called by read_entity() for the same vehicle: read_passengers(...).
  void passengers(uint32_t car,std::optional<std::vector<SeatRead>> seats){if(car)passengers_[car]=std::move(seats);}
  // IDs from a lost/ceded/expired authority are terminal at the relay.
- void reset(){renew_ids();terminal_peds_.clear();complete_={};ped_layout_={};ped_cut_at_={};own_=incarnation_=0;epoch_=0;}
+ void reset(){renew_ids();terminal_peds_.clear();complete_={};ped_layout_=car_layout_={};ped_cut_at_=car_cut_at_={};own_=incarnation_=0;epoch_=0;}
  // peds()/cars() -> EntityPoolCut are called only after the authority and
  // status gates hold, at most once per attempt_interval.
  // read_entity(kind,handle,record)->HostRead fills model, flags and pose;
@@ -178,13 +185,33 @@ public:
   const struct {uint16_t flag;uint8_t kind;const EntityPoolCut& cut;} kinds[]={{host_world_peds,WorldPed,peds},{host_world_vehicles,WorldVehicle,cars}};
   const float radius=radius_; // frozen for this cut
   stats_.radius=radius;stats_.pool=PoolFailure::None;stats_.kind=0;stats_.rounds=stats_.joined=stats_.left=stats_.omitted=stats_.outside_peds=stats_.outside_cars=0;
+  stats_.settlement_work=0;stats_.settlement_deferred=false;
+  // Each enabled pool can grow to the reader's absolute slot limit before
+  // its next enumeration. Reserve BOTH existence and entity callbacks
+  // for that worst case, plus one closest/witness read and one final
+  // unchanged check per category (ped has no separate closest native).
+  // Allow the initial full pass and at most one additional saturated pass;
+  // small cuts may use the existing five rounds while units remain.
+  const uint32_t pool_count=uint32_t(bool(scope&host_world_peds))+uint32_t(bool(scope&host_world_vehicles));
+  const uint32_t max_pass_work=pool_count*(2u*EntityPoolReader::slot_limit()+2u);
+  const uint32_t cut_work_budget=2u*max_pass_work;
   // Read until one complete enumeration is still unchanged after every one of
-  // its members was read. A handle carries its slot generation, so what was
-  // read of a surviving handle stays valid; new ones are read in the next
-  // pass and vanished ones are dropped. Not settling is still no cut at all.
-  std::unordered_map<uint64_t,Verdict> verdicts;bool settled=false;drivers_.clear();passengers_.clear();
+  // its members was read. A handle's generation proves identity, not current
+  // occupancy. On an unsettled pass all observations must be re-read, even
+  // if only an unrelated slot changed and the surviving handle is identical.
+  // Keep the previous pass's keys only for the joined/left counters: no
+  // verdict or seat observation may cross a pass boundary.
+  std::unordered_map<uint64_t,Verdict> verdicts;bool settled=false;
   while(!settled&&stats_.rounds<max_rounds){
-   ++stats_.rounds;
+   // Do not invoke either enumeration/native reader on a speculative retry
+   // which could exceed the work budget even if the previous pool was small.
+   // Defer the whole unresolved cut to the existing 200ms throttle. A cached
+   // parked claim proof must not survive observed but unresolved instability.
+   if(stats_.settlement_work>cut_work_budget-max_pass_work){
+    stats_.settlement_deferred=true;parked_publications_={};drivers_.clear();passengers_.clear();
+    return finish(HostCut::PoolChanged);
+   }
+   ++stats_.rounds;drivers_.clear();passengers_.clear();
    peds=(scope&host_world_peds)?peds_cut():empty;cars=(scope&host_world_vehicles)?cars_cut():empty;
    // Same raw handle after a pool replacement is not the same allocation.
    // A long gap also loses continuity; retire pedestrian tracks only, leaving
@@ -192,36 +219,60 @@ public:
    if((scope&host_world_peds)&&peds.complete()){
     const auto layout=EntityPoolReader::identity(peds);
     if(ped_layout_.pool&&layout.pool&&(layout!=ped_layout_|| (ped_cut_at_!=Clock::time_point{}&&(now<ped_cut_at_||now-ped_cut_at_>std::chrono::milliseconds(600))))){
-     std::erase_if(tracks_,[](const auto& t){return (t.first>>32)==WorldPed;});people_.clear();drivers_.clear();passengers_.clear();terminal_peds_.clear();
-     std::erase_if(verdicts,[](const auto& t){return (t.first>>32)==WorldPed;});ped_cut_at_={};
+     std::erase_if(stable_,[](const auto& t){return (t.first>>32)==WorldPed;});std::erase_if(tracks_,[](const auto& t){return (t.first>>32)==WorldPed;});people_.clear();drivers_.clear();passengers_.clear();terminal_peds_.clear();
+     // Read both categories below regardless of which layout changed.
+     ped_cut_at_={};
     }
     ped_layout_=layout;
+   }
+   // Vehicle handles also contain only a slot and a short generation. A
+   // replacement pool (even the same raw handle/model) is a new allocation,
+   // not the old parked or moving network vehicle. Keep pedestrian IDs and
+   // serials, invalidate the old parked proofs even if no cut can be sent,
+   // and do not infer velocity or use cached vehicle reads across layouts.
+   if((scope&host_world_vehicles)&&cars.complete()){
+    const auto layout=EntityPoolReader::identity(cars);
+    if(car_layout_.pool&&layout.pool&&(layout!=car_layout_||(car_cut_at_!=Clock::time_point{}&&(now<car_cut_at_||now-car_cut_at_>std::chrono::milliseconds(600))))){
+     std::erase_if(stable_,[](const auto& t){return (t.first>>32)==WorldVehicle;});std::erase_if(tracks_,[](const auto& t){return (t.first>>32)==WorldVehicle;});parked_publications_={};drivers_.clear();passengers_.clear();
+     // The other category's observations are also re-read below.
+     car_cut_at_={};
+    }
+    car_layout_=layout;
    }
    driver_members_=(scope&host_world_peds)&&peds.complete()?peds.handles:std::vector<uint32_t>{};
    std::erase_if(people_,[&](const auto& person){return !driver_member(person.first);});
    for(const auto& k:kinds){
     if(!(scope&k.flag))continue;
-    if(!k.cut.complete()){stats_.pool=k.cut.failure;stats_.kind=k.kind;return finish(HostCut::PoolRefused);}
+    if(!k.cut.complete()||k.cut.handles.size()>EntityPoolReader::slot_limit()){
+     // Failed enumeration may already have consumed many existence checks;
+     // charge the reserved worst case and refuse, never try another pass.
+     stats_.settlement_work+=max_pass_work;
+     stats_.pool=k.cut.complete()?PoolFailure::Header:k.cut.failure;stats_.kind=k.kind;return finish(HostCut::PoolRefused);
+    }
     (k.kind==WorldPed?stats_.live_peds:stats_.live_cars)=uint32_t(k.cut.handles.size());
    }
+   // Complete readers made one existence call per handle. Reserve its
+   // entity read and the category witness/check even if that pass fails.
+   // This is a conservative abstract count: entity readers themselves can
+   // invoke several engine natives and do not have a measured time cost.
+   stats_.settlement_work+=2u*uint32_t(peds.handles.size()+cars.handles.size())+2u*pool_count;
    if(stats_.rounds>1)for(const auto& v:verdicts){const auto& cut=(v.first>>32)==WorldPed?peds:cars;if(!cut.contains(uint32_t(v.first)))++stats_.left;}
+   std::unordered_map<uint64_t,Verdict> current;
+   current.reserve(peds.handles.size()+cars.handles.size());
    for(const auto& k:kinds)if(scope&k.flag)for(uint32_t handle:k.cut.handles){
-    const auto id=key(k.kind,handle);const auto known=verdicts.find(id);
-    // Querying vehicle occupants can instantiate their peds during a read.
-    // Re-read moving cars in every bounded settlement pass, so a newly
-    // witnessed generation in the final ped cut can name the actual driver.
-    if(known!=verdicts.end()&&known->second.read!=HostRead::Unreadable&&!(k.kind==WorldVehicle&&moving_traffic_record(known->second.record)))continue;
-    if(k.kind==WorldVehicle){drivers_.erase(handle);passengers_.erase(handle);}
-    if(known==verdicts.end()&&stats_.rounds>1)++stats_.joined;
+    const auto id=key(k.kind,handle);
+    if(!verdicts.count(id)&&stats_.rounds>1)++stats_.joined;
     WorldEntity e{};auto verdict=read_entity(k.kind,handle,e);
     e.id=e.owner=1;e.kind=k.kind;e.op=WorldSpawn;
     if(verdict==HostRead::Eligible&&(!valid_world(e)||(k.kind==WorldPed&&e.flags!=world_host_visual_ped)))verdict=HostRead::Unreadable;
-    verdicts[id]={verdict,e};
+    current.emplace(id,Verdict{verdict,e});
    }
+   verdicts=std::move(current);
    settled=true;for(const auto& k:kinds)if((scope&k.flag)&&!unchanged(k.kind,k.cut)){settled=false;stats_.kind=k.kind;}
   }
   if(!settled)return finish(HostCut::PoolChanged);
   if((scope&host_world_peds)&&ped_layout_.pool)ped_cut_at_=now;else {ped_layout_={};ped_cut_at_={};}
+  if((scope&host_world_vehicles)&&car_layout_.pool)car_cut_at_=now;else {car_layout_={};car_cut_at_={};parked_publications_={};}
   if(scope&host_world_peds)for(auto it=terminal_peds_.begin();it!=terminal_peds_.end();){if(!peds.contains(it->first))it=terminal_peds_.erase(it);else ++it;}
   stats_.kind=0;std::vector<Candidate> eligible,left_out;
   for(const auto& k:kinds)if(scope&k.flag)for(uint32_t handle:k.cut.handles){
@@ -246,18 +297,45 @@ public:
   }
   std::sort(eligible.begin(),eligible.end(),[](const Candidate& a,const Candidate& b){return a.distance!=b.distance?a.distance<b.distance:a.kind!=b.kind?a.kind<b.kind:a.handle<b.handle;});
   // Region: everything eligible within the cut radius, plus already published
-  // entities inside the exit margin. Too many shrinks the region for this cut;
-  // it never silently drops members of the claimed one.
+  // entities inside the exit margin. An overfull cut uses the existing
+  // nearest-first reduced budget. Prefer an eligible moving vehicle to a
+  // selected empty vehicle, never to an on-foot ped. The resulting sparse
+  // region explicitly reports every skipped inside member as omitted; a
+  // larger region with holes is NOT permission to thin or clean a guest.
   float cut_radius=radius;
   const auto wanted=[&](const Candidate& c,bool margin){return c.distance<=cut_radius||(margin&&c.distance<=cut_radius+exit_margin&&tracks_.count(key(c.kind,c.handle)));};
   size_t count=size_t(std::count_if(eligible.begin(),eligible.end(),[&](const auto& c){return wanted(c,true);}));
   bool margin=true;
   if(count>host_world_max){
-   margin=false;cut_radius=std::nextafter(eligible[host_world_max*3/4].distance,0.f);
+   margin=false;cut_radius=std::min(radius,std::nextafter(eligible[host_world_max*3/4].distance,0.f));
    count=size_t(std::count_if(eligible.begin(),eligible.end(),[&](const auto& c){return wanted(c,false);}));
   }
+  std::vector<bool> selected;selected.reserve(eligible.size());
+  for(const auto& c:eligible)selected.push_back(wanted(c,margin));
+  if(!margin){
+   std::vector<size_t> parked;
+   for(size_t i=0;i<eligible.size();++i)
+    if(selected[i]&&eligible[i].kind==WorldVehicle&&!eligible[i].record.flags)parked.push_back(i);
+   // Both orderings remain deterministic and distance-first within a class.
+   // Replace only within the original radius (never use overflow as a reason
+   // to expand scope or fabricate a driver). Keep the same record budget.
+   bool sparse=false;
+   for(size_t i=0;i<eligible.size()&&!parked.empty();++i){
+    const auto& c=eligible[i];if(c.distance>radius)break;
+    if(selected[i]||!moving_traffic_record(c.record))continue;
+    selected[parked.back()]=false;parked.pop_back();selected[i]=true;sparse=true;
+   }
+   if(sparse)cut_radius=radius;
+  }
+  // Pools are bounded; wire omission count is saturated below. Count skipped
+  // eligible records once, separate from the disjoint Excluded set.
+  for(size_t i=0;i<eligible.size();++i)if(!selected[i]&&eligible[i].distance<=cut_radius){
+   // Tagged vitality was accounted above even without confirmed effects.
+   if(!tagged_ped_vitality_source(eligible[i].record))++stats_.omitted;
+   ++(eligible[i].kind==WorldPed?stats_.outside_peds:stats_.outside_cars);
+  }
   stats_.radius=cut_radius;
-  std::vector<WorldEntity> records;records.reserve(count);std::vector<PublishedVehicleProof> parked;std::vector<HostSeat> seats;std::vector<std::pair<uint64_t,std::vector<HostSeat>>> rider_groups;
+  std::vector<WorldEntity> records;records.reserve(count);std::unordered_map<uint64_t,uint64_t> projection_handles;std::vector<PublishedVehicleProof> parked;std::vector<HostSeat> seats;std::vector<std::pair<uint64_t,std::vector<HostSeat>>> rider_groups;
   for(auto& p:people_)p.second.kept=false;
   // The final settled cut may observe one raw ped in more than one seat
   // during a transition. Count all moving cars, including those outside the
@@ -276,8 +354,8 @@ public:
   for(auto& [ped,p]:people_)if(driver_member(ped)&&observed_seats.count(ped)&&observed_seats.at(ped)>1)p.kept=true;
   for(auto& item:tracks_)item.second.kept=false;
   stats_.peds=stats_.cars=0;
-  for(const auto& c:eligible){
-   if(!wanted(c,margin))continue;
+  for(size_t i=0;i<eligible.size();++i){
+   const auto& c=eligible[i];if(!selected[i])continue;
    auto& track=tracks_[key(c.kind,c.handle)];
    // The relay binds an ID to one model and visual class.
    if(!track.id||track.model!=c.record.model||track.flags!=c.record.flags)track={client.reserve_entity_id(),c.record.model,c.record.flags};
@@ -313,7 +391,7 @@ public:
    }
    if(c.kind==WorldVehicle&&!e.flags&&cars.complete()&&cars.contains(c.handle)&&EntityPoolReader::identity(cars).pool)
     parked.push_back({e.id,own,status.incarnation,story.epoch,0,c.handle,e.model,EntityPoolReader::identity(cars),{e.x,e.y,e.z,e.heading},now});
-   records.push_back(e);++(c.kind==WorldPed?stats_.peds:stats_.cars);
+   projection_handles[e.id]=key(c.kind,c.handle);records.push_back(e);++(c.kind==WorldPed?stats_.peds:stats_.cars);
   }
   for(auto it=tracks_.begin();it!=tracks_.end();){
    if(it->second.kept){++it;continue;}
@@ -333,6 +411,18 @@ public:
    if(c.distance>cut_radius)continue;
    if(c.kind==WorldPed){const auto p=people_.find(c.handle);if(p!=people_.end()&&p->second.kept&&std::find(named.begin(),named.end(),p->second.serial)!=named.end())continue;}
    ++stats_.omitted;++(c.kind==WorldPed?stats_.outside_peds:stats_.outside_cars);
+  }
+  // Same host generation can change projection class or seat while the
+  // legacy LLW2 IDs/tombstones remain immutable. A missing/ambiguous row is
+  // a continuity gap, never evidence to adopt a nearby engine allocation.
+  if constexpr(requires{client.host_identity(std::vector<HostIdentityRow>{});client.host_identity_supported(now);}){
+   std::unordered_map<uint64_t,StableProjection> next;std::vector<HostIdentityRow> rows;bool valid=true;
+   const auto add=[&](uint64_t handle,HostIdentityRow row){if(!handle||next.count(handle)){valid=false;return;}auto it=stable_.find(handle);uint64_t token=0;if(it!=stable_.end()&&it->second.model==row.model)token=it->second.token;else if(next_stable_!=UINT64_MAX)token=++next_stable_;if(!token){valid=false;return;}row.token=token;next.emplace(handle,StableProjection{token,row.model});rows.push_back(row);};
+   if(client.host_identity_supported(now)&&(!(scope&host_world_peds)||ped_layout_.pool)&&(!(scope&host_world_vehicles)||car_layout_.pool)){
+    for(const auto& e:records)if(!(e.kind==WorldPed&&e.state==ped_vitality_dead_source))add(projection_handles.at(e.id),{0,e.id,e.model,0,e.kind,255});
+    for(const auto& seat:seats)if(seat.state==host_seat_person){uint32_t handle=0;for(const auto& p:people_)if(p.second.serial==seat.serial&&p.second.model==seat.model&&p.second.kept){handle=p.first;break;}add(handle?key(WorldPed,handle):0,{0,seat.vehicle,seat.model,seat.serial,WorldPed,seat.seat});}
+    if(valid&&unique_host_identities(rows)){stable_=std::move(next);client.host_identity(std::move(rows));}else{stable_.clear();client.host_identity({});}
+   }else{stable_.clear();client.host_identity({});}
   }
   std::erase_if(people_,[&](const auto& p){return !p.second.kept||!driver_member(p.first);});
   driver_members_.clear();

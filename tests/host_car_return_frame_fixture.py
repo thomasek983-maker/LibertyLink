@@ -41,6 +41,7 @@ int main(){
  const auto parked_vehicle_position=[](uint32_t){return at;};
  const auto car_return_ready=[](){++gate_reads;return scene&&gate_reads!=fail_gate_at;};
  struct Base{} guest_car_native;
+ const bool canonical_enabled=false; struct CanonicalStub{void note_return(uint32_t,EntityPoolLayout,const HostCarReturnBinding&){} } canonical_identity;
  HostCarReturnBinding binding{};binding.old_id=10;binding.new_id=12;binding.model=123;
  client.record.id=12;client.record.model=123;client.record.x=target.x;client.record.y=target.y;client.record.z=target.z;client.record.heading=target.h;
 '''
@@ -60,7 +61,9 @@ tail=r'''
 for path in ('game-adapters/liberty-pro-max/llmp_native_frame.inc','game-client/native_crossplay.inc'):
     text=(ROOT/path).read_text()
     first=text.index('struct : decltype(guest_car_native)')
-    last=text.index('if(car_natives)parked_visuals.tick',first)
+    # Extract only the existing return callbacks; the separately tested
+    # production allocation admission gate is not part of this fixture.
+    last=text.index('if(parked_guest_allowed)',first) if 'if(parked_guest_allowed)' in text[first:] else text.index('const auto canonical_vehicle_empty=',first)
     with tempfile.TemporaryDirectory() as name:
         cpp=Path(name)/'actual.cpp';exe=cpp.with_suffix('.exe');cpp.write_text(common+text[first:last]+tail)
         subprocess.run([os.environ.get('CXX','c++'),'-std=c++20','-Wall','-Wextra','-Werror','-Wno-unused-variable',

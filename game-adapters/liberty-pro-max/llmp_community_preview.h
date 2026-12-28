@@ -26,6 +26,24 @@
 #include <unistd.h>
 
 namespace llmp_community {
+// Pure connection state-machine seam: 0=started/connected, 1=pending,
+// negative=failed; wait returns 0=keep waiting, positive=ready, negative=failed.
+// The production stop predicate contains BOTH a monotonic deadline and cancellation.
+template<class Begin, class Wait, class Verify, class Stop>
+bool preview_connect_bounded(Begin begin,Wait wait,Verify verify,Stop stopping)noexcept{
+    if(stopping())return false;
+    const int started=begin();
+    if(started<0)return false;
+    if(started>0){
+        for(;;){
+            if(stopping())return false;
+            const int ready=wait();
+            if(ready<0)return false;
+            if(ready>0)break;
+        }
+    }
+    return !stopping()&&verify()&&!stopping();
+}
 // Blocking calls belong to the dedicated worker only. Every wait is bounded.
 class PreviewChannel {
     int fd_=-1;
@@ -94,7 +112,7 @@ public:
         } catch(...) {}
         return {};
     }
-    bool connect(const std::string& directory,const std::string& name,pid_t launcher)noexcept{
+    bool connect(const std::string& directory,const std::string& name,pid_t launcher,const std::atomic<bool>& stop)noexcept{
         close();
         sockaddr_un at{};at.sun_family=AF_UNIX;
         if(directory.size()+1+name.size()>=sizeof at.sun_path)return false;
@@ -102,12 +120,32 @@ public:
         std::memcpy(at.sun_path+directory.size()+1,name.data(),name.size());
         fd_=::socket(AF_UNIX,SOCK_STREAM,0);
         if(fd_<0)return false;
-        ::fcntl(fd_,F_SETFD,FD_CLOEXEC);
+        const int flags=::fcntl(fd_,F_GETFL),fdflags=::fcntl(fd_,F_GETFD);
+        if(flags<0||fdflags<0||::fcntl(fd_,F_SETFL,flags|O_NONBLOCK)<0||
+           ::fcntl(fd_,F_SETFD,fdflags|FD_CLOEXEC)<0){close();return false;}
 #ifdef __APPLE__
-        const int on=1;::setsockopt(fd_,SOL_SOCKET,SO_NOSIGPIPE,&on,sizeof on);
+        const int on=1;
+        if(::setsockopt(fd_,SOL_SOCKET,SO_NOSIGPIPE,&on,sizeof on)){close();return false;}
 #endif
-        if(::connect(fd_,reinterpret_cast<const sockaddr*>(&at),sizeof at)||!peer_is(fd_,launcher)){close();return false;}
-        ::fcntl(fd_,F_SETFL,O_NONBLOCK);
+        const auto until=Clock::now()+std::chrono::seconds(1);
+        const auto cancelled=[&]{return stop.load()||Clock::now()>=until;};
+        const auto begin=[&]{
+            if(!::connect(fd_,reinterpret_cast<const sockaddr*>(&at),sizeof at))return 0;
+            // A full AF_UNIX backlog can return EAGAIN; fail safely and use
+            // the existing back-off rather than a potentially blocking retry.
+            return errno==EINPROGRESS||errno==EALREADY||errno==EINTR?1:-1;
+        };
+        const auto wait=[&]{
+            pollfd ready{fd_,POLLOUT,0};const int got=::poll(&ready,1,left(until));
+            if(got<0)return errno==EINTR?0:-1;
+            if(got==0)return 0;
+            return (ready.revents&POLLOUT)&&!(ready.revents&(POLLERR|POLLHUP|POLLNVAL))?1:-1;
+        };
+        const auto verify=[&]{
+            int error=0;socklen_t size=sizeof error;
+            return !::getsockopt(fd_,SOL_SOCKET,SO_ERROR,&error,&size)&&!error&&peer_is(fd_,launcher);
+        };
+        if(!preview_connect_bounded(begin,wait,verify,cancelled)){close();return false;}
         return true;
     }
     std::optional<llct1::PeerKey> greeting(const std::atomic<bool>& stop)noexcept{
@@ -199,7 +237,7 @@ private:
                 PreviewChannel channel;
                 if(const auto offer=PreviewChannel::discover(directory_,launcher_)){
                     why="Launcher or server did not accept the session";
-                    if(channel.connect(directory_,offer->pipe,launcher_))if(const auto self=channel.greeting(stop_)){
+                    if(channel.connect(directory_,offer->pipe,launcher_,stop_))if(const auto self=channel.greeting(stop_)){
                         changed_.store(false);
                         if(box_.begin(++generation,{self->epoch,self->generation})){
                             live=true;why=pump(channel,*self);
