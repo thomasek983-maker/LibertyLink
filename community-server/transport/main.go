@@ -28,13 +28,16 @@ type seat struct {
 	handle         *actorregistry.Handle
 	generationWire bool
 	lastDomain     time.Time
+	lastScene      time.Time
 }
 type room struct {
 	sync.Mutex // atomically associate each issuer grant, exact socket and registry handle
 	verifier
-	reg    *actorregistry.Registry
-	seats  [4]*seat
-	domain *domainAdapter
+	reg            *actorregistry.Registry
+	seats          [4]*seat
+	domain         *domainAdapter
+	generationOnly bool        // explicit private QA, never permit legacy slot admission
+	scene          *sceneClock // opt-in, dedicated server-owned time/weather
 }
 
 func newRoom(v verifier) (*room, error) {
@@ -171,6 +174,7 @@ func (r *room) admit(conn net.Conn, challenge, ticket, previous string, until ti
 	s := &seat{grant: g, socket: conn, deadline: now.Add(actorregistry.LeaseDuration), handle: h, generationWire: generationWire}
 	if old != nil {
 		s.lastDomain = old.lastDomain
+		s.lastScene = old.lastScene
 	}
 	r.seats[slot] = s
 	r.retired()
@@ -303,6 +307,9 @@ func (r *room) serve(raw net.Conn, cfg *tls.Config) {
 	default:
 		return
 	}
+	if r.generationOnly && !generationWire {
+		return // no legacy ticket consumption or mode downgrade
+	}
 	ticket := read(c, 43)
 	if !opaque.MatchString(ticket) {
 		return
@@ -338,6 +345,11 @@ func (r *room) serve(raw net.Conn, cfg *tls.Config) {
 			if out == nil || !send(c, out) {
 				return
 			}
+		case "W":
+			out := r.sceneFrame(i, s)
+			if out == nil || !send(c, out) {
+				return
+			}
 		case "D":
 			if !s.generationWire {
 				return
@@ -370,10 +382,15 @@ func main() {
 	cert := flag.String("cert", "", "test certificate path")
 	key := flag.String("key", "", "test private key path")
 	domainEnabled := flag.Bool("domain", false, "enable test-only account-bound domain commands")
+	generationOnly := flag.Bool("generation-only", false, "reject legacy uppercase admission in private QA")
+	sceneEnabled := flag.Bool("scene-clock", false, "enable dedicated QA time/weather queries; requires generation-only, no domain")
+	pilotBind := flag.String("pilot-bind", "", "closed pilot: exact private IPv4 interface")
+	pilotIdentity := flag.String("pilot-identity", "", "closed pilot: expected public IP in TLS certificate")
+	pilotAllow := flag.String("pilot-allow", "", "closed pilot: comma-separated exact tester public IPv4s (max 4)")
 	flag.Parse()
 	pair, err := tls.LoadX509KeyPair(*cert, *key)
 	secret := os.Getenv("LL_COMMUNITY_ENTRY_KEY")
-	if err != nil || !opaque.MatchString(secret) || *api < 1024 || *api > 65535 || *port < 1024 || *port > 65535 || *api == *port || flag.NArg() != 0 {
+	if err != nil || !opaque.MatchString(secret) || *api < 1024 || *api > 65535 || *port < 1024 || *port > 65535 || *api == *port || flag.NArg() != 0 || (*sceneEnabled && (!*generationOnly || *domainEnabled)) {
 		fmt.Fprintln(os.Stderr, "invalid local configuration")
 		os.Exit(2)
 	}
@@ -383,6 +400,10 @@ func main() {
 		fmt.Fprintln(os.Stderr, "invalid registry configuration")
 		os.Exit(2)
 	}
+	r.generationOnly = *generationOnly
+	if *sceneEnabled {
+		r.scene = newSceneClock(time.Now())
+	}
 	if *domainEnabled {
 		r.domain = newDomainAdapter(r.verifier, os.Getenv("LL_COMMUNITY_DOMAIN_KEY"))
 		if r.domain == nil {
@@ -390,12 +411,29 @@ func main() {
 			os.Exit(2)
 		}
 	}
-	l, e := net.Listen("tcp4", local(*port))
+	pilot, err := parsePilot(*pilotBind, *pilotIdentity, *pilotAllow, *generationOnly, *sceneEnabled, *domainEnabled, pair, time.Now())
+	if err != nil {
+		fmt.Fprintln(os.Stderr, err)
+		os.Exit(2)
+	}
+	address := local(*port)
+	if pilot != nil {
+		if !pilotIssuerReady(r.verifier) {
+			fmt.Fprintln(os.Stderr, "closed pilot issuer unavailable or registration open")
+			os.Exit(2)
+		}
+		address = pilot.address(*port)
+	}
+	l, e := net.Listen("tcp4", address)
 	if e != nil {
-		fmt.Fprintln(os.Stderr, "loopback unavailable")
+		fmt.Fprintln(os.Stderr, "configured listener unavailable")
 		os.Exit(1)
 	}
-	fmt.Println("LCT1 test listener ready on loopback")
+	if pilot == nil {
+		fmt.Println("LCT1 test listener ready on loopback")
+	} else {
+		fmt.Println("LCT1 closed dedicated pilot listener ready (not public join)")
+	}
 	go func() {
 		for range time.Tick(5 * time.Second) {
 			r.sweep()
@@ -407,10 +445,23 @@ func main() {
 		if e != nil {
 			return
 		}
+		release, admitted := pilot.take(c.RemoteAddr(), time.Now())
+		if !admitted {
+			c.Close()
+			continue
+		}
 		select {
 		case slots <- struct{}{}:
-			go func() { defer func() { <-slots }(); r.serve(c, cfg) }()
+			go func() {
+				defer func() { <-slots; release() }()
+				if pilot != nil && !pilotIssuerReady(r.verifier) {
+					c.Close()
+					return
+				}
+				r.serve(c, cfg)
+			}()
 		default:
+			release()
 			c.Close()
 		}
 	}

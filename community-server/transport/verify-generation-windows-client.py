@@ -29,8 +29,9 @@ def listener(stack, tls, error_queue, mode):
             if prior is not None: assert admission[1:44] == prior
             binding = opaque()
             conn.sendall(b"B"+EPOCH+struct.pack("!Q",generation)+binding)
-            assert exact(conn,17)[:1] == b"P"
-            conn.sendall(data)
+            for frame in data if isinstance(data,list) else [data]:
+                assert exact(conn,17)[:1] == b"P"
+                conn.sendall(frame)
             if operation == b"r": assert exact(conn,1)==b"Q"
             return binding
     def run():
@@ -38,6 +39,15 @@ def listener(stack, tls, error_queue, mode):
             if mode=="ok":
                 prior=accept(b"j",10,b"T\x01"+row((1<<40)+100))
                 accept(b"r",11,b"T\x00",prior)
+            elif mode.startswith("timeline-"):
+                current=b"T\x01"+row(12); moved=b"T\x01"+row(12,seq=6); empty=b"T\x00"
+                end={"rewind":current,"changed":b"T\x01"+EPOCH+struct.pack("!QIfff",12,6,9.,5.,6.),
+                     "omitted":moved}
+                kind=mode.removeprefix("timeline-")
+                frames=[current,current,moved]
+                if kind=="omitted": frames.append(empty)
+                frames.append(end[kind])
+                accept(b"j",10,frames)
             elif mode=="duplicate":
                 accept(b"j",10,b"T\x02"+row(12)*2)
             elif mode=="self":
@@ -63,7 +73,7 @@ def main():
         build=tmp/"build"
         subprocess.run(["dotnet","build",str(ROOT/"tests/community_lct1_client_fixture/Fixture.csproj"),"--artifacts-path",str(build)],check=True,timeout=90)
         dll=next((build/"bin").rglob("Fixture.dll"))
-        errors=queue.Queue(); servers=[listener(stack,tls,errors,m) for m in ("ok","duplicate","self","foreign","zero","legacy")]
+        errors=queue.Queue(); servers=[listener(stack,tls,errors,m) for m in ("ok","duplicate","self","foreign","zero","legacy","timeline-rewind","timeline-changed","timeline-omitted")]
         env=dict(os.environ,SSL_CERT_FILE=str(cert))
         subprocess.run(["dotnet",str(dll),"--generation",*[str(port) for port,_ in servers]],env=env,check=True,timeout=90)
         for _,thread in servers:
