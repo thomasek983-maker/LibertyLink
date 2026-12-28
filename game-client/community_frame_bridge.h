@@ -155,6 +155,11 @@ public:
                 if(pipe.connect(name,launcher_pid,generation_wire,false,scene_fixture,read_only_preview)&&state_.compare_exchange_strong(starting,State::Live)){
                     auto last=FrameMailbox::Clock::now();
                     FrameMailbox::Moment lastScene{};
+                    // Draw-only preview: a frame hitch or late reply drops
+                    // that one result. Five seconds without a fresh published
+                    // reply still ends the session. Other modes stop at once.
+                    const auto give_up=[&]{return !read_only_preview||
+                        FrameMailbox::Clock::now()-last>std::chrono::seconds(5);};
                     while(WaitForSingleObject(stop_,25)==WAIT_TIMEOUT){
                         auto capture=mailbox_.take();
                         if(!capture){
@@ -163,10 +168,10 @@ public:
                         }
                         // Recheck the current frame heartbeat immediately
                         // before starting an otherwise non-recallable IPC P.
-                        if(!mailbox_.can_send(*capture))break;
+                        if(!mailbox_.can_send(*capture)){if(give_up())break;continue;}
                         Snapshot response{};
                         if(!pipe.exchange(capture->position,response))break;
-                        if(!mailbox_.publish(*capture,response))break;
+                        if(!mailbox_.publish(*capture,response)){if(give_up())break;continue;}
                         last=FrameMailbox::Clock::now();
                         // CWS2 is an explicit private fixture. All scene I/O is
                         // on this dedicated worker, after a fresh P/T. Do not
@@ -175,7 +180,8 @@ public:
                         if(scene_fixture&&(lastScene==FrameMailbox::Moment{}||
                            last-lastScene>=std::chrono::milliseconds(1050))&&mailbox_.can_send(*capture)){
                             SceneView scene{};
-                            if(!pipe.read_scene(scene)||!mailbox_.publish_scene(*capture,scene))break;
+                            if(!pipe.read_scene(scene))break;
+                            if(!mailbox_.publish_scene(*capture,scene)&&give_up())break;
                             lastScene=FrameMailbox::Clock::now();
                         }
                     }
@@ -200,6 +206,11 @@ public:
     }
     bool try_scene(SceneView& output,FrameMailbox::Moment now=FrameMailbox::Clock::now()) noexcept {
         return generation_live()&&mailbox_.try_scene(output,now);
+    }
+    // Draw-only preview, frame-safe: withdraw the current pose and any reply
+    // to it without ending the admission. Only a fresh offer resumes sending.
+    void pause() noexcept {
+        if(read_only_preview_.load(std::memory_order_acquire)&&state()==State::Live)mailbox_.suspend();
     }
     // Safe for a frame callback. The owner joins later, off the game thread.
     void request_stop() noexcept {

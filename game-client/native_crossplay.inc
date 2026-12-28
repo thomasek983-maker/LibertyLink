@@ -773,9 +773,15 @@ static void LLMPCommunityPublicPreviewTick(){
   if(!announced){announced=true;log::info("LLMP Community: preview requested, descriptor {}",discovery.descriptor?"valid":(discovery.requested?"invalid":"legacy"));}
   const char* reason="Waiting for outdoor free roam";
   auto local=LLMPCommunityReadOnFoot(&reason);
-  const bool coherent=local&&local->valid()&&(!previous||*previous==local->scene)&&
+  const bool same_scene=local&&local->valid()&&(!previous||*previous==local->scene);
+  const bool coherent=same_scene&&
     (last==Clock::time_point{}||(now>last&&now-last<=std::chrono::milliseconds(250)));
-  if(!coherent){if(local)reason="Waiting for stable game frames";stable=0;previous.reset();last=now;if(bridge)bridge->request_stop();}
+  // A streaming hitch or short pause with the very same player and scene is
+  // not a scene change. Withhold poses for 30 new coherent frames, but keep
+  // the one-use admission. The bridge itself still expires after five seconds.
+  if(!coherent&&same_scene&&previous&&bridge&&now>last){
+    reason="Waiting for stable game frames";stable=90;last=now;bridge->pause();
+  }else if(!coherent){if(local)reason="Waiting for stable game frames";stable=0;previous.reset();last=now;if(bridge)bridge->request_stop();}
   else{previous=local->scene;last=now;if(stable<120)++stable;}
   if(stable>=120&&!attempted){
     attempted=true;
@@ -804,7 +810,8 @@ static void LLMPCommunityPublicPreviewTick(){
   }
   const char* state=discovery.requested&&!discovery.descriptor?"Launcher handoff invalid - restart GTA":
     bridge&&bridge->terminal()?"Disconnected - rejoin from launcher":
-    bridge&&bridge->generation_live()&&coherent?"Connected":
+    bridge&&bridge->generation_live()&&coherent&&stable>=120?"Connected":
+    bridge&&bridge->generation_live()?"Waiting for stable game frames":
     bridge?"Connecting to Community":
     attempted?"Connection unavailable - rejoin":stable<120?reason:"Connecting to Community";
   static std::string_view previous_state;
