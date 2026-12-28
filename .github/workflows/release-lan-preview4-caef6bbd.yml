@@ -1,0 +1,283 @@
+# ONE-SHOT RELEASE ONLY – exact pinned verified assets. No checkout or product build.
+name: Publish LibertyLink exact LAN experimental preview 4
+on:
+  push:
+    branches:
+      - release/lan-preview4-caef6bbd
+permissions: {}
+concurrency:
+  group: liberty-release-lan-preview4-caef6bbd
+  cancel-in-progress: false
+jobs:
+  publish-exact-prerelease:
+    if: github.repository == 'thomasek983-maker/LibertyLink' && github.event_name == 'push' && github.ref == 'refs/heads/release/lan-preview4-caef6bbd' && github.actor == 'mrtnvltrs' && github.triggering_actor == 'mrtnvltrs' && github.event.repository.private == false && github.event.created == true && github.event.before == '0000000000000000000000000000000000000000' && github.event.deleted == false && github.event.forced == false && github.run_attempt == '1'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    permissions:
+      actions: read
+      contents: write
+    steps:
+      - name: Verify and publish exact reviewed mod-only assets
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          python3 - <<'PY'
+          # Reviewed release-only code; no checkout or execution of the project.
+          import base64, hashlib, io, json, os, re, stat, sys, tempfile, urllib.error, urllib.parse, urllib.request, zipfile
+          from pathlib import Path, PurePosixPath
+          
+          PIN = {'artifact_id': 18083634384, 'outer': {'bytes': 134591738, 'sha256': 'b2301be9727577539393484b209cdc83770dd93487c55040e12574718139015c'}, 'portable': {'bytes': 78175905, 'sha256': '7031c56a1b39e84b7ceed16cc843e64eba822e167cf95c6b95d6b17025470875'}, 'installer': {'bytes': 56396813, 'sha256': '671e4343b909eb114c6aa369200399f3a801d24e47ff6ce25dbae435d30bb0d1'}, 'mac': {'file': 'LibertyLink-macOS-ARM64-caef6bbd.zip', 'bytes': 3139772, 'sha256': '0dfa1cd8ba9d10983586c507c63bc63976e84e4872baba72d9765a33fbedca40', 'chunks': [{'offset': 0, 'bytes': 131072, 'sha1': '7bc2dd78b77d7e3bfc5bc6c1ffc9a96c180ae591', 'sha256': 'a58b773995f2da62dd4aa4b5d0104e44ca049607c712009e06b94d3c0f94e3e5'}, {'offset': 131072, 'bytes': 131072, 'sha1': 'aaf9cee11c89f1fb31502fd2cf4fa3dabab1d723', 'sha256': '97566af30f6c890d89328255fb26fa01a73ca5877f4c1c06155f55ae8bb6b4e5'}, {'offset': 262144, 'bytes': 131072, 'sha1': '9e59689ec875ec240b42028f0bf5c70ae5eb6a8e', 'sha256': 'a9dc89feeb27fbe2e8651622229f7a44bba9b94c5b3668fe5a4251f28854ed0c'}, {'offset': 393216, 'bytes': 131072, 'sha1': '0ef78d5babcaf391386836cf189e39bb51078014', 'sha256': '94dcb38782351694c3228d4e6cbe1c69ef25b95b98dcd3618caa2767a1ce823f'}, {'offset': 524288, 'bytes': 131072, 'sha1': '0994b0b7898f7bbe9e39139f52e8e984253cde20', 'sha256': 'e5b5c5adfc52ec4f7883b67629f4affd0dd27025b69e075a107e7e5290569eb9'}, {'offset': 655360, 'bytes': 131072, 'sha1': 'd0a23b3f043cdd8d5b6afe9370d378c3daa496ba', 'sha256': '1453ce57e609cad57a96b7aa24efc4401529a259c0e8146e702f49b2697b9b69'}, {'offset': 786432, 'bytes': 131072, 'sha1': 'd84c94d83b8baaf8c62445eb2b4e288ab157616e', 'sha256': '94882683aed1773dd603c4e5357307692478be8c9b1aad3ca6b2560c19ab6846'}, {'offset': 917504, 'bytes': 131072, 'sha1': '00730840fdc7d47480035380a1d2b75cc275ccc6', 'sha256': '92e7d6a1ff77a2b36e9ffff2dc7924fae4db13f860b859133123a82536a7cb94'}, {'offset': 1048576, 'bytes': 131072, 'sha1': '0e0e1dd39b9fd9f3a85f3fce295ca266585213e8', 'sha256': '8201fde9578dbc56a51d5506076b9992601f1441401e7ac25bc8000680116beb'}, {'offset': 1179648, 'bytes': 131072, 'sha1': '9f8f2bb1ba59c41391d6133d85240412eb157961', 'sha256': '0d06ce4a49549562d84772c3859c968280fa9db11e23ef4414775aedbd184426'}, {'offset': 1310720, 'bytes': 131072, 'sha1': 'a03783bffaf336d2a442e7449dbb73235ff3c838', 'sha256': '2e867c6b39b9183e3a7ed1c051e4db788de32fa1c8490a7c885020084f6862ad'}, {'offset': 1441792, 'bytes': 131072, 'sha1': '154692684e0267386f860d00ce421d0be3dd6cd7', 'sha256': '8aa97a9b84e69c78bec8855245c349a083ba374dc82de4fb00ed70df657ccf59'}, {'offset': 1572864, 'bytes': 131072, 'sha1': 'a826072959f045ef34ded8ef421ba2ed0a88909a', 'sha256': 'db6abf97b82171f5fd8fe9400fb275f44eed4b82700a353ecd445149fa91a9bb'}, {'offset': 1703936, 'bytes': 131072, 'sha1': 'd73df86d5da24c1195a81bf73ef8ec01c36d90c9', 'sha256': '23ffcf5c6c134e8383878506fa79a46e277109b8bb89ed7d3cc086341f4080ae'}, {'offset': 1835008, 'bytes': 131072, 'sha1': '52a764cb09fabb9888a82c3998b01004d91ad279', 'sha256': '63c50fa7e521780727fdbfd93caff6d582c92b8e81e920af00b0efad025b1f95'}, {'offset': 1966080, 'bytes': 131072, 'sha1': 'a4c2e5fbd00c4580e8927cf13d9fc238d298cbd6', 'sha256': 'fd25edf8643e0c36d175852dbeaf8c3654972147fb617e20f81ef7a43fbf44bd'}, {'offset': 2097152, 'bytes': 131072, 'sha1': '20c684f1b50805ba097b3d9dd883aa50ecdd1f78', 'sha256': '88357b7b98bbed7a54f7d6ff6b4037f47e214b5a97a61fe2ca7bf4aee8b05a83'}, {'offset': 2228224, 'bytes': 131072, 'sha1': '8aeb8f5f80ee728b2c475604c12b202baa232a3c', 'sha256': 'df493c2809cfbca71c0efd208a7d55d31491953271c96d65efed97155a52c30e'}, {'offset': 2359296, 'bytes': 131072, 'sha1': '2470259eb0f8e9f0e58e381f25a669500119a478', 'sha256': '3944af1ac9a1668c2c3a930aeaadcbef61b0e822a23ce87825001c4598bbb7e7'}, {'offset': 2490368, 'bytes': 131072, 'sha1': '4ee9ca2793dc83749214c3507c92727b8f10590f', 'sha256': '9fbee226a8725ff451fd2e8fad76e0baaa21f7083fcf087f81887a2cd29e7fd1'}, {'offset': 2621440, 'bytes': 131072, 'sha1': '9dc12e8895363a465096d2f8719fb352a09262f5', 'sha256': '018007af5648edc749a43ee29bd20264a375ebda2b66ff102c0a881ab71210e9'}, {'offset': 2752512, 'bytes': 131072, 'sha1': '471cafc83eec4f651a5f1cf6632cf721a07c1c54', 'sha256': 'cf203efc9856184b77ea08861d09cc3fc9af1c4290075807ee63716976bee67d'}, {'offset': 2883584, 'bytes': 131072, 'sha1': 'be3255782aca7bc1950bb0dc05745a0d12c1cc98', 'sha256': '90e332dea375c856650aa13be100a05d2a11daa1b06495982e1565d5c8af3620'}, {'offset': 3014656, 'bytes': 125116, 'sha1': '7738d871494fa5139962f9cd61ca00c528ff7c97', 'sha256': '022853646e03a06888aa0cf567304bfe3ede34d513d1c4ceff5db22e4e535de7'}]}}
+          REPO = 'thomasek983-maker/LibertyLink'
+          SOURCE = 'bfedbdb95112c736b36faabc4f0955ed79755ecd'
+          TREE = 'caef6bbda2daccc9d03c3ecc2f5797942977fb2f'
+          BASE = '704bcf0a9a8ab2892b8f9b4348f7f426f1db97a3'
+          BASE_TREE = 'c8712faf7754b743072d44242223cfb45ce66d46'
+          PATCH = 'b59b65654a824f5aff8e9e86866c895e4b5d5f55ace56986cd8d0b26f7ef5cbb'
+          WINDOWS_RUN = 52377210371
+          WINDOWS_JOB = 162008198702
+          WINDOWS_HEAD = 'd44a124ebcfa3727253520d7f4cffce0100a991d'
+          WINDOWS_NAME = 'LibertyLink-Windows-LAN-caef6bbd'
+          BRANCH = 'release/lan-preview4-caef6bbd'
+          REF = 'refs/heads/' + BRANCH
+          WORKFLOW = '.github/workflows/release-lan-preview4-caef6bbd.yml'
+          TAG = 'v0.5.0-lan-preview.4'
+          TITLE = 'LibertyLink 0.5.0 LAN Experimental – Prerelease 4'
+          PORTABLE = 'LibertyLink-Windows-LAN.zip'
+          INSTALLER = 'LibertyLink-Setup.exe'
+          MAC_NAME = 'LibertyLink-macOS-ARM64-caef6bbd.zip'
+          SUMS = 'SHA256SUMS.txt'
+          API = 'https://api.github.com/repos/' + REPO
+          UPLOAD_API = 'https://uploads.github.com/repos/' + REPO
+          ZERO = '0'*40
+          NOTES = '''# Experimental LAN prerelease 4
+          Exact shared source: `bfedbdb95112c736b36faabc4f0955ed79755ecd` / tree `caef6bbda2daccc9d03c3ecc2f5797942977fb2f`. This is a mod-only test build for legally owned compatible GTA IV installations, not a game distribution or LibertyLink 1.0.
+          
+          ## Verified build evidence
+          - Linux actual portable and relay fixtures: 123/123 passed.
+          - GitHub-hosted Windows actual MSVC native/relay fixtures: 59/59 passed; native adapter, launcher, installer and packaging completed in the exact verified run.
+          - Apple Silicon macOS: seven fresh native build stages, 10/10 selected portable regressions and 5/5 repeated stalled-membership fixtures passed; mod-only launcher/relay archive and extracted signature checked. Build the native runtime locally against your own supported game. The macOS package is ad-hoc signed, not notarized.
+          - The three release downloads are pinned to independently checked SHA-256 values; verify against `SHA256SUMS.txt`.
+          
+          ## Important limits
+          Actual two-person GTA IV gameplay, full NPC/traffic/vehicle/shared-world synchronization, save isolation and story co-op are not verified. Mac fresh vehicle allocation is disabled pending actual native proof. The public Community game join is not part of this LAN prerelease. Use only a trusted private LAN; never expose the relay on the Internet. Back up saves and use isolated disposable OS/game profiles; do not launch against existing story saves or before confirming profile/cloud-save isolation. The Windows development installer is not Authenticode-signed. No GTA executable, original game assets or player saves are included. Not stable, not latest, not version 1.0.
+          '''
+          
+          class Stop(RuntimeError): pass
+          
+          def check(value, why):
+              if not value:
+                  raise Stop(why)
+          
+          def sha256(data): return hashlib.sha256(data).hexdigest()
+          def blob_sha(data): return hashlib.sha1(b'blob '+str(len(data)).encode('ascii')+b'\0'+data).hexdigest()
+          def file_hash(path):
+              h=hashlib.sha256()
+              with path.open('rb') as f:
+                  for block in iter(lambda:f.read(1024*1024),b''): h.update(block)
+              return h.hexdigest()
+          def valid_hex(value,length): return isinstance(value,str) and re.fullmatch('[a-f0-9]{'+str(length)+'}',value) is not None
+          
+          def valid_size(value, max_bytes): return type(value) is int and 0<value<=max_bytes
+          
+          def validate_pin():
+              check(set(PIN)=={'artifact_id','outer','portable','installer','mac'},'pin inventory')
+              check(type(PIN['artifact_id']) is int and PIN['artifact_id']>0,'unfilled artifact ID')
+              for key,max_size in [('outer',1024**3),('portable',512*1024**2),('installer',512*1024**2)]:
+                  x=PIN[key];check(set(x)=={'bytes','sha256'} and valid_size(x['bytes'],max_size) and valid_hex(x['sha256'],64),'unfilled or invalid Windows '+key+' pin')
+              m=PIN['mac'];check(m['file']==MAC_NAME and m['bytes']==3139772 and m['sha256']=='0dfa1cd8ba9d10983586c507c63bc63976e84e4872baba72d9765a33fbedca40','Mac pin mismatch')
+              check(len(m['chunks'])==24 and len({c['sha1'] for c in m['chunks']})==24,'Mac chunk cardinality')
+              offset=0
+              for c in m['chunks']:
+                  check(set(c)=={'offset','bytes','sha1','sha256'} and c['offset']==offset and c['bytes']==min(131072,m['bytes']-offset) and valid_hex(c['sha1'],40) and valid_hex(c['sha256'],64),'Mac chunk pin invalid')
+                  offset+=c['bytes']
+              check(offset==m['bytes'],'Mac coverage mismatch')
+          
+          # Prevent auth headers being copied to signed artifact storage URLs.
+          class NoRedirect(urllib.request.HTTPRedirectHandler):
+              def redirect_request(self, req, fp, code, msg, headers, newurl): return None
+          OPENER=urllib.request.build_opener(NoRedirect())
+          
+          def token_headers():
+              token=os.environ.get('GH_TOKEN','')
+              check(bool(token),'missing scoped Actions token')
+              return {'Authorization':'Bearer '+token,'Accept':'application/vnd.github+json','X-GitHub-Api-Version':'2022-11-28','User-Agent':'LibertyLink-pinned-release/1'}
+          
+          def response_json(resp,label):
+              data=resp.read(32*1024*1024+1)
+              check(len(data)<=32*1024*1024,label+' JSON oversized')
+              try: return json.loads(data)
+              except (ValueError,UnicodeError): raise Stop(label+' invalid JSON') from None
+          
+          def api(path, method='GET', payload=None, allow404=False):
+              check(path.startswith('/') and not path.startswith('//'),'unexpected API path')
+              headers=token_headers(); body=None
+              if payload is not None:
+                  headers['Content-Type']='application/json';body=json.dumps(payload,ensure_ascii=False,separators=(',',':')).encode('utf-8')
+              req=urllib.request.Request(API+path,method=method,headers=headers,data=body)
+              try:
+                  with OPENER.open(req,timeout=60) as response:
+                      check(response.status in (200,201),'unexpected API success code: '+path)
+                      return response_json(response,path)
+              except urllib.error.HTTPError as e:
+                  if e.code==404 and allow404:return None
+                  raise Stop('GitHub API '+method+' '+path+' returned HTTP '+str(e.code)) from None
+              except (urllib.error.URLError,TimeoutError): raise Stop('GitHub API transport problem: '+method+' '+path) from None
+          
+          def guard():
+              expected={'GITHUB_REPOSITORY':REPO,'GITHUB_REF':REF,'GITHUB_EVENT_NAME':'push','GITHUB_ACTOR':'mrtnvltrs','GITHUB_TRIGGERING_ACTOR':'mrtnvltrs','GITHUB_RUN_ATTEMPT':'1','RUNNER_ENVIRONMENT':'github-hosted','RUNNER_OS':'Linux','RUNNER_ARCH':'X64'}
+              for key,value in expected.items():check(os.environ.get(key)==value,'refusing unexpected '+key)
+              head=os.environ.get('GITHUB_SHA','');check(valid_hex(head,40),'invalid workflow head')
+              event=json.loads(Path(os.environ['GITHUB_EVENT_PATH']).read_bytes());check(event['ref']==REF and event['before']==ZERO and event['after']==head and event['created'] is True and event['deleted'] is False and event['forced'] is False,'not original branch creation event')
+              check(event['repository']['full_name']==REPO and event['repository']['private'] is False and event['sender']['login']=='mrtnvltrs','repository or sender mismatch')
+              src=api('/git/commits/'+SOURCE);check(src['sha']==SOURCE and src['tree']['sha']==TREE and [p['sha'] for p in src['parents']]==[BASE],'source provenance mismatch')
+              base=api('/git/commits/'+BASE);check(base['sha']==BASE and base['tree']['sha']==BASE_TREE,'base mismatch')
+              head_commit=api('/git/commits/'+head);check(head_commit['sha']==head and [p['sha'] for p in head_commit['parents']]==[SOURCE],'workflow must have exactly the approved source parent')
+              current=api('/git/ref/heads/'+BRANCH);check(current['ref']=='refs/heads/'+BRANCH and current['object']['type']=='commit' and current['object']['sha']==head,'branch changed')
+              compare=api('/compare/'+SOURCE+'...'+head);check(compare['status']=='ahead' and compare['total_commits']==1 and [x['sha'] for x in compare['commits']]==[head],'workflow history changed')
+              check(len(compare['files'])==1 and compare['files'][0]['filename']==WORKFLOW and compare['files'][0]['status']=='added','workflow commit contains unexpected paths')
+              print('Exact source, initial branch event, owner, ephemeral hosted runner verified.')
+          
+          def verify_run():
+              run=api('/actions/runs/'+str(WINDOWS_RUN));check(run['id']==WINDOWS_RUN and run['status']=='completed' and run['conclusion']=='success' and run['run_attempt']==1 and run['head_sha']==WINDOWS_HEAD and run['event']=='push' and run['actor']['login']=='mrtnvltrs' and run['triggering_actor']['login']=='mrtnvltrs','Windows run did not match successful exact attempt')
+              job=api('/actions/jobs/'+str(WINDOWS_JOB));check(job['id']==WINDOWS_JOB and job['run_id']==WINDOWS_RUN and job['head_sha']==WINDOWS_HEAD and job['run_attempt']==1 and job['status']=='completed' and job['conclusion']=='success','Windows job did not match successful exact run')
+              check(any(s['name']=='Actual Windows native F10/F3 and fast relay restart regressions' and s['conclusion']=='success' for s in job['steps']),'missing successful actual native test step')
+              a=api('/actions/artifacts/'+str(PIN['artifact_id']));check(a['id']==PIN['artifact_id'] and a['name']==WINDOWS_NAME and a['expired'] is False and a['size_in_bytes']==PIN['outer']['bytes'] and a.get('digest')=='sha256:'+PIN['outer']['sha256'] and a['workflow_run']['id']==WINDOWS_RUN and a['workflow_run']['head_sha']==WINDOWS_HEAD,'Windows artifact metadata mismatch')
+          
+          def write_verified_stream(response,path,expected):
+              count=0;h=hashlib.sha256()
+              with path.open('xb') as f:
+                  for chunk in iter(lambda:response.read(1024*1024),b''):
+                      count+=len(chunk);check(count<=expected['bytes'],'download exceeded pinned size');h.update(chunk);f.write(chunk)
+              check(count==expected['bytes'] and h.hexdigest()==expected['sha256'],'download did not match pinned bytes/SHA256')
+          
+          def download_artifact(path):
+              request=urllib.request.Request(API+'/actions/artifacts/'+str(PIN['artifact_id'])+'/zip',method='GET',headers=token_headers())
+              try:
+                  with OPENER.open(request,timeout=120) as response:
+                      check(response.status==200,'unexpected artifact response');write_verified_stream(response,path,PIN['outer']);return
+              except urllib.error.HTTPError as e:
+                  check(e.code==302,'artifact request failed with HTTP '+str(e.code));location=e.headers.get('Location','')
+              except (urllib.error.URLError,TimeoutError):raise Stop('artifact request transport problem') from None
+              url=urllib.parse.urlparse(location);host=url.hostname or ''
+              check(url.scheme=='https' and url.username is None and url.password is None and url.port in (None,443) and (host.endswith('.blob.core.windows.net') or host.endswith('.actions.githubusercontent.com') or host.endswith('.githubusercontent.com') or host.endswith('.amazonaws.com')),'unrecognized signed GitHub artifact storage host')
+              # No Authorization or original headers are passed to storage. Only one redirect is permitted.
+              try:
+                  with OPENER.open(urllib.request.Request(location,method='GET',headers={'User-Agent':'LibertyLink-pinned-release/1'}),timeout=120) as response:
+                      check(response.status==200,'artifact storage response');write_verified_stream(response,path,PIN['outer'])
+              except urllib.error.HTTPError as e:raise Stop('signed artifact download failed with HTTP '+str(e.code)) from None
+              except (urllib.error.URLError,TimeoutError):raise Stop('signed artifact download transport problem') from None
+          
+          def zip_members(z):
+              files={};seen=set()
+              for i in z.infolist():
+                  p=i.filename; parts=PurePosixPath(p).parts
+                  check(p and not p.startswith('/') and '\\' not in p and ':' not in p and '\0' not in p and '..' not in parts and '.' not in parts,'unsafe ZIP member')
+                  check(p.casefold() not in seen and not stat.S_ISLNK(i.external_attr>>16) and not i.flag_bits&1,'duplicate, linked or encrypted ZIP member');seen.add(p.casefold())
+                  if not i.is_dir():files[p]=i
+              check(sum(i.file_size for i in files.values())<1024**3,'ZIP expansion limit')
+              return files
+          
+          def member_marker(z,name,value):check(z.read(name).decode('utf-8-sig').strip()==value,'source marker '+name)
+          
+          def windows_extract(archive, directory):
+              expected={PORTABLE,INSTALLER,'QA-SOURCE.txt','QA-TREE.txt','QA-PATCH-SHA256.txt','LibertyLink-LAN-Bridge.txt','SOURCE-BLOB-DELTA.txt','NATIVE-REGRESSION-REPORT.json','BUILD-RECEIPT.json','PORTABLE-SHA256SUMS.txt',SUMS}
+              with zipfile.ZipFile(archive) as z:
+                  files=zip_members(z);check(set(files)==expected,'outer file inventory mismatch')
+                  for k,v in [('QA-SOURCE.txt',SOURCE),('QA-TREE.txt',TREE),('QA-PATCH-SHA256.txt',PATCH)]:member_marker(z,k,v)
+                  receipt=json.loads(z.read('BUILD-RECEIPT.json').decode('utf-8-sig'))
+                  for k,v in [('source_commit',SOURCE),('source_tree',TREE),('frozen_base',BASE),('frozen_base_tree',BASE_TREE),('source_patch_sha256',PATCH),('source_patch_bytes',14592),('workflow_commit',WINDOWS_HEAD),('runner_environment','github-hosted'),('runner_os','Windows'),('runner_arch','X64'),('gameplay_verified',False),('no_release',True)]:check(receipt[k]==v,'Windows receipt '+k)
+                  check(str(receipt['run_id'])==str(WINDOWS_RUN) and str(receipt['run_attempt'])=='1','receipt attempt')
+                  report_bytes=z.read('NATIVE-REGRESSION-REPORT.json');check(sha256(report_bytes)==receipt['native_fixture_report_sha256'],'native report digest')
+                  report=json.loads(report_bytes);check(report['total']==report['passed']==59 and report['actualGameplayVerified'] is False and len(report['cases'])==59 and len({c['name'] for c in report['cases']})==59 and all(c['passed'] is True for c in report['cases']),'native test evidence mismatch')
+                  for filename,key,receipt_key in [(PORTABLE,'portable','portable_zip'),(INSTALLER,'installer','installer')]:
+                      spec=PIN[key]; r=receipt[receipt_key];check(files[filename].file_size==r['bytes']==spec['bytes'] and r['sha256']==spec['sha256'],'receipt asset mismatch '+filename)
+                      with z.open(filename) as f:write_verified_stream(f,directory/filename,spec)
+              with zipfile.ZipFile(directory/PORTABLE) as z:
+                  files=zip_members(z);check(all(not re.search(r'(?i)(GTAIV\.exe|\.rpf$|\.asi\.pdb$|\.sav$|(^|/)SGTA|(^|/)Profiles/)',p) for p in files),'unexpected game or profile material')
+                  for k,v in [('QA-SOURCE.txt',SOURCE),('QA-TREE.txt',TREE),('QA-PATCH-SHA256.txt',PATCH)]:member_marker(z,k,v)
+                  check('Protocol=LLN3' in z.read('payload/LibertyLink-Version.txt').decode('utf-8-sig').splitlines(),'LAN protocol mismatch')
+          
+          def mac_reconstruct(path):
+              with path.open('xb') as f:
+                  for c in PIN['mac']['chunks']:
+                      b=api('/git/blobs/'+c['sha1']);check(b['sha']==c['sha1'] and b['size']==c['bytes'] and b['encoding']=='base64','Mac blob metadata mismatch')
+                      data=base64.b64decode(''.join(b['content'].split()),validate=True)
+                      check(len(data)==c['bytes'] and blob_sha(data)==c['sha1'] and sha256(data)==c['sha256'] and f.tell()==c['offset'],'Mac chunk hash/position mismatch');f.write(data)
+              check(path.stat().st_size==PIN['mac']['bytes'] and file_hash(path)==PIN['mac']['sha256'],'Mac final ZIP mismatch')
+              with zipfile.ZipFile(path) as z:
+                  files=zip_members(z);check(len(files)==60 and z.testzip() is None,'Mac archive count/CRC mismatch')
+                  check(all(not re.search(r'(?i)(GTAIV\.exe|\.rpf$|\.sav$|(^|/)SGTA|(^|/)Profiles/)',p) for p in files),'unexpected Mac game/save content')
+                  marker='LibertyLink.app/Contents/Resources/project/NATIVE-MANIFEST';check('Protocol=LLN3' in z.read(marker).decode().splitlines() and 'MacAdapterSHA256=71d862a918db4df16b42cbfdfab693e8d7ae93f3c1a81469e5a37d291304b33f' in z.read(marker).decode().splitlines(),'Mac native manifest mismatch')
+          
+          def find_releases():
+              found=[]
+              for page in range(1,101):
+                  batch=api('/releases?per_page=100&page='+str(page));check(isinstance(batch,list) and len(batch)<=100,'release list invalid');found.extend(x for x in batch if x['tag_name']==TAG)
+                  if len(batch)<100:return found
+              raise Stop('too many releases to prove unique tag')
+          
+          def absent_before_release():
+              check(api('/git/ref/tags/'+TAG,allow404=True) is None,'tag already exists; refusing overwrite')
+              check(api('/releases/tags/'+TAG,allow404=True) is None and not find_releases(),'release or draft already exists; refusing overwrite')
+          
+          def verify_release(r,draft):
+              check(type(r['id']) is int and r['id']>0 and r['tag_name']==TAG and r['target_commitish']==SOURCE and r['name']==TITLE and r['draft'] is draft and r['prerelease'] is True and r['body'].rstrip()==NOTES.rstrip(),'release fields differ from reviewed identity')
+          
+          def upload_asset(release_id,path,expected):
+              check(path.name in (PORTABLE,INSTALLER,MAC_NAME,SUMS),'unexpected upload name')
+              data=path.read_bytes();check(len(data)==expected['bytes'] and sha256(data)==expected['sha256'],'asset changed immediately before upload')
+              headers=token_headers();headers['Content-Type']='application/octet-stream'
+              url=UPLOAD_API+'/releases/'+str(release_id)+'/assets?'+urllib.parse.urlencode({'name':path.name})
+              try:
+                  with OPENER.open(urllib.request.Request(url,method='POST',data=data,headers=headers),timeout=300) as res:
+                      check(res.status==201,'asset upload did not return created'); asset=response_json(res,'asset upload')
+              except urllib.error.HTTPError as e:raise Stop('asset upload '+path.name+' returned HTTP '+str(e.code)) from None
+              except (urllib.error.URLError,TimeoutError):raise Stop('asset upload uncertain '+path.name) from None
+              verify_asset(asset,path.name,expected,require_digest=False);return asset['id']
+          
+          def verify_asset(a,name,spec,require_digest=True):
+              check(type(a['id']) is int and a['id']>0 and a['name']==name and a['size']==spec['bytes'] and a['state']=='uploaded' and (a.get('digest')=='sha256:'+spec['sha256'] or (not require_digest and a.get('digest') is None)),'server-reported asset digest mismatch or missing: '+name)
+          
+          def verify_assets(release_id,assets,ids):
+              rows=api('/releases/'+str(release_id)+'/assets?per_page=100');check(len(rows)==len(assets)==4 and {a['name'] for a in rows}==set(assets),'release asset inventory mismatch')
+              for a in rows:
+                  name=a['name'];verify_asset(a,name,assets[name]);check(a['id']==ids[name],'asset ID changed: '+name)
+          
+          def main():
+              # This gate occurs before even read-only API requests for an unpinned template.
+              validate_pin();guard();verify_run();absent_before_release()
+              with tempfile.TemporaryDirectory(prefix='libertylink-release-') as tmp:
+                  directory=Path(tmp); archive=directory/'windows-artifact.bin';download_artifact(archive);windows_extract(archive,directory);mac_reconstruct(directory/MAC_NAME)
+                  assets={PORTABLE:PIN['portable'], INSTALLER:PIN['installer'], MAC_NAME:{k:PIN['mac'][k] for k in ('bytes','sha256')}}
+                  sums=''.join(assets[n]['sha256']+'  '+n+'\n' for n in sorted(assets)).encode('ascii')
+                  (directory/SUMS).write_bytes(sums);assets[SUMS]={'bytes':len(sums),'sha256':sha256(sums)}
+                  expected_checksums={n:{'bytes':(directory/n).stat().st_size,'sha256':file_hash(directory/n)} for n in assets};check(assets==expected_checksums,'asset rehash mismatch')
+                  print('All four intended release files independently rehashed; no repository game assets.')
+                  # Repeat collision check immediately before creation. Only a draft is created until all uploads verify.
+                  absent_before_release()
+                  draft=api('/releases',method='POST',payload={'tag_name':TAG,'target_commitish':SOURCE,'name':TITLE,'body':NOTES,'draft':True,'prerelease':True,'make_latest':'false'})
+                  verify_release(draft,True);release_id=draft['id'];print('Draft release created:',release_id)
+                  check(draft.get('assets')==[],'new draft unexpectedly contains assets')
+                  ids={}
+                  for name in (PORTABLE,INSTALLER,MAC_NAME,SUMS):ids[name]=upload_asset(release_id,directory/name,assets[name])
+                  draft=api('/releases/'+str(release_id));verify_release(draft,True);verify_assets(release_id,assets,ids)
+                  matching=find_releases();check(len(matching)==1 and matching[0]['id']==release_id and matching[0]['draft'] is True,'release collision or changed draft')
+                  check(api('/git/ref/tags/'+TAG,allow404=True) is None,'tag appeared before publishing; leave the draft')
+                  current=api('/git/ref/heads/'+BRANCH);check(current['object']['sha']==os.environ['GITHUB_SHA'],'release branch changed before publishing; leave the draft')
+                  # Publication follows only exact server digest confirmation; no overwrite, cleanup, delete or retry.
+                  published=api('/releases/'+str(release_id),method='PATCH',payload={'draft':False,'prerelease':True,'make_latest':'false'});verify_release(published,False)
+                  published=api('/releases/'+str(release_id));verify_release(published,False);verify_assets(release_id,assets,ids)
+                  tag=api('/git/ref/tags/'+TAG);check(tag['ref']=='refs/tags/'+TAG and tag['object']['type']=='commit' and tag['object']['sha']==SOURCE,'published tag target mismatch')
+                  latest=api('/releases/latest',allow404=True);check(latest is None or latest['id']!=release_id,'prerelease incorrectly marked latest')
+                  print('Verified prerelease tag and three build assets + SHA256SUMS.txt: '+published['html_url'])
+          
+          if __name__=='__main__':
+              try:main()
+              except Stop as e:
+                  print('STOP: '+str(e),file=sys.stderr);sys.exit(1)
+              except Exception as e:
+                  # Never dump signed URLs, request headers, response bodies, or credentials.
+                  print('STOP: unexpected '+type(e).__name__+'; inspect private evidence and repository state before any retry.',file=sys.stderr);sys.exit(1)
+          PY
