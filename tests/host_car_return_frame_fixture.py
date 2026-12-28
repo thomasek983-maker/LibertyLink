@@ -60,7 +60,9 @@ tail=r'''
 for path in ('game-adapters/liberty-pro-max/llmp_native_frame.inc','game-client/native_crossplay.inc'):
     text=(ROOT/path).read_text()
     first=text.index('struct : decltype(guest_car_native)')
-    last=text.index('if(car_natives)parked_visuals.tick',first)
+    # Extract only the existing return callbacks; the separately tested
+    # production allocation admission gate is not part of this fixture.
+    last=text.index('if(parked_guest_allowed)',first) if 'if(parked_guest_allowed)' in text[first:] else text.index('if(car_natives)parked_visuals.tick',first)
     with tempfile.TemporaryDirectory() as name:
         cpp=Path(name)/'actual.cpp';exe=cpp.with_suffix('.exe');cpp.write_text(common+text[first:last]+tail)
         subprocess.run([os.environ.get('CXX','c++'),'-std=c++20','-Wall','-Wextra','-Werror','-Wno-unused-variable',

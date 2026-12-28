@@ -28,7 +28,7 @@ enum class Prot:uint8_t{None=0,R=1};struct {struct {bool IsCommitted(uint32_t)co
 bool TrainerAvatarFreeRoam(){return false;}
 bool Pressed(uint8_t){return false;}
 void OpenMenu(bool open){g.menu=open;}
-int g_bank=0,g_line=0;
+int g_bank=0,g_line=0;constexpr int kLinesPerBank=64;
 void Rect(float,float,float,float,unsigned,unsigned,unsigned,unsigned){}
 void Text(float,float,const std::string&,float,unsigned,unsigned,unsigned){}
 enum:uint32_t {GET_CHAR_HEADING=1,IS_MODEL_IN_CDIMAGE,REQUEST_MODEL,HAS_MODEL_LOADED,MARK_MODEL_AS_NO_LONGER_NEEDED,SET_CHAR_INVINCIBLE,CREATE_CAR,SET_CAR_HEADING,WARP_CHAR_INTO_CAR,SET_CAR_CAN_BE_DAMAGED,IS_CHAR_IN_ANY_CAR,GET_CAR_CHAR_IS_USING,GET_PLAYER_CHAR=0x511454A9u};

@@ -41,9 +41,10 @@ void WarnF(const char*){}
 '''
 win=r'''
 static uint32_t me=1;
-static bool ride_key=false;
-constexpr int VK_F12=123;
-namespace input{bool pressed(int,bool&){return true;}}
+static bool menu_reentry=false; // the frame's re-entry flag, sampled before
+static bool physical_f12=true; // eagerly sampled edge, before native checks
+static struct{uintptr_t window=1;} trainer_edges;
+static uintptr_t LLMPTrainerFocusedWindow(){return 1;}
 namespace log{void info(const char*){}}
 namespace n {
 struct V{float x,y,z;};
@@ -80,13 +81,13 @@ ACTUAL
  run(5,0,41,0,false,true);assert(!warps);
  run(5,0,0,0,false);assert(warps==1&&lastseat==0); // legacy roaming
  run(5,0,0,0,true);assert(!warps);
- puts("actual F12 donor generation and exact blocked seat PASS");
+REENTRY puts("actual F12 donor generation and exact blocked seat PASS");
 }
 '''
 for label,path,decl in [('Mac','game-adapters/liberty-pro-max/llmp_native_frame.inc',mac),('Win','game-client/native_crossplay.inc',win)]:
   src=(root/path).read_text();i=src.index('const bool ride_pressed=');e=src.index('// LLV1 host:',i);code=src[i:e]
   with tempfile.TemporaryDirectory(prefix='llv2-f12-',dir=os.environ.get('TMPDIR')) as tmp:
-    f=Path(tmp)/'test.cpp';f.write_text((common+decl+cases.replace('ACTUAL',code)).replace('namespace log','namespace fixture_log').replace('log::info(','fixture_log::info('));exe=Path(tmp)/'test'
-    subprocess.run(['/usr/bin/clang++','-std=c++20','-Wall','-Wextra','-Werror','-isystem',str(root/'game-adapters/liberty-pro-max'),str(f),'-o',str(exe)],check=True)
+    f=Path(tmp)/'test.cpp';f.write_text((common+decl+cases.replace('ACTUAL',code).replace('REENTRY',' menu_reentry=true;physical_f12=false;run(unlisted,42,42,42,false);assert(!warps);menu_reentry=false;physical_f12=true;run(unlisted,42,42,42,false);assert(warps==1);\n' if label=='Win' else '')).replace('namespace log','namespace fixture_log').replace('log::info(','fixture_log::info('));exe=Path(tmp)/'test'
+    subprocess.run([os.environ.get('CXX','/usr/bin/clang++'),'-std=c++20','-Wall','-Wextra','-Werror','-isystem',str(root/'game-adapters/liberty-pro-max'),str(f),'-o',str(exe)],check=True)
     subprocess.run([str(exe)],check=True)
     print(label,'PASS')

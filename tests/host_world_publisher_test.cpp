@@ -78,6 +78,134 @@ int main(){
   known=false;assert(step(200ms)==HostCut::PoolRefused&&!hp.published_ped_proof(old,now));known=true;objects+=0x100;assert(step(200ms)==HostCut::Sent);const auto fresh=hc.sent.back()[0].id;assert(fresh!=old&&!hp.published_ped_proof(old,now)&&hp.published_ped_proof(fresh,now));
   assert(step(700ms)==HostCut::Sent);assert(hc.sent.back()[0].id!=fresh&&!hp.published_ped_proof(fresh,now));
   hc.accept=false;assert(step(200ms)==HostCut::NotSent&&!hp.published_ped_proof(hc.sent.back()[0].id,now));}
+ // 7b. A vehicle pool replacement can recycle the same raw handles and
+ // models, just like ped pools. Keep the ped's identity; retire every old
+ // car ID and cached parked proof. Never calculate velocity across layouts.
+ {HostWorldPublisher hp;FakeClient hc;hc.status.incarnation=7;hc.status.host=hc.own;hc.status.epoch=3;uint32_t car_objects=0x50000;
+  const uint32_t ped=0x101,parked=0x201,moving=0x301;const uint32_t futo=model_hash("futo");float x=30;bool known=true;
+  auto pc=[&](){EntityPoolCut q;q.failure=PoolFailure::None;q.pool=0x10000;q.objects=0x20000;q.flags=0x30000;q.count=4;q.entry=256;q.handles={ped};return q;};
+  auto cc=[&](){EntityPoolCut q;if(!known)return q;q.failure=PoolFailure::None;q.pool=0x40000;q.objects=car_objects;q.flags=0x60000;q.count=4;q.entry=256;q.handles={parked,moving};return q;};
+  auto rd=[&](uint8_t kind,uint32_t h,WorldEntity& e){if(kind==WorldPed){e.model=42;e.flags=world_host_visual_ped;e.x=1;return HostRead::Eligible;}e.model=futo;e.x=h==parked?10:x;if(h==moving)e.flags=world_host_moving_vehicle;return HostRead::Eligible;};
+  auto step=[&](auto dt){now+=dt;return hp.publish(hc,centre,host_world_all,now,pc,cc,rd,same);};
+  assert(step(200ms)==HostCut::Sent);auto old=hc.sent.back();auto old_cut=hc.upload;auto old_parked=hp.parked_proof(old[1].id,parked,hc.own,7,3,old_cut,now);assert(old_parked&&old_parked->pool.objects==car_objects);hc.relay_committed(old_cut);
+  x+=2;assert(step(200ms)==HostCut::Sent);assert(hc.sent.back()[0].id==old[0].id&&hc.sent.back()[1].id==old[1].id&&hc.sent.back()[2].id==old[2].id&&hc.sent.back()[2].vx>9.f);hc.relay_committed(hc.upload);
+  car_objects+=0x1000;x+=2;assert(step(200ms)==HostCut::Sent);auto fresh=hc.sent.back();assert(fresh[0].id==old[0].id&&fresh[1].id!=old[1].id&&fresh[2].id!=old[2].id&&fresh[2].vx==0.f);assert(!hp.parked_proof(old[1].id,parked,hc.own,7,3,old_cut,now));auto proof=hp.parked_proof(fresh[1].id,parked,hc.own,7,3,hc.upload,now);assert(proof&&proof->pool.objects==car_objects);hc.relay_committed(hc.upload);
+  assert(uint32_t(old[0].id)==1&&uint32_t(old[1].id)==2&&uint32_t(old[2].id)==3&&uint32_t(fresh[0].id)==1&&uint32_t(fresh[1].id)==4&&uint32_t(fresh[2].id)==5);
+  std::puts("Vehicle pool replaced: synthetic ped ID 1 unchanged, parked 2->4, moving 3->5; old proof retired and new velocity zero");
+  // A known changed layout invalidates the historical proof immediately even
+  // if the replacement cut cannot be sent; no stale claim authority remains.
+  const auto commit=hc.upload;hc.accept=false;car_objects+=0x1000;assert(step(200ms)==HostCut::NotSent);assert(!hp.parked_proof(fresh[1].id,parked,hc.own,7,3,commit,now));hc.accept=true;
+  assert(step(200ms)==HostCut::Sent);auto recovered=hc.sent.back();assert(recovered[0].id==old[0].id&&recovered[1].id!=fresh[1].id&&recovered[2].id!=fresh[2].id);hc.relay_committed(hc.upload);
+  // Both categories are refused while the vehicle pool is unknown. A
+  // subsequent complete cut may not carry the old car continuity over a gap.
+  known=false;assert(step(200ms)==HostCut::PoolRefused);known=true;assert(step(500ms)==HostCut::Sent);assert(hc.sent.back()[1].id!=recovered[1].id&&hc.sent.back()[2].id!=recovered[2].id&&hc.sent.back()[2].vx==0.f);}
+ // 7c. The parked vehicle verdict was read in the previous settlement
+ // pass: replacing its pool mid-pass must discard that cache and re-read
+ // the new allocation's coordinates even with the same handle and model.
+ {HostWorldPublisher hp;FakeClient hc;hc.status.incarnation=7;hc.status.host=hc.own;hc.status.epoch=3;uint32_t objects=0x50000;float x=10;unsigned reads=0;
+  auto cc=[&](){EntityPoolCut q;q.failure=PoolFailure::None;q.pool=0x40000;q.objects=objects;q.flags=0x60000;q.count=4;q.entry=256;q.handles={0x101};return q;};
+  auto rd=[&](uint8_t,uint32_t,WorldEntity& e){++reads;e.model=model_hash("futo");e.x=x;return HostRead::Eligible;};
+  bool changed=false;auto unchanged=[&](uint8_t,const EntityPoolCut& k){if(!changed){changed=true;objects+=0x1000;x=20;return false;}return k.objects==objects;};
+  now+=200ms;assert(hp.publish(hc,centre,host_world_vehicles,now,none,cc,rd,unchanged)==HostCut::Sent);assert(reads==2&&hc.sent.back()[0].x==20&&hp.stats().rounds==2);auto proof=hp.parked_proof(hc.sent.back()[0].id,0x101,hc.own,7,3,hc.upload,now);assert(proof&&proof->pool.objects==objects&&proof->pose.x==20);}
+ // 7d. Shared occupancy spans both categories. A replacement during the
+ // bounded settlement can invalidate a previously read on-foot/seat verdict
+ // even if the other pool's raw handles and layout survive. A final settled
+ // cut may not show a named driver twice, or lose a newly walking ped.
+ for(uint8_t replaced:{uint8_t(WorldPed),uint8_t(WorldVehicle)})for(bool was_seated:{false,true}){
+  HostWorldPublisher hp;FakeClient hc;hc.status.incarnation=7;hc.status.host=hc.own;hc.status.epoch=3;
+  const uint32_t ped=0x101,car=0x201,person_model=0x123456u;
+  uint32_t ped_objects=0x20000,car_objects=0x50000;bool seated=was_seated,changed=false;unsigned ped_reads=0,car_reads=0;
+  auto pc=[&](){EntityPoolCut q;q.failure=PoolFailure::None;q.pool=0x10000;q.objects=ped_objects;q.flags=0x30000;q.count=4;q.entry=256;q.handles={ped};return q;};
+  auto cc=[&](){EntityPoolCut q;q.failure=PoolFailure::None;q.pool=0x40000;q.objects=car_objects;q.flags=0x60000;q.count=4;q.entry=256;q.handles={car};return q;};
+  auto rd=[&](uint8_t kind,uint32_t h,WorldEntity& e){if(kind==WorldPed){++ped_reads;e.model=person_model;e.flags=world_host_visual_ped;e.x=1;e.seen=now;return seated?HostRead::Excluded:HostRead::Eligible;}
+   ++car_reads;e.model=model_hash("futo");e.x=10;if(seated){e.flags=world_host_moving_vehicle;hp.driver(h,ped,person_model);hp.passengers(h,std::vector<SeatRead>{});}return HostRead::Eligible;};
+  auto stable=[&](uint8_t kind,const EntityPoolCut& q){if(kind==replaced&&!changed){changed=true;(kind==WorldPed?ped_objects:car_objects)+=0x1000;seated=!was_seated;return false;}return q.objects==(kind==WorldPed?ped_objects:car_objects);};
+  now+=200ms;assert(hp.publish(hc,centre,host_world_all,now,pc,cc,rd,stable)==HostCut::Sent&&hp.stats().rounds==2&&ped_reads==2&&car_reads==2);
+  unsigned peds=0,cars=0,named=0;for(const auto& e:hc.sent.back()){peds+=e.kind==WorldPed;cars+=e.kind==WorldVehicle;}for(const auto& q:hc.seats)named+=q.state==host_seat_person&&q.model==person_model;
+  assert(cars==1&&peds==(seated?0u:1u)&&named==(seated?1u:0u)&&hp.stats().omitted==0);
+ }
+ // Ordinary slot growth in the same witnessed layout is not a replacement;
+ // preserve survivors. A count-only layout resize is not proven contiguous,
+ // so conservatively retire only the vehicle IDs, keeping the ped ID.
+ {HostWorldPublisher hp;FakeClient hc;hc.status.incarnation=7;hc.status.host=hc.own;hc.status.epoch=3;
+  const uint32_t ped=0x101,car=0x201,other=0x301;uint32_t count=4;bool growth=false;
+  auto pc=[&](){EntityPoolCut q;q.failure=PoolFailure::None;q.pool=0x10000;q.objects=0x20000;q.flags=0x30000;q.count=4;q.entry=256;q.handles={ped};q.used=1;return q;};
+  auto cc=[&](){EntityPoolCut q;q.failure=PoolFailure::None;q.pool=0x40000;q.objects=0x50000;q.flags=0x60000;q.count=count;q.entry=256;q.handles={car};if(growth)q.handles.push_back(other);q.used=uint32_t(q.handles.size());return q;};
+  auto rd=[&](uint8_t kind,uint32_t h,WorldEntity& e){e.model=kind==WorldPed?0x123456u:model_hash("futo");e.x=kind==WorldPed?1:h==car?10:20;e.flags=kind==WorldPed?world_host_visual_ped:0;return HostRead::Eligible;};
+  auto step=[&](){now+=200ms;assert(hp.publish(hc,centre,host_world_all,now,pc,cc,rd,same)==HostCut::Sent);hc.relay_committed(hc.upload);};
+  step();const auto old=hc.sent.back();auto old_proof=hp.parked_proof(old[1].id,car,hc.own,7,3,hc.upload,now);assert(old_proof);growth=true;step();const auto expanded=hc.sent.back();assert(expanded.size()==3&&old[0].id==expanded[0].id&&old[1].id==expanded[1].id);const auto expanded_cut=hc.upload;
+  count=5;step();const auto resized=hc.sent.back();assert(resized.size()==3&&expanded[0].id==resized[0].id&&expanded[1].id!=resized[1].id&&expanded[2].id!=resized[2].id&&!hp.parked_proof(expanded[1].id,car,hc.own,7,3,expanded_cut,now));
+ }
+ std::puts("Cross-category layout transition re-reads both occupancy sides; ordinary slot growth stable, count resize conservatively renews only affected vehicles PASS");
+ // Same-layout membership growth during settlement can change occupancy
+ // without changing the existing raw handles. The prior walking verdict and
+ // parked/moving declaration must never leak across the detected retry.
+ for(bool initially_moving:{false,true}){
+  HostWorldPublisher hp;FakeClient hc;hc.status.incarnation=7;hc.status.host=hc.own;hc.status.epoch=3;
+  const uint32_t target=0x101,driver=0x201,extra=0x301,car=0x401,target_model=0x123456u,driver_model=0x234567u;
+  bool seated=false,growth=false;unsigned ped_reads=0,car_reads=0;
+  auto pc=[&](){EntityPoolCut q;q.failure=PoolFailure::None;q.pool=0x10000;q.objects=0x20000;q.flags=0x30000;q.count=8;q.entry=256;q.handles={target,driver};if(growth)q.handles.push_back(extra);q.used=uint32_t(q.handles.size());return q;};
+  auto cc=[&](){EntityPoolCut q;q.failure=PoolFailure::None;q.pool=0x40000;q.objects=0x50000;q.flags=0x60000;q.count=8;q.entry=256;q.handles={car};q.used=1;return q;};
+  auto rd=[&](uint8_t kind,uint32_t h,WorldEntity& e){
+   if(kind==WorldPed){++ped_reads;e.model=h==target?target_model:h==driver?driver_model:0x345678u;e.flags=world_host_visual_ped;e.x=h==target?1:2;e.seen=now;
+    return (h==target&&seated)||(h==driver&&initially_moving)?HostRead::Excluded:HostRead::Eligible;}
+   ++car_reads;e.model=model_hash("futo");e.x=10;
+   if(initially_moving||seated){e.flags=world_host_moving_vehicle;hp.driver(h,initially_moving?driver:target,initially_moving?driver_model:target_model);
+    std::vector<SeatRead> v;if(initially_moving&&seated)v.push_back({1,SeatRead::State::Person,target,target_model});hp.passengers(h,v);}
+   return HostRead::Eligible;
+  };
+  auto stable=[&](uint8_t kind,const EntityPoolCut& q){if(kind==WorldPed&&!growth){growth=true;seated=true;return false;}return kind==WorldPed?q.handles.size()==3:q.handles.size()==1;};
+  now+=200ms;assert(hp.publish(hc,centre,host_world_all,now,pc,cc,rd,stable)==HostCut::Sent&&hp.stats().rounds==2&&hp.stats().joined==1&&hp.stats().left==0);
+  unsigned foot=0,seat=0,parked_count=0;for(const auto& e:hc.sent.back()){foot+=e.kind==WorldPed&&e.model==target_model;parked_count+=e.kind==WorldVehicle&&!e.flags;}
+  for(const auto& q:hc.seats)seat+=q.state==host_seat_person&&q.model==target_model;
+  assert(ped_reads==5&&car_reads==2&&foot==0&&seat==1&&parked_count==0&&hp.stats().omitted==0);
+ }
+ // Stable first pass: one read per entity. Repeated same-layout growth is
+ // bounded by five complete passes and no publication. A due retry which
+ // settles preserves the surviving IDs; a <200ms retry does no enumeration.
+ {HostWorldPublisher hp;FakeClient hc;hc.status.incarnation=7;hc.status.host=hc.own;hc.status.epoch=3;
+  uint32_t n=2;unsigned reads=0,pc_calls=0;
+  auto pc=[&](){++pc_calls;EntityPoolCut q;q.failure=PoolFailure::None;q.pool=0x10000;q.objects=0x20000;q.flags=0x30000;q.count=16;q.entry=256;for(uint32_t i=1;i<=n;++i)q.handles.push_back((i<<8)|1);q.used=n;return q;};
+  auto cc=[&](){EntityPoolCut q;q.failure=PoolFailure::None;q.pool=0x40000;q.objects=0x50000;q.flags=0x60000;q.count=16;q.entry=256;q.handles={0x101};q.used=1;return q;};
+  auto rd=[&](uint8_t kind,uint32_t h,WorldEntity& e){++reads;e.model=kind==WorldPed?0x123456u:model_hash("futo");e.flags=kind==WorldPed?world_host_visual_ped:0;e.x=kind==WorldPed?float(h>>8):10.f;return HostRead::Eligible;};
+  now+=200ms;assert(hp.publish(hc,centre,host_world_all,now,pc,cc,rd,same)==HostCut::Sent&&reads==3&&pc_calls==1);const auto first=hc.sent.back();hc.relay_committed(hc.upload);
+  reads=pc_calls=0;auto churn=[&](uint8_t k,const EntityPoolCut&){if(k==WorldPed){++n;return false;}return true;};
+  now+=200ms;assert(hp.publish(hc,centre,host_world_all,now,pc,cc,rd,churn)==HostCut::PoolChanged&&hp.stats().rounds==5&&hc.sent.size()==1&&reads==25&&pc_calls==5);
+  now+=199ms;assert(hp.publish(hc,centre,host_world_all,now,pc,cc,rd,churn)==HostCut::PoolChanged&&reads==25&&pc_calls==5&&hc.sent.size()==1);
+  reads=pc_calls=0;now+=1ms;assert(hp.publish(hc,centre,host_world_all,now,pc,cc,rd,same)==HostCut::Sent&&reads==8&&pc_calls==1&&hc.sent.size()==2);
+  const auto current=hc.sent.back();for(const auto& old:first){auto at=std::find_if(current.begin(),current.end(),[&](const auto& x){return x.kind==old.kind&&x.x==old.x;});assert(at!=current.end()&&at->id==old.id);}
+ }
+ std::puts("Same-layout unsettled occupancy: consistent re-read; stable once; churn bounded 5 passes/25 reads, retry throttled and surviving IDs retained PASS");
+ // The real pool reader caps each category at 1024 slots. A stable
+ // saturated cut still reads every entity once. Continuous instability may
+ // perform only one more full pass; do not even enumerate a third pass.
+ // Keep the 5-round cap for small pools and the existing 200ms retry throttle.
+ for(bool both:{false,true})for(bool moving:{false,true}){
+  HostWorldPublisher hp;FakeClient hc;hc.status.incarnation=7;hc.status.host=hc.own;hc.status.epoch=3;
+  const uint32_t slots=EntityPoolReader::slot_limit();const uint16_t scope=both?host_world_all:host_world_vehicles;
+  uint32_t generation=1;unsigned reads=0,exists=0,enumerations=0,checks=0;
+  auto pool=[&](bool cars){++enumerations;EntityPoolCut q;q.failure=PoolFailure::None;q.pool=cars?0x40000:0x10000;q.objects=cars?0x50000:0x20000;q.flags=cars?0x60000:0x30000;q.count=slots;q.entry=256;q.used=slots;for(uint32_t i=0;i<slots;++i)q.handles.push_back((i<<8)|(i==0&&(!both||!cars)?generation:1u));exists+=slots;return q;};
+  auto pc=[&](){return pool(false);};auto cc=[&](){return pool(true);};
+  auto rd=[&](uint8_t kind,uint32_t h,WorldEntity& e){++reads;e.model=kind==WorldPed?0x123456u:model_hash("futo");e.flags=kind==WorldPed?world_host_visual_ped:(moving?world_host_moving_vehicle:0);e.x=float(h>>8)*.04f;return HostRead::Eligible;};
+  auto stable=[&](uint8_t,const EntityPoolCut&){++checks;return true;};
+  const unsigned categories=both?2u:1u,all=categories*slots,one_pass=2u*all+2u*categories;
+  now+=200ms;assert(hp.publish(hc,centre,scope,now,pc,cc,rd,stable)==HostCut::Sent&&hp.stats().rounds==1&&reads==all&&exists==all&&enumerations==categories&&checks==categories&&hp.stats().settlement_work==one_pass&&!hp.stats().settlement_deferred);
+  const auto original=hc.sent.back();const auto commit=hc.upload;hc.relay_committed(commit);
+  uint64_t parked_id=0;uint32_t parked_handle=0;
+  if(!moving)for(const auto& e:original)if(e.kind==WorldVehicle&&e.x>0){parked_id=e.id;parked_handle=(uint32_t(std::lround(e.x/.04f))<<8)|1;break;}
+  if(parked_id)assert(hp.parked_proof(parked_id,parked_handle,hc.own,7,3,commit,now));
+  reads=exists=enumerations=checks=0;
+  auto churn=[&](uint8_t kind,const EntityPoolCut&){++checks;if((both&&kind==WorldPed)||(!both&&kind==WorldVehicle)){++generation;return false;}return true;};
+  now+=200ms;assert(hp.publish(hc,centre,scope,now,pc,cc,rd,churn)==HostCut::PoolChanged&&hp.stats().rounds==2&&hp.stats().settlement_deferred&&hp.stats().settlement_work==2u*one_pass&&reads==2u*all&&exists==2u*all&&enumerations==2u*categories&&checks==2u*categories&&hc.upload==commit);
+  if(parked_id)assert(!hp.parked_proof(parked_id,parked_handle,hc.own,7,3,commit,now));
+  now+=199ms;assert(hp.publish(hc,centre,scope,now,pc,cc,rd,churn)==HostCut::PoolChanged&&reads==2u*all&&enumerations==2u*categories&&hc.upload==commit);
+  reads=exists=enumerations=checks=0;now+=1ms;
+  assert(hp.publish(hc,centre,scope,now,pc,cc,rd,stable)==HostCut::Sent&&reads==all&&exists==all&&enumerations==categories&&checks==categories&&hp.stats().settlement_work==one_pass&&!hp.stats().settlement_deferred&&hc.upload==commit+1);
+  // One changed slot may create a new identity, but the guard does not
+  // churn unaffected IDs (all other original records remain present).
+  const auto& fresh=hc.sent.back();for(const auto& e:original)if(e.x>0){auto found=std::find_if(fresh.begin(),fresh.end(),[&](const auto& a){return a.kind==e.kind&&a.x==e.x;});assert(found!=fresh.end()&&found->id==e.id);}
+ }
+ std::puts("Saturated retry budget: stable unchanged; max two full passes including existence+witness; refused proof retired, no send, retry throttled PASS");
  // 8. Moving host traffic: velocity from consecutive cuts, first sighting still.
  {HostWorldPublisher mp;FakeClient mc;mc.status=c.status;mc.relay_committed(1);float x=0;const auto futo=model_hash("futo");
   auto car=[&](){EntityPoolCut k;k.failure=PoolFailure::None;k.handles={7<<8|1};return k;};

@@ -10,6 +10,7 @@
 #include "llmp_native_net.h"
 #include <optional>
 #include <unordered_map>
+#include <unordered_set>
 namespace llmp_native {
 struct SeatRead {
  enum class State:uint8_t {Person,Withheld,Unknown};
@@ -79,6 +80,12 @@ std::optional<uint32_t> reciprocal_traffic_seat(uint8_t wanted,Driver driver,Cap
 class TrafficPassengers {
  struct Entry{EntityPoolLayout pool{};uint64_t scope=0;uint32_t ped=0,model=0,serial=0;Clock::time_point attempt{},verified{};bool abandoned=false;};
  std::unordered_map<uint64_t,Entry> seats_;
+ // Both adapters pass one monotonic timestamp to all move callbacks in a
+ // tick. Only new make attempts spend this allowance, not readback/drop or
+ // a blocked/unknown seat. A forget/rebind in the same tick cannot buy
+ // another make for the same raw car; the set expires at the next timestamp.
+ std::optional<Clock::time_point> make_tick_;
+ std::unordered_set<uint32_t> made_this_tick_;
  static constexpr auto continuity=std::chrono::milliseconds(250);
  static uint64_t key(uint32_t car,uint8_t seat){return uint64_t(car)<<8|seat;}
  static void clear_ped(Entry& e){e.ped=e.model=e.serial=0;e.verified={};e.pool={};}
@@ -121,7 +128,11 @@ public:
   }
   if(!who||!who->serial||e.abandoned||count()>=limit)return;
   if(e.attempt!=Clock::time_point{}&&now>=e.attempt&&now-e.attempt<std::chrono::seconds(2))return;
+  if(make_tick_&&now<*make_tick_)return; // reject a reordered allocation tick
+  if(!make_tick_||now!=*make_tick_){make_tick_=now;made_this_tick_.clear();}
+  if(made_this_tick_.contains(car))return; // pending seat: no new read or backoff
   e.attempt=now;const auto before=ops.occupant(car,seat);if(!before||*before||ops.scope(car)!=scope)return;
+  made_this_tick_.insert(car); // consume even if make fails or birth is unproven
   const uint32_t ped=ops.make(car,seat,who->model);if(ped==0xffffffffu){e.abandoned=true;return;}if(!ped){if(ops.streaming(who->model))e.attempt={};return;}
   const auto pool=ops.proof(ped);const auto after=ops.occupant(car,seat);
   if(!pool.pool||!after||*after!=ped||ops.model(car,ped)!=who->model||ops.scope(car)!=scope||ops.proof(ped)!=pool){e.abandoned=true;return;} // unproven: given up, never deleted, never repeated for this car

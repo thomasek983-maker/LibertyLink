@@ -140,6 +140,7 @@ int main(){
  occupy_on_dirt_read=true;assert(!source_sample(start).state);occupy_on_dirt_read=false;cars[20].driver=0;
  e.state=world_parked_appearance_relay; // exact new-relay-stamped output; old-relay gate below
  auto tick=[&](WorldEntity sample,unsigned ms){auto now=start+milliseconds(ms);client.world_entities={sample};guest_vehicle_allocations.prune(guest_vehicle_cut());
+ AmbientVehicleSource source{2,3,parked_story.id,parked_story.epoch,{},{}};source.members=std::vector<uint64_t>{sample.id};source.current={sample.id};parked_visuals.vehicle_source(source);
 '''+actual_guest+r'''
  };
  auto fresh=[&](WorldEntity sample,unsigned ms){sample.seen=start+milliseconds(ms);tick(sample,ms);};
@@ -194,7 +195,21 @@ int main(){
  // Reappearing same network identity cannot allocate over uncertain live
  // old handle. Another independently allocated ID is still permitted.
  fresh(e,4800);assert(creates==1);auto another=e;another.id=92;returned=51;fresh(another,4850);assert(creates==2&&cars.count(51));
- std::cout<<"actual parked native host read, guest verified allocation, capability/freshness and paint/dirt readback PASS\n";
+ // Missing source and a fresh receipt timestamp for a repeated stale record
+ // are equally observation-only. This is the actual typed native callback
+ // path, isolated from the Mac production allocator hard gate.
+ auto silent=[&](unsigned ms,bool cached){auto now=start+milliseconds(ms);client.world_entities.clear();
+ if(cached){auto stale=e;stale.seen=now;client.world_entities={stale};}
+ guest_vehicle_allocations.prune(guest_vehicle_cut());AmbientVehicleSource source{2,3,parked_story.id,parked_story.epoch,{},{}};parked_visuals.vehicle_source(source);
+'''+actual_guest+r'''
+ };
+ reset();fresh(e,10000);const auto quiet_moves=moves,quiet_config=configures,quiet_paints=paints,quiet_dirts=dirts;
+ for(unsigned ms=10100;ms<=12900;ms+=100){silent(ms,ms%200==0);assert(cars.count(50)&&!deletes&&moves==quiet_moves&&configures==quiet_config&&paints==quiet_paints&&dirts==quiet_dirts&&parked_visuals.verified_records().empty());}
+ silent(13000,true);assert(!cars.count(50)&&deletes==1);
+ reset();fresh(e,20000);const auto gap_moves=moves,gap_config=configures;silent(20300,false);silent(24000,true);assert(cars.count(50)&&!deletes&&moves==gap_moves&&configures==gap_config&&guest_vehicle_allocations.lost()==1);
+ reset();fresh(e,30000);auto occupied_config=configures,occupied_moves=moves;cars.at(50).driver=1;silent(30100,true);assert(cars.count(50)&&!deletes&&configures==occupied_config&&moves==occupied_moves&&guest_vehicle_allocations.lost()==1);
+ reset();fresh(e,40000);auto invalid_config=configures,invalid_moves=moves;cars.at(50).unknown=true;silent(40100,false);cars.at(50).unknown=false;fresh(e,40200);assert(cars.count(50)&&!deletes&&configures==invalid_config&&moves==invalid_moves&&guest_vehicle_allocations.lost()==1);
+ std::cout<<"actual parked native host read, guest verified allocation, capability/freshness, paint/dirt readback, stale-source hold, expiry and unknown abandon PASS\n";
 }
 '''
  with tempfile.TemporaryDirectory(prefix='ll-parked-appearance-',dir=os.environ.get('TMPDIR')) as tmp:

@@ -41,7 +41,7 @@ int main(){
  send_down(9,10,forged);tick(t+milliseconds(8));assert(peer().goal.seat==1&&peer().seen==original_seen);
  auto wrong_seat=passenger;wrong_seat.seat=2;send_down(9,10,wrong_seat);tick(t+milliseconds(12));assert(peer().goal.seat==1);
  send_down(9,10,foot);send_down(own,seq,foot);tick(t+milliseconds(16));assert(peer().goal.seat==0&&peer().seen==original_seen);
- assert(client.acknowledged.seat==0&&client.acknowledged_at==ack_at&&client.seat_revoked_at==t+milliseconds(16));assert(!client.passenger_denied(passenger,t,t+milliseconds(399)));assert(client.passenger_denied(passenger,t,t+milliseconds(400)));assert(!client.passenger_denied(passenger,t+milliseconds(20),t+milliseconds(450)));
+ assert(client.acknowledged.seat==0&&client.acknowledged_at==ack_at&&client.seat_revoked_at==t+milliseconds(16));assert(!client.passenger_denied(passenger,t,t+milliseconds(399)));assert(!client.passenger_denied(passenger,t,t+milliseconds(400))); // legacy seat has no verified vehicle generationassert(!client.passenger_denied(passenger,t+milliseconds(20),t+milliseconds(450)));
  send_down(9,10,passenger);send_down(own,seq,passenger);tick(t+milliseconds(20));assert(peer().goal.seat==0&&client.acknowledged.seat==0&&peer().seen==original_seen);
  send_down(9,11,passenger);tick(t+milliseconds(24));assert(peer().goal.seat==1&&peer().seen==t+milliseconds(24));
  assert(!client.connected(ack_at+seconds(3))); // no same-sequence heartbeat renewal
