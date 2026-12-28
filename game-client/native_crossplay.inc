@@ -758,8 +758,37 @@ static void llmp_community_tick(){
   // backend. This instantiation refuses before invoking any native sampler,
   // offering P or applying snapshots. The read-only private pose observer
   // similarly has no activation or coordinator proof in this build.
-  (void)driver.frame(worker,false,true,llct1::NativeFrameDriver::Clock::now(),
+  const auto status=driver.frame(worker,false,true,llct1::NativeFrameDriver::Clock::now(),
     [](){return LLMPCommunityReadOnFoot();},ops);
+  // Only a positively verified game/profile/provider frame can apply server
+  // time and weather. This does not bypass the admission gate above.
+  if(status==llct1::NativeFrameDriver::Status::FrameProcessed){
+    using namespace llmp_community_scene;
+    static Follower follower;
+    const auto local=LLMPCommunityReadOnFoot();
+    if(local){
+      auto current=[&]()->std::optional<Target>{
+        llct1::SceneView view{};
+        if(!worker->generation_live()||!worker->try_scene(view,llmp_community_scene::Clock::now()))return {};
+        return Target{view.tick,view.minute,view.weather};
+      };
+      auto ready=[&](){
+        if(!worker->generation_live()||!n::handler(0x384B3876u)||!n::handler(0x52100540u)||
+           !n::handler(0x27E421EAu)||!n::handler(0x63737D31u)||!n::handler(0x3A115D9Du))return false;
+        const auto check=LLMPCommunityReadOnFoot();
+        return check&&check->scene==local->scene;
+      };
+      auto read=[&]()->std::optional<Observed>{
+        if(!ready())return {};
+        Observed o{~0u,~0u,~0u};
+        n::invoke(0x384B3876u,&o.hour,&o.minute);n::invoke(0x27E421EAu,&o.weather);
+        return o;
+      };
+      follower.frame(llmp_community_scene::Clock::now(),current,ready,read,
+        [&](unsigned h,unsigned m){n::invoke(0x52100540u,h,m);},
+        [&](unsigned w){n::invoke(0x63737D31u,w);n::invoke(0x3A115D9Du);});
+    }
+  }
   static bool noAllocationLogged=false;
   if(!noAllocationLogged){
     noAllocationLogged=true;

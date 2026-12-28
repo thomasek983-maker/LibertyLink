@@ -354,7 +354,7 @@ void Frame() {
   if (++g_main_frame == 1) WarnF''')
     return s
 def transform_community_frame(source):
-    source=once(source,'#include "llmp_native_net.h"','#include "llmp_native_net.h"\n#include "llmp_community_profile.h"\n#include "llmp_community_frame.h"')
+    source=once(source,'#include "llmp_native_net.h"','#include "llmp_native_net.h"\n#include "llmp_community_profile.h"\n#include "llmp_community_frame.h"\n#include "llmp_community_scene_effect.h"')
     source=once(source,'return on || llmp_native::enabled();','if(llmp_community::requested())return llmp_community::mailbox().admitted();\n  return on || llmp_native::enabled();')
     source=once(source,'void Frame() {','#include "llmp_community_frame.inc"\n\nvoid Frame() {\n  if(llmp_community::requested()){LLMPCommunityFrame();return;}')
     source=once(source,'if (!CallGuest(c, kFindPlayerPed, {})) {','if (!CallGuest(c, kFindPlayerPed, {})) { if(llmp_community::requested()){llmp_community::mailbox().suspend();return;}')
@@ -378,9 +378,9 @@ def patch(repo,commit):
     if (repo/'src/llmp_draw_guard.h').exists() or 'src/crt_math.cpp' not in cm:
         raise ValueError('Unsupported Mac CRT draw-copy adapter layout')
     if 'src/trainer.cpp' not in cm:raise ValueError('Trainer not linked by this upstream build')
-    for name in ['llmp_native_net.h','llmp_entity_pool.h','llmp_traffic_passengers.h','llmp_host_world.h','llmp_host_car.h','llmp_chat.h','llmp_social.h','llmp_menu.h','llmp_zombie.h','llmp_online_menu.h','llmp_minigames.h','llmp_trainer_ui.h','llmp_trainer_policy.h','llmp_native_frame.inc','llmp_community_profile.h','llmp_community_frame.h','llmp_community_frame.inc','llmp_community_mailbox_pump.h']:
+    for name in ['llmp_native_net.h','llmp_entity_pool.h','llmp_traffic_passengers.h','llmp_host_world.h','llmp_host_car.h','llmp_chat.h','llmp_social.h','llmp_menu.h','llmp_zombie.h','llmp_online_menu.h','llmp_minigames.h','llmp_trainer_ui.h','llmp_trainer_policy.h','llmp_native_frame.inc','llmp_community_profile.h','llmp_community_frame.h','llmp_community_frame.inc','llmp_community_mailbox_pump.h','llmp_community_scene_effect.h']:
         if (repo/'src'/name).exists():raise ValueError('Adapter already exists')
-    for name in ['llmp_native_net.h','llmp_entity_pool.h','llmp_traffic_passengers.h','llmp_host_world.h','llmp_host_car.h','llmp_chat.h','llmp_social.h','llmp_menu.h','llmp_zombie.h','llmp_online_menu.h','llmp_minigames.h','llmp_trainer_ui.h','llmp_trainer_policy.h','llmp_native_frame.inc','llmp_community_profile.h','llmp_community_frame.h','llmp_community_frame.inc','llmp_community_mailbox_pump.h']:
+    for name in ['llmp_native_net.h','llmp_entity_pool.h','llmp_traffic_passengers.h','llmp_host_world.h','llmp_host_car.h','llmp_chat.h','llmp_social.h','llmp_menu.h','llmp_zombie.h','llmp_online_menu.h','llmp_minigames.h','llmp_trainer_ui.h','llmp_trainer_policy.h','llmp_native_frame.inc','llmp_community_profile.h','llmp_community_frame.h','llmp_community_frame.inc','llmp_community_mailbox_pump.h','llmp_community_scene_effect.h']:
         (repo/'src'/name).write_text((ADAPTER/name).read_text())
     manifest=repo/'manifest/gtaiv.manifest'
     data=manifest.read_text()
