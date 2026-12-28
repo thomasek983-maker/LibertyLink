@@ -5,18 +5,46 @@ using System.Windows.Forms;
 namespace LibertyLink;
 internal sealed partial class Launcher
 {
+    private void CommunityDashboardStatus(string message)
+    {
+        if(dashboardBridge?.Action=="community")
+            WindowsDashboardBridge.Write(new {menu="community-status",bind="community",port=0,message});
+    }
+    private async Task RunCommunityDashboardAsync(bool cz)
+    {
+        // Only the verified adjacent dashboard sends the already-authenticated
+        // session through its anonymous child stdin. No argv/env/file credential.
+        using var lifetime=new CancellationTokenSource();
+        using var input=Console.OpenStandardInput();
+        var secret=new byte[43];
+        try {
+            await input.ReadExactlyAsync(secret).AsTask().WaitAsync(TimeSpan.FromSeconds(40));
+            string token=System.Text.Encoding.ASCII.GetString(secret);
+            if(!token.All(c=>char.IsAsciiLetterOrDigit(c)||c is '-' or '_') ||
+               CommunityOrigin()?.AbsoluteUri!="https://144.24.204.196/")throw new IOException("Official Community sign-in required.");
+            communityEndpoint=CommunityOrigin();communitySession=token;
+            _=Task.Run(async ()=>{
+                try {await input.ReadAsync(new byte[1]);}catch(IOException){}catch(ObjectDisposedException){}
+                try {lifetime.Cancel();}catch(ObjectDisposedException){}
+            });
+            UpdateGameRunning();
+            using var status=new Label();
+            await RunOfficialCommunityPreviewAsync(cz,status,lifetime.Token);
+        } catch(Exception e) {CommunityDashboardStatus("Community: "+e.Message);}
+        finally {Array.Clear(secret);communitySession=null;communityEndpoint=null;DashboardBridgeExitCode=0;}
+    }
     // Deliberately separate from normal LAN Play and from the future isolated
     // full gameplay mode. This is a user-run draw-only preview: no remote
     // entity creation, saves, world changes, trainer, jobs or rewards by mod.
-    private async Task RunOfficialCommunityPreviewAsync(bool cz, Label message)
+    private async Task RunOfficialCommunityPreviewAsync(bool cz, Label message, CancellationToken dashboardLifetime=default)
     {
-        if(working||GameActive||closing||communitySession==null)return;
+        if(working||GameActive||closing||communitySession==null){CommunityDashboardStatus("Community launch unavailable.");return;}
         var warning=cz
           ? "Experimentální Community: ve skutečné GTA uvidíš polohy ostatních připojených hráčů jako značky. NPC, auta, postavy a joby ještě nejsou synchronizované. Hra používá tvoje normální savy a sama je může měnit nebo synchronizovat. LibertyLink před startem vytvoří zálohu. Vypni cloudové savy/autosave ručně. Chceš pokračovat?"
           : "Experimental Community: real GTA shows connected players as markers. NPCs, vehicles, physical avatars and jobs are not synchronized yet. GTA uses your ordinary saves and may change or sync them. LibertyLink creates a backup before launch. Disable cloud saves/autosave manually. Continue?";
-        if(MessageBox.Show(this,warning,"LibertyLink Community beta",MessageBoxButtons.YesNo,MessageBoxIcon.Warning,MessageBoxDefaultButton.Button2)!=DialogResult.Yes)return;
+        if(dashboardBridge is null && MessageBox.Show(this,warning,"LibertyLink Community beta",MessageBoxButtons.YesNo,MessageBoxIcon.Warning,MessageBoxDefaultButton.Button2)!=DialogResult.Yes)return;
         SetWorking(true,true);
-        launchCts?.Dispose();launchCts=new CancellationTokenSource();
+        launchCts?.Dispose();launchCts=CancellationTokenSource.CreateLinkedTokenSource(dashboardLifetime);
         var ct=launchCts.Token;
         FileStream? exclusive=null;
         string? config=null,parked=null;
@@ -66,15 +94,18 @@ internal sealed partial class Launcher
             started=true;launchPendingUntil=Environment.TickCount64+180000;
             message.Text=cz?"Spusť volnou hru pěšky. Čekám na připojení GTA…":"Enter on-foot free roam. Waiting for GTA connection…";
             Append("Community preview started; no LAN fallback. Wait for 120 stable on-foot game frames.");
+            CommunityDashboardStatus(cz?"Spusť volnou hru pěšky. Čekám na GTA.":"Enter on-foot free roam. Waiting for GTA.");
             await pipe.RunOfficialPreviewAsync(expectedGame,expectedHash,earliest,()=>{
                 if(!IsDisposed&&IsHandleCreated)BeginInvoke(new Action(()=>{
                     if(!message.IsDisposed)message.Text=cz?"Připojeno: Community beta":"Connected: Community beta";
                     Append("Actual GTA process admitted to official Community beta.");
+                    CommunityDashboardStatus(cz?"Připojeno: Community beta.":"Connected: Community beta.");
                 }));
             },ct);
             if(!message.IsDisposed)message.Text=cz?"Community odpojeno.":"Community disconnected.";
-        } catch(OperationCanceledException){Append("Community preview cancelled.");}
-          catch(Exception e){if(!message.IsDisposed)message.Text=cz?"Community se nepřipojila: "+e.Message:"Community connection failed: "+e.Message;Append("Community preview: "+e.Message);}
+            CommunityDashboardStatus("Community disconnected.");
+        } catch(OperationCanceledException){Append("Community preview cancelled.");CommunityDashboardStatus("Community preview cancelled.");}
+          catch(Exception e){if(!message.IsDisposed)message.Text=cz?"Community se nepřipojila: "+e.Message:"Community connection failed: "+e.Message;Append("Community preview: "+e.Message);CommunityDashboardStatus("Community: "+e.Message);}
         finally{
             // Restore only the exact moved launcher file after game exit,
             // never overwrite a new file. If the launcher is closed first,

@@ -16,6 +16,8 @@ internal static class WindowsDashboardBridge
     {
         if(args.Length==2&&args[0] is "--tauri-lan-install" or "--tauri-lan-status")
             return new(args[0]=="--tauri-lan-status"?"status":"install",LocalPath(args[1]));
+        if(args.Length==4&&args[0]=="--tauri-community-preview"&&args[2] is ("en" or "cs")&&args[3]=="confirmed")
+            return new("community",LocalPath(args[1]),Language:args[2]);
         // The optional eighth word is the only accepted extension of the v2 command.
         bool shared=args.Length==8&&args[7]=="shared-world-test";
         if((args.Length!=7&&!shared)||args[0]!="--tauri-lan-play")throw new ArgumentException("Unsupported dashboard request.");

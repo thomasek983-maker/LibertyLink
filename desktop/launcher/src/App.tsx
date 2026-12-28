@@ -233,7 +233,7 @@ function App() {
           const status=await invoke<NativeLanStatus>("poll_lan_bridge");
           if(disposed)return;
           setNativeGameActive(status.active);
-          for(const message of status.messages)log(message);
+          for(const message of status.messages){log(message);if(message.startsWith("Community") || message.startsWith("Připojeno") || message.startsWith("Spusť"))notify(message);}
           current=status.server;
         } else current=await invoke<ServerStatus>("server_status");
         if(!disposed&&serial===relayGeneration.current){setServerStatus(current);setServerStatusKnown(true);}
@@ -334,6 +334,16 @@ function App() {
     moduleReady && !selectionStale && !!settings.gamePath.trim() && trustedLanAddress(settings.host) && validLanNickname(settings.nickname) &&
     Number.isInteger(settings.port) && settings.port >= 1024 && settings.port <= 65535 && settings.port!==27891 &&
     interfaces.some(item => trustedLanAddress(item.ip) && (!settings.bindIp || settings.bindIp === item.ip));
+  async function launchCommunityPreview() {
+    if (!nativeLanReady || nativeGameActive || busy || !settings.gamePath.trim()) return;
+    if (!window.confirm(tr("Experimental Community: on-foot player markers only. GTA can modify or cloud-sync ordinary saves. LibertyLink creates a backup, not isolation. Disable autosave and cloud saves manually; close Steam and Rockstar Launcher before continuing. Continue?", "Experimentální Community: pouze značky hráčů pěšky. GTA může měnit nebo synchronizovat běžné savy. LibertyLink vytvoří zálohu, ne izolaci. Ručně vypni autosave a cloudové savy; zavři Steam a Rockstar Launcher. Pokračovat?"))) return;
+    setBusy("launch");
+    try {
+      const result=await invoke<string>("community_preview_join",{gamePath:settings.gamePath,language:settings.language,confirmed:true});
+      setNativeGameActive(true);log(result);notify(result);
+    } catch(error){log("Community: "+String(error));notify(String(error));}
+    finally {setBusy("");}
+  }
   async function launchLan() {
     if (!canLaunchLan) return;
     setBusy("launch");
@@ -487,7 +497,7 @@ function App() {
                   </div>
                   <div className="official-server-actions">
                     <button className="button button-secondary" onClick={() => setPage("community")}>{tr("Account & details","Účet a detaily")}</button>
-                    <button className="button button-primary" disabled title={tr("Verified isolated Community gameplay is required.","Je nutné ověřit oddělené komunitní hraní.")}><LockKeyhole size={15}/>{tr("COMMUNITY LOCKED","KOMUNITA UZAMČENA")}</button>
+                    <button className="button button-primary" disabled={!nativeLanReady} onClick={() => setPage("community")}><Play size={15}/>{nativeLanReady?tr("COMMUNITY BETA","COMMUNITY BETA"):tr("COMMUNITY LOCKED","KOMUNITA UZAMČENA")}</button>
                   </div>
                 </div>
                 <p className="server-browser-note" role="status">{official?.joinable ? tr("Directory reports gameplay available; this client does not yet support safe Community entry.","Adresář hlásí dostupnou hru, ale tento klient zatím neumí bezpečné komunitní připojení.") : official?.reason || tr("Community gameplay is not available in this client.","Komunitní hraní zatím není v tomto klientu dostupné.")}</p>
@@ -527,7 +537,7 @@ function App() {
               </div>
             </section>}
 
-            {page === "community" && <><button className="button button-secondary detail-back" onClick={() => setPage("servers")}><ChevronRight size={14} className="back-icon"/>{tr("Back to servers","Zpět na servery")}</button><CommunityPage language={settings.language} /></>}
+            {page === "community" && <><button className="button button-secondary detail-back" onClick={() => setPage("servers")}><ChevronRight size={14} className="back-icon"/>{tr("Back to servers","Zpět na servery")}</button><CommunityPage language={settings.language} previewReady={nativeLanReady && !nativeGameActive && !busy && !!settings.gamePath.trim()} onJoin={nativeLanReady ? () => void launchCommunityPreview() : undefined} /></>}
 
             {page === "players" && <Panel>
               <PanelTitle title={tr("SESSION ROSTER","SEZNAM HRÁČŮ")} detail={tr("LIVE PLAYERS FROM YOUR ACTIVE SESSION","HRÁČI AKTUÁLNÍ RELACE")} />

@@ -439,6 +439,12 @@ internal sealed partial class Launcher:Form {
             // Validate packaged resources before touching the requested game.
             WindowsDashboardBridge.VerifyPayloadManifest(payload);
             game.Text=command.GameFolder;host.Text=command.Host;port.Text=command.Port.ToString();
+            if(command.Action=="community"){
+                gamePathTimer.Stop();
+                Environment.SetEnvironmentVariable("LLMP_UI_LANGUAGE",command.Language);
+                await RunCommunityDashboardAsync(command.Language=="cs");
+                Close();return;
+            }
             nickname.Text=command.Nickname;
             gamePathTimer.Stop();
             Environment.SetEnvironmentVariable("LLMP_UI_LANGUAGE",command.Language);

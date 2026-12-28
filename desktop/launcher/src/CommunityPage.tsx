@@ -39,7 +39,7 @@ const strings = {
   },
 };
 
-export function CommunityPage({ language }: { language: string }) {
+export function CommunityPage({ language, previewReady, onJoin }: { language: string; previewReady?: boolean; onJoin?: () => void }) {
   const t = language === "cs" ? strings.cs : strings.en;
   const [state, setState] = useState<DirectoryState>({ kind: "loading" });
   const [selected, setSelected] = useState(false);
@@ -80,7 +80,7 @@ export function CommunityPage({ language }: { language: string }) {
       {state.kind === "ready" && <><Wifi size={18} className="good-text" /><div><strong>{t.verified}</strong><small>{t.lastChecked}: {new Date(state.checkedAt).toLocaleTimeString(language === "cs" ? "cs-CZ" : "en-US")}</small></div></>}
     </div>
 
-    <CommunityAccountPanel language={language} directory={state} />
+    <CommunityAccountPanel language={language} directory={state} previewReady={previewReady} onJoin={onJoin} />
     {server && state.kind === "ready" && <>
       <div className="community-layout">
         <div className="panel community-world">
@@ -108,7 +108,7 @@ export function CommunityPage({ language }: { language: string }) {
           <div className="panel-title"><div><h3>{t.policy}</h3><span>COMMUNITY ONLY</span></div><ShieldCheck size={21} className="good-text" /></div>
           <div className="community-rules">{policy.map(rule => <div key={rule}><Check size={16} />{rule}</div>)}</div>
           <button type="button" className="button button-primary community-play" disabled={!communityLaunchAvailable}><LockKeyhole size={16} /> {t.play}</button>
-          <p className="community-safe-copy">{t.blocked}</p>
+          <p className="community-safe-copy">{onJoin ? (language==="cs"?"Beta: přihlaste se výše pro zkušební připojení. Plné hraní zůstává uzamčeno.":"Beta: sign in above for experimental entry. Full gameplay remains locked.") : t.blocked}</p>
         </div>
       </div>
 

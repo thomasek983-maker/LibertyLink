@@ -37,7 +37,7 @@ const success: Partial<Record<Action, [string, string]>> = {
   password: ["Password changed. All sessions were signed out.", "Heslo změněno. Všechny relace byly odhlášeny."],
 };
 
-export function CommunityAccountPanel({ language, directory }: { language: string; directory: DirectoryState }) {
+export function CommunityAccountPanel({ language, directory, previewReady, onJoin }: { language: string; directory: DirectoryState; previewReady?: boolean; onJoin?: () => void }) {
   const cz = language === "cs";
   const tr = (en: string, cs: string) => cz ? cs : en;
   const [view, setView] = useState<View>({ kind: "loading" });
@@ -136,6 +136,10 @@ export function CommunityAccountPanel({ language, directory }: { language: strin
     </form>}
     {view.kind === "signedIn" && <>
       <div className="community-account-identity"><ShieldCheck size={21} className="good-text"/><div><strong>{view.account.username}</strong><span>{verified ? tr("Account verified at the last account check", "Účet ověřen při poslední kontrole účtu") : tr("Last verified account; service status unknown", "Naposledy ověřený účet; stav služby je neznámý")}</span></div><span className="status-tag tag-good">{tr("SIGNED IN", "PŘIHLÁŠENO")}</span></div>
+      {onJoin && <div className="community-account-actions">
+        <button type="button" className="button button-primary" disabled={!previewReady || !verified || busy !== null} onClick={onJoin}>{tr("JOIN COMMUNITY BETA","PŘIPOJIT COMMUNITY BETA")}</button>
+        <p className="community-account-note">{tr("Experimental on-foot position markers only. Not full shared-world gameplay.","Experimentální značky poloh hráčů pěšky. Zatím ne celý sdílený svět.")}</p>
+      </div>}
       <div className="community-account-preference">
         <label>{tr("Preferred activity (not a game launch)", "Preferovaná aktivita (nespouští hru)")}<select value={preferred} disabled={busy !== null || !verified} onChange={e => setPreferred(e.target.value as PreferredMode)}>
           {preferences.map(mode => <option key={mode} value={mode}>{modeNames[mode]}</option>)}

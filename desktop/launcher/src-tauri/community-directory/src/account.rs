@@ -193,6 +193,15 @@ pub struct AccountClient {
     session: Option<Session>,
 }
 impl AccountClient {
+    pub fn write_official_preview_session(&mut self, writer: &mut impl std::io::Write) -> Result<(), AccountError> {
+        self.required_session()?;
+        let endpoint=self.endpoint.as_ref().map_err(|e|AccountError::directory(e))?;
+        if endpoint.origin.as_str()!="https://144.24.204.196/" {return Err(AccountError::InvalidConfiguration);}
+        self.me()?;
+        let session=self.session.as_ref().ok_or(AccountError::NotSignedIn)?;
+        writer.write_all(session.token.as_bytes()).map_err(|_|AccountError::OperationFailed)?;
+        writer.flush().map_err(|_|AccountError::OperationFailed)
+    }
     pub fn configured() -> Self { Self { endpoint: Endpoint::configured(), session: None } }
     pub fn directory(&self) -> Result<Directory, &'static str> {
         self.endpoint.as_ref().map_err(|e| *e)?.directory()

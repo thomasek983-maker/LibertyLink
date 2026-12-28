@@ -139,7 +139,7 @@ struct ConnectionResult { endpoint: String, pid: u32, platform: String, message:
 struct NativeLanResult { ok: bool, message: String }
 
 #[derive(Deserialize)]
-struct NativeMenuEvent { menu: String, bind: String, port: u16 }
+struct NativeMenuEvent { menu: String, bind: String, port: u16, #[serde(default)] message: String }
 
 struct NativeLanSession {
     child: Child,
@@ -685,16 +685,18 @@ async fn poll_lan_bridge(app:AppHandle) -> Result<NativeLanStatus,String> {
     let state=app.state::<AppState>();
     let (active,events)={
         let mut slot=state.native_lan.lock().map_err(|e|e.to_string())?;
-        let active=native_lan_active(&mut slot)?;
         let events=slot.as_ref().map(|session|session.events.try_iter()
             .filter(|e|e.bind==session.bind && e.port==session.port)
             .take(16).collect::<Vec<_>>()).unwrap_or_default();
+        let active=native_lan_active(&mut slot)?;
         (active,events)
     };
     let mut messages:Vec<String>=Vec::new();
     #[cfg(windows)]
     for event in events {
-        if event.menu=="host" {
+        if event.menu=="community-status" && event.bind=="community" && event.port==0 {
+            messages.push(event.message);
+        } else if event.menu=="host" {
             let mut rules=state.settings.lock().map_err(|e|e.to_string())?.server_rules.clone();
             rules.public=false;
             let name=rules.server_name.clone();
@@ -754,18 +756,57 @@ async fn community_account_preference(state: State<'_, CommunityState>, preferre
     account_task(state, move |client| client.set_preference(preferred_mode)).await
 }
 #[tauri::command]
-async fn community_account_logout(state: State<'_, CommunityState>) -> Result<AccountView, String> {
+async fn community_account_logout(app:AppHandle,state: State<'_, CommunityState>) -> Result<AccountView, String> {
+    close_preview_session(&app);
     account_task(state, AccountClient::logout).await
 }
 #[tauri::command]
-async fn community_account_logout_all(state: State<'_, CommunityState>) -> Result<AccountView, String> {
+async fn community_account_logout_all(app:AppHandle,state: State<'_, CommunityState>) -> Result<AccountView, String> {
+    close_preview_session(&app);
     account_task(state, AccountClient::logout_all).await
 }
 #[tauri::command]
-async fn community_account_password(state: State<'_, CommunityState>, current_password: String, new_password: String) -> Result<AccountView, String> {
+async fn community_account_password(app:AppHandle,state: State<'_, CommunityState>, current_password: String, new_password: String) -> Result<AccountView, String> {
+    close_preview_session(&app);
     account_task(state, move |client| client.change_password(current_password, new_password)).await
 }
 
+fn close_preview_session(app:&AppHandle){
+    let state=app.state::<AppState>();
+    if let Ok(mut slot)=state.native_lan.lock(){
+        if let Some(session)=slot.as_mut(){if session.bind=="community" {drop(session.child.stdin.take());}}
+    };
+}
+// Separate preview admission; never routes to LAN, never returns a credential.
+#[tauri::command]
+async fn community_preview_join(app:AppHandle, game_path:String, language:String, confirmed:bool) -> Result<String,String> {
+    #[cfg(windows)] {
+        tauri::async_runtime::spawn_blocking(move || {
+            if !confirmed || !["cs","en"].contains(&language.as_str()) || game_path.trim().is_empty(){return Err("Choose GTA IV and confirm the preview warning.".into());}
+            let state=app.state::<AppState>();
+            let mut slot=state.native_lan.lock().map_err(|_|"Native launcher busy.")?;
+            if native_lan_active(&mut slot)? {return Err("GTA IV is active or starting.".into());}
+            let path=native_lan_path()?;
+            let account_state=app.state::<CommunityState>();
+            let mut account=account_state.0.lock().map_err(|_|"Community account unavailable.")?;
+            let mut child=Command::new(path).args(["--tauri-community-preview",&game_path,&language,"confirmed"])
+                .stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::null()).spawn().map_err(|_|"Native preview could not start.")?;
+            let result=account.write_official_preview_session(child.stdin.as_mut().ok_or("Native session pipe missing.")?);
+            if let Err(e)=result { drop(child.stdin.take()); let _=child.wait();return Err(e.code().to_string()); }
+            let stdout=child.stdout.take().ok_or("Native result pipe missing.")?;
+            let (sender,events)=mpsc::sync_channel(16);
+            std::thread::spawn(move || {
+                for line in BufReader::new(stdout).lines().map_while(Result::ok) {
+                    if line.len()>4096 {continue;}
+                    if let Ok(event)=serde_json::from_str::<NativeMenuEvent>(&line) {let _=sender.try_send(event);}
+                }
+            });
+            *slot=Some(NativeLanSession{child,events,bind:"community".into(),port:0});
+            Ok("Community beta: preparing GTA IV. Keep this launcher open.".into())
+        }).await.map_err(|_|"Native preview task failed.".to_string())?
+    }
+    #[cfg(not(windows))] {let _=(app,game_path,language,confirmed);Err("Windows preview only.".into())}
+}
 fn main() {
     tauri::Builder::default()
         .manage(AppState::default())
@@ -777,7 +818,7 @@ fn main() {
             community_account_me, community_account_login, community_account_register,
             community_account_preference, community_account_logout, community_account_logout_all,
             community_account_password,
-            lan_bridge_available, lan_install, lan_play, poll_lan_bridge
+            lan_bridge_available, lan_install, lan_play, poll_lan_bridge, community_preview_join
         ])
         .run(tauri::generate_context!())
         .expect("error while running LibertyLink");
