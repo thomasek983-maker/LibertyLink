@@ -17,8 +17,9 @@ struct FrameInput {
     bool world_ready=false;
     bool free_roam=false;
     Pose position{};
+    bool read_only_preview=false;
     bool safe() const noexcept {
-        return profile_verified && main_script && world_ready && free_roam && position.valid();
+        return (profile_verified || read_only_preview) && main_script && world_ready && free_roam && position.valid();
     }
 };
 
@@ -130,6 +131,7 @@ private:
     std::thread worker_;
     std::atomic<State> state_{State::New};
     std::atomic<bool> generation_wire_{false};
+    std::atomic<bool> read_only_preview_{false};
 public:
     FrameBridge()=default;
     FrameBridge(const FrameBridge&)=delete;
@@ -140,16 +142,17 @@ public:
     bool legacy_live()const noexcept{return state()==State::Live&&!generation_wire_.load(std::memory_order_acquire);}
     bool terminal()const noexcept{const auto current=state();return current==State::Closed||current==State::Stopping;}
     // No implicit fallback, auto-reconnect or second start.
-    bool start(std::wstring name,DWORD launcher_pid,bool verified_profile,bool generation_wire=false,bool scene_fixture=false) {
-        if(!verified_profile||(scene_fixture&&!generation_wire)||!stop_||WaitForSingleObject(stop_,0)!=WAIT_TIMEOUT||!valid_pipe_name(name)||!launcher_pid)return false;
+    bool start(std::wstring name,DWORD launcher_pid,bool verified_profile,bool generation_wire=false,bool scene_fixture=false,bool read_only_preview=false) {
+        if((!verified_profile&&!read_only_preview)||(read_only_preview&&(verified_profile||!generation_wire||!scene_fixture))||(scene_fixture&&!generation_wire)||!stop_||WaitForSingleObject(stop_,0)!=WAIT_TIMEOUT||!valid_pipe_name(name)||!launcher_pid)return false;
         State expected=State::New;
         if(!state_.compare_exchange_strong(expected,State::Starting))return false;
         generation_wire_.store(generation_wire,std::memory_order_release);
+        read_only_preview_.store(read_only_preview,std::memory_order_release);
         try {
-            worker_=std::thread([this,name=std::move(name),launcher_pid,generation_wire,scene_fixture]{
+            worker_=std::thread([this,name=std::move(name),launcher_pid,generation_wire,scene_fixture,read_only_preview]{
                 PipeClient pipe(stop_);
                 State starting=State::Starting;
-                if(pipe.connect(name,launcher_pid,generation_wire,false,scene_fixture)&&state_.compare_exchange_strong(starting,State::Live)){
+                if(pipe.connect(name,launcher_pid,generation_wire,false,scene_fixture,read_only_preview)&&state_.compare_exchange_strong(starting,State::Live)){
                     auto last=FrameMailbox::Clock::now();
                     FrameMailbox::Moment lastScene{};
                     while(WaitForSingleObject(stop_,25)==WAIT_TIMEOUT){
@@ -189,7 +192,7 @@ public:
     }
     bool offer(const FrameInput& frame,FrameMailbox::Moment now=FrameMailbox::Clock::now()) noexcept {
         if(state()!=State::Live)return false;
-        if(!frame.safe()){request_stop();return false;}
+        if(!frame.safe()||frame.read_only_preview!=read_only_preview_.load()){request_stop();return false;}
         return mailbox_.offer(frame,now);
     }
     bool try_snapshot(Snapshot& output,FrameMailbox::Moment* observed=nullptr,FrameMailbox::Moment now=FrameMailbox::Clock::now()) noexcept {

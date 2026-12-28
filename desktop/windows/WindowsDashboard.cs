@@ -681,7 +681,7 @@ internal sealed partial class Launcher
 
         var origin = CommunityOrigin();
         var community = Card(multiplayer, cz ? "ÚČET LIBERTYLINK" : "LIBERTYLINK ACCOUNT",
-            origin?.Authority ?? (cz ? "Komunitní služba není nastavena." : "Community service is not configured."), 298);
+            origin?.Authority ?? (cz ? "Komunitní služba není nastavena." : "Community service is not configured."), 345);
         communitySession = null;
         communityEndpoint = origin;
         var user = new TextBox { MaxLength = 24 };
@@ -713,12 +713,16 @@ internal sealed partial class Launcher
         actions.Controls.Add(profileControls);
         Add(community, actions, 44);
         Add(community, message, 30);
+        var joinPreview = MakeButton(cz ? "Připojit Community beta (značky)" : "Join Community beta (markers)",
+            () => _ = RunOfficialCommunityPreviewAsync(cz,message), width: 290);
+        Add(community, Row(joinPreview), 42);
         void SyncCommunity()
         {
             community.Enabled = origin != null;
             authControls.Visible = password.Visible = communitySession == null;
             profileControls.Visible = communitySession != null;
             user.ReadOnly = communitySession != null;
+            joinPreview.Enabled = directoryVerified && communitySession!=null && origin?.AbsoluteUri=="https://144.24.204.196/";
             login.Enabled = directoryVerified;
             register.Enabled = directoryVerified && registrationOpen;
         }

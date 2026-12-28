@@ -62,6 +62,7 @@ internal sealed partial class CommunityTransport : IAsyncDisposable
     private int? port;
     private volatile ConnectionState state;
     internal ConnectionState State => state;
+    internal bool IsOfficialBeta => officialBeta;
     internal bool SupportsSharedDomainFixture => sharedGeneration && generationWire && !domainOnly && !stageSceneClock;
     internal bool SupportsScenePipeFixture => stageSceneClock && sharedGeneration && generationWire && !domainOnly;
 

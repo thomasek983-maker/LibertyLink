@@ -203,10 +203,11 @@ public:
     void close() noexcept {
         if(pipe_!=INVALID_HANDLE_VALUE) {CloseHandle(pipe_);pipe_=INVALID_HANDLE_VALUE;}
     }
-    bool connect(std::wstring_view name,DWORD launcherPid,bool generation_wire=false,bool domain_fixture=false,bool scene_fixture=false) {
+    bool connect(std::wstring_view name,DWORD launcherPid,bool generation_wire=false,bool domain_fixture=false,bool scene_fixture=false,bool official_preview=false) {
         close();self_={};generation_wire_=generation_wire;domain_fixture_=domain_fixture;
         scene_fixture_=scene_fixture;scene_.reset();
         if(scene_fixture_&&(!generation_wire_||domain_fixture_))return false;
+        if(official_preview&&(!generation_wire_||!scene_fixture_||domain_fixture_))return false;
         if(domain_fixture_&&!generation_wire_)return false;
 #ifndef LLCT1_NATIVE_DOMAIN_FIXTURE
         if(domain_fixture_)return false; // never admit CID2 in the production adapter
@@ -220,7 +221,7 @@ public:
         ULONG pid=0;
         std::array<std::uint8_t,4> tag{};
         if(!GetNamedPipeServerProcessId(pipe_,&pid)||pid!=launcherPid||
-            !exact(tag.data(),DWORD(tag.size()),false,GetTickCount64()+3000)||
+            !exact(tag.data(),DWORD(tag.size()),false,GetTickCount64()+(official_preview?35000:3000))||
             tag!=(scene_fixture_?std::array<std::uint8_t,4>{'C','W','S','2'}:std::array<std::uint8_t,4>{'C','I',static_cast<std::uint8_t>(domain_fixture?'D':'P'),static_cast<std::uint8_t>(generation_wire?'2':'1')})) {close();return false;}
         if(generation_wire_){
             std::array<std::uint8_t,24> key{};

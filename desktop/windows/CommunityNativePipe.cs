@@ -18,14 +18,19 @@ internal sealed class CommunityNativePipe : IAsyncDisposable
     private int started;
     private readonly bool domainFixture;
     private readonly bool sceneFixture;
+    private readonly bool officialPreview;
     internal string Name { get; }
     internal const string Prefix = "llct1-";
 
-    internal CommunityNativePipe(CommunityTransport connected, bool domainFixture = false, bool sceneFixture = false)
+    internal CommunityNativePipe(CommunityTransport connected, bool domainFixture = false, bool sceneFixture = false, bool officialPreview = false)
     {
         if (!OperatingSystem.IsWindows()) throw new PlatformNotSupportedException("Windows native pipe only");
-        if (connected.State != CommunityTransport.ConnectionState.Connected)
-            throw new InvalidOperationException("Authenticated Community connection required");
+        if (officialPreview) {
+            if (!connected.IsOfficialBeta || connected.State != CommunityTransport.ConnectionState.New || !sceneFixture || domainFixture)
+                throw new InvalidOperationException("Official preview requires a fresh account-bound transport");
+        } else if (connected.IsOfficialBeta || connected.State != CommunityTransport.ConnectionState.Connected)
+            throw new InvalidOperationException("Authenticated Community fixture connection required");
+        this.officialPreview=officialPreview;
         if (domainFixture && !connected.SupportsSharedDomainFixture)
             throw new InvalidOperationException("Shared domain fixture required");
         if (sceneFixture && (domainFixture || !connected.SupportsScenePipeFixture))
@@ -51,6 +56,7 @@ internal sealed class CommunityNativePipe : IAsyncDisposable
     internal async Task RunFixtureAsync(Process expectedChild, CancellationToken cancellationToken = default)
     {
         ArgumentNullException.ThrowIfNull(expectedChild);
+        if (officialPreview) throw new InvalidOperationException("Use the official game handoff");
         if (Interlocked.Exchange(ref started, 1) != 0) throw new InvalidOperationException("Pipe already used");
         try
         {
@@ -83,6 +89,51 @@ internal sealed class CommunityNativePipe : IAsyncDisposable
         {
             pipe.Dispose();
             // The game child exiting or a malformed IPC frame ends the session; no LAN fallback.
+            await transport.LeaveAsync().ConfigureAwait(false);
+        }
+    }
+
+    // Official launcher starts its selected game through PlayGTAIV.exe.
+    // The random pipe name is inherited only by that launch. Accept the OS
+    // connecting PID only after exact executable path/hash, process creation
+    // window and interactive session checks. The account stays in the launcher.
+    internal async Task RunOfficialPreviewAsync(string expectedGame, string expectedHash, DateTime earliestUtc,
+        Action connected, CancellationToken ct)
+    {
+        if (!officialPreview || Interlocked.Exchange(ref started,1)!=0)
+            throw new InvalidOperationException("Official preview pipe already used or unavailable");
+        try {
+            using var wait=CancellationTokenSource.CreateLinkedTokenSource(ct);
+            wait.CancelAfter(TimeSpan.FromMinutes(3));
+            await pipe.WaitForConnectionAsync(wait.Token).ConfigureAwait(false);
+            if(!GetNamedPipeClientProcessId(pipe.SafePipeHandle,out uint pid) || pid==0 ||
+               !GetNamedPipeClientSessionId(pipe.SafePipeHandle,out uint sid))
+                throw new UnauthorizedAccessException("GTA IV did not provide its process identity");
+            using var current=Process.GetCurrentProcess();
+            using var game=Process.GetProcessById(checked((int)pid));
+            _=game.SafeHandle;
+            if(game.HasExited || sid!=(uint)current.SessionId || game.SessionId!=current.SessionId ||
+               game.StartTime.ToUniversalTime()<earliestUtc ||
+               !string.Equals(Path.GetFullPath(game.MainModule?.FileName??""),Path.GetFullPath(expectedGame),StringComparison.OrdinalIgnoreCase) ||
+               GameInstall.Hash(expectedGame)!=expectedHash)
+                throw new UnauthorizedAccessException("Unexpected Community game process");
+            // Admit only after the actual game has loaded into a stable
+            // free-roam frame; no server slot is reserved during startup.
+            using var join=CancellationTokenSource.CreateLinkedTokenSource(ct);
+            join.CancelAfter(TimeSpan.FromSeconds(30));
+            await transport.JoinOfficialBetaAsync(join.Token).ConfigureAwait(false);
+            var admission=await transport.ClaimPipeFixtureAsync(join.Token).ConfigureAwait(false);
+            if(game.HasExited||!GetNamedPipeClientProcessId(pipe.SafePipeHandle,out uint again)||again!=pid)
+                throw new UnauthorizedAccessException("Game handoff changed during admission");
+            await pipe.WriteAsync(CommunityNativeDomain.Greeting(admission,false,true).AsMemory(),join.Token).ConfigureAwait(false);
+            connected();
+            while(!game.HasExited) {
+                using var frame=CancellationTokenSource.CreateLinkedTokenSource(ct);
+                frame.CancelAfter(TimeSpan.FromSeconds(15));
+                if(!await CommunityNativeDomain.ExchangeFrameAsync(pipe,transport,admission,false,frame.Token,true).ConfigureAwait(false))break;
+            }
+        }finally{
+            pipe.Dispose();
             await transport.LeaveAsync().ConfigureAwait(false);
         }
     }

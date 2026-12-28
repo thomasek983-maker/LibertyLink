@@ -740,7 +740,97 @@ template<class StageBridge>
 // Generation-keyed Community remote presentation. This is separate from all
 // LAN/trainer/story state; the trusted profile coordinator still controls worker
 // creation and no legacy (CIP1) snapshot can create an entity.
+// Public preview is a real account-backed game connection, but deliberately
+// draw-only. It does not claim save/profile isolation or allocate game
+// entities. The launcher explicitly warns the player that GTA itself can
+// change their normal saved game and creates a snapshot before starting.
+static void LLMPCommunityPublicPreviewTick(){
+  using llct1::FrameBridge;using Clock=llct1::FrameMailbox::Clock;
+  static FrameBridge* bridge=nullptr;
+  static bool attempted=false;
+  static unsigned stable=0;
+  static std::optional<llct1::LocalScene> previous;
+  static Clock::time_point last{};
+  const auto now=Clock::now();
+  auto local=LLMPCommunityReadOnFoot();
+  const bool coherent=local&&local->valid()&&(!previous||*previous==local->scene)&&
+    (last==Clock::time_point{}||(now>last&&now-last<=std::chrono::milliseconds(250)));
+  if(!coherent){stable=0;previous.reset();last=now;if(bridge)bridge->request_stop();return;}
+  previous=local->scene;last=now;
+  if(stable<120)++stable;
+  if(stable<120)return;
+  // Same pinned HUD/projector natives already used by the LAN nameplates.
+  for(uint32_t h:{0x3B2526E3u,0x75363BB5u,0x15585A65u,0x02C069E5u,0x19C967B5u,
+      0x58F5023Fu,0x661B239Au,0x768F5140u,0x52CE650Bu,0x204A6AA4u,0x049D23F9u,
+      0x748B78B6u,0x2D7A725Du,0x25271044u,0x287A49A5u}){
+      if(!n::handler(h)){if(bridge)bridge->request_stop();return;}
+  }
+  if(!attempted){
+    attempted=true;
+    const char* pipe=std::getenv("LLCT1_PIPE");
+    const char* pidtext=std::getenv("LLCT1_LAUNCHER_PID");
+    if(pipe&&pidtext){
+      std::string name(pipe),pid(pidtext);
+      if(name.size()==38&&pid.size()<=10&&!pid.empty()&&
+         std::all_of(pid.begin(),pid.end(),[](char c){return c>='0'&&c<='9';})){
+        unsigned long parsed=0;try{parsed=std::stoul(pid);}catch(...){}
+        if(parsed>0&&parsed<=0xffffffffu){
+          // A distinct explicit preview flag; no profile proof is fabricated.
+          // Process-lifetime worker, never joined under the game frame lock.
+          bridge=new FrameBridge;
+          if(!bridge->start(std::wstring(name.begin(),name.end()),DWORD(parsed),false,true,true,true))
+            bridge->request_stop();
+        }
+      }
+    }
+  }
+  static std::array<std::array<std::array<char,96>,5>,2> text{};
+  static size_t bank=0;bank^=1;size_t line=0;
+  n::invoke(0x768F5140,false);n::invoke(0x52CE650B,false);n::invoke(0x204A6AA4,false);
+  n::invoke(0x049D23F9,false);n::invoke(0x748B78B6,false);n::invoke(0x2D7A725D,0,0,0,0,255);
+  auto label=[&](float x,float y,const char* value,unsigned r,unsigned g,unsigned b){
+    if(line>=text[bank].size())return;
+    auto& dest=text[bank][line++];std::snprintf(dest.data(),dest.size(),"%s",value);
+    n::invoke(0x75363BB5,0);n::invoke(0x15585A65,1);n::invoke(0x02C069E5,.19f,.28f);
+    n::invoke(0x19C967B5,r,g,b,255);n::invoke(0x58F5023F,1,0,0,0,200);
+    n::invoke(0x661B239A,x,y,"STRING",dest.data());
+  };
+  if(!bridge||bridge->terminal()){
+    label(.025f,.075f,"COMMUNITY BETA - disconnected",242,105,100);return;
+  }
+  if(!bridge->generation_live()){
+    label(.025f,.075f,"COMMUNITY BETA - connecting",255,195,70);return;
+  }
+  (void)bridge->offer(llct1::FrameInput{false,true,true,true,local->position,true},now);
+  llct1::Snapshot snap{};llct1::FrameMailbox::Moment at{};
+  const bool got=bridge->try_snapshot(snap,&at,now)&&snap.self.valid();
+  char status[96]{};llct1::SceneView world{};
+  if(bridge->try_scene(world,now)){
+    std::snprintf(status,sizeof status,"COMMUNITY BETA | Peers %u | Server %02u:%02u",
+      got?unsigned(snap.count):0u,unsigned(world.minute/60),unsigned(world.minute%60));
+  }else std::snprintf(status,sizeof status,"COMMUNITY BETA | Peers %u",got?unsigned(snap.count):0u);
+  label(.025f,.075f,status,130,240,190);
+  if(!got||!bridge->generation_live())return;
+  int viewport=0;n::invoke(0x25271044,&viewport);
+  for(unsigned i=0;i<snap.count&&i<3;++i){
+    const auto& peer=snap.samples[i];
+    if(!peer.pose.valid()||!peer.key.valid()||peer.key==snap.self||peer.key.epoch!=snap.self.epoch)continue;
+    const float dx=peer.pose.x-local->position.x,dy=peer.pose.y-local->position.y,dz=peer.pose.z-local->position.z;
+    const float distance=std::sqrt(dx*dx+dy*dy+dz*dz);
+    if(!std::isfinite(distance))continue;
+    char name[64]{};std::snprintf(name,sizeof name,"Community player %u (%.0fm)",i+1,distance);
+    float sx=std::nanf(""),sy=std::nanf("");
+    if(distance<=200.f&&n::invoke<bool>(0x287A49A5u,peer.pose.x,peer.pose.y,peer.pose.z+1.35f,viewport,&sx,&sy)&&
+       std::isfinite(sx)&&std::isfinite(sy)&&sx>.03f&&sx<.97f&&sy>.03f&&sy<.94f){
+      n::invoke(0x3B2526E3u,sx,sy,.009f,.009f,255,190,64,235);
+      label(std::clamp(sx-.07f,.01f,.82f),sy-.045f,name,255,220,135);
+    }else label(.025f,.11f+.026f*i,name,220,220,225);
+  }
+}
 static void llmp_community_tick(){
+  const char* mode=std::getenv("LLCT1_MODE");
+  if(mode&&std::string_view(mode)=="public-preview"){LLMPCommunityPublicPreviewTick();return;}
+
   static llct1::NativeFrameDriver driver;
   auto* worker=llmp_community_worker.load(std::memory_order_acquire);
   if(!worker){
