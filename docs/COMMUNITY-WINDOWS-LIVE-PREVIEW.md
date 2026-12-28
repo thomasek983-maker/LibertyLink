@@ -33,3 +33,9 @@ an invalid active mapping never falls back to LAN or trainer.
 No auto-launch by the release build or unattended gameplay test. The
 official account directory intentionally stays nonjoinable for full
 gameplay; this is a separate, visibly limited experimental entry.
+
+In GTA, the Community HUD reports the current connection stage, including
+the reason for waiting. F10 opens or closes the read-only session card,
+not LAN or trainer controls. Wait outdoors on foot and out of a mission.
+If the status says disconnected, exit the game and rejoin from the dashboard.
+The native log records stage transitions without credentials or coordinates.

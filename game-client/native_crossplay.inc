@@ -702,30 +702,42 @@ struct WindowsAmbientHostScopeFrame {
 // call shapes. No local entity writes, no remote renderer, no network
 // admission or reward evidence. Exact local ownership/profile approval is
 // a separate trusted coordinator prerequisite.
-static std::optional<llct1::LocalFrame> LLMPCommunityReadOnFoot(){
-  if(!n::available())return {};
+static std::optional<llct1::LocalFrame> LLMPCommunityReadOnFoot(const char** reason=nullptr){
+  auto reject=[&](const char* why)->std::optional<llct1::LocalFrame>{if(reason)*reason=why;return {};};
+  if(!n::available())return reject("Waiting for GTA natives");
   for(uint32_t h:{0x62E319C6u,0x08274BA4u,0x30CD2F1Fu,0x12AE0E27u,0x511454A9u,0x46531797u,
     0x6A6B4F18u,0x3E251ADEu,0x4A906237u,0x2BC64736u,0x028227F7u,0x59EE3A11u,0x5DE43980u,0x4ECE1AD2u,
-    0x71184DA3u,0x1B067237u,0x0A3D60CEu,0x2B5C06E6u})if(!n::handler(h))return {};
-  auto scene=[]()->std::optional<llct1::LocalScene>{
+    0x71184DA3u,0x1B067237u,0x0A3D60CEu,0x2B5C06E6u})if(!n::handler(h)){
+    static uint32_t reported=0;if(reported!=h){reported=h;log::warn("LLMP Community: required observer native unavailable {:08X}",h);}
+    return reject("Required GTA observer unavailable");
+  }
+  auto scene=[&]()->std::optional<llct1::LocalScene>{
+    auto blocked=[&](const char* why)->std::optional<llct1::LocalScene>{if(reason)*reason=why;return {};};
     const auto player=n::GetPlayerId();
-    if(!n::IsPlayerPlaying(player)||!n::invoke<bool>(0x30CD2F1Fu,player)||n::IsPlayerDead(player)||
-      n::invoke<bool>(0x2BC64736u)||n::invoke<bool>(0x59EE3A11u)||(n::invoke<bool>(0x5DE43980u)&&!n::invoke<bool>(0x4ECE1AD2u))||
-      llmp_native::scene_camera_observation().local_scene())return {};
+    if(!n::IsPlayerPlaying(player)||!n::invoke<bool>(0x30CD2F1Fu,player))return blocked("Load your save and take control");
+    if(n::IsPlayerDead(player))return blocked("Wait until respawn");
+    if(n::invoke<bool>(0x2BC64736u))return blocked("Leave the story mission");
+    if(n::invoke<bool>(0x59EE3A11u)||(n::invoke<bool>(0x5DE43980u)&&!n::invoke<bool>(0x4ECE1AD2u))||
+      llmp_native::scene_camera_observation().local_scene())return blocked("Wait for the scene to finish");
     const auto ped=n::GetPlayerChar(player);
-    if(ped<=0||!n::DoesCharExist(ped)||n::IsCharDead(ped)||n::IsPedRagdoll(ped)||
-      n::IsCharGettingUp(ped)||n::IsCharInAnyCar(ped))return {};
-    uint32_t interior=0xffffffffu;n::invoke(0x028227F7u,ped,&interior);if(interior!=0)return {};
+    if(ped<=0||!n::DoesCharExist(ped)||n::IsCharDead(ped)||n::IsPedRagdoll(ped)||n::IsCharGettingUp(ped))return blocked("Wait until player is ready");
+    if(n::IsCharInAnyCar(ped))return blocked("Exit the vehicle");
+    uint32_t interior=0xffffffffu;n::invoke(0x028227F7u,ped,&interior);if(interior!=0)return blocked("Go outside on foot");
     // GET_CAR_CHAR_IS_USING is pinned in vehicle_sync.cpp. An outside-car
     // predicate alone misses a player starting to enter or leaving a car.
-    n::Vehicle current=-1;n::invoke(0x1B067237u,ped,&current);if(current!=0)return {};
-    const auto model=n::GetCharModel(ped);if(!model)return {};
+    // Match pinned iv-coop vehicle capture: GET_CAR_CHAR_IS_USING may leave
+    // the output untouched for an on-foot player with no car. Zero is its
+    // established no-car initializer; any nonzero result still blocks.
+    n::Vehicle current=0;n::invoke(0x1B067237u,ped,&current);if(current!=0)return blocked("Wait for vehicle transition");
+    const auto model=n::GetCharModel(ped);if(!model)return blocked("Player model is not ready");
     return llct1::LocalScene{uint32_t(player),uint32_t(ped),model};
   };
   const auto before=scene();if(!before)return {};
   const float nan=std::nanf("");llct1::Pose position{nan,nan,nan};
   n::invoke(0x2B5C06E6u,n::Ped(before->ped),&position.x,&position.y,&position.z);
-  const auto after=scene();if(!after||*before!=*after||!position.valid())return {};
+  const auto after=scene();if(!after)return {};
+  if(*before!=*after||!position.valid())return reject("Waiting for a stable player position");
+  if(reason)*reason="Stable outdoor free roam";
   return llct1::LocalFrame{*before,position};
 }
 
@@ -756,22 +768,17 @@ static void LLMPCommunityPublicPreviewTick(){
   static std::optional<llct1::LocalScene> previous;
   static Clock::time_point last{};
   const auto now=Clock::now();
-  auto local=LLMPCommunityReadOnFoot();
+  const auto& discovery=llmp_preview_discovery();
+  static bool announced=false;
+  if(!announced){announced=true;log::info("LLMP Community: preview requested, descriptor {}",discovery.descriptor?"valid":(discovery.requested?"invalid":"legacy"));}
+  const char* reason="Waiting for outdoor free roam";
+  auto local=LLMPCommunityReadOnFoot(&reason);
   const bool coherent=local&&local->valid()&&(!previous||*previous==local->scene)&&
     (last==Clock::time_point{}||(now>last&&now-last<=std::chrono::milliseconds(250)));
-  if(!coherent){stable=0;previous.reset();last=now;if(bridge)bridge->request_stop();return;}
-  previous=local->scene;last=now;
-  if(stable<120)++stable;
-  if(stable<120)return;
-  // Same pinned HUD/projector natives already used by the LAN nameplates.
-  for(uint32_t h:{0x3B2526E3u,0x75363BB5u,0x15585A65u,0x02C069E5u,0x19C967B5u,
-      0x58F5023Fu,0x661B239Au,0x768F5140u,0x52CE650Bu,0x204A6AA4u,0x049D23F9u,
-      0x748B78B6u,0x2D7A725Du,0x25271044u,0x287A49A5u}){
-      if(!n::handler(h)){if(bridge)bridge->request_stop();return;}
-  }
-  if(!attempted){
+  if(!coherent){if(local)reason="Waiting for stable game frames";stable=0;previous.reset();last=now;if(bridge)bridge->request_stop();}
+  else{previous=local->scene;last=now;if(stable<120)++stable;}
+  if(stable>=120&&!attempted){
     attempted=true;
-    const auto& discovery=llmp_preview_discovery();
     if(discovery.descriptor&&llct1::preview_launcher_live(*discovery.descriptor)){
       const auto& request=*discovery.descriptor;
       bridge=new FrameBridge;
@@ -795,7 +802,29 @@ static void LLMPCommunityPublicPreviewTick(){
       }
     }
   }
-  static std::array<std::array<std::array<char,96>,5>,2> text{};
+  const char* state=discovery.requested&&!discovery.descriptor?"Launcher handoff invalid - restart GTA":
+    bridge&&bridge->terminal()?"Disconnected - rejoin from launcher":
+    bridge&&bridge->generation_live()&&coherent?"Connected":
+    bridge?"Connecting to Community":
+    attempted?"Connection unavailable - rejoin":stable<120?reason:"Connecting to Community";
+  static std::string_view previous_state;
+  if(previous_state!=state){previous_state=state;log::info("LLMP Community: {}",state);}
+  const bool connected=bridge&&bridge->generation_live()&&coherent&&stable>=120;
+  // Rendering availability must not suppress otherwise valid pose transport.
+  if(connected)(void)bridge->offer(llct1::FrameInput{false,true,true,true,local->position,true},now);
+  // Status display must not depend on admission or peer projection. Only
+  // invoke the known HUD drawing natives on the main script after registration.
+  if(!n::available())return;
+  for(uint32_t h:{0x3B2526E3u,0x75363BB5u,0x15585A65u,0x02C069E5u,0x19C967B5u,
+      0x58F5023Fu,0x661B239Au,0x768F5140u,0x52CE650Bu,0x204A6AA4u,0x049D23F9u,
+      0x748B78B6u,0x2D7A725Du})if(!n::handler(h)){
+      static uint32_t logged=0;if(logged!=h){logged=h;log::warn("LLMP Community: HUD native unavailable {:08X}",h);}return;}
+  static bool details=false,was_f10=true;
+  const bool focused=LLMPTrainerFocusedWindow()!=0;
+  const bool down=focused&&(GetAsyncKeyState(VK_F10)&0x8000)!=0;
+  if(focused&&down&&!was_f10)details=!details;
+  was_f10=!focused||down;
+  static std::array<std::array<std::array<char,96>,8>,2> text{};
   static size_t bank=0;bank^=1;size_t line=0;
   n::invoke(0x768F5140,false);n::invoke(0x52CE650B,false);n::invoke(0x204A6AA4,false);
   n::invoke(0x049D23F9,false);n::invoke(0x748B78B6,false);n::invoke(0x2D7A725D,0,0,0,0,255);
@@ -806,13 +835,19 @@ static void LLMPCommunityPublicPreviewTick(){
     n::invoke(0x19C967B5,r,g,b,255);n::invoke(0x58F5023F,1,0,0,0,200);
     n::invoke(0x661B239A,x,y,"STRING",dest.data());
   };
-  if(!bridge||bridge->terminal()){
-    label(.025f,.075f,"COMMUNITY BETA - disconnected",242,105,100);return;
-  }
-  if(!bridge->generation_live()){
-    label(.025f,.075f,"COMMUNITY BETA - connecting",255,195,70);return;
-  }
-  (void)bridge->offer(llct1::FrameInput{false,true,true,true,local->position,true},now);
+  // A persistent compact HUD plus F10 details. This is informational only;
+  // it never enables the LAN trainer, story writes or privileged controls.
+  n::invoke(0x3B2526E3u,.233f,.072f,.426f,.054f,12,16,24,205);
+  label(.025f,.045f,"LIBERTYLINK  /  COMMUNITY BETA",255,196,86);
+  if(!connected)label(.025f,.073f,state,255,190,115);
+  if(details){
+    n::invoke(0x3B2526E3u,.233f,.167f,.426f,.128f,12,16,24,230);
+    label(.025f,.110f,"F10  |  COMMUNITY SESSION",240,240,245);
+    label(.025f,.140f,state,connected?130:255,connected?240:190,connected?190:115);
+    label(.025f,.170f,"Official server  |  Pose preview",200,205,215);
+    label(.025f,.200f,"No avatars, vehicles or jobs yet",200,205,215);
+  }else label(.356f,.045f,"F10",180,185,195);
+  if(!connected)return;
   llct1::Snapshot snap{};llct1::FrameMailbox::Moment at{};
   const bool got=bridge->try_snapshot(snap,&at,now)&&snap.self.valid();
   char status[96]{};llct1::SceneView world{};
@@ -820,8 +855,8 @@ static void LLMPCommunityPublicPreviewTick(){
     std::snprintf(status,sizeof status,"COMMUNITY BETA | Peers %u | Server %02u:%02u",
       got?unsigned(snap.count):0u,unsigned(world.minute/60),unsigned(world.minute%60));
   }else std::snprintf(status,sizeof status,"COMMUNITY BETA | Peers %u",got?unsigned(snap.count):0u);
-  label(.025f,.075f,status,130,240,190);
-  if(!got||!bridge->generation_live())return;
+  label(.025f,.073f,status,130,240,190);
+  if(!got||!bridge->generation_live()||!n::handler(0x25271044u)||!n::handler(0x287A49A5u))return;
   int viewport=0;n::invoke(0x25271044,&viewport);
   for(unsigned i=0;i<snap.count&&i<3;++i){
     const auto& peer=snap.samples[i];
@@ -835,13 +870,13 @@ static void LLMPCommunityPublicPreviewTick(){
        std::isfinite(sx)&&std::isfinite(sy)&&sx>.03f&&sx<.97f&&sy>.03f&&sy<.94f){
       n::invoke(0x3B2526E3u,sx,sy,.009f,.009f,255,190,64,235);
       label(std::clamp(sx-.07f,.01f,.82f),sy-.045f,name,255,220,135);
-    }else label(.025f,.11f+.026f*i,name,220,220,225);
+    }else label(.025f,(details?.245f:.11f)+.026f*i,name,220,220,225);
   }
 }
 static void llmp_community_tick(){
   const char* mode=std::getenv("LLCT1_MODE");
   const auto& discovery=llmp_preview_discovery();
-  if(discovery.descriptor||(!discovery.requested&&mode&&std::string_view(mode)=="public-preview")){
+  if(discovery.requested||(!discovery.requested&&mode&&std::string_view(mode)=="public-preview")){
     LLMPCommunityPublicPreviewTick();return;
   }
 
