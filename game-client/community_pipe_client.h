@@ -5,6 +5,7 @@
 #include <cmath>
 #include <cstdint>
 #include <span>
+#include <optional>
 #include <string_view>
 #ifdef LLCT1_NATIVE_DOMAIN_FIXTURE
 #include <algorithm>
@@ -93,6 +94,23 @@ inline bool decode_generation_snapshot(std::span<const std::uint8_t> frame,const
     output=result;
     return true;
 }
+struct SceneView {
+    std::uint64_t tick{};
+    std::uint16_t minute{};
+    std::uint8_t weather{};
+    bool operator==(const SceneView&)const=default;
+};
+// Explicit CWS2 private stage scene. Values are semantic, not engine-native
+// weather IDs, and this codec performs no game effects.
+inline bool decode_scene(std::span<const std::uint8_t> frame,const PeerKey& self,
+                         const std::optional<SceneView>& previous,SceneView& output) noexcept {
+    if(!self.valid()||frame.size()!=36||frame[0]!='w'||decode_key(frame.data()+1)!=self)return false;
+    SceneView next{get_u64(frame.data()+25),
+        std::uint16_t((std::uint16_t(frame[33])<<8)|frame[34]),frame[35]};
+    if(next.tick>9223372036ULL||next.minute!=(480+(next.tick/2)%1440)%1440||next.weather!=(next.tick/360)%3||
+       (previous&&(next.tick<previous->tick||(next.tick==previous->tick&&next!=*previous))))return false;
+    output=next;return true;
+}
 inline bool valid_pipe_name(std::wstring_view name) noexcept {
     if (name.size()!=38 || name.substr(0,6)!=L"llct1-") return false;
     for (wchar_t c : name.substr(6)) if (!(c>=L'0'&&c<=L'9') && !(c>=L'a'&&c<=L'f')) return false;
@@ -124,6 +142,8 @@ class PipeClient {
     PeerKey self_{};
     bool generation_wire_=false;
     bool domain_fixture_=false;
+    bool scene_fixture_=false;
+    std::optional<SceneView> scene_;
     struct PendingIo {
         OVERLAPPED ov{};
         std::array<std::uint8_t,122> bytes{};
@@ -183,8 +203,10 @@ public:
     void close() noexcept {
         if(pipe_!=INVALID_HANDLE_VALUE) {CloseHandle(pipe_);pipe_=INVALID_HANDLE_VALUE;}
     }
-    bool connect(std::wstring_view name,DWORD launcherPid,bool generation_wire=false,bool domain_fixture=false) {
+    bool connect(std::wstring_view name,DWORD launcherPid,bool generation_wire=false,bool domain_fixture=false,bool scene_fixture=false) {
         close();self_={};generation_wire_=generation_wire;domain_fixture_=domain_fixture;
+        scene_fixture_=scene_fixture;scene_.reset();
+        if(scene_fixture_&&(!generation_wire_||domain_fixture_))return false;
         if(domain_fixture_&&!generation_wire_)return false;
 #ifndef LLCT1_NATIVE_DOMAIN_FIXTURE
         if(domain_fixture_)return false; // never admit CID2 in the production adapter
@@ -199,7 +221,7 @@ public:
         std::array<std::uint8_t,4> tag{};
         if(!GetNamedPipeServerProcessId(pipe_,&pid)||pid!=launcherPid||
             !exact(tag.data(),DWORD(tag.size()),false,GetTickCount64()+3000)||
-            tag!=std::array<std::uint8_t,4>{'C','I',static_cast<std::uint8_t>(domain_fixture?'D':'P'),static_cast<std::uint8_t>(generation_wire?'2':'1')}) {close();return false;}
+            tag!=(scene_fixture_?std::array<std::uint8_t,4>{'C','W','S','2'}:std::array<std::uint8_t,4>{'C','I',static_cast<std::uint8_t>(domain_fixture?'D':'P'),static_cast<std::uint8_t>(generation_wire?'2':'1')})) {close();return false;}
         if(generation_wire_){
             std::array<std::uint8_t,24> key{};
             if(!exact(key.data(),DWORD(key.size()),false,GetTickCount64()+3000)){close();return false;}
@@ -224,6 +246,16 @@ public:
             close();return false;
         }
         return true;
+    }
+    // Private scene-only fixture; no implicit negotiation, no world mutation.
+    // Called on the dedicated IPC worker, never the main script callback.
+    bool read_scene(SceneView& output) noexcept {
+        if(pipe_==INVALID_HANDLE_VALUE||!generation_wire_||!scene_fixture_||domain_fixture_)return false;
+        std::uint8_t request='W';std::array<std::uint8_t,36> reply{};
+        const auto until=GetTickCount64()+2000;
+        if(!exact(&request,1,true,until)||!exact(reply.data(),DWORD(reply.size()),false,until)||
+           !decode_scene(reply,self_,scene_,output)){close();return false;}
+        scene_=output;return true;
     }
 #ifdef LLCT1_NATIVE_DOMAIN_FIXTURE
     // Dedicated CID2 worker fixture only. A generation-pinned stream has

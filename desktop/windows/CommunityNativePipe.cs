@@ -17,17 +17,21 @@ internal sealed class CommunityNativePipe : IAsyncDisposable
     private readonly CommunityTransport transport;
     private int started;
     private readonly bool domainFixture;
+    private readonly bool sceneFixture;
     internal string Name { get; }
     internal const string Prefix = "llct1-";
 
-    internal CommunityNativePipe(CommunityTransport connected, bool domainFixture = false)
+    internal CommunityNativePipe(CommunityTransport connected, bool domainFixture = false, bool sceneFixture = false)
     {
         if (!OperatingSystem.IsWindows()) throw new PlatformNotSupportedException("Windows native pipe only");
         if (connected.State != CommunityTransport.ConnectionState.Connected)
             throw new InvalidOperationException("Authenticated Community connection required");
         if (domainFixture && !connected.SupportsSharedDomainFixture)
             throw new InvalidOperationException("Shared domain fixture required");
+        if (sceneFixture && (domainFixture || !connected.SupportsScenePipeFixture))
+            throw new InvalidOperationException("Explicit pinned scene-only stage required");
         this.domainFixture = domainFixture;
+        this.sceneFixture = sceneFixture;
         transport = connected;
         Name = Prefix + Convert.ToHexString(RandomNumberGenerator.GetBytes(16)).ToLowerInvariant();
         pipe = new NamedPipeServerStream(Name, PipeDirection.InOut, 1, PipeTransmissionMode.Byte,
@@ -65,13 +69,13 @@ internal sealed class CommunityNativePipe : IAsyncDisposable
                     sid != (uint)expectedChild.SessionId)
                     throw new UnauthorizedAccessException("Unexpected Community pipe peer");
                 await transport.EnsureActiveFixtureAsync(admission.Token, admissionKey).ConfigureAwait(false);
-                await pipe.WriteAsync(CommunityNativeDomain.Greeting(admissionKey,domainFixture).AsMemory(), admission.Token).ConfigureAwait(false);
+                await pipe.WriteAsync(CommunityNativeDomain.Greeting(admissionKey,domainFixture,sceneFixture).AsMemory(), admission.Token).ConfigureAwait(false);
             }
             while (!expectedChild.HasExited)
             {
                 using var frame = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
                 frame.CancelAfter(TimeSpan.FromSeconds(15));
-                if (!await CommunityNativeDomain.ExchangeFrameAsync(pipe,transport,admissionKey,domainFixture,frame.Token).ConfigureAwait(false))
+                if (!await CommunityNativeDomain.ExchangeFrameAsync(pipe,transport,admissionKey,domainFixture,frame.Token,sceneFixture).ConfigureAwait(false))
                     return;
             }
         }

@@ -14,15 +14,17 @@ internal static class CommunityNativeDomain
     internal const int HeaderSize = 30;
     private static InvalidDataException Invalid() => new("Invalid Community native domain frame");
 
-    internal static byte[] Greeting(CommunityTransport.PeerKey key, bool domainFixture)
+    internal static byte[] Greeting(CommunityTransport.PeerKey key, bool domainFixture, bool sceneFixture = false)
     {
         if (!key.Valid)
         {
-            if (domainFixture) throw Invalid();
+            if (domainFixture || sceneFixture) throw Invalid();
             return "CIP1"u8.ToArray();
         }
         var header = new byte[28];
-        if (domainFixture) "CID2"u8.CopyTo(header); else "CIP2"u8.CopyTo(header);
+        if (domainFixture && sceneFixture) throw Invalid();
+        if (sceneFixture) "CWS2"u8.CopyTo(header);
+        else if (domainFixture) "CID2"u8.CopyTo(header); else "CIP2"u8.CopyTo(header);
         WriteKey(header.AsSpan(4), key);
         return header;
     }
@@ -35,7 +37,7 @@ internal static class CommunityNativeDomain
     // One synchronous exchange belongs to the dedicated IPC worker. No read or
     // domain mutation is scheduled from a main-game frame callback.
     internal static async Task<bool> ExchangeFrameAsync(Stream stream, CommunityTransport transport,
-        CommunityTransport.PeerKey key, bool domainFixture, CancellationToken ct)
+        CommunityTransport.PeerKey key, bool domainFixture, CancellationToken ct, bool sceneFixture = false)
     {
         var op = new byte[1];
         await stream.ReadExactlyAsync(op.AsMemory(),ct).ConfigureAwait(false);
@@ -47,7 +49,18 @@ internal static class CommunityNativeDomain
             await stream.ReadExactlyAsync(position.AsMemory(),ct).ConfigureAwait(false);
             reply = await CommunityNativePipe.ExchangePositionAsync(transport,key,position,ct).ConfigureAwait(false);
         }
-        else if (op[0] == (byte)'D' && domainFixture && key.Valid && transport.SupportsSharedDomainFixture)
+        else if (op[0] == (byte)'W' && sceneFixture && !domainFixture && key.Valid && transport.SupportsScenePipeFixture)
+        {
+            var scene = await transport.ReadSceneFixtureAsync(key,ct).ConfigureAwait(false);
+            await transport.EnsureActiveFixtureAsync(ct,key).ConfigureAwait(false);
+            reply = new byte[36];
+            reply[0] = (byte)'w';
+            WriteKey(reply.AsSpan(1,24),key);
+            BinaryPrimitives.WriteUInt64BigEndian(reply.AsSpan(25,8),scene.Tick);
+            BinaryPrimitives.WriteUInt16BigEndian(reply.AsSpan(33,2),scene.MinuteOfDay);
+            reply[35] = (byte)scene.Weather;
+        }
+        else if (op[0] == (byte)'D' && domainFixture && !sceneFixture && key.Valid && transport.SupportsSharedDomainFixture)
         {
             var length = new byte[2];
             await stream.ReadExactlyAsync(length.AsMemory(),ct).ConfigureAwait(false);

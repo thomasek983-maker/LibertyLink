@@ -28,12 +28,15 @@ public:
     using Moment=Clock::time_point;
     struct Capture { Pose position; std::uint64_t epoch; Moment time; };
 private:
-    struct View {Snapshot data;std::uint64_t epoch;Moment time;};
+    struct View {Snapshot data;std::uint64_t epoch;Moment captured,received;};
     std::mutex mutex_;
     std::atomic<std::uint64_t> epoch_{1};
     std::atomic<bool> safe_{false};
+    std::atomic<Clock::duration::rep> heartbeat_{0};
     std::optional<Capture> pending_;
     std::optional<View> snapshot_;
+    struct SceneRecord {SceneView data;std::uint64_t epoch;Moment captured,received;};
+    std::optional<SceneRecord> scene_;
 public:
     // Called on the frame thread: only attempt the mutex, never wait on IPC.
     void suspend() noexcept {
@@ -46,6 +49,7 @@ public:
         if(!lock)return false;
         const auto epoch=epoch_.load(std::memory_order_acquire);
         pending_=Capture{frame.position,epoch,now};
+        heartbeat_.store(now.time_since_epoch().count(),std::memory_order_release);
         safe_.store(true,std::memory_order_release);
         return true;
     }
@@ -53,26 +57,64 @@ public:
         std::unique_lock lock(mutex_,std::try_to_lock);
         if(!lock||!safe_.load(std::memory_order_acquire)||!snapshot_||
            snapshot_->epoch!=epoch_.load(std::memory_order_acquire)||
-           now<snapshot_->time||now-snapshot_->time>std::chrono::milliseconds(750))return false;
+           !heartbeat_current(now)||
+           now<snapshot_->received||now<snapshot_->captured||
+           now-snapshot_->captured>std::chrono::milliseconds(750))return false;
         output=snapshot_->data;
-        if(observed)*observed=snapshot_->time;
+        if(observed)*observed=snapshot_->captured;
         return true;
     }
-    // Called exclusively by the dedicated worker, never the game frame.
-    std::optional<Capture> take(Moment now=Clock::now()) noexcept {
+    bool try_scene(SceneView& output,Moment now=Clock::now()) noexcept {
+        std::unique_lock lock(mutex_,std::try_to_lock);
+        if(!lock||!safe_.load(std::memory_order_acquire)||!scene_||
+           scene_->epoch!=epoch_.load(std::memory_order_acquire)||!heartbeat_current(now)||
+           now<scene_->received||now<scene_->captured||
+           now-scene_->captured>std::chrono::milliseconds(1500))return false;
+        output=scene_->data;return true;
+    }
+    bool publish_scene(const Capture& capture,const SceneView& data,Moment now=Moment{}) noexcept {
         std::lock_guard lock(mutex_);
+        if(now==Moment{})now=Clock::now();
+        if(!safe_.load(std::memory_order_acquire)||!heartbeat_current(now)||
+           capture.epoch!=epoch_.load(std::memory_order_acquire)||capture.time==Moment{}||
+           now<capture.time||now-capture.time>std::chrono::milliseconds(750)||
+           (scene_&&scene_->epoch==capture.epoch&&(capture.time<=scene_->captured||data.tick<scene_->data.tick)))return false;
+        scene_=SceneRecord{data,capture.epoch,capture.time,now};return true;
+    }
+    static bool heartbeat_current_at(Clock::duration::rep stamp,Moment now) noexcept {
+        const Moment last{Clock::duration{stamp}};
+        return stamp&&now>=last&&now-last<=std::chrono::milliseconds(250);
+    }
+    bool heartbeat_current(Moment now) const noexcept {return heartbeat_current_at(heartbeat_.load(std::memory_order_acquire),now);}
+    bool can_send_at(const Capture& capture,Moment now,Clock::duration::rep stamp) const noexcept {
+        return safe_.load(std::memory_order_acquire)&&capture.epoch==epoch_.load(std::memory_order_acquire)&&
+            heartbeat_current_at(stamp,now)&&capture.time!=Moment{}&&now>=capture.time&&now-capture.time<=std::chrono::milliseconds(250);
+    }
+    bool can_send(const Capture& capture,Moment now) const noexcept {
+        return can_send_at(capture,now,heartbeat_.load(std::memory_order_acquire));
+    }
+    bool can_send(const Capture& capture) const noexcept {
+        // Read the heartbeat BEFORE sampling the live clock. A concurrent
+        // newer game frame must not appear to come from the future.
+        const auto stamp=heartbeat_.load(std::memory_order_acquire);
+        return can_send_at(capture,Clock::now(),stamp);
+    }
+    // Called exclusively by the dedicated worker, never the game frame.
+    std::optional<Capture> take(Moment now=Moment{}) noexcept {
+        std::lock_guard lock(mutex_);
+        if(now==Moment{})now=Clock::now();
         auto value=std::exchange(pending_,std::nullopt);
-        if(!value||!safe_.load(std::memory_order_acquire)||
-           value->epoch!=epoch_.load(std::memory_order_acquire)||
-           now<value->time||now-value->time>std::chrono::milliseconds(250))return {};
+        if(!value||!can_send(*value,now))return {};
         return value;
     }
-    bool publish(const Capture& capture,const Snapshot& data,Moment now=Clock::now()) noexcept {
+    bool publish(const Capture& capture,const Snapshot& data,Moment now=Moment{}) noexcept {
         std::lock_guard lock(mutex_);
+        if(now==Moment{})now=Clock::now();
         if(!safe_.load(std::memory_order_acquire)||
-           capture.epoch!=epoch_.load(std::memory_order_acquire)||
-           now<capture.time||now-capture.time>std::chrono::milliseconds(1000))return false;
-        snapshot_=View{data,capture.epoch,now};
+           capture.epoch!=epoch_.load(std::memory_order_acquire)||!heartbeat_current(now)||
+           capture.time==Moment{}||now<capture.time||now-capture.time>std::chrono::milliseconds(750)||
+           (snapshot_&&snapshot_->epoch==capture.epoch&&capture.time<=snapshot_->captured))return false;
+        snapshot_=View{data,capture.epoch,capture.time,now};
         return true;
     }
 };
@@ -87,33 +129,52 @@ private:
     HANDLE stop_=CreateEventW(nullptr,TRUE,FALSE,nullptr);
     std::thread worker_;
     std::atomic<State> state_{State::New};
+    std::atomic<bool> generation_wire_{false};
 public:
     FrameBridge()=default;
     FrameBridge(const FrameBridge&)=delete;
     FrameBridge& operator=(const FrameBridge&)=delete;
     ~FrameBridge(){request_stop();if(worker_.joinable())worker_.join();if(stop_)CloseHandle(stop_);}
     State state()const noexcept{return state_.load(std::memory_order_acquire);}
+    bool generation_live()const noexcept{return state()==State::Live&&generation_wire_.load(std::memory_order_acquire);}
+    bool legacy_live()const noexcept{return state()==State::Live&&!generation_wire_.load(std::memory_order_acquire);}
+    bool terminal()const noexcept{const auto current=state();return current==State::Closed||current==State::Stopping;}
     // No implicit fallback, auto-reconnect or second start.
-    bool start(std::wstring name,DWORD launcher_pid,bool verified_profile,bool generation_wire=false) {
-        if(!verified_profile||!stop_||WaitForSingleObject(stop_,0)!=WAIT_TIMEOUT||!valid_pipe_name(name)||!launcher_pid)return false;
+    bool start(std::wstring name,DWORD launcher_pid,bool verified_profile,bool generation_wire=false,bool scene_fixture=false) {
+        if(!verified_profile||(scene_fixture&&!generation_wire)||!stop_||WaitForSingleObject(stop_,0)!=WAIT_TIMEOUT||!valid_pipe_name(name)||!launcher_pid)return false;
         State expected=State::New;
         if(!state_.compare_exchange_strong(expected,State::Starting))return false;
+        generation_wire_.store(generation_wire,std::memory_order_release);
         try {
-            worker_=std::thread([this,name=std::move(name),launcher_pid,generation_wire]{
+            worker_=std::thread([this,name=std::move(name),launcher_pid,generation_wire,scene_fixture]{
                 PipeClient pipe(stop_);
                 State starting=State::Starting;
-                if(pipe.connect(name,launcher_pid,generation_wire)&&state_.compare_exchange_strong(starting,State::Live)){
+                if(pipe.connect(name,launcher_pid,generation_wire,false,scene_fixture)&&state_.compare_exchange_strong(starting,State::Live)){
                     auto last=FrameMailbox::Clock::now();
+                    FrameMailbox::Moment lastScene{};
                     while(WaitForSingleObject(stop_,25)==WAIT_TIMEOUT){
                         auto capture=mailbox_.take();
                         if(!capture){
                             if(FrameMailbox::Clock::now()-last>std::chrono::seconds(5))break;
                             continue;
                         }
+                        // Recheck the current frame heartbeat immediately
+                        // before starting an otherwise non-recallable IPC P.
+                        if(!mailbox_.can_send(*capture))break;
                         Snapshot response{};
                         if(!pipe.exchange(capture->position,response))break;
                         if(!mailbox_.publish(*capture,response))break;
                         last=FrameMailbox::Clock::now();
+                        // CWS2 is an explicit private fixture. All scene I/O is
+                        // on this dedicated worker, after a fresh P/T. Do not
+                        // pace on the frame thread or publish after a stale
+                        // heartbeat/epoch. No native time/weather mutation.
+                        if(scene_fixture&&(lastScene==FrameMailbox::Moment{}||
+                           last-lastScene>=std::chrono::milliseconds(1050))&&mailbox_.can_send(*capture)){
+                            SceneView scene{};
+                            if(!pipe.read_scene(scene)||!mailbox_.publish_scene(*capture,scene))break;
+                            lastScene=FrameMailbox::Clock::now();
+                        }
                     }
                     pipe.leave();
                 }
@@ -126,13 +187,16 @@ public:
         }
         return true;
     }
-    bool offer(const FrameInput& frame) noexcept {
+    bool offer(const FrameInput& frame,FrameMailbox::Moment now=FrameMailbox::Clock::now()) noexcept {
         if(state()!=State::Live)return false;
         if(!frame.safe()){request_stop();return false;}
-        return mailbox_.offer(frame);
+        return mailbox_.offer(frame,now);
     }
-    bool try_snapshot(Snapshot& output,FrameMailbox::Moment* observed=nullptr) noexcept {
-        return state()==State::Live&&mailbox_.try_snapshot(output,FrameMailbox::Clock::now(),observed);
+    bool try_snapshot(Snapshot& output,FrameMailbox::Moment* observed=nullptr,FrameMailbox::Moment now=FrameMailbox::Clock::now()) noexcept {
+        return state()==State::Live&&mailbox_.try_snapshot(output,now,observed);
+    }
+    bool try_scene(SceneView& output,FrameMailbox::Moment now=FrameMailbox::Clock::now()) noexcept {
+        return generation_live()&&mailbox_.try_scene(output,now);
     }
     // Safe for a frame callback. The owner joins later, off the game thread.
     void request_stop() noexcept {

@@ -61,7 +61,8 @@ internal static class StagePeer
         try
         {
             if(args.Length==1 && args[0]=="--scene-codec-self-test"){CheckSceneCodec();return;}
-            bool sceneClock=args.Length==5 && args[4]=="--scene-clock";
+            bool nativeScene=args.Length==6 && args[4]=="--native-scene";
+            bool sceneClock=nativeScene || args.Length==5 && args[4]=="--scene-clock";
             if(args.Length!=4&&!sceneClock)throw new InvalidDataException("Explicit API port, relay port, certificate DER and SHA256 required");
             int api=Port(args[0]),relay=Port(args[1]);if(api==relay)throw new InvalidDataException("Distinct stage endpoints required");
             byte[] der=File.ReadAllBytes(args[2]);if(der.Length is <128 or >16384||!Convert.ToHexString(SHA256.HashData(der)).Equals(args[3],StringComparison.OrdinalIgnoreCase))throw new AuthenticationException("Out-of-band pin mismatch");
@@ -95,7 +96,28 @@ internal static class StagePeer
                 if(reply.GetProperty("challenge").GetString()!=challenge||reply.GetProperty("previous").GetString()!=previous||reply.GetProperty("server").GetString()!="official-community"||reply.GetProperty("context").GetString()!="Community"||reply.GetProperty("mode").GetString()!="Freeroam"||reply.GetProperty("version").GetInt32()!=1||reply.GetProperty("expiresInMs").GetInt32()!=30000)throw new InvalidDataException("Stage ticket scope mismatch");
                 return reply.GetProperty("ticket").GetString()??throw new InvalidDataException();
             },()=>active,generationWire:true,sharedGeneration:true,stageLeafDer:der,stageSceneClock:sceneClock);
-            await transport.JoinFixtureAsync(relay,ct);var key=await transport.ClaimPipeFixtureAsync(ct);
+            await transport.JoinFixtureAsync(relay,ct);
+            if(nativeScene)
+            {
+                if(!OperatingSystem.IsWindows())throw new PlatformNotSupportedException();
+                await using var bridge=new CommunityNativePipe(transport,sceneFixture:true);
+                var start=new ProcessStartInfo(Path.GetFullPath(args[5])) { UseShellExecute=false, CreateNoWindow=true };
+                start.ArgumentList.Add(bridge.Name);
+                start.ArgumentList.Add(Environment.ProcessId.ToString());
+                start.ArgumentList.Add("scene");
+                using var child=Process.Start(start)??throw new InvalidOperationException("Native scene fixture not started");
+                try{
+                    try{await bridge.RunFixtureAsync(child,ct);}
+                    catch(IOException){ /* worker may close the pipe at shutdown; exact child exit is checked below */ }
+                    await child.WaitForExitAsync(ct);
+                    if(child.ExitCode!=0){Console.Error.WriteLine("Native fixture exit code: "+child.ExitCode);throw new InvalidDataException("Native scene pipe failed");}
+                    await Request(http,HttpMethod.Post,new Uri(origin,"v1/logout"),new{},bearer,ct);
+                    active=false;
+                    Console.WriteLine("NATIVE SCENE PIPE PASSED");
+                    return;
+                }finally{if(!child.HasExited){child.Kill();await child.WaitForExitAsync();}}
+            }
+            var key=await transport.ClaimPipeFixtureAsync(ct);
             Console.WriteLine("READY");Console.Out.Flush();
             for(int i=0;i<32;i++){
                 var command=await Console.In.ReadLineAsync(ct);
