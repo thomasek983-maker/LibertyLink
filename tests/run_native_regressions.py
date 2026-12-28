@@ -20,7 +20,7 @@ import time
 
 ROOT=Path(__file__).resolve().parents[1]
 PURE=(
-    'native_frame_compile','held_lease_receipts_test','host_world_poll_window_test','ambient_vehicle_observation_hold_test','zombie_mode_test','minigame_menu_test',
+    'native_frame_compile','held_lease_receipts_test','host_world_poll_window_test','ambient_vehicle_observation_hold_test','occupied_vehicle_priority_test','zombie_mode_test','minigame_menu_test',
     'online_minigame_view_test','cops_target_cue_test','local_driver_capture_test','native_menu_test','native_named_discovery_test',
     'native_menu_layout_test','native_menu_layout_test_cs','trainer_ui_layout_test','trainer_ui_layout_test_cs','online_menu_controller_test','mac_draw_copy_guard_test',
     'trainer_permission_policy_test','moving_traffic_test','ambient_motion_test','host_car_return_wire_test','host_car_return_client_test','host_car_return_native_test','community_frame_bridge_test',
@@ -42,7 +42,7 @@ NETWORK=(
 )
 # The fault proxy uses POSIX sockets; on Windows it is not built (and not reported as passed).
 if os.name!='nt':
-    PURE+=('guest_population_placement_guard_test','llv2_capability_lifetime_test')
+    PURE+=('guest_population_placement_guard_test','stalled_membership_test','llv2_capability_lifetime_test','relay_ambient_snapshot_atomic_integration')
     NETWORK+=("session_keep_alive_integration","relay_host_car_return_paused_guest_integration","relay_host_car_return_paused_host_integration","mission_attempt_hold_integration",'relay_world_hits_integration','relay_host_world_status_loss_integration','relay_host_world_snapshot_loss_integration','relay_guest_population_gate_integration','relay_host_world_omission_guard_integration')
 RESTART=("relay_acl_restart_integration","relay_acl_epoch_recovery_integration")
 FAULT=("relay_host_seat_current_cut_integration","relay_held_lease_slow_ack_integration","relay_host_world_slow_age_integration") if os.name!="nt" else ()
@@ -126,6 +126,9 @@ def test_fixture(name,compiler,relay,root):
                 # Explicit opt-in only for these disposable synthetic processes.
                 env['LLMP_SYNC_TAKE_HOST_CARS']='1'
                 env.pop('LLMP_SYNC_PED_VITALITY',None)
+            if source_name=='relay_host_world_snapshot_loss_integration':
+                for flag in ('LLMP_SYNC_AMBIENT_PEDS','LLMP_SYNC_AMBIENT_VEHICLES','LLMP_SYNC_MOVING_TRAFFIC','LLMP_SYNC_PED_VITALITY','LLMP_SYNC_TAKE_HOST_CARS'):
+                    env[flag]='0'
             if source_name in ('native_menu_layout_test','f10_permission_visibility_test','trainer_ui_layout_test'):
                 env['LLMP_UI_LANGUAGE']='cs' if name.endswith('_cs') else 'en'
             subprocess.run(args,cwd=folder,stdout=log,stderr=subprocess.STDOUT,check=True,env=env,

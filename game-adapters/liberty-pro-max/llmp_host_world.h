@@ -294,15 +294,42 @@ public:
   }
   std::sort(eligible.begin(),eligible.end(),[](const Candidate& a,const Candidate& b){return a.distance!=b.distance?a.distance<b.distance:a.kind!=b.kind?a.kind<b.kind:a.handle<b.handle;});
   // Region: everything eligible within the cut radius, plus already published
-  // entities inside the exit margin. Too many shrinks the region for this cut;
-  // it never silently drops members of the claimed one.
+  // entities inside the exit margin. An overfull cut uses the existing
+  // nearest-first reduced budget. Prefer an eligible moving vehicle to a
+  // selected empty vehicle, never to an on-foot ped. The resulting sparse
+  // region explicitly reports every skipped inside member as omitted; a
+  // larger region with holes is NOT permission to thin or clean a guest.
   float cut_radius=radius;
   const auto wanted=[&](const Candidate& c,bool margin){return c.distance<=cut_radius||(margin&&c.distance<=cut_radius+exit_margin&&tracks_.count(key(c.kind,c.handle)));};
   size_t count=size_t(std::count_if(eligible.begin(),eligible.end(),[&](const auto& c){return wanted(c,true);}));
   bool margin=true;
   if(count>host_world_max){
-   margin=false;cut_radius=std::nextafter(eligible[host_world_max*3/4].distance,0.f);
+   margin=false;cut_radius=std::min(radius,std::nextafter(eligible[host_world_max*3/4].distance,0.f));
    count=size_t(std::count_if(eligible.begin(),eligible.end(),[&](const auto& c){return wanted(c,false);}));
+  }
+  std::vector<bool> selected;selected.reserve(eligible.size());
+  for(const auto& c:eligible)selected.push_back(wanted(c,margin));
+  if(!margin){
+   std::vector<size_t> parked;
+   for(size_t i=0;i<eligible.size();++i)
+    if(selected[i]&&eligible[i].kind==WorldVehicle&&!eligible[i].record.flags)parked.push_back(i);
+   // Both orderings remain deterministic and distance-first within a class.
+   // Replace only within the original radius (never use overflow as a reason
+   // to expand scope or fabricate a driver). Keep the same record budget.
+   bool sparse=false;
+   for(size_t i=0;i<eligible.size()&&!parked.empty();++i){
+    const auto& c=eligible[i];if(c.distance>radius)break;
+    if(selected[i]||!moving_traffic_record(c.record))continue;
+    selected[parked.back()]=false;parked.pop_back();selected[i]=true;sparse=true;
+   }
+   if(sparse)cut_radius=radius;
+  }
+  // Pools are bounded; wire omission count is saturated below. Count skipped
+  // eligible records once, separate from the disjoint Excluded set.
+  for(size_t i=0;i<eligible.size();++i)if(!selected[i]&&eligible[i].distance<=cut_radius){
+   // Tagged vitality was accounted above even without confirmed effects.
+   if(!tagged_ped_vitality_source(eligible[i].record))++stats_.omitted;
+   ++(eligible[i].kind==WorldPed?stats_.outside_peds:stats_.outside_cars);
   }
   stats_.radius=cut_radius;
   std::vector<WorldEntity> records;records.reserve(count);std::vector<PublishedVehicleProof> parked;std::vector<HostSeat> seats;std::vector<std::pair<uint64_t,std::vector<HostSeat>>> rider_groups;
@@ -324,8 +351,8 @@ public:
   for(auto& [ped,p]:people_)if(driver_member(ped)&&observed_seats.count(ped)&&observed_seats.at(ped)>1)p.kept=true;
   for(auto& item:tracks_)item.second.kept=false;
   stats_.peds=stats_.cars=0;
-  for(const auto& c:eligible){
-   if(!wanted(c,margin))continue;
+  for(size_t i=0;i<eligible.size();++i){
+   const auto& c=eligible[i];if(!selected[i])continue;
    auto& track=tracks_[key(c.kind,c.handle)];
    // The relay binds an ID to one model and visual class.
    if(!track.id||track.model!=c.record.model||track.flags!=c.record.flags)track={client.reserve_entity_id(),c.record.model,c.record.flags};

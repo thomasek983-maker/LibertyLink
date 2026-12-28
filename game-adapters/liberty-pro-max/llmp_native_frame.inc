@@ -211,7 +211,9 @@ void LLMPSessionKeepAlive(){
  if(!llmp_native::enabled())return;
  const auto now=llmp_native::Clock::now();std::optional<bool> mission;
  if(natives::Find(*g_c,0x2BC64736u))mission=B(0x2BC64736u,{});
- LLMPNativeClient().keep_alive(mission,mission&&*mission?llmp_native::mission_observation().candidate(true,now):0,now);
+ // As on Windows: an inactive sample makes the observer forget the scripts of
+ // the ended attempt, which may not vouch for the next one.
+ LLMPNativeClient().keep_alive(mission,mission?llmp_native::mission_observation().candidate(*mission,now):0,now);
 }
 // RunTrainer leaves before its own guest stack frame while a cutscene plays.
 // Same registers, scratch area and conditions, for the two reads above only.
@@ -361,7 +363,7 @@ void LLMPNativeFrame(bool trainer_toggle,bool phone_network=false) {
     static AmbientPedVisuals ambient_peds;
     static std::vector<WorldEntity> ambient_out;
     static auto last_ambient_scan=Clock::time_point{};
-    static uint64_t riding=0;static uint32_t riding_seat=0;static Clock::time_point ride_since{};
+    static uint64_t riding=0,riding_session=0;static uint32_t riding_seat=0,riding_kind=0,riding_vehicle=0;static Clock::time_point ride_since{};
     static bool last_connected=false;static RemoteAvatarModels avatar_models;
     constexpr uint32_t coords=0x2B5C06E6, exists=0x46531797, create=0x4A673763,
       erase=0x0E3B49BF, heading=0x46B5523B, freeze=0x20266A86, collision=0x2A7413EB,
@@ -500,11 +502,12 @@ void LLMPNativeFrame(bool trainer_toggle,bool phone_network=false) {
       Wr32(Out(5),0xffffffffu);N(driver,{local_car,Out(5)});if(OutVal(5)!=a.ped||ped_car(a.ped)!=local_car)continue;
       uint32_t seat=seat_of(local_car,g.ped);if(seat){own=car_position(local_car);own.car=a.car_kind;own.owner=a.id;own.seat=seat;}break;
     }
-    if(own.seat){if(riding!=own.owner||riding_seat!=own.seat){riding=own.owner;riding_seat=own.seat;ride_since=now;}}else{riding=0;riding_seat=0;}
     {const uint32_t driven=driver_seats.enter(driving(own)?local_car:0u,own.car);
      // A passenger names the car it sits in, and only while its driver still does.
      if(!own.seat)own.vehicle=driven;
      else for(const auto& a:avatars)if(a.id==own.owner&&a.car==local_car)for(const auto& peer:client.peers)if(peer.id==a.id&&peer.goal.vehicle&&peer.goal.vehicle==a.car_serial)own.vehicle=a.car_serial;}
+    // Name the actual verified driver instance before timing this ride.
+    if(own.seat&&own.vehicle&&client.vehicle_identity_ready(now)){if(riding_session!=client.identity()||riding!=own.owner||riding_seat!=own.seat||riding_kind!=own.car||riding_vehicle!=own.vehicle){riding_session=client.identity();riding=own.owner;riding_seat=own.seat;riding_kind=own.car;riding_vehicle=own.vehicle;ride_since=now;}}else{riding=riding_session=0;riding_seat=riding_kind=riding_vehicle=0;ride_since={};}
     if(menu.active())client.tick(own,now,menu.target().ip.c_str(),menu.target().port);
     guest_mission_gate().frame(host_story_guard_enabled(),menu.active(),client.connected(now),client.identity(),client.story(now));
     if(menu.active()&&natives::Find(*g_c,0x2BC64736u)){const bool active=B(0x2BC64736u,{});guest_mission_gate().observe_local_story(true,active);client.send_story_sample(active,now);client.send_mission_candidate(mission_observation().candidate(active,now),now);}
