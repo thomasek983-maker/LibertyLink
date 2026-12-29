@@ -23,7 +23,7 @@ int main(){
         if(got==0)std::_Exit(0);
         x+=speed*.008f;
         const auto now=Clock::now();
-        client.frame(unsafe?std::nullopt:std::optional<PreviewClient::Observation>({{x,20,5},ped}),now);
+        client.frame(unsafe?std::nullopt:std::optional<PreviewClient::Observation>({{x,20,5},{ped,0,0,SceneRole::OutsideCar}}),now);
         const std::string next=unsafe?"Not safe":mailbox().peers(now)?"Connected":"Waiting";
         if(next!=state)std::printf("state %s\n",(state=next).c_str());
         if(client.endings()!=endings){endings=client.endings();std::printf("ended %s | mac | %s\n",client.last().why,client.last().leave_sent?"leave sent":"leave not sent");}

@@ -9,13 +9,14 @@ import json
 import os
 from pathlib import Path
 import secrets
-import select
+import queue
 import socket
 import ssl
 import struct
 import subprocess
 import sys
 import tempfile
+import threading
 import time
 
 if not __debug__:
@@ -62,14 +63,15 @@ def start(stack,args,env,cwd=None):
     p=subprocess.Popen(args,env=env,cwd=cwd,stdout=subprocess.PIPE)
     stack.callback(p.wait,timeout=5)
     stack.callback(p.terminate)
-    for _ in range(200):
-        if p.poll() is not None:
-            raise RuntimeError('fixture process stopped')
-        if select.select([p.stdout],[],[],.05)[0]:
-            line=p.stdout.readline()
-            assert b'fixture ready' in line or b'loopback' in line,line
-            return p
-    raise RuntimeError('fixture startup timeout')
+    # Windows select() cannot wait on subprocess pipes. Read the one
+    # readiness line in a daemon thread; preserve the bounded readiness gate.
+    lines=queue.Queue(maxsize=1)
+    threading.Thread(target=lambda:lines.put(p.stdout.readline()),daemon=True).start()
+    try:line=lines.get(timeout=10)
+    except queue.Empty:raise RuntimeError('fixture startup timeout') from None
+    if not line or p.poll() is not None:raise RuntimeError('fixture process stopped')
+    assert b'fixture ready' in line or b'loopback' in line,line
+    return p
 
 def post(api,path,payload,token=None,status=200):
     c=http.client.HTTPConnection(HOST,api,timeout=5)
@@ -148,7 +150,10 @@ def main():
                        check=True,stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL)
         ctx=ssl.create_default_context(cafile=str(cert))
         secret=secrets.token_urlsafe(32);domain=secrets.token_urlsafe(32);admin=secrets.token_urlsafe(32)
-        env=dict(PATH=os.environ["PATH"],LL_COMMUNITY_ENTRY_KEY=secret,LL_COMMUNITY_DOMAIN_KEY=domain,
+        keys=("PATH","SystemRoot","SYSTEMROOT","windir","WINDIR","TEMP","TMP","COMSPEC",
+              "PATHEXT","USERPROFILE","LOCALAPPDATA","APPDATA","HOMEDRIVE","HOMEPATH")
+        baseenv={k:os.environ[k] for k in keys if k in os.environ}
+        env=dict(baseenv,LL_COMMUNITY_ENTRY_KEY=secret,LL_COMMUNITY_DOMAIN_KEY=domain,
                  LL_COMMUNITY_ADMIN_KEY=admin,FIXTURE_DB=str(tmp/'fixture.sqlite'),FIXTURE_NATIVE='0')
         def services(stack,enabled=True,native=False,wrong_key=False,lost_transfer=False):
             api,port=free_port(),free_port()

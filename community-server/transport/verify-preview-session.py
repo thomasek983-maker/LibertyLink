@@ -8,9 +8,11 @@ Python reference of CommunityTransport/CommunityNativePipe: it proves the
 protocol and server behaviour, NOT the C# or Swift code. Loopback only.
 With --managed Fixture.dll the real C# transport and pump replace it (see
 tests/community_preview_managed_launcher; Linux with the .NET 8 SDK).
-Usage: verify-preview-session.py <go relay binary> [--managed dll] [windows|mac] [scenario ...]
+mac-join starts the game the way the Mac launcher must: one-use profile, exact
+environment and arguments, the offline-only gate and full synthetic scene witness into the real client pump.
+Usage: verify-preview-session.py <go relay binary> [--managed dll] [windows|mac|mac-join] [scenario ...]
 """
-import concurrent.futures, contextlib, http.client, json, os, pathlib, queue, secrets, select, socket, ssl, struct
+import concurrent.futures, uuid, contextlib, http.client, json, os, pathlib, queue, secrets, select, socket, ssl, struct
 import subprocess, sys, tempfile, threading, time
 from verify_domain import HOST, ROOT, ISSUER, SCOPE, free_port, start, post, exact
 REPO=ROOT.parents[1]
@@ -69,7 +71,11 @@ class Transport:
         self.outcome='NotConnected';self.admissions=[] # (code, binding, key)
         self.max_gap=0.
     identity=True # the C# transport pins account, origin and sign-in generation
+    hold=None # test hook: the issuer's answer arrives only when this is set
+    asked=0
     def ticket(self,challenge,previous):
+        self.asked+=1
+        if self.hold:self.hold.wait(20)
         return call(self.s.api,'/v1/entry',dict(SCOPE,challenge=challenge,previous=previous),self.token)['ticket']
     def enter(self):
         if not self.identity:raise Pinned
@@ -83,6 +89,8 @@ class Transport:
                 if prior is None or e.status!=(409 if previous is None else 403):raise
                 previous=prior if previous is None else None
                 ticket=self.ticket(challenge,previous)
+            # The account may have changed while the issuer was answering.
+            if not self.identity:raise Pinned
             code='r' if previous else 'j'
             self.sock.sendall((code+(previous or '')+ticket).encode());self.binding=None;self.outcome='Uncertain'
             assert exact(self.sock,1)==b'B';key=exact(self.sock,24);binding=exact(self.sock,43).decode()
@@ -143,7 +151,7 @@ class Launcher:
     def run(self):
         while self.on:
             name='llct1-'+secrets.token_hex(16);self.names.append(name)
-            server=socket.socket(socket.AF_UNIX);server.bind(str(self.dir/name));server.listen(1);server.settimeout(.1)
+            server=socket.socket(socket.AF_UNIX);server.bind(str(self.dir/name));(self.dir/name).chmod(0o600);server.listen(1);server.settimeout(.1)
             # Same bytes as CommunityPreviewRendezvous.Encode.
             tick=int(time.monotonic()*1000);raw=b'LCP1'+struct.pack('<IQQ',self.s.launcher_pid,7,tick+299000)+name.encode()+b'\0\0'
             (self.dir/'tmp').write_bytes(raw);(self.dir/'tmp').chmod(0o600);os.replace(self.dir/'tmp',self.dir/'descriptor')
@@ -214,6 +222,24 @@ class Game:
         for c in commands:self.p.stdin.write(c+'\n')
         self.p.stdin.flush()
 
+def profile(base):
+    """Same layout and environment as MacCommunityProfile.prepare."""
+    root=base/'community-sessions'/str(uuid.uuid4());root.parent.mkdir(mode=0o700,exist_ok=True);root.mkdir(mode=0o700)
+    env={'PATH':'/usr/bin:/bin','LLMP_COMMUNITY_ISOLATED_ROOT':str(root),'LLMP_COMMUNITY_PROFILE_PROBE':'1'}
+    for key,leaf in zip(('XDG_DATA_HOME','HOME','TMPDIR','XDG_CONFIG_HOME','XDG_CACHE_HOME'),('data','home','tmp','config','cache')):
+        (root/leaf).mkdir(mode=0o700);env[key]=str(root/leaf)
+    for key in ('SAVE_SYNC','ACHIEVEMENTS','STEAM_ACHIEVEMENTS','TRAINER','CONTINUE','SKIP_INTRO','MODS'):env['GTAIV_'+key]='0'
+    return root,env
+class JoinGame(Game):
+    def __init__(self,binary,directory):
+        base=directory.parent/(directory.name+'-app');base.mkdir();game=base/'game';game.mkdir()
+        self.root,env=profile(base.resolve())
+        until('offer before start',lambda:(directory/'descriptor').exists(),5)
+        self.p=subprocess.Popen([str(binary),'--llmp-community-join',str(directory.resolve()),'--game-dir',str(game.resolve())],
+            env=env,stdin=subprocess.PIPE,stdout=subprocess.PIPE,text=True,bufsize=1)
+        self.state='';self.ends=[];threading.Thread(target=self.read,daemon=True).start()
+game_type=Game
+
 class Stack:
     """One disposable issuer + relay + certificate + slow wire."""
     def __init__(self,ctx,relay,tmp,launcher_pid):
@@ -238,7 +264,7 @@ class Stack:
         except HttpError as e:assert e.status==403,e.status;return False
     def game(self,binary,name='player'):
         account,token=self.account(name);d=self.dir/name;d.mkdir(mode=0o700)
-        launcher=(ManagedLauncher if managed else Launcher)(self,token,d);game=Game(binary,d)
+        launcher=(ManagedLauncher if managed else Launcher)(self,token,d);game=game_type(binary,d)
         def stop():
             launcher.on=False;game.p.kill();game.p.wait();launcher.thread.join(12)
         self.ctx.callback(stop);return account,token,launcher,game
@@ -314,6 +340,26 @@ def account_switch(s,binary):
     account,_,l,g=s.game(binary);connected(l,g,1);old=l.transport.admissions[0][1];l.switch()
     until('old admission closed with Q',lambda:not s.live(account,old),3);until('pinned identity is terminal',lambda:l.fatal==1,20)
     time.sleep(7);assert len(l.transport.admissions)==1 and g.state!='Connected';return g.ends[0]
+def held(s,binary,resume):
+    """A game waiting for its admission, whose ticket is still being issued."""
+    account,_,l,g=s.game(binary);t=l.transport
+    if not resume:t.hold=threading.Event();until('ticket asked',lambda:t.asked==1,10);return account,l,g,None
+    connected(l,g,1);old=t.admissions[0][1];t.hold=threading.Event();s.wire.cut()
+    until('resume asked',lambda:t.asked==2,20);return account,l,g,old
+def switch_while(resume):
+    def run(s,binary):
+        account,l,g,old=held(s,binary,resume);l.switch();l.transport.hold.set()
+        until('terminal',lambda:l.fatal==1,10);time.sleep(3)
+        assert len(l.transport.admissions)==(1 if resume else 0) and g.state!='Connected' and l.transport.asked==(2 if resume else 1)
+        return 'no admission for either account'
+    return run
+def leave_while(resume):
+    def run(s,binary):
+        account,l,g,old=held(s,binary,resume);n=len(l.transport.admissions);g.p.kill();g.p.wait();l.transport.hold.set()
+        until('late admission',lambda:len(l.transport.admissions)==n+1,10);new=l.transport.admissions[n][1]
+        until('closed with Q, not left for 90 s',lambda:not s.live(account,new),4)
+        assert l.transport.admissions[n][0]==('r' if resume else 'j') and not (old and s.live(account,old));return l.transport.outcome
+    return run
 def full_room(s,binary):
     """4/4 with one unclean member. The same account replaces only itself."""
     peers=[s.account(f'peer{i}') for i in range(4)];ts=[Transport(s,t) for _,t in peers]
@@ -358,20 +404,23 @@ SCENARIOS={
  'revoked':revoked,'account-switch':account_switch,'full-room':full_room,
  'mission':leaves_and_returns(['mission 1'],['mission 0']),'interior':leaves_and_returns(['interior 1'],['interior 0']),
  'pause':leaves_and_returns(['hitch 3000']),'ped-change':leaves_and_returns(['ped 78']),'teleport':leaves_and_returns(['jump 900'])}
+MAC={'switch-in-join':switch_while(False),'switch-in-resume':switch_while(True),'exit-in-join':leave_while(False),'exit-in-resume':leave_while(True)}
 def main():
-    global managed
+    global managed,game_type
     if '--managed' in sys.argv:
         at=sys.argv.index('--managed');managed=str(pathlib.Path(sys.argv[at+1]).resolve(strict=True));del sys.argv[at:at+2]
     relay=str(pathlib.Path(sys.argv[1]).resolve(strict=True));args=sys.argv[2:]
-    platform=args.pop(0) if args and args[0] in ('windows','mac') else 'windows'
+    platform=args.pop(0) if args and args[0] in ('windows','mac','mac-join') else 'windows'
+    if platform=='mac-join':game_type=JoinGame
+    if platform!='windows':SCENARIOS.update(MAC)
     names=args or list(SCENARIOS);failed=[]
-    with tempfile.TemporaryDirectory(prefix='llp') as root:
+    with tempfile.TemporaryDirectory(prefix='llp',dir='/tmp') as root:
         root=pathlib.Path(root);binary=root/'game'
         subprocess.run([sys.executable,str(FIX/'build.py'),platform,str(binary),*os.environ.get('LL_FIXTURE_FLAGS','').split()],check=True)
         def one(name):
             d=root/name;d.mkdir()
             try:
-                with contextlib.ExitStack() as ctx:return name,SCENARIOS[name](Stack(ctx,relay,d,os.getpid() if platform=='mac' else 4242),binary),None
+                with contextlib.ExitStack() as ctx:return name,SCENARIOS[name](Stack(ctx,relay,d,os.getpid() if platform!='windows' else 4242),binary),None
             except Exception as e:return name,'',e
         with concurrent.futures.ThreadPoolExecutor(int(os.environ.get('JOBS','3'))) as pool:
             for name,note,error in pool.map(one,names):

@@ -23,6 +23,7 @@
 #include <sys/stat.h>
 #include <sys/un.h>
 #include <thread>
+#include <time.h>
 #include <unistd.h>
 
 namespace llmp_community {
@@ -105,7 +106,12 @@ public:
         }
         ::close(dir);
         if(got!=ssize_t(llct1::preview_descriptor_size))return {};
+#ifdef __APPLE__
+        // Match the launcher DispatchTime uptime clock, including across sleep.
+        const auto now=::clock_gettime_nsec_np(CLOCK_UPTIME_RAW)/1000000u;
+#else
         const auto now=std::chrono::duration_cast<std::chrono::milliseconds>(Clock::now().time_since_epoch()).count();
+#endif
         try {
             auto value=llct1::decode_preview_descriptor(std::span<const uint8_t>(raw.data(),llct1::preview_descriptor_size),uint64_t(now));
             if(value&&pid_t(value->launcher_pid)==launcher)return value;
@@ -179,15 +185,17 @@ public:
 class PreviewClient {
 public:
     struct Ended {const char* why;bool leave_sent;}; // static text, no player data
+    struct Qualification {uint64_t scene,ped;}; // purely local admission continuity, never serialized
 private:
     FrameMailbox& box_;
     const std::string directory_;
     const pid_t launcher_;
-    std::atomic<bool> stop_{false},changed_{false};
+    std::atomic<bool> stop_{false};
+    std::atomic<uint64_t> scene_epoch_{1},ped_epoch_{1}; // admission witness; never sent
     std::atomic<unsigned> steady_{0};
     std::atomic<const char*> ended_{nullptr};std::atomic<bool> leave_sent_{false};std::atomic<unsigned> endings_{0};
     // Script thread only.
-    uint32_t ped_=0;Clock::time_point last_{};
+    uint32_t ped_=0;std::optional<SceneWitness> scene_;Clock::time_point last_{};
     std::thread worker_;
 
     bool sleep(std::chrono::milliseconds time)const noexcept{
@@ -195,14 +203,14 @@ private:
         while(!stop_.load()&&Clock::now()<until)std::this_thread::sleep_for(std::chrono::milliseconds(20));
         return !stop_.load();
     }
-    const char* pump(PreviewChannel& channel,const llct1::PeerKey& self){
+    const char* pump(PreviewChannel& channel,const llct1::PeerKey& self,uint64_t admitted_ped_epoch){
         using namespace std::chrono_literals;using Budget=llct1::SessionBudget;
         const auto began=Clock::now();auto published=began;Clock::time_point scene_at{};
         std::optional<llct1::SceneView> view;Budget budget;
         const auto failed=[&]{return budget.expired(Clock::now())?"Server reply is late":"Launcher or server closed the session";};
         for(;;std::this_thread::sleep_for(20ms)){
             if(stop_.load())return "Session stopped by the game";
-            if(changed_.load())return "Player character changed";
+            if(ped_epoch_.load()!=admitted_ped_epoch)return "Player character changed";
             const auto item=box_.take(Clock::now());
             const auto now=Clock::now();
             if(budget.expired(now)||(!budget.active()&&now-began>10s))return "No safe player position";
@@ -231,18 +239,21 @@ private:
     void run()noexcept{
         uint64_t generation=0;unsigned failures=0;
         while(!stop_.load()){
-            if(steady_.load()<120){if(!sleep(std::chrono::milliseconds(25)))break;continue;}
+            const auto witness=qualification();
+            if(!witness){if(!sleep(std::chrono::milliseconds(25)))break;continue;}
             bool live=false,left=false;const char* why="Open the LibertyLink launcher and join again";
             try {
                 PreviewChannel channel;
                 if(const auto offer=PreviewChannel::discover(directory_,launcher_)){
                     why="Launcher or server did not accept the session";
                     if(channel.connect(directory_,offer->pipe,launcher_,stop_))if(const auto self=channel.greeting(stop_)){
-                        changed_.store(false);
-                        if(box_.begin(++generation,{self->epoch,self->generation})){
-                            live=true;why=pump(channel,*self);
+                        // A delayed greeting is not a new qualified scene.
+                        // A stale admission is immediately closed with Q.
+                        if(still_qualified(*witness)&&box_.begin(++generation,{self->epoch,self->generation})){
+                            if(still_qualified(*witness)){live=true;why=pump(channel,*self,witness->ped);}
+                            else why="Player scene changed during admission";
                             (void)box_.end(generation);
-                        }
+                        }else why="Player scene changed during admission";
                         left=channel.leave();
                     }
                 }
@@ -261,20 +272,32 @@ public:
     ~PreviewClient(){request_stop();if(worker_.joinable())worker_.join();}
     void start(){if(!worker_.joinable())worker_=std::thread([this]{run();});}
     void request_stop()noexcept{stop_.store(true);}
+    bool still_qualified(const Qualification& witness)const noexcept{
+        return !stop_.load()&&steady_.load()>=120&&scene_epoch_.load()==witness.scene&&ped_epoch_.load()==witness.ped&&steady_.load()>=120;
+    }
+    std::optional<Qualification> qualification()const noexcept{
+        Qualification witness{scene_epoch_.load(),ped_epoch_.load()};
+        return still_qualified(witness)?std::optional<Qualification>{witness}:std::nullopt;
+    }
     // Script thread, once per frame, never blocks. No value means "not safe":
     // mission, interior, cutscene, fade, dead, no control, unknown read. The
     // adapter reads both twice like LLMPCommunityFrame. A vehicle is allowed
     // because only position is claimed; it is not reported to anyone.
-    struct Observation {Position position;uint32_t ped=0;};
+    struct Observation {Position position;SceneWitness scene;}; // full private native continuity witness
     bool frame(const std::optional<Observation>& seen,Clock::time_point now)noexcept{
         const bool in_time=last_==Clock::time_point{}||(now>last_&&now-last_<=std::chrono::milliseconds(250));
-        last_=now;
-        const SceneWitness witness{seen?seen->ped:0,0,0,SceneRole::OutsideCar}; // private continuity stamp only
-        if(!seen||!valid(seen->position)||!witness.valid()||!in_time){steady_.store(0);box_.suspend();return false;}
-        if(ped_&&ped_!=seen->ped){changed_.store(true);steady_.store(0);}
-        ped_=seen->ped;
+        if(now>last_)last_=now; // a rejected old timestamp never lowers the high-water
+        if(!seen||!valid(seen->position)||!seen->scene.valid()||!in_time){
+            steady_.store(0);scene_epoch_.fetch_add(1);scene_.reset();box_.suspend();return false;
+        }
+        // Keep the entire scene tuple, not just the ped or assumed outside-car.
+        // Seat/driver/vehicle transitions invalidate the admission witness and
+        // FrameMailbox requalifies its own capture epoch. Ped change remains terminal.
+        if(!scene_||*scene_!=seen->scene){steady_.store(0);scene_epoch_.fetch_add(1);scene_=seen->scene;}
+        if(ped_&&ped_!=seen->scene.ped){steady_.store(0);ped_epoch_.fetch_add(1);}
+        ped_=seen->scene.ped;
         if(steady_.load()<120)steady_.fetch_add(1);
-        return box_.frame(seen->position,now,witness);
+        return box_.frame(seen->position,now,seen->scene);
     }
     unsigned endings()const noexcept{return endings_.load();}
     Ended last()const noexcept{const char* why=ended_.load();return {why?why:"",leave_sent_.load()};}

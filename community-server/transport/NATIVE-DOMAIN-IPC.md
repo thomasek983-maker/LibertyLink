@@ -95,7 +95,15 @@ c++ -std=c++20 -Wall -Wextra -Werror tests/community_native_domain_test.cpp -o /
 ```
 
 Actual disposable C++ process -> managed fixture -> generation-aware TLS ->
-Node Entry/domain and temporary SQLite:
+Node Entry/domain and temporary SQLite. On ephemeral hosted Windows only, the
+entry point first requires the separate real file-backed `verify_domain.py`
+TLS suite (including transfer, lost committed response, revocation, and issuer
+restart persistence), then uses SQLite `:memory:` for the PID-bound fixture.
+This separates filesystem commit latency from the unchanged managed 500ms
+identity/timing boundary. Linux retains the combined file-backed fixture.
+Neither the production database nor its durability settings change. A positive
+fixture still does not establish a Windows disk-backed 500ms latency bound,
+real game admission or gameplay.
 
 ```sh
 c++ -std=c++20 -Wall -Wextra -Werror tests/community_native_domain_fixture/native.cpp -o /tmp/ll-domain-child

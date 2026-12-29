@@ -21,4 +21,4 @@ with tempfile.TemporaryDirectory() as tmp:
             function(source,'static void LLMPCommunityPublicPreviewTick('))
         subprocess.run([*common,'-w',f'-I{here/"shim"}',f'-I{root/"game-client"}',f'-I{tmp}',str(here/'main.cpp'),'-o',output],check=True)
     else:
-        subprocess.run([*common,'-Wall','-Wextra','-Werror',f'-I{root/"game-client"}',f'-I{root/"game-adapters/liberty-pro-max"}',str(here/'mac.cpp'),'-o',output],check=True)
+        subprocess.run([*common,'-Wall','-Wextra','-Werror',f'-I{root/"game-client"}',f'-I{root/"game-adapters/liberty-pro-max"}',str(here/('mac_join.cpp' if platform=='mac-join' else 'mac.cpp')),'-o',output],check=True)

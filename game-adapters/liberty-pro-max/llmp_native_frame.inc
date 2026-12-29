@@ -241,7 +241,7 @@ void LLMPAttachedRadarRemove(uint32_t h){if(g_c&&natives::Find(*g_c,0x7BBF3625u)
 // No verified complete Mac native blip enumeration/generation observer exists.
 // Keep the opt-in allocator fail-closed, before any ADD, until a separately
 // authorized bounded native observer proves this platform contract.
-llmp_native::AttachedRadarBirthCut LLMPAttachedRadarBirthCut(){return {};}
+llmp_native::AttachedRadarBirthCut LLMPAttachedRadarBirthCut(){return llmp_native::radar_native_partial_cut();}
 bool LLMPPeerRadarTracks(uint32_t h){return LLMPPeerRadarTypes().contains(h)||LLMPAttachedRadar().tracks(h);}
 // World-space positions project through the game viewport. The screen
 // viewport is not a substitute. Reject unread/missing or inactive viewport
@@ -292,6 +292,120 @@ bool LLMPGuestRead(uint32_t at,uint8_t* out,uint32_t n){
  for(uint32_t i=0;i<n;++i)out[i]=Rd8(at+i);
  return true;
 }
+// Diagnostic extension of only the already pinned ped/car/coordinate ADD
+// and REMOVE lifted wrappers. The original handler is invoked exactly once
+// by its existing interposer; this observer issues no game native calls.
+struct LLMPRadarHookProbe {uint32_t hash=0,value=0;bool enabled=false,add=false,adapter=false;};
+bool LLMPRadarReadWord(uint32_t at,uint32_t& result){
+ uint8_t bytes[4]{};if(!g_proc||!at||at>0xfffffffcu||!LLMPGuestRead(at,bytes,4))return false;
+ result=uint32_t(bytes[0])|(uint32_t(bytes[1])<<8)|(uint32_t(bytes[2])<<16)|(uint32_t(bytes[3])<<24);return true;
+}
+LLMPRadarHookProbe LLMPRadarHookBegin(Ctx& c,uint32_t hash){
+ LLMPRadarHookProbe probe{};if(!llmp_native::radar_native_observer_enabled())return probe;
+ probe.hash=hash;probe.enabled=true;probe.adapter=g_c!=nullptr;
+ const auto spec=llmp_native::radar_native_spec(hash);if(!spec)return probe;probe.add=spec->add;
+ // ABI is the existing pinned script_natives.h context layout. Capture
+ // arguments before the original, out value only afterwards, with bounded
+ // readable pages; never dereference a raw script pointer on the host.
+ uint32_t context=0,argc=0,args=0;
+ if(c.esp>0xfffffff8u||!LLMPRadarReadWord(c.esp+4,context)||!context||context>0xfffffff4u||
+    !LLMPRadarReadWord(context+4,argc)||argc!=spec->argc||!LLMPRadarReadWord(context+8,args)||!args||
+    args>0xfffffffcu-uint32_t(spec->out_index)*4u)return probe;
+ (void)LLMPRadarReadWord(args+uint32_t(spec->out_index)*4u,probe.value);return probe;
+}
+void LLMPRadarHookEnd(LLMPRadarHookProbe probe){
+ if(!probe.enabled)return;uint32_t observed=probe.value;
+ if(probe.add){observed=0;(void)LLMPRadarReadWord(probe.value,observed);}
+ llmp_native::radar_native_observe_partial(probe.hash,observed,probe.adapter);
+}
+// Private offline readiness observer, deliberately not an allocator. Source:
+// Awis13/liberty-pro-max 9bc800e trainer.cpp SpawnTick and RunTrainer/WAIT;
+// gtaconnected/gtac_sco 5c532b4 include/GTAIV/natives32.h. See audit doc.
+struct MacBirthReadiness {
+ enum class Stage:uint8_t {Disabled,ProfileFlags,Context,Handlers,Scene,Player,Target,Viewport,PoolWitness,PoolCut,PoolHeadroom,Changed,ModelUnavailable,ModelUnloaded,ObservedOnly};
+ Stage stage=Stage::Disabled;bool allocator_lookup=false,collision_lookup=false,viewport=false,pool=false,model=false,loaded=false;
+ // A usable local viewport/model/pool never authorizes an allocator, ownership,
+ // collision, free placement or mutation. This type has no allocation callback.
+ static constexpr bool allocation_authorized=false;
+};
+bool LLMPMacBirthReadinessFlag(){
+#if defined(LLMP_PRIVATE_MAC_BIRTH_READINESS) && LLMP_PRIVATE_MAC_BIRTH_READINESS == 1
+ return llmp_mac_birth_readiness::requested();
+#else
+ return false;
+#endif
+}
+bool LLMPMacBirthProfileFlags(){
+#if defined(LLMP_PRIVATE_MAC_BIRTH_READINESS) && LLMP_PRIVATE_MAC_BIRTH_READINESS == 1
+ return llmp_mac_birth_readiness::valid_process_flags();
+#else
+ return false;
+#endif
+}
+template<class ReadThread,class ReadPlayer> MacBirthReadiness LLMPMacBirthReadinessObserve(ReadThread read_thread,ReadPlayer read_player){
+ using namespace llmp_native;using Stage=MacBirthReadiness::Stage;MacBirthReadiness out;
+ if(!LLMPMacBirthReadinessFlag())return out;
+ out.stage=Stage::ProfileFlags;if(!LLMPMacBirthProfileFlags())return out;
+ out.stage=Stage::Context;
+ if(!g_c||!g_proc||!g_base||(g_base&15u)||g_base>0xffffffffu-0xc0u||Out(0)!=g_base+0xa0u||Out(7)!=g_base+0xbcu)return out;
+ // N's context and output pointers write only the caller-owned guest stack.
+ // Verify every page of the exact 0xc0-byte pinned ABI scratch is RW first.
+ for(uint64_t page=g_base&~0xfffull;page<uint64_t(g_base)+0xc0u;page+=0x1000){
+  if(!g_proc->mem.IsCommitted(uint32_t(page))||(uint8_t(g_proc->mem.QueryProt(uint32_t(page)))&uint8_t(Prot::RW))!=uint8_t(Prot::RW))return out;
+ }
+ const auto first_thread=read_thread();if(!first_thread||!*first_thread)return out;
+ uint8_t scratch[32]{};if(!LLMPGuestRead(Out(0),scratch,sizeof scratch))return out;
+ // Exact upstream allocator and model lifecycle are LOOKUP ONLY. No native
+ // invocation of CREATE_CAR, REQUEST_MODEL, MARK_MODEL or collision getter.
+ out.allocator_lookup=bool(natives::Find(*g_c,0x2F1D6843u));out.collision_lookup=bool(natives::Find(*g_c,0x7C3939E7u));
+ out.stage=Stage::Handlers;if(!out.allocator_lookup)return out;
+ for(uint32_t hash:{0x502B5185u,0x00FA0E33u,0x771C2838u,0x4E61480Au,0x6EA92FD5u,0x737F24F9u,0x2B5C06E6u,0x57F7558Bu,0x5D2B2A9Au,0x287A49A5u,0x0A7E36E5u,0x67A42263u,0x5FF84497u,0x46531797u,0x71184DA3u,uint32_t(GET_PLAYER_CHAR),0x08274BA4u,0x12AE0E27u,0x30CD2F1Fu,0x6C4568A7u})if(!natives::Find(*g_c,hash))return out;
+ out.stage=Stage::Scene;
+ const auto interior=interior_scene_native([&](uint32_t h){return bool(natives::Find(*g_c,h));});
+ for(uint32_t h:{interior,0x5DE43980u,0x4ECE1AD2u})if(!h||!natives::Find(*g_c,h))return out;
+ const auto clear_scene=[&](){return !B(0x6C4568A7u,{})&&!B(interior,{})&&!(B(0x5DE43980u,{})&&!B(0x4ECE1AD2u,{}));};
+ if(!clear_scene()||g.menu||!g.loading.empty())return out;
+ // QA never runs normal Frame(): obtain local player through the pinned
+ // read-only callback after scratch/handler/scene checks, then restore g.
+ out.stage=Stage::Player;const auto local=read_player();if(!local||!local->second)return out;
+ struct RestorePlayer {uint32_t player,ped;~RestorePlayer(){g.player=player;g.ped=ped;}} restore{g.player,g.ped};
+ g.player=local->first;g.ped=local->second;
+ out.stage=Stage::Scene;
+ if(LLMPMiniAccess(false)!=MiniAccess::Ready||!B(0x08274BA4u,{g.player})||B(0x12AE0E27u,{g.player})||!B(0x30CD2F1Fu,{g.player})||B(0x71184DA3u,{g.ped}))return out;
+ const auto player=g.player,ped=g.ped;const auto same_player=[&](){if(!ped||g.ped!=ped||g.player!=player||!B(0x46531797u,{ped}))return false;Wr32(Out(6),0xffffffffu);N(GET_PLAYER_CHAR,{player,Out(6)});return OutVal(6)==ped;};
+ out.stage=Stage::Player;if(!same_player())return out;
+ const auto point=[&](){return Pose{Float(OutVal(0)),Float(OutVal(1)),Float(OutVal(2)),0};};
+ const auto clear_point=[&](){for(int j=0;j<3;++j)Wr32(Out(j),0x7fc00000u);};
+ out.stage=Stage::Target;clear_point();N(0x2B5C06E6u,{ped,Out(0),Out(1),Out(2)});const Pose own=point();if(!valid(own))return out;
+ clear_point();N(0x737F24F9u,{ped,Bits(0.f),Bits(5.f),Bits(0.f),Out(0),Out(1),Out(2)});const Pose target=point();
+ const float distance=std::hypot(target.x-own.x,target.y-own.y);if(!valid(target)||distance<3.f||distance>7.f||std::fabs(target.z-own.z)>2.f)return out;
+ const auto get_viewport=[&](){Wr32(Out(2),0xffffffffu);N(0x57F7558Bu,{Out(2)});return OutVal(2);};
+ out.stage=Stage::Viewport;const auto viewport=get_viewport();if(viewport==0xffffffffu||!B(0x5D2B2A9Au,{viewport}))return out;
+ Wr32(Out(3),0x7fc00000u);Wr32(Out(4),0x7fc00000u);
+ if(!B(0x287A49A5u,{Bits(target.x),Bits(target.y),Bits(target.z),viewport,Out(3),Out(4)}))return out;
+ const float sx=Float(OutVal(3)),sy=Float(OutVal(4));if(!std::isfinite(sx)||!std::isfinite(sy)||sx<.015f||sx>.985f||sy<.025f||sy>.94f)return out;out.viewport=true;
+ // GET_RANDOM_CAR_IN_SPHERE_NO_SAVE provides a separate existing native handle
+ // as pool-layout witness, NEVER an allocation/adoption/empty-placement proof.
+ out.stage=Stage::PoolWitness;Wr32(Out(6),0xffffffffu);N(0x0A7E36E5u,{Bits(own.x),Bits(own.y),Bits(own.z),Bits(60.f),0,0,Out(6)});const auto witness=OutVal(6);if(!witness||witness==0xffffffffu)return out;
+ EntityPoolReader pool{entity_pools_1080.vehicles};out.stage=Stage::PoolCut;
+ const auto cut=pool.enumerate(LLMPGuestRead,[&](uint32_t h){return B(0x67A42263u,{h});},{witness});if(!cut.complete()||!pool.unchanged(LLMPGuestRead,cut))return out;
+ Wr32(Out(5),0xffffffffu);N(0x5FF84497u,{witness,Out(5)});const auto existing_model=OutVal(5);
+ if(!existing_model||existing_model==0xffffffffu||!B(0x67A42263u,{witness})||!pool.unchanged(LLMPGuestRead,cut))return out;
+ out.pool=true;
+ out.stage=Stage::PoolHeadroom;if(cut.count-cut.used<4)return out; // conservative proposed floor, not performance or allocation proof
+ const auto model=ModelHash("admiral");out.model=model&&B(0x771C2838u,{model})&&B(0x6EA92FD5u,{model});out.loaded=out.model&&B(0x4E61480Au,{model});
+ out.stage=Stage::Changed;const auto last_thread=read_thread();const auto after_viewport=get_viewport();
+ if(last_thread!=first_thread||after_viewport!=viewport||!B(0x5D2B2A9Au,{viewport})||!same_player()||!clear_scene()||LLMPMiniAccess(false)!=MiniAccess::Ready||B(0x71184DA3u,{ped})||!pool.unchanged(LLMPGuestRead,cut)||read_thread()!=first_thread)return out;
+ out.stage=!out.model?Stage::ModelUnavailable:!out.loaded?Stage::ModelUnloaded:Stage::ObservedOnly;return out;
+}
+template<class ReadThread,class ReadPlayer> void LLMPMacBirthReadinessFrame(ReadThread read_thread,ReadPlayer read_player){
+ if(!LLMPMacBirthReadinessFlag())return;
+ const auto now=llmp_native::Clock::now();static llmp_native::Clock::time_point last{};
+ if(last!=llmp_native::Clock::time_point{}&&now>=last&&now-last<std::chrono::seconds(1))return;
+ last=now;
+ const auto v=LLMPMacBirthReadinessObserve(read_thread,read_player);
+ WarnF("LLMP Mac birth readiness (read only; allocation forbidden): stage=%u handler=%u collision-handler=%u viewport=%u pool=%u model=%u loaded=%u\n",unsigned(v.stage),unsigned(v.allocator_lookup),unsigned(v.collision_lookup),unsigned(v.viewport),unsigned(v.pool),unsigned(v.model),unsigned(v.loaded));
+}
 // These are wire/authority checks, independent of the ARM native layout.
 // A skipped authority observation invalidates the next legacy sample; the
 // complete-pool publisher is likewise reset without recycling network serials.
@@ -322,6 +436,12 @@ struct MacAmbientHostScopeFrame {
 };
 
 void LLMPNativeFrame(bool trainer_toggle,bool phone_network=false) {
+    if(llmp_native::radar_native_observer_enabled()){
+      static auto audit_notice=llmp_native::Clock::time_point{};const auto at=llmp_native::Clock::now();
+      if(audit_notice==llmp_native::Clock::time_point{}||at-audit_notice>=std::chrono::seconds(5)){
+        audit_notice=at;const auto counts=llmp_native::radar_native_partial_stats();
+        WarnF("LLMP radar observation PARTIAL: add %u remove attempts %u reuse %u unread %u adapter calls %u observed %zu; birth authorization absent\n",counts.adds,counts.removes,counts.reused,counts.unknown,counts.adapter_calls,counts.observed_handles);}
+    }
     using namespace llmp_native;
     static MirrorRehearsal mirror_rehearsal;
     MirrorRehearsalFrame mirror_frame{mirror_rehearsal};
@@ -1729,7 +1849,7 @@ void LLMPNativeFrame(bool trainer_toggle,bool phone_network=false) {
       if(!current_ped_model(h,model)||!guest_ped_pool.unchanged(LLMPGuestRead,cut))return std::nullopt;return seen;
     },forget_world_hit);
     if(world_damage_enabled())guest_world_hits.pump(client.identity(),parked_story,client.world_hit_receipt(),now,[&](const WorldHit& h){client.send_world_hit(h,now);});
-    ambient_peds.tick(ambient_ped_guest&&guest_ped_active_ready(),parked_story.id,client.world_entities,now,
+    ambient_peds.tick(ambient_ped_guest&&guest_ped_active_ready(),parked_story.id,upstream_ambient_input(client,now),now,
       [&](const WorldEntity& e)->AmbientPedAllocation{
         if(!guest_ped_active_ready()||!ordinary_ped_model_allowed(e.model)||!B(IS_MODEL_IN_CDIMAGE,{e.model})||!B(is_ped,{e.model}))return {};
         const float dx=e.x-own.x,dy=e.y-own.y,dz=e.z-own.z;if(dx*dx+dy*dy+dz*dz>120.f*120.f)return {};
@@ -1847,7 +1967,7 @@ void LLMPNativeFrame(bool trainer_toggle,bool phone_network=false) {
         return safe()&&AmbientVehicleWitness::allocation_matches(target,parked_vehicle_position(h))&&safe();
       }};
     if(parked_guest_allowed)
-    if(car_natives)parked_visuals.tick(ambient_vehicle_guest_allowed(parked_allowed&&connected,client.identity(),parked_story),parked_story.id,client.world_entities,now,
+    if(car_natives)parked_visuals.tick(ambient_vehicle_guest_allowed(parked_allowed&&connected,client.identity(),parked_story),parked_story.id,upstream_ambient_input(client,now),now,
       [&](const WorldEntity& e)->AmbientVehicleAllocation{
         if(!vehicle_here(e.model))return {};
         if(!moving_traffic_record(e)&&!ambient_vehicle_sync_enabled())return {};

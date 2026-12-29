@@ -24,6 +24,7 @@ PURE=(
     'online_minigame_view_test','cops_target_cue_test','local_driver_capture_test','native_menu_test','native_named_discovery_test',
     'native_menu_layout_test','native_menu_layout_test_cs','trainer_ui_layout_test','trainer_ui_layout_test_cs','online_menu_controller_test','mac_draw_copy_guard_test',
     'trainer_permission_policy_test','moving_traffic_test','ambient_motion_test','host_car_return_wire_test','host_car_return_client_test','host_car_return_native_test','community_frame_bridge_test','community_session_budget_test',
+    'grandcoop_world_port_test','grandcoop_players_test','grandcoop_mac_host_test',
     'community_generation_replicas_test','community_pipe_codec_test','community_native_domain_test',
     'community_menu_test','mac_community_frame_test','native_host_world_test','native_mission_visual_continuity_test','native_entity_pool_test','ambient_nearest_test','host_world_publisher_test','qa_flags_test','guest_population_test','moving_scene_seat_placement_test','remote_vehicle_wire_test','traffic_drivers_test','traffic_passengers_test','host_ped_vitality_test','llv2_exact_replica_regression','environment_verified_age_test','ambient_ped_health_witness_test','ambient_ped_quarantine_test','ambient_ped_observation_hold_test','host_world_status_reorder_test','host_seat_roster_integrity_test',
 )
@@ -43,7 +44,7 @@ NETWORK=(
 )
 # The fault proxy uses POSIX sockets; on Windows it is not built (and not reported as passed).
 if os.name!='nt':
-    PURE+=('community_preview_connect_test',)
+    PURE+=('community_preview_connect_test','community_preview_scene_continuity_test',)
     PURE+=('guest_population_placement_guard_test','stalled_membership_test','llv2_capability_lifetime_test','relay_ambient_snapshot_atomic_integration')
     NETWORK+=("session_keep_alive_integration","relay_host_car_return_paused_guest_integration","relay_host_car_return_paused_host_integration","mission_attempt_hold_integration",'relay_world_hits_integration','relay_host_world_status_loss_integration','relay_host_world_snapshot_loss_integration','relay_guest_population_gate_integration','relay_host_world_omission_guard_integration')
 RESTART=("relay_acl_restart_integration","relay_acl_epoch_recovery_integration")
@@ -92,11 +93,14 @@ def start_relay(relay,folder):
 
 def compile_fixture(compiler,source,exe,folder,log):
     is_cl=Path(compiler).stem.lower() in ('cl','clang-cl')
+    grand=(ROOT/'third_party/grandcoopiv/src/client',ROOT/'game-client/grandcoop') if source.stem.startswith('grandcoop_') else ()
+    includes=[('/I' if is_cl else '-I')+str(p) for p in grand]
     if is_cl:
         args=[compiler,'/nologo','/std:c++20','/EHsc','/utf-8','/DNOMINMAX','/DWIN32_LEAN_AND_ME',
-              '/D_WIN32_WINNT=0x0A00',str(source),'/Fe:'+str(exe),'Ws2_32.lib']
+              '/D_WIN32_WINNT=0x0A00',*includes,str(source),'/Fe:'+str(exe),'Ws2_32.lib']
     else:
         args=[compiler,'-std=c++20','-pthread',str(source),'-o',str(exe)]
+        args[2:2]=includes
         if os.name=='nt':args+=['-lws2_32']
     subprocess.run(args,cwd=folder,stdout=log,stderr=subprocess.STDOUT,check=True,timeout=180)
 

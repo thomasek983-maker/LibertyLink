@@ -41,6 +41,16 @@ def start_port(stack,args,env,port,cwd=None):
         except OSError:time.sleep(.05)
     raise RuntimeError('Disposable service not ready')
 
+# The managed shared-generation domain deadline is intentionally 500ms.
+# Windows hosted storage can stall an otherwise valid SQLite transaction.
+# First require the real file-backed relay/issuer persistence and restart
+# suite; then isolate the PID-bound timing/identity fixture from disk flushes.
+# No retry, deadline or production durability setting is changed.
+if windows:
+    subprocess.run([sys.executable,str(ROOT/'verify_domain.py'),sys.argv[1]],
+                   env=baseenv,check=True,timeout=180)
+    print('PASS mandatory file-backed TLS domain before PID-bound memory fixture',flush=True)
+
 with tempfile.TemporaryDirectory(prefix='llcid2-') as work, contextlib.ExitStack() as stack:
     tmp=Path(work);cert=tmp/'cert.pem';key=tmp/'key.pem'
     subprocess.run(['openssl','req','-x509','-newkey','rsa:2048','-nodes','-subj','/CN=fixture',
@@ -60,7 +70,7 @@ with tempfile.TemporaryDirectory(prefix='llcid2-') as work, contextlib.ExitStack
     while port==api:port=free_port()
     env=dict(baseenv,LL_COMMUNITY_ENTRY_KEY=secrets.token_urlsafe(32),
         LL_COMMUNITY_DOMAIN_KEY=secrets.token_urlsafe(32),LL_COMMUNITY_ADMIN_KEY=secrets.token_urlsafe(32),
-        FIXTURE_DB=str(tmp/'fixture.sqlite'),FIXTURE_NATIVE='1',FIXTURE_API=str(api))
+        FIXTURE_DB=':memory:' if windows else str(tmp/'fixture.sqlite'),FIXTURE_NATIVE='1',FIXTURE_API=str(api))
     start_port(stack,['node','--input-type=module','-e',ISSUER],env,api,cwd=ROOT.parent)
     start_port(stack,[sys.argv[1],'-api',str(api),'-port',str(port),'-cert',cert,'-key',key,'-domain'],env,port)
     dotnetenv=dict(baseenv,SSL_CERT_FILE=str(cert),DOTNET_CLI_TELEMETRY_OPTOUT='1',DOTNET_SKIP_FIRST_TIME_EXPERIENCE='1')

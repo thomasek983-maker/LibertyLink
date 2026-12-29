@@ -93,6 +93,29 @@ int main(){
   v.header=0x06000000;v.sync();const auto replaced=vr.memory_cut(vread,next);assert(!registry.verify(next,123,replaced,t+std::chrono::milliseconds(650)));
   registry.prune(replaced);assert(!registry.blocked(4));
  }
+ // Deliberate counterexample: observationally identical pool cuts cannot
+ // prove a continuous local driver lifetime across an unobserved interval.
+ // This is a hypothetical nonzero seven-bit allocator, NOT GTA timing or ABI.
+ {Pool q;q.count=2;q.slots.resize(2);q.sync();
+  auto read_q=[&](uint32_t x,uint8_t* out,uint32_t len){return q.mem.read(x,out,len);};
+  EntityPoolReader qr(q.var);DriverSeatPublisher publisher;
+  uint32_t h=q.live(1,7);assert(h==0x107);const auto original=qr.memory_cut(read_q,h);assert(original.complete());
+  auto seat_map=[&](){return publisher.observe_verified([&](){return DriverSeatSource{h,1,3};},[](uint32_t,unsigned){return false;});};
+  const auto serial=publisher.enter(h,1);const auto first=seat_map();assert(valid_driver_seat_map(first)&&first.serial==serial);
+  unsigned gen=7;unsigned hidden=0;
+  for(unsigned i=0;i<127;++i){q.free(1);gen=gen%127+1;h=q.live(1,uint8_t(gen));++hidden;}
+  const auto repeated=qr.memory_cut(read_q,h);const auto repeated_serial=publisher.enter(h,1);const auto second=seat_map();
+  // The repeated observation proves membership now, not continuity: a
+  // detector based only on these fields sees exactly the unchanged history.
+  assert(hidden==127&&h==0x107&&repeated.complete()&&qr.unchanged(read_q,original));
+  assert(original.handles==repeated.handles&&original.slots==repeated.slots&&EntityPoolReader::identity(original)==EntityPoolReader::identity(repeated));
+  assert(repeated_serial==serial&&second.serial==first.serial&&second.kind==first.kind&&second.count==first.count&&second.blocked==first.blocked);
+  // Control: visible generation change and observed no-driver gap rotate.
+  q.free(1);h=q.live(1,8);assert(!qr.unchanged(read_q,original));
+  const auto visible=publisher.enter(h,1);assert(visible!=serial&&seat_map().serial==visible);
+  assert(publisher.enter(0,0)==0);const auto reentry=publisher.enter(h,1);assert(reentry!=visible&&seat_map().serial==reentry);
+  std::puts("Local donor lifetime boundary: hidden synthetic wrap indistinguishable; observed generation and driver gap controls PASS");
+ }
  for(auto f:{PoolFailure::None,PoolFailure::Changed})assert(pool_failure_name(f)[0]);
  std::puts("Engine pool enumeration: completeness, witness, generation, recheck and fail-closed cases PASS");
 }

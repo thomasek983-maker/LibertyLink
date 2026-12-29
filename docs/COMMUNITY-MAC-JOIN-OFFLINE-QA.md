@@ -1,0 +1,24 @@
+# Mac Community join: independent offline review
+
+Public source-only patch from Claude's issue #3 comment 8170872309:
+base `9cb07b8df2316b7d0dadebcd88b1352821507175` (tree `b7ee0d66c771d98669212460a423b3a5545111fb`), stated local target `4da14d7367167a4cb5d3fc3ebfd4d19f7f84ea06` tree `41ca3268fdf3a6f74763abfe44ee7312b8254747`. Independently decoded gzip/base64 patch, SHA-256 `6030a14ba188f4be5e37e6475ae6e634d59f8cb9265156b1d7473320885481ba`, 92,096 bytes; exact public tree replay matched. The independent private combined base was rebuilt from previous verified artifacts and checked as exact tree `4d5fb859edd11a2cc19af097871160b02e66ae11`.
+
+## Safe offline scope
+
+- Existing production Swift, native Mac main/profile startup refusal, actual trainer/Community Frame, package scripts, Community/Go gameplay and all native allocation guards are unchanged. No native join activation, no live game, no saves/profile/VM touched.
+- The Claude startup gate is preserved only as a **fixture** under tests/community_preview_session_fixture/mac_join_gate.h. The synthetic child writes a disposable canary and feeds explicit full synthetic scenes into the existing PreviewClient. It never uses the actual game frame. Production startup still refuses live Community.
+- Previous PreviewChannel nonblocking-before-connect, monotonic deadline, cancellation, SO_ERROR and PID/UID checks are unchanged. The descriptor clock on Apple names CLOCK_UPTIME_RAW to match launcher uptime, not wall time.
+- The public proposed adapter discarded SceneWitness vehicle/driver/role and synthesized OutsideCar from the ped. That broke existing mailbox epoch qualification on same-ped seat/driver change. The offline PreviewClient now requires the full valid SceneWitness. Its separate local monotone admission scene/ped witness is reset on unsafe data, WAIT gap, timestamp rollback or any role/driver/vehicle/ped change; 120 fresh stable frames required. Worker checks the exact qualification after a delayed greeting, before beginning the mailbox, then again before pumping; stale greeting is closed with Q. The mailbox remains the final authority and rejects late captures/replies from previous scene epochs. Ped changes remain terminal for active pump. Witnesses are local, never serialized or interpreted as native allocation proof.
+- Profile gate alone does not establish OS/account confinement. Proposed production Ready in Claude's patch happens before authenticated peer socket handshake, and the engine can read ordinary Mac preferences. Those startup/native dispatch hooks remain excluded.
+
+## Swift review deferred (actual compiler/run unavailable)
+
+The public patch changes already-compiled LLOfficialBetaAccount behavior and adds a transport depart() path. These are **not merged**. Concrete test obligations for a later isolated actual Swift build:
+1. 200 response with wrong MIME/refused header or malformed account body: current identity must remain fail-closed; do not allow any entry ticket; verify the precise logout policy. Proposed code treats only .invalid as malformed, while a refused 200 MIME check throws .refused. Network timeout/request-level 409/429/5xx are distinguishable from refused/different account.
+2. Hold beforeInvalidation callback under a deterministic barrier and attempt concurrent issue(). In the proposed version the bearer is cleared only *after* callback, so concurrent credential/ticket issue may slip through. The account must become unusable atomically before an external callback; only a pinned, independently existing transport may perform a final Q. Test account change during both join/resume, no second admission, no stale credentials.
+3. Concurrent depart() vs in-flight nativePose/nativeScene exchange must not interleave writes on TLS/channel, send twice, lose transaction fencing or permit late response to the wrong game/session. A queued/serialized farewell or bounded close has to preserve issuer/binding semantics. Test game exit during join/resume with late answer and one final Q.
+4. Actual package does not compile CommunityPreviewJoin.swift, and this patch does not change it. No Swift compiler, Mac-specific ABI or live account/game availability proven here.
+
+## Verified / blocked
+
+Strict GCC tests compile and run the actual preview scene/qualification/mailbox and original bounded-connect helper (including old held capture, delayed qualification, driver/seat/car/ped changes, timestamp high-water and cancellation). Original mac and offline mac-join synthetic children compile. Pure fixture profile negative cases and unchanged startup source guard pass without a socket. The real 61-case AF_UNIX gate harness is blocked before its first case in this cloud (PermissionError on socket(AF_UNIX)). No bypass attempted; no positive join or actual Node/Go TLS/mixed-account integration result is claimed from this environment. Real Swift/Mac, isolated account, save/game proof remain blocked.

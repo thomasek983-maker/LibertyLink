@@ -24,13 +24,13 @@ cpp=r'''
 using namespace llmp_native;
 using namespace std::chrono_literals;
 struct Ctx{};Ctx ctx;Ctx* g_c=&ctx;
-struct Blip{uint32_t ped=0,type=4,display=0,colour=0;Pose point{};uint64_t generation=0;};
+struct Blip{uint32_t ped=0,type=4,display=0,colour=0;Pose point{};uint64_t generation=0;bool owned=false;};
 static std::map<uint32_t,Blip> marks;
 static std::map<uint32_t,uint64_t> bodies;static std::map<uint64_t,Pose> peer_points;
 static uint32_t next=0x10020020u,outputs[8]{},returned_foreign=0;
 static unsigned created=0,styled=0,removed=0;
 static uint64_t generation_counter=0;static bool birth_ready=true,lose_post_cut=false;static uint32_t known_handle=0;
-AttachedRadarBirthCut mock_birth(){AttachedRadarBirthCut cut{};if(!birth_ready)return cut;cut.complete=true;cut.scope=17;for(auto& [h,m]:marks){if(!m.generation)m.generation=++generation_counter;cut.live.emplace(h,m.generation);}return cut;}
+AttachedRadarBirthCut mock_birth(){AttachedRadarBirthCut cut{};if(!birth_ready)return cut;cut.complete=true;cut.scope=17;for(auto& [h,m]:marks){if(!m.generation)m.generation=++generation_counter;cut.live.emplace(h,m.generation);if(m.owned)cut.owned.insert(h);}return cut;}
 bool known(uint32_t h){return h&&h==known_handle;}
 
 static bool handlers=true,unknown_ped=false,unknown_type=false,unknown_point=false,fail_delete=false,fail_style=false,recycle_style=false,byte_display=true;
@@ -38,8 +38,8 @@ namespace natives{bool Find(Ctx&,uint32_t){return handlers;}}
 uint32_t Out(int i){return uint32_t(i);}uint32_t OutVal(int i){return outputs[i];}void Wr32(uint32_t i,uint32_t v){outputs[i]=v;}uint32_t Bits(float f){return fbits(f);}float Float(uint32_t v){return unbits(v);}
 bool B(uint32_t hash,std::initializer_list<uint32_t> args){assert(hash==0x590A6FF4u);return marks.contains(*args.begin());}
 uint32_t N(uint32_t hash,std::initializer_list<uint32_t> x){
- auto a=x.begin();if(hash==0x19A64C5Du){assert(x.size()==2);assert(bodies.contains(a[0]));if(returned_foreign){outputs[a[1]]=returned_foreign;return 0;}uint32_t h=++next;marks[h]={a[0],4,0,0};outputs[a[1]]=h;++created;if(lose_post_cut)birth_ready=false;return 0;}
- if(hash==0x3E7D3074u){assert(x.size()==4);if(returned_foreign){outputs[a[3]]=returned_foreign;return 0;}uint32_t h=++next;marks[h]={0,8,0,0,{Float(a[0]),Float(a[1]),Float(a[2]),0}};outputs[a[3]]=h;++created;if(lose_post_cut)birth_ready=false;return 0;}
+ auto a=x.begin();if(hash==0x19A64C5Du){assert(x.size()==2);assert(bodies.contains(a[0]));if(returned_foreign){outputs[a[1]]=returned_foreign;return 0;}uint32_t h=++next;marks[h]={a[0],4,0,0};marks[h].owned=true;outputs[a[1]]=h;++created;if(lose_post_cut)birth_ready=false;return 0;}
+ if(hash==0x3E7D3074u){assert(x.size()==4);if(returned_foreign){outputs[a[3]]=returned_foreign;return 0;}uint32_t h=++next;marks[h]={0,8,0,0,{Float(a[0]),Float(a[1]),Float(a[2]),0}};marks[h].owned=true;outputs[a[3]]=h;++created;if(lose_post_cut)birth_ready=false;return 0;}
  auto& m=marks.at(a[0]);
  switch(hash){
  case 0x5FD47B45u:return unknown_ped?a[0]:m.ped;
@@ -47,7 +47,7 @@ uint32_t N(uint32_t hash,std::initializer_list<uint32_t> x){
  case 0x1B731C3Fu:return byte_display?(a[0]&0xffffff00u)|m.display:m.display;
  case 0x59B425DAu:outputs[a[1]]=m.colour;return 0;
  case 0x4C1E75DBu:if(!unknown_point){outputs[a[1]]=Bits(m.point.x);outputs[a[1]+1]=Bits(m.point.y);outputs[a[1]+2]=Bits(m.point.z);}return 0;
- case 0x3ACC1794u:++styled;if(!fail_style)m.display=a[1];if(recycle_style){m.type=99;m.generation=++generation_counter;}return 0;
+ case 0x3ACC1794u:++styled;if(!fail_style)m.display=a[1];if(recycle_style){m.type=99;m.generation=++generation_counter;m.owned=false;}return 0;
  case 0x1D8800E3u:++styled;if(!fail_style)m.colour=a[1];return 0;
  case 0x2ED90276u:++styled;return 0;
  case 0x7BBF3625u:++removed;if(!fail_delete)marks.erase(a[0]);return 0;
@@ -148,7 +148,7 @@ int main(){
  marks.clear();tick(uncertain,0,a,now+=3s);assert(created==fresh_adds+1&&styled==z+3);uncertain.request_clear();tick(uncertain,0,{},now+=3s);assert(marks.empty());
  // Same numeric handle, same type/ped/style, different independent birth
  // generation: never delete the recycled marker.
- AttachedPeerRadar recycled;tick(recycled,0,a,now+=3s);auto recycled_h=next;marks.at(recycled_h).generation=++generation_counter;n=removed;z=styled;
+ AttachedPeerRadar recycled;tick(recycled,0,a,now+=3s);auto recycled_h=next;marks.at(recycled_h).generation=++generation_counter;marks.at(recycled_h).owned=false;n=removed;z=styled;
  recycled.request_clear();tick(recycled,0,{},now+=3s);assert(removed==n&&styled==z&&marks.contains(recycled_h));marks.clear();
  std::puts("Independent birth proof: unavailable pre-cut no ADD; same-target aliases untouched; known-owner collision; uncertain post-cut quarantine; same-handle generation recycle PASS.");
 

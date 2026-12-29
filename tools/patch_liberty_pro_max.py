@@ -7,6 +7,7 @@ TOOLS_DIR=Path(__file__).resolve().parent
 if str(TOOLS_DIR) not in sys.path:
     sys.path.insert(0,str(TOOLS_DIR))
 from verify_upstream import verify
+from upstream_world_vendor import install as install_upstream_world, verify_vendor
 from patch_mac_draw_guard import transform as transform_mac_draw_guard
 from patch_trainer_permissions import transform as transform_trainer_permissions
 ROOT=TOOLS_DIR.parent
@@ -19,6 +20,12 @@ def transform(s):
         if anchor not in s: raise ValueError('Missing hook/ABI: '+anchor)
     s=once(s,'#include "script_natives.h"','#include "script_natives.h"\n#include "llmp_native_net.h"\n#include "llmp_host_world.h"\n#include "llmp_host_car.h"\n#include <functional>\n#include "llmp_menu.h"\n#include "llmp_trainer_ui.h"\n#include "llmp_zombie.h"\n#include "llmp_online_menu.h"\n#include "llmp_minigames.h"')
     s=once(s,'return on;','return on || llmp_native::enabled();')
+    s=once(s,'#include "script_natives.h"','#include "script_natives.h"\n#if defined(LLMP_PRIVATE_MAC_BIRTH_READINESS) && LLMP_PRIVATE_MAC_BIRTH_READINESS == 1\n#include "llmp_mac_birth_readiness_config.h"\n#endif')
+    s=once(s,'bool On() {','''bool On() {
+#if defined(LLMP_PRIVATE_MAC_BIRTH_READINESS) && LLMP_PRIVATE_MAC_BIRTH_READINESS == 1
+  if(llmp_mac_birth_readiness::requested())return false; // disable normal trainer hooks in QA only
+#endif''')
+
     # Pinned 1.0.8.0 high_fps_fixes.cpp documents scrThread name at +0x70 (24 bytes).
     # Observe the current WAIT thread, never mutate its state or inspect scripts.
     s=once(s,'  f_00625750_lifted(c);\n','''  f_00625750_lifted(c);
@@ -52,10 +59,11 @@ def transform(s):
         s=once(s,'void f_00625750(Ctx& c) {',hook+'void f_00625750(Ctx& c) {')
     # Script-issued entity blips identify actual objective actors. Read the
     # native's output pointer only after the exact original handler returns.
-    for address,kind in [('00B59CC0',1),('00B59CA0',2)]:
+    for address,kind,radar_hash in [('00B59CC0',1,'0x19A64C5Du'),('00B59CA0',2,'0x6D21564Du')]:
         decl='void f_00625750_lifted(Ctx& c);'
         s=once(s,decl,f'void f_{address}_lifted(Ctx& c);\n'+decl)
         hook=f'''void f_{address}(Ctx& c) {{
+  const auto radar_probe=LLMPRadarHookBegin(c,{radar_hash});
   uint32_t entity=0,out=0,caller_thread=0;std::string script;
   if(llmp_native::enabled()&&llmp_native::mission_actors_enabled()&&!g_c){{
     const uint32_t thread=Rd32(kCurrentThread),ctx=Rd32(c.esp+4);
@@ -66,6 +74,7 @@ def transform(s):
     }}
   }}
   f_{address}_lifted(c);
+  LLMPRadarHookEnd(radar_probe);
   if(entity&&out&&!script.empty())llmp_native::mission_actor_observation().observe(script,{kind},entity,Rd32(out),llmp_native::Clock::now(),llmp_native::mission_observation().launch_witness(),caller_thread);
 }}
 '''
@@ -74,6 +83,7 @@ def transform(s):
     # same-handler alias, both [x,y,z,out]); input coordinates are a local readback witness only.
     s=once(s,'void f_00625750_lifted(Ctx& c);','void f_00B59D20_lifted(Ctx& c);\nvoid f_00625750_lifted(Ctx& c);')
     s=once(s,'void f_00625750(Ctx& c) {','''void f_00B59D20(Ctx& c) {
+  const auto radar_probe=LLMPRadarHookBegin(c,0x3E7D3074u); // same-handler coordinate alias, same out ABI
   uint32_t out=0,caller_thread=0;llmp_native::Pose expected{};std::string script;
   if(llmp_native::enabled()&&llmp_native::mission_coordinates_enabled()&&!g_c){
     const uint32_t thread=Rd32(kCurrentThread),ctx=Rd32(c.esp+4);
@@ -81,17 +91,20 @@ def transform(s):
       const char* name=reinterpret_cast<const char*>(GPtr(thread+0x70));script.assign(name,strnlen(name,24));}}
   }
   f_00B59D20_lifted(c);
+  LLMPRadarHookEnd(radar_probe);
   if(out&&!script.empty())llmp_native::mission_coordinate_observation().observe(script,Rd32(out),expected,llmp_native::Clock::now(),llmp_native::mission_observation().launch_witness(),caller_thread);
 }
 void f_00625750(Ctx& c) {''')
     s=once(s,'void f_00625750_lifted(Ctx& c);','void f_00B58850_lifted(Ctx& c);\nvoid f_00625750_lifted(Ctx& c);')
     s=once(s,'void f_00625750(Ctx& c) {','''void f_00B58850(Ctx& c) {
+  const auto radar_probe=LLMPRadarHookBegin(c,0x7BBF3625u);
   uint32_t blip=0;
   if(llmp_native::enabled()&&(llmp_native::mission_actors_enabled()||llmp_native::route_hints_enabled())&&!g_c){
     const uint32_t ctx=Rd32(c.esp+4);
     if(ctx&&Rd32(ctx+4)>=1){const uint32_t args=Rd32(ctx+8);if(args)blip=Rd32(args);}
   }
   f_00B58850_lifted(c);
+  LLMPRadarHookEnd(radar_probe);
   if(blip){llmp_native::mission_actor_observation().forget(blip);llmp_native::mission_route_observation().forget(blip);llmp_native::mission_coordinate_observation().forget(blip);}
 }
 void f_00625750(Ctx& c) {''')
@@ -352,6 +365,45 @@ void Frame() {
     s=once(s,'if (!B(IS_PAUSE_MENU_ACTIVE, {})) Frame(); else {','if (!B(IS_PAUSE_MENU_ACTIVE, {})) Frame(); else { SuspendTrainerUI();')
     s=once(s,'  if (++g_main_frame == 1) WarnF','''  if(g_ran_frame!=g_main_frame)SuspendTrainerUI();
   if (++g_main_frame == 1) WarnF''')
+    # Explicit offline QA branch before the original WAIT On()/RunTrainer,
+    # leaving ordinary generated source identical when the QA macro is off.
+    s=once(s,'void RunTrainer(Ctx& c) {','''#if defined(LLMP_PRIVATE_MAC_BIRTH_READINESS) && LLMP_PRIVATE_MAC_BIRTH_READINESS == 1
+void LLMPMacBirthReadinessWait(Ctx& c) {
+  // begin checked guest stack context, using the existing RunTrainer ABI;
+  // no Strings(), no raw-thread diagnostic, no normal Frame or cleanup.
+  if(!LLMPMacBirthProfileFlags()||!g_proc||g_c||c.esp<kSize+0x40+16)return;
+  const auto read_thread=[]()->std::optional<uint32_t>{
+    uint8_t b[4]{};if(!LLMPGuestRead(kCurrentThread,b,4))return std::nullopt;
+    return uint32_t(b[0])|uint32_t(b[1])<<8|uint32_t(b[2])<<16|uint32_t(b[3])<<24;
+  };
+  const auto thread=read_thread();if(!thread||!*thread)return;
+  const uint32_t eax=c.eax,ebx=c.ebx,ecx=c.ecx,edx=c.edx,esi=c.esi,edi=c.edi,ebp=c.ebp,esp=c.esp,prior_base=g_base;
+  const uint32_t base=(esp-(kSize+0x40))&~0xFu;
+  if(!base||base>0xffffffffu-kSize)return;
+  for(uint64_t page=base&~0xfffull;page<uint64_t(base)+kSize;page+=0x1000)
+    if(!g_proc->mem.IsCommitted(uint32_t(page))||(uint8_t(g_proc->mem.QueryProt(uint32_t(page)))&uint8_t(Prot::RW))!=uint8_t(Prot::RW))return;
+  c.esp=base;g_c=&c;g_base=base;
+  LLMPMacBirthReadinessFrame(read_thread,[&]()->std::optional<std::pair<uint32_t,uint32_t>>{
+    if(read_thread()!=thread||!CallGuest(c,kFindPlayerPed,{})||(CallGuest(c,natives::kCutsceneRunning,{})&0xff))return std::nullopt;
+    for(uint32_t h:{GET_PLAYER_ID,CONVERT_INT_TO_PLAYERINDEX,GET_PLAYER_CHAR})if(!natives::Find(c,h))return std::nullopt;
+    const auto player=N(CONVERT_INT_TO_PLAYERINDEX,{N(GET_PLAYER_ID,{})});
+    Wr32(Out(6),0xffffffffu);N(GET_PLAYER_CHAR,{player,Out(6)});const auto ped=OutVal(6);
+    if(!ped||ped==0xffffffffu||read_thread()!=thread)return std::nullopt;
+    return std::pair{player,ped};
+  });
+  g_c=nullptr;g_base=prior_base;
+  c.eax=eax;c.ebx=ebx;c.ecx=ecx;c.edx=edx;c.esi=esi;c.edi=edi;c.ebp=ebp;c.esp=esp;
+}
+#endif
+void RunTrainer(Ctx& c) {''')
+    s=once(s,'  f_00625750_lifted(c);\n','''  f_00625750_lifted(c);
+#if defined(LLMP_PRIVATE_MAC_BIRTH_READINESS) && LLMP_PRIVATE_MAC_BIRTH_READINESS == 1
+  if(LLMPMacBirthReadinessFlag()) {
+    if(g_ran_frame!=g_main_frame){g_ran_frame=g_main_frame;LLMPMacBirthReadinessWait(c);}
+    return; // even mixed/invalid QA configuration cannot fall through
+  }
+#endif
+''')
     return s
 def transform_community_frame(source):
     source=once(source,'#include "llmp_native_net.h"','#include "llmp_native_net.h"\n#include "llmp_community_profile.h"\n#include "llmp_community_frame.h"\n#include "llmp_community_scene_effect.h"')
@@ -366,10 +418,12 @@ def transform_community_frame(source):
 
 def transform_community_startup(source):
     source=once(source,'#include "game_args.h"','#include "game_args.h"\n#include "llmp_community_profile.h"')
-    return once(source,'int main(int argc, char** argv) {','int main(int argc, char** argv) {\n  // A Community profile request never falls through to the normal story/LAN start.\n  switch(llmp_community::startup(argc,argv)) {\n    case llmp_community::Startup::ProbePassed:\n      std::fprintf(stderr,"LibertyLink: empty private Community profile probe passed; game not started.\\n");\n      return 0;\n    case llmp_community::Startup::Refused:\n      std::fprintf(stderr,"LibertyLink: Community profile refused; game not started.\\n");\n      return 2;\n    case llmp_community::Startup::Normal: break;\n  }')
+    source=once(source,'#include "llmp_community_profile.h"','#include "llmp_community_profile.h"\n#if defined(LLMP_PRIVATE_MAC_BIRTH_READINESS) && LLMP_PRIVATE_MAC_BIRTH_READINESS == 1\n#include "llmp_mac_birth_readiness_config.h"\n#endif')
+    return once(source,'int main(int argc, char** argv) {','int main(int argc, char** argv) {\n#if defined(LLMP_PRIVATE_MAC_BIRTH_READINESS) && LLMP_PRIVATE_MAC_BIRTH_READINESS == 1\n  if(llmp_mac_birth_readiness::requested()&&!llmp_mac_birth_readiness::valid_process_flags()){std::fprintf(stderr,"LibertyLink: private offline QA configuration refused.\\n");return 2;}\n#endif\n  // A Community profile request never falls through to the normal story/LAN start.\n  switch(llmp_community::startup(argc,argv)) {\n    case llmp_community::Startup::ProbePassed:\n      std::fprintf(stderr,"LibertyLink: empty private Community profile probe passed; game not started.\\n");\n      return 0;\n    case llmp_community::Startup::Refused:\n      std::fprintf(stderr,"LibertyLink: Community profile refused; game not started.\\n");\n      return 2;\n    case llmp_community::Startup::Normal: break;\n  }')
 def patch(repo,commit):
     if not re.fullmatch('[a-f0-9]{40}',commit):raise ValueError('Supply exact 40-character audited upstream commit')
     entry=verify(repo, 'macos')
+    verify_vendor()
     if commit!=entry['commit']:raise ValueError('Commit must match the reviewed lock')
     if 'GNU GENERAL PUBLIC LICENSE' not in (repo/'LICENSE').read_text():raise ValueError('Expected upstream GPL license')
     path=repo/'src/trainer.cpp'; source=transform(path.read_text());cm=(repo/'CMakeLists.txt').read_text()
@@ -378,9 +432,9 @@ def patch(repo,commit):
     if (repo/'src/llmp_draw_guard.h').exists() or 'src/crt_math.cpp' not in cm:
         raise ValueError('Unsupported Mac CRT draw-copy adapter layout')
     if 'src/trainer.cpp' not in cm:raise ValueError('Trainer not linked by this upstream build')
-    for name in ['llmp_native_net.h','llmp_entity_pool.h','llmp_traffic_passengers.h','llmp_host_world.h','llmp_host_car.h','llmp_chat.h','llmp_social.h','llmp_menu.h','llmp_zombie.h','llmp_online_menu.h','llmp_minigames.h','llmp_trainer_ui.h','llmp_trainer_policy.h','llmp_native_frame.inc','llmp_community_profile.h','llmp_community_frame.h','llmp_community_frame.inc','llmp_community_mailbox_pump.h','llmp_community_scene_effect.h']:
+    for name in ['llmp_native_net.h','llmp_entity_pool.h','llmp_traffic_passengers.h','llmp_host_world.h','llmp_host_car.h','llmp_chat.h','llmp_social.h','llmp_menu.h','llmp_zombie.h','llmp_online_menu.h','llmp_minigames.h','llmp_trainer_ui.h','llmp_trainer_policy.h','llmp_native_frame.inc','llmp_community_profile.h','llmp_community_frame.h','llmp_community_frame.inc','llmp_community_mailbox_pump.h','llmp_community_scene_effect.h','llmp_mac_birth_readiness_config.h']:
         if (repo/'src'/name).exists():raise ValueError('Adapter already exists')
-    for name in ['llmp_native_net.h','llmp_entity_pool.h','llmp_traffic_passengers.h','llmp_host_world.h','llmp_host_car.h','llmp_chat.h','llmp_social.h','llmp_menu.h','llmp_zombie.h','llmp_online_menu.h','llmp_minigames.h','llmp_trainer_ui.h','llmp_trainer_policy.h','llmp_native_frame.inc','llmp_community_profile.h','llmp_community_frame.h','llmp_community_frame.inc','llmp_community_mailbox_pump.h','llmp_community_scene_effect.h']:
+    for name in ['llmp_native_net.h','llmp_entity_pool.h','llmp_traffic_passengers.h','llmp_host_world.h','llmp_host_car.h','llmp_chat.h','llmp_social.h','llmp_menu.h','llmp_zombie.h','llmp_online_menu.h','llmp_minigames.h','llmp_trainer_ui.h','llmp_trainer_policy.h','llmp_native_frame.inc','llmp_community_profile.h','llmp_community_frame.h','llmp_community_frame.inc','llmp_community_mailbox_pump.h','llmp_community_scene_effect.h','llmp_mac_birth_readiness_config.h']:
         (repo/'src'/name).write_text((ADAPTER/name).read_text())
     manifest=repo/'manifest/gtaiv.manifest'
     data=manifest.read_text()
@@ -409,6 +463,7 @@ def patch(repo,commit):
     (repo/'src/llmp_draw_guard.h').write_text((ADAPTER/'llmp_draw_guard.h').read_text())
     crt.write_text(crt_source)
     path.write_text(source); main.write_text(main_source)
+    install_upstream_world(repo,'macos')
     print('Applied native adapter to',commit,'; not gameplay verified')
 if __name__=='__main__':
     if len(sys.argv)!=3:sys.exit('Usage: patch_liberty_pro_max.py <clean source checkout> <full commit SHA>')

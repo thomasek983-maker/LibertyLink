@@ -131,7 +131,12 @@ public:
    if(return_mode_&&!return_invalid_)observe_return(n,now);
    if(!confirmed_&&!older(now,std::chrono::milliseconds(5000)))poll();
    if(!n.identity(handle_,car_.model)){n.abandon(handle_);handle_=0;to(State::Idle,now);return Notice::None;}
-   if(local_car==handle_){if(return_mode_&&(!driving||!instance_||own.vehicle!=instance_||(own.owner&&own.owner!=self_)||own.seat||car_hash(own.car)!=car_.model))return_invalid_=true;return Notice::None;}
+   if(local_car==handle_){if(return_mode_&&(!driving||!instance_||own.vehicle!=instance_||(own.owner&&own.owner!=self_)||own.seat||car_hash(own.car)!=car_.model))return_invalid_=true;
+    // Read-only upstream comparator; existing exact LLV3 scope, local driver
+    // witness, accepted claim and instance must all be current. Never grants a seat.
+    if(return_mode_&&!return_invalid_&&confirmed_&&reply==host_car_taken&&last_proof_==now&&scoped(client,now))upstream_confirmed_driver(client,self_,inc_,host_,epoch_,car_.id,seq_,instance_,car_.model,now);
+    return Notice::None;}
+   upstream_forget_driver(client); // observation ended; not an inferred network seat release
    // The original host ID retires from its cut while borrowed. The same
    // model nearby (even the only one) is not proof of the returned identity.
    // Keep the car ordinary; only an exact, currently empty local allocation

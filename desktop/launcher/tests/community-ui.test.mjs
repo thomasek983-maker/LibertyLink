@@ -76,6 +76,7 @@ test("actual React Community page selects, refreshes and fails closed; LAN does 
     await waitFor(() => body().includes("HTTPS adresář odpověděl"));
     assert.ok(body().includes("Neznámý") && body().includes("Offline"));
     assert.equal(button("Hraní zatím nedostupné").disabled, true);
+    assert.equal(button("PŘIPOJIT COMMUNITY BETA"),undefined,"unavailable native bridge cannot expose entry");
     button("Vybrat server").click();
     await waitFor(() => button("Vybraný server"));
     assert.equal(button("Vybraný server").getAttribute("aria-pressed"), "true");
@@ -87,7 +88,9 @@ test("actual React Community page selects, refreshes and fails closed; LAN does 
     mode = "error"; button("Obnovit stav").click();
     await waitFor(() => body().includes("Adresář není dostupný"));
     assert.ok(!body().includes("LibertyLink Community") && !body().includes("secret-token-rejected"));
-    assert.ok(!calls.some(x => ["connect_server","host_server"].includes(x.name)));
+    assert.equal(button("PŘIPOJIT COMMUNITY BETA"),undefined,"unavailable directory cannot expose game entry");
+    assert.ok(!button("Hraní zatím nedostupné") || button("Hraní zatím nedostupné").disabled,"full gameplay remains unavailable after directory failure");
+    assert.ok(!calls.some(x => ["connect_server","host_server","community_preview_join"].includes(x.name)));
     button("Zpět na servery").click();
     (await waitFor(() => w.document.querySelector(".server-row"))).click();
     await waitFor(() => button("SPUŠTĚNÍ UZAMČENO"));
@@ -114,7 +117,7 @@ test("integrated dashboard uses only explicit native LAN Play/Install and never 
   w.matchMedia=()=>({matches:true,addListener(){},removeListener(){},addEventListener(){},removeEventListener(){}});
   let active=false, installComplete=false, hosting=false, repairRequired=false, deferStatus=false, finishOldStatus, copiedInvite;
   Object.defineProperty(w.navigator,"clipboard",{value:{writeText:async(value)=>{copiedInvite=value;}}});
-  w.__TAURI_INTERNALS__={invoke:async(name,args)=>{
+  const invokeFixture=async(name,args)=>{
     calls.push({name,args});
     switch(name){
       case "load_settings": return {language:"en",reducedMotion:true,gamePath:"C:\\Games\\GTAIV",host:"192.168.10.3",port:27890,bindIp:"192.168.10.2",nickname:"Player",serverRules:{serverName:"Friends LAN"}};
@@ -142,7 +145,26 @@ test("integrated dashboard uses only explicit native LAN Play/Install and never 
       case "community_directory": return {registrationOpen:false,servers:[{id:"official-community",name:"LibertyLink Community",description:"Fixture data",mode:"Freeroam",persistent:true,campaign:false,equalPlayerAccess:true,playerOperators:false,privilegedTrainer:false,plannedActivities:["Jobs","Apartments","Garages","Racing","Minigames"],maxPlayers:4,online:true,players:1,joinable:true,reason:"Fixture"}]};
       default: throw Error("Unexpected native command "+name);
     }
+  };
+  const inFlight=new Set();
+  w.__TAURI_INTERNALS__={invoke(name,args){
+    const reply=invokeFixture(name,args);
+    inFlight.add(reply);
+    const done=()=>inFlight.delete(reply);
+    reply.then(done,done);
+    return reply;
   }};
+  async function settleFixture(){
+    // Drain real mock IPC promises and the queued React event-loop work before
+    // tearing down browser globals, including when an early assertion fails.
+    for(let turn=0;turn<20;turn++){
+      const count=calls.length;
+      await Promise.allSettled([...inFlight]);
+      await new Promise(resolve=>setImmediate(resolve));
+      if(!inFlight.size&&calls.length===count)return;
+    }
+    throw Error("Fixture IPC did not settle before DOM teardown");
+  }
   const button=name=>[...w.document.querySelectorAll("button")].find(b=>b.textContent.trim()===name);
   try {
     const script=w.document.querySelector('script[type="module"]').getAttribute("src");
@@ -156,7 +178,8 @@ test("integrated dashboard uses only explicit native LAN Play/Install and never 
     assert.ok(w.document.querySelector(".server-row:not(.server-row-full)").textContent.includes("Broker Friends"));
     assert.ok(w.document.querySelector(".server-row-full").textContent.includes("LAN session"));
     assert.ok(!w.document.querySelector(".server-row-full").textContent.includes("Bad"));
-    assert.equal(button("COMMUNITY LOCKED").disabled,true);
+    assert.equal((await waitFor(()=>button("COMMUNITY BETA"))).disabled,false,"integrated bridge exposes beta details, not a game launch");
+    assert.ok(!calls.some(x=>x.name==="community_preview_join"),"navigation never initiates preview admission");
     assert.ok(calls.some(x=>x.name==="game_status" && x.args.gamePath==="C:\\Games\\GTAIV"),"startup checks the loaded path, not blank defaults");
     assert.ok(calls.some(x=>x.name==="discover_servers" && x.args.target==="192.168.10.3"),"startup discovers the saved target");
     button("Host LAN").click();
@@ -184,10 +207,12 @@ test("integrated dashboard uses only explicit native LAN Play/Install and never 
     assert.equal(invite.value,"192.168.10.2:27890","local invite never changes to selected remote address");
     (await waitFor(()=>button("STOP LAN SERVER"))).click();
     await waitFor(()=>calls.some(x=>x.name==="stop_server"));
-    button("Account & details").click();
+    button("COMMUNITY BETA").click();
     await waitFor(()=>button("Gameplay not available yet"));
     assert.equal(button("Gameplay not available yet").disabled,true);
     await waitFor(()=>button("Sign in")&&!button("Sign in").disabled);
+    assert.equal(button("JOIN COMMUNITY BETA"),undefined,"signed-out account must not offer a game entry");
+    assert.ok(!calls.some(x=>x.name==="community_preview_join"),"beta navigation and signed-out account never invoke native entry");
     assert.equal(button("Create account").disabled,true);
     assert.ok(!calls.some(x=>x.name==="lan_play"));
     button("Back to servers").click();
@@ -231,9 +256,14 @@ test("integrated dashboard uses only explicit native LAN Play/Install and never 
     await waitFor(()=>button("GAME STARTING / ACTIVE"));
     assert.equal(button("GAME STARTING / ACTIVE").disabled,true);
     assert.ok(!calls.some(x=>x.name==="connect_server"));
+    assert.ok(!calls.some(x=>x.name==="community_preview_join"),"LAN actions never invoke Community entry");
   } finally {
-    w.close();
-    for(const [name,descriptor] of previous){if(descriptor)Object.defineProperty(globalThis,name,descriptor);else delete globalThis[name];}
+    // Release the deliberately held mock response if an assertion interrupted it.
+    finishOldStatus?.({state:"current",gameDetected:true,executableExists:true,multiplayerInstalled:true,details:"Obsolete result"});
+    try { await settleFixture(); } finally {
+      w.close();
+      for(const [name,descriptor] of previous){if(descriptor)Object.defineProperty(globalThis,name,descriptor);else delete globalThis[name];}
+    }
   }
 });
 

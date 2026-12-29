@@ -14,6 +14,7 @@
 #include <unordered_map>
 #include <unordered_set>
 #include <map>
+#include <mutex>
 #include <tuple>
 #include "llmp_chat.h"
 #include "llmp_entity_pool.h"
@@ -781,12 +782,26 @@ inline bool accept_host_world_status(HostWorldObservation& current,HostWorldObse
  next.floor_known=floor||next.observation;next.commit_floor=next.observation?next.committed:(floor?old_floor:0);
  current=next;return true;
 }
-// A 250ms poll can still have a valid response in flight when the next
-// poll is sent. Keep a bounded, exact request witness; never use the new
-// poll's timestamp for an older response or renew a superseded request.
+// One opportunistic poll per newer independently bound cut. The marker is
+// request scheduling only, not authority. Disjoint inc/host/epoch cannot
+// inherit the previous commit watermark; serial ordering handles wrap.
+class HostWorldPollCadence {
+ uint64_t inc_=0,host_=0;uint32_t epoch_=0,commit_=0;bool marked_=false;
+public:
+ void clear(){*this={};}
+ bool due(const HostWorldObservation& o,uint32_t commit)const{
+  return o.observation&&o.strict&&o.incarnation&&o.host&&o.epoch&&int32_t(commit-o.committed)>0&&
+   (!marked_||inc_!=o.incarnation||host_!=o.host||epoch_!=o.epoch||int32_t(commit-commit_)>0);
+ }
+ void mark(const HostWorldObservation& o,uint32_t commit){if(due(o,commit)){inc_=o.incarnation;host_=o.host;epoch_=o.epoch;commit_=commit;marked_=true;}}
+};
+// At the 75ms opportunistic interval, a 600ms valid response can have
+// eight newer requests in flight. A bounded power-of-two ring of sixteen
+// preserves that window across uint32 wrap; existing expiry, scope and
+// superseded-request checks still apply.
 class HostWorldPollWindow {
  struct Request {uint64_t own=0,inc=0,host=0;uint32_t epoch=0,request=0;bool active=false;Clock::time_point sent{};};
- std::array<Request,4> requests_{};
+ std::array<Request,16> requests_{};
 public:
  void clear(){requests_={};}
  void record(uint64_t own,uint64_t inc,const HostStoryState& h,uint32_t request,Clock::time_point sent){
@@ -3484,7 +3499,7 @@ class Client {
  std::unordered_map<uint64_t,WorldEntity> world_map;
  WorldChunkWindow snapshot_window;Clock::time_point parked_appearance_cap_seen{};bool parked_appearance_cap_batch=false;
  HostStoryState host_story{};StorySampleQueue story_samples_{};RelayIncarnation relay_incarnation_{};
- HostWorldObservation host_world_{};HostWorldPollWindow host_world_polls_{};uint32_t host_world_request_=0,host_world_upload_seq_=0;Clock::time_point host_world_polled_{},host_world_uploaded_{};
+ HostWorldObservation host_world_{};HostWorldPollWindow host_world_polls_{};HostWorldPollCadence host_world_cadence_{};uint32_t host_world_request_=0,host_world_upload_seq_=0;Clock::time_point host_world_polled_{},host_world_uploaded_{};
  bool holding_=false,held_pose_barrier_valid_=false;uint32_t lease_seq_=0,held_pose_barrier_=0;Clock::time_point lease_sent_{},lease_ack_{};HeldLeaseReceipts lease_receipts_{};Clock::time_point vehicle_identity_{},vehicle_identity_asked_{};uint32_t relay_features_=0;
  HostWorldReceipts host_world_receipts_{};Clock::time_point host_world_acked_{};uint32_t host_world_ack_seq_=0;
  std::array<HostCarClaim,8> host_cars_{};uint32_t host_car_seq_=0;
@@ -3983,7 +3998,7 @@ class Client {
   chat_.reset();social_.reset();
   holding_=held_pose_barrier_valid_=false;lease_seq_=held_pose_barrier_=0;lease_sent_=lease_ack_={};lease_receipts_.clear();
   kicked_=false;kick_pending_={};kick_confirmed_={};kick_sent_=kick_confirmed_at_={};kick_sequence_=0;
-  world_hits_.clear();world_hit_receipt_.reset();own=0;seq=ack_seq=world_seq=story_seq=0;sent=attempt=ack=world_sent=nickname_sent=mission_sent=waypoint_sent=environment_sent=environment_requested={};host_environment={};environment_seq=0;environment_nonce_=0;environment_published=false;observed_wanted={};wanted_seq=0;wanted_sent={};wanted_published=false;modules_={};modules_seq=0;modules_sent={};cargo_handle_=cargo_model_=cargo_generation_=cargo_sent_seq_=0;cargo_announced_=false;taxi_generation_.reset();taxi_sent_seq_=0;human_previous_={};human_sent_seq_=0;acl_={};acl_write_={};acl_seq=0;acl_sent={};host_story={};story_samples_={};relay_incarnation_={};host_world_={};host_world_polls_.clear();host_world_regions_={};host_seat_rosters_={};host_seats_out_.clear();host_identity_in_={};host_identity_barrier_={};host_identity_transfers_={};host_identity_transfer_poll_={};host_identity_out_.clear();host_identity_poll_={};vehicle_identity_={};vehicle_identity_asked_={};relay_features_=0;crimes_.clear();crime_receipt_.reset();host_world_receipts_={};host_world_acked_={};host_world_ack_seq_=0;host_cars_={};reset_car_return_scope();snapshot_batch_.clear();snapshot_batch_started_={};snapshot_batch_invalid_=false;ambient_pending_conflicts_.clear();ambient_conflict_overflow_=false;complete_snapshots_={};host_world_bindings_={};host_world_request_=host_world_upload_seq_=0;host_world_polled_=host_world_uploaded_={};host_mission_candidate={};result_candidate_witness={};mission_seq=0;host_mission_cue={};cue_seq=0;cue_sent={};host_waypoint={};waypoint_age_request={};waypoint_seq=0;host_route={};route_age_request={};route_seq=0;route_sent={};host_coordinates={};coordinate_age_request={};coordinate_seq=0;coordinate_sent={};host_checkpoints={};checkpoint_age_request={};checkpoint_seq=0;checkpoint_sent={};host_result={};result_sent={};verified_result_epoch_sent_=verified_result_seq_sent_=0;host_actors={};actor_age_request={};actors_sent={};actors_seq=0;reset_hits();host_scene_camera={};scene_camera_age_request={};scene_camera_seq=0;scene_camera_sent={};peers={};world_map.clear();snapshot_window={};parked_appearance_cap_seen={};parked_appearance_cap_batch=false;world_entities.clear();local_tracks.clear();local_entity_sequence=1;acknowledged={};acknowledged_ride_={};acknowledged_at=seat_revoked_at={};history={};rtt=-1;
+  world_hits_.clear();world_hit_receipt_.reset();own=0;seq=ack_seq=world_seq=story_seq=0;sent=attempt=ack=world_sent=nickname_sent=mission_sent=waypoint_sent=environment_sent=environment_requested={};host_environment={};environment_seq=0;environment_nonce_=0;environment_published=false;observed_wanted={};wanted_seq=0;wanted_sent={};wanted_published=false;modules_={};modules_seq=0;modules_sent={};cargo_handle_=cargo_model_=cargo_generation_=cargo_sent_seq_=0;cargo_announced_=false;taxi_generation_.reset();taxi_sent_seq_=0;human_previous_={};human_sent_seq_=0;acl_={};acl_write_={};acl_seq=0;acl_sent={};host_story={};story_samples_={};relay_incarnation_={};host_world_={};host_world_polls_.clear();host_world_cadence_.clear();host_world_regions_={};host_seat_rosters_={};host_seats_out_.clear();host_identity_in_={};host_identity_barrier_={};host_identity_transfers_={};host_identity_transfer_poll_={};host_identity_out_.clear();host_identity_poll_={};vehicle_identity_={};vehicle_identity_asked_={};relay_features_=0;crimes_.clear();crime_receipt_.reset();host_world_receipts_={};host_world_acked_={};host_world_ack_seq_=0;host_cars_={};reset_car_return_scope();snapshot_batch_.clear();snapshot_batch_started_={};snapshot_batch_invalid_=false;ambient_pending_conflicts_.clear();ambient_conflict_overflow_=false;complete_snapshots_={};host_world_bindings_={};host_world_request_=host_world_upload_seq_=0;host_world_polled_=host_world_uploaded_={};host_mission_candidate={};result_candidate_witness={};mission_seq=0;host_mission_cue={};cue_seq=0;cue_sent={};host_waypoint={};waypoint_age_request={};waypoint_seq=0;host_route={};route_age_request={};route_seq=0;route_sent={};host_coordinates={};coordinate_age_request={};coordinate_seq=0;coordinate_sent={};host_checkpoints={};checkpoint_age_request={};checkpoint_seq=0;checkpoint_sent={};host_result={};result_sent={};verified_result_epoch_sent_=verified_result_seq_sent_=0;host_actors={};actor_age_request={};actors_sent={};actors_seq=0;reset_hits();host_scene_camera={};scene_camera_age_request={};scene_camera_seq=0;scene_camera_sent={};peers={};world_map.clear();snapshot_window={};parked_appearance_cap_seen={};parked_appearance_cap_batch=false;world_entities.clear();local_tracks.clear();local_entity_sequence=1;acknowledged={};acknowledged_ride_={};acknowledged_at=seat_revoked_at={};history={};rtt=-1;
  }
  Client()=default;Client(const Client&)=delete;Client& operator=(const Client&)=delete;
  ~Client(){if(fd!=invalid)close_socket(fd);
@@ -4377,19 +4392,6 @@ public:
    if(!packet.empty())(void)send(fd,reinterpret_cast<const char*>(packet.data()),static_cast<int>(packet.size()),0);
   }
   if(connected(now)&&(nickname_sent==Clock::time_point{}||now-nickname_sent>=seconds(1))){auto b=nickname_packet(own,nickname_);(void)send(fd,reinterpret_cast<const char*>(b.data()),static_cast<int>(b.size()),0);nickname_sent=now;}
-  if(connected(now)&&relay_incarnation_.value()&&(host_world_polled_==Clock::time_point{}||now-host_world_polled_>=milliseconds(250))){
-   const auto inc=relay_incarnation_.value();const auto h=story(now);const auto request=++host_world_request_;
-   auto poll=[&](bool vitality,bool aged){const auto b=host_world_poll(own,inc,request,vitality,aged);return send(fd,reinterpret_cast<const char*>(b.data()),static_cast<int>(b.size()),0)==static_cast<int>(b.size());};
-   bool sent=poll(false,false);if(host_ped_vitality_enabled())sent=poll(true,false)||sent;
-   // Even a diagnostic-only LLW2 guest must be able to reconcile a
-   // conflicting partial roster against an exact age-verified bound cut.
-   // Request the existing read-only age proof only when a strict current
-   // observation has a pending conflict; no visual feature is enabled.
-   const auto observation=host_world_status(now);
-   const bool pending_reconciliation=!ambient_pending_conflicts_.empty()&&!ambient_conflict_overflow_&&observation.observation&&observation.strict&&h.id&&h.id!=own&&!h.active;
-   if(pending_reconciliation||ambient_ped_sync_enabled()||ambient_vehicle_sync_enabled()||moving_traffic_sync_enabled()||host_ped_vitality_enabled()||host_car_return_capable(now))sent=poll(true,true)||sent;
-   if(sent){host_world_polled_=now;host_world_polls_.record(own,inc,h,request,now);}
-  }
   if(negotiate_extensions&&connected(now)&&relay_incarnation_.value()&&(vehicle_identity_asked_==Clock::time_point{}||now-vehicle_identity_asked_>=seconds(1))){
    // One optional query for both newer relay features; an old relay ignores it.
    std::array<uint8_t,24> b{};std::memcpy(b.data(),"LLV2QRY0",8);put64(b.data()+8,own);put64(b.data()+16,relay_incarnation_.value());
@@ -4606,6 +4608,36 @@ public:
    if(!q->id)*q={};q->id=id(b);q->seq=nseq;q->goal=next;q->seen=now;q->named_vehicle_seen=q->named_vehicle_seen||next.vehicle!=0;
   }
   reconcile_ambient_conflicts(now);
+  if(!holding_){
+  // A complete, independently bound newer host snapshot may have arrived
+  // between the regular status polls. Ask for its current authoritative age
+  // promptly, never adopt it without the existing exact status/age gates.
+  // Limit extra polls to one per 75ms and only for a live guest.
+  bool host_cut_advanced=false;uint32_t host_cut_candidate=0;HostWorldObservation host_cut_scope{};
+  // host_world_polled_ records the last attempt (even if no UDP send worked),
+  // so a transient send failure also cannot cause an every-frame burst.
+  if(connected(now)&&relay_incarnation_.value()&&host_world_polled_!=Clock::time_point{}&&now>=host_world_polled_&&now-host_world_polled_>=milliseconds(75)){
+   const auto o=host_world_status(now);
+   if(o.observation&&o.host!=own&&(ambient_ped_sync_enabled()||ambient_vehicle_sync_enabled()||moving_traffic_sync_enabled())){
+    const auto b=newest_bound_snapshot(o,now);
+    if(b.first&&host_world_cadence_.due(o,b.second->commit)){host_cut_advanced=true;host_cut_candidate=b.second->commit;host_cut_scope=o;}
+   }
+  }
+  if(connected(now)&&relay_incarnation_.value()&&(host_cut_advanced||host_world_polled_==Clock::time_point{}||now-host_world_polled_>=milliseconds(250))){
+   const auto inc=relay_incarnation_.value();const auto h=story(now);const auto request=++host_world_request_;
+   auto poll=[&](bool vitality,bool aged){const auto b=host_world_poll(own,inc,request,vitality,aged);return send(fd,reinterpret_cast<const char*>(b.data()),static_cast<int>(b.size()),0)==static_cast<int>(b.size());};
+   bool sent=poll(false,false);if(host_ped_vitality_enabled())sent=poll(true,false)||sent;
+   // Even a diagnostic-only LLW2 guest must be able to reconcile a
+   // conflicting partial roster against an exact age-verified bound cut.
+   // Request the existing read-only age proof only when a strict current
+   // observation has a pending conflict; no visual feature is enabled.
+   const auto observation=host_world_status(now);
+   const bool pending_reconciliation=!ambient_pending_conflicts_.empty()&&!ambient_conflict_overflow_&&observation.observation&&observation.strict&&h.id&&h.id!=own&&!h.active;
+   if(pending_reconciliation||ambient_ped_sync_enabled()||ambient_vehicle_sync_enabled()||moving_traffic_sync_enabled()||host_ped_vitality_enabled()||host_car_return_capable(now))sent=poll(true,true)||sent;
+   host_world_polled_=now;
+   if(sent){host_world_polls_.record(own,inc,h,request,now);if(host_cut_advanced)host_world_cadence_.mark(host_cut_scope,host_cut_candidate);}
+  }
+  }
  }
 };
 // Player-only radar markers. Verify both the expected private marker colour
@@ -4638,15 +4670,104 @@ struct AttachedRadarRead {bool readable=false,exists=false;uint32_t ped=0,type=0
 // complete bounded cut and an independent generation token for each live blip.
 // Tokens are scoped to one observer lifetime; no type/coordinate/handle guess.
 struct AttachedRadarBirthCut {
- bool complete=false;uint64_t scope=0;std::map<uint32_t,uint64_t> live;
- bool valid()const{return complete&&scope&&live.size()<=4096&&std::all_of(live.begin(),live.end(),[](auto const& x){return x.first&&x.second;});}
+ bool complete=false;uint64_t scope=0;std::map<uint32_t,uint64_t> live;std::unordered_set<uint32_t> owned;
+ bool valid()const{return complete&&scope&&live.size()<=4096&&owned.size()<=live.size()&&std::all_of(live.begin(),live.end(),[](auto const& x){return x.first&&x.second;})&&std::all_of(owned.begin(),owned.end(),[&](uint32_t h){return live.contains(h);});}
  uint64_t generation(uint32_t h)const{auto it=live.find(h);return it==live.end()?0:it->second;}
+ bool own(uint32_t h)const{return owned.contains(h);}
 };
 inline uint64_t attached_radar_birth(const AttachedRadarBirthCut& before,const AttachedRadarBirthCut& after,uint32_t h){
- if(!h||!before.valid()||!after.valid()||before.scope!=after.scope||before.generation(h)||after.live.size()!=before.live.size()+1||!after.generation(h))return 0;
- for(const auto& [id,gen]:before.live)if(after.generation(id)!=gen)return 0;
+ if(!h||!before.valid()||!after.valid()||before.scope!=after.scope||before.generation(h)||after.live.size()!=before.live.size()+1||!after.generation(h)||!after.own(h))return 0;
+ for(const auto& [id,gen]:before.live)if(after.generation(id)!=gen||after.own(id)!=before.own(id))return 0;
  return after.generation(h);
 }
+// Adapted directly from the native observer registration and host blip map
+// in DanOSG/iv-coop, c81bc1e01d70d6a92242d4b91237d253c4058317,
+// src/story/story_sync.cpp lines 282–308 (MIT, full notice in
+// docs/third-party/DanOSG-iv-coop-MIT.txt). Preserve the exact known native
+// hash/argument dispatch and returned-blip map assign/erase operations. A
+// returned handle or REMOVE attempt alone is deliberately only telemetry,
+// not proof of actual birth or retirement. No upstream hook installation.
+struct RadarNativeSpec {bool add=false;uint8_t argc=0,out_index=0;};
+inline std::optional<RadarNativeSpec> radar_native_spec(uint32_t hash){
+ switch(hash){
+ case 0x3E7D3074u:case 0x7C671162u:case 0x4CA708B9u:return RadarNativeSpec{true,4,3}; // documented Mac coord alias
+ case 0x19A64C5Du:case 0x6D21564Du:case 0x70CC1487u:case 0x04F567FBu:return RadarNativeSpec{true,2,1};
+ case 0x7BBF3625u:return RadarNativeSpec{false,1,0};
+ default:return {};
+ }
+}
+struct RadarCoverageAttestation {
+ bool full_inventory=false,all_native_paths=false,all_engine_and_reset_paths=false,ordered_no_gaps=false,one_scope=false;
+ bool valid()const{return full_inventory&&all_native_paths&&all_engine_and_reset_paths&&ordered_no_gaps&&one_scope;}
+};
+enum class RadarBirthOrigin:uint8_t {Foreign,ExactRadarRequest};
+enum class RadarBirthEffect:uint8_t {Unknown,NoChange,Born,Replaced,Removed,Reset};
+struct RadarObserverStats {uint32_t adds=0,removes=0,reused=0,unknown=0,adapter_calls=0;size_t observed_handles=0;bool complete=false;};
+class RadarNativeBirthObserver {
+ static constexpr size_t limit=4096;
+ uint64_t scope_=0,generation_=0,seq_=0;bool complete_=false;
+ std::map<uint32_t,uint64_t> live_;std::unordered_set<uint32_t> owned_;
+ RadarObserverStats stats_{};
+ static void bump(uint32_t& n){if(n!=UINT32_MAX)++n;}
+ void lose(){complete_=false;owned_.clear();}
+ uint64_t next(){if(generation_==UINT64_MAX){lose();return 0;}return ++generation_;}
+ bool record_birth(uint32_t h,RadarBirthOrigin origin){
+  if(!h||h==0xffffffffu||(!live_.contains(h)&&live_.size()>=limit)){lose();return false;}
+  const auto gen=next();if(!gen)return false;
+  if(live_.contains(h))bump(stats_.reused);
+  live_[h]=gen; // direct upstream map update, now invalidates the old generation
+  if(origin==RadarBirthOrigin::ExactRadarRequest)owned_.insert(h);else owned_.erase(h);
+  return true;
+ }
+public:
+ // Only an independently established complete census and continuous event
+ // source may open a fresh scope. No current platform caller has that proof.
+ bool begin_verified(uint64_t scope,uint64_t sequence,const std::vector<uint32_t>& inventory,RadarCoverageAttestation proof){
+  if(!scope||scope<=scope_||!sequence||!proof.valid()||inventory.size()>limit){lose();return false;}
+  std::map<uint32_t,uint64_t> fresh;uint64_t generation=0;
+  for(uint32_t h:inventory){if(!h||h==0xffffffffu||!fresh.emplace(h,++generation).second){lose();return false;}}
+  scope_=scope;seq_=sequence;generation_=generation;live_=std::move(fresh);owned_.clear();complete_=true;return true;
+ }
+ // Future independently confirmed allocation/retirement events (including
+ // engine-only events). Never infer Born or Removed from a native out value.
+ bool verified(uint64_t sequence,RadarBirthEffect effect,uint32_t h,RadarBirthOrigin origin){
+  if(!complete_||seq_==UINT64_MAX||sequence!=seq_+1){lose();return false;}seq_=sequence;
+  if(effect==RadarBirthEffect::Reset){lose();live_.clear();return false;}
+  if(effect==RadarBirthEffect::Unknown){lose();return false;}
+  if(effect==RadarBirthEffect::NoChange)return true;
+  if(effect==RadarBirthEffect::Removed){if(!h||!live_.erase(h)){lose();return false;}owned_.erase(h);return true;}
+  if(effect==RadarBirthEffect::Born||effect==RadarBirthEffect::Replaced){
+   if(live_.contains(h)!=(effect==RadarBirthEffect::Replaced)){lose();return false;}return record_birth(h,origin);
+  }
+  lose();return false;
+ }
+ // Production today: existing native hooks give partial call return values
+ // and REMOVE attempts only. Even apparently matching own calls cannot
+ // open a scope or credit ownership; any foreign same-handle event revokes
+ // all complete proof. No native reads/writes are dispatched by this ledger.
+ void partial(uint32_t hash,uint32_t h,bool adapter_call){
+  lose();if(adapter_call)bump(stats_.adapter_calls);const auto spec=radar_native_spec(hash);
+  if(!spec||!h||h==0xffffffffu){bump(stats_.unknown);return;}
+  if(spec->add){bump(stats_.adds);if(!record_birth(h,RadarBirthOrigin::Foreign))bump(stats_.unknown);}
+  else{bump(stats_.removes);live_.erase(h);} // attempt only; this map is NOT a complete census
+ }
+ AttachedRadarBirthCut cut()const{return complete_?AttachedRadarBirthCut{true,scope_,live_,owned_}:AttachedRadarBirthCut{};}
+ RadarObserverStats stats()const{auto s=stats_;s.observed_handles=live_.size();s.complete=complete_;return s;}
+};
+inline bool radar_native_observer_enabled(){static const bool on=[](){const char* flag=std::getenv("LLMP_TEST_RADAR_OBSERVER");return flag&&std::strcmp(flag,"1")==0;}();return on;}
+// Actual adapters only call this synchronized partial entry. Do not expose a
+// production complete-attestation setter; a verified backend remains missing.
+class RadarNativePartialObserver {
+ RadarNativeBirthObserver observer_;std::mutex lock_;
+public:
+ void record(uint32_t hash,uint32_t h,bool adapter_call){std::lock_guard lock(lock_);observer_.partial(hash,h,adapter_call);}
+ RadarObserverStats stats(){std::lock_guard lock(lock_);return observer_.stats();}
+ AttachedRadarBirthCut cut()const{return {};}
+};
+inline RadarNativePartialObserver& radar_native_partial_ledger(){static RadarNativePartialObserver observer;return observer;}
+inline void radar_native_observe_partial(uint32_t hash,uint32_t h,bool adapter_call=false){if(radar_native_observer_enabled())radar_native_partial_ledger().record(hash,h,adapter_call);}
+inline AttachedRadarBirthCut radar_native_partial_cut(){return radar_native_partial_ledger().cut();}
+inline RadarObserverStats radar_native_partial_stats(){return radar_native_partial_ledger().stats();}
 class AttachedPeerRadar {
  struct Entry {AttachedRadarTarget target{};uint32_t handle=0,type=0;uint64_t scope=0,generation=0;bool styled=false,retiring=false;Clock::time_point retry{},updated{};};
  std::array<Entry,3> entries_{};
@@ -4657,7 +4778,7 @@ class AttachedPeerRadar {
   const auto gen=cut.generation(e.handle);
   if(!read.exists)return gen?PeerMarkerProof::Ambiguous:PeerMarkerProof::Gone;
   if(!gen||!e.generation||cut.scope!=e.scope)return PeerMarkerProof::Ambiguous;
-  if(gen!=e.generation)return PeerMarkerProof::Foreign;
+  if(gen!=e.generation||!cut.own(e.handle))return PeerMarkerProof::Foreign;
   if(!read.type||read.type==0xffffffffu)return PeerMarkerProof::Ambiguous;
   if(e.type&&read.type!=e.type)return PeerMarkerProof::Foreign;
   if(e.target.coordinate)return peer_marker_matches(e.target.point,read.point,6)?PeerMarkerProof::Owned:PeerMarkerProof::Ambiguous;
@@ -5072,3 +5193,15 @@ template<class ClientType,class Observe> NativeIdentityAudit::Stats native_ident
  return registry.frame(projection,now,[&](const HostIdentityRow& row){return observe(projection,row);});
 }
 } // namespace llmp_native
+
+// Generated native builds opt in to linking the licensed core; standalone legacy
+// fixtures and all unpatched consumers retain the exact original path.
+#ifdef LLMP_UPSTREAM_MIRROR_BUILD
+#include "llmp_upstream_world_mirror.h"
+#else
+namespace llmp_native {
+template<class C> const std::vector<WorldEntity>& upstream_ambient_input(C& c,Clock::time_point){return c.world_entities;}
+template<class C> void upstream_confirmed_driver(C&,uint64_t,uint64_t,uint64_t,uint32_t,uint64_t,uint32_t,uint32_t,uint32_t,Clock::time_point){}
+template<class C> void upstream_forget_driver(C&){}
+}
+#endif

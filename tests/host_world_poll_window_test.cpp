@@ -45,5 +45,32 @@ int main(){
  assert(!take(obs(0xffffffffu,5),t+2370ms));
  record(1,t+2500ms);record(5,t+3500ms);assert(!take(obs(1,5),t+3510ms));
  assert(take(obs(5,5),t+3520ms)&&current.age_ms==120);
+ // Power-of-two bounded witnesses retain earliest response at maximum 75ms cadence.
+ window.clear();current={};h.active=false;const auto quick=t+5s;
+ for(uint32_t n=0;n<9;++n)record(100+n,quick+75ms*n);
+ auto delayed=obs(100,50);delayed.age_ms=0;
+ assert(take(delayed,quick+600ms)&&!current.age_verified);
+ assert(!take(delayed,quick+601ms)); // duplicate or expired
+ window.clear();current={};for(uint32_t n=0;n<8;++n)record(200+n,quick+1s+75ms*n);
+ delayed=obs(200,51);delayed.age_ms=0;
+ assert(take(delayed,quick+1s+550ms)&&current.age_verified&&current.age_ms==550);
+ // A newer accepted request is still a floor: more witnesses never allow
+ // an old response to undo the new authoritative observation.
+ auto newer=obs(207,52);newer.age_ms=0;assert(take(newer,quick+1s+560ms));
+ assert(!take(obs(201,53),quick+1s+565ms));
+ window.clear();current={};for(uint32_t n=0;n<9;++n)record(0xfffffffcu+n,quick+2s+75ms*n);
+ delayed=obs(0xfffffffcu,60);delayed.age_ms=0;
+ assert(take(delayed,quick+2s+600ms)); // exact still retained across uint32 wrap
+ assert(take(obs(4,61),quick+2s+601ms));assert(!take(obs(0xffffffffu,62),quick+2s+602ms));
+ HostWorldPollCadence cadence;auto bound=obs(300,100);
+ assert(cadence.due(bound,101));cadence.mark(bound,101);
+ assert(!cadence.due(bound,101)&&!cadence.due(bound,100)&&!cadence.due(bound,99));
+ assert(cadence.due(bound,102));cadence.mark(bound,102);
+ assert(!cadence.due(bound,101)); // older bound cannot re-open early poll
+ bound.epoch++;bound.committed=1;assert(cadence.due(bound,2));cadence.mark(bound,2);assert(!cadence.due(bound,2));
+ bound.incarnation++;assert(cadence.due(bound,2));cadence.mark(bound,2);bound.host++;assert(cadence.due(bound,2));
+ bound.observation=false;assert(!cadence.due(bound,2));bound.observation=true;bound.strict=false;assert(!cadence.due(bound,2));
+ cadence.clear();bound.strict=true;bound.committed=0xfffffffeu;
+ assert(cadence.due(bound,0xffffffffu));cadence.mark(bound,0xffffffffu);assert(cadence.due(bound,0));cadence.mark(bound,0);assert(!cadence.due(bound,0xffffffffu));
  std::puts("Host world request window: delayed/reordered/duplicate, exact scope and commit floor, original RTT, expiry and serial wrap PASS");
 }

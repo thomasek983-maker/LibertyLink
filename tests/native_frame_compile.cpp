@@ -24,7 +24,7 @@ uint32_t Out(int){return 0;}uint32_t OutVal(int){return 0;}void Wr32(uint32_t,ui
 uint32_t Bits(float f){return llmp_native::fbits(f);}float Float(uint32_t x){return llmp_native::unbits(x);}
 uint32_t ModelHash(const char* x){return llmp_native::model_hash(x);}uint32_t CurrentCar(){return 0;}
 void WarnF(const char*,...){}
-enum class Prot:uint8_t{None=0,R=1};struct {struct {bool IsCommitted(uint32_t)const{return false;}Prot QueryProt(uint32_t)const{return Prot::None;}} mem;} fixture_process;auto* g_proc=&fixture_process;uint8_t Rd8(uint32_t){return 0;}
+enum class Prot:uint8_t{None=0,R=1,RW=3};struct {struct {bool IsCommitted(uint32_t)const{return false;}Prot QueryProt(uint32_t)const{return Prot::None;}} mem;} fixture_process;auto* g_proc=&fixture_process;uint8_t Rd8(uint32_t){return 0;}
 bool TrainerAvatarFreeRoam(){return false;}
 bool Pressed(uint8_t){return false;}
 void OpenMenu(bool open){g.menu=open;}
