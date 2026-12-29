@@ -12,9 +12,9 @@
 namespace llmp_native {
 // Observation/visual experiments only. No story result, combat, save,
 // Community, address, token or guard switch can be set from this file.
-inline constexpr std::array<std::string_view,10> qa_switches{
+inline constexpr std::array<std::string_view,11> qa_switches{
  "LLMP_SYNC_ENVIRONMENT","LLMP_SYNC_WEATHER_TEST","LLMP_SYNC_HOST_WORLD","LLMP_SYNC_AMBIENT_PEDS","LLMP_SYNC_AMBIENT_VEHICLES",
- "LLMP_SYNC_MOVING_TRAFFIC","LLMP_SYNC_MOVING_TRAFFIC_VISUAL_TEST","LLMP_SYNC_THIN_GUEST_POPULATION","LLMP_SYNC_TAKE_HOST_CARS","LLMP_WINDOWS_REPLICA_MODE"};
+ "LLMP_SYNC_MOVING_TRAFFIC","LLMP_SYNC_MOVING_TRAFFIC_VISUAL_TEST","LLMP_SYNC_THIN_GUEST_POPULATION","LLMP_SYNC_TAKE_HOST_CARS","LLMP_WINDOWS_REPLICA_MODE","LLMP_UPSTREAM_PLAYERS"};
 inline bool qa_switch_allowed(std::string_view name,std::string_view value){
  for(auto known:qa_switches)if(name==known)
   return name=="LLMP_WINDOWS_REPLICA_MODE"?value=="safe"||value=="player-tasks"||value=="full":value=="1";

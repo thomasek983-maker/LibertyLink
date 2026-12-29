@@ -1062,13 +1062,21 @@ void llmp_native_tick() {
   // coordinate do not prove that the engine has not reused a blip handle.
   static std::unordered_map<uint32_t,std::pair<uint32_t,bool>> peer_marker_types;
   auto peer_exists=[](uint32_t h){return h&&n::invoke<bool>(0x590A6FF4u,h);};
+  // The result shares its slot with the argument and the native may write one
+  // byte only, leaving the handle's upper bytes. Same rule as on the Mac:
+  // accept a plain enum or exactly the untouched handle bytes above it.
+  auto peer_display=[](uint32_t h)->uint32_t{
+    const auto raw=n::invoke<uint32_t>(0x1B731C3Fu,h),low=raw&0xffu;
+    if((raw==h&&h>4u)||(low!=0&&low!=1&&low!=2&&low!=4))return 0xffffffffu;
+    return raw==low||(raw&0xffffff00u)==(h&0xffffff00u)?low:0xffffffffu;
+  };
   auto peer_readback=[&](uint32_t h,Pose expected){
     using P=PeerMarkerProof;
     if(!peer_exists(h))return P::Gone;
     const auto it=peer_marker_types.find(h);
     if(it==peer_marker_types.end())return P::Ambiguous;
-    const auto type=n::invoke<uint32_t>(0x6A9E5CE5u,h),display=n::invoke<uint32_t>(0x1B731C3Fu,h);
-    if(!type||type==0xffffffffu||display>3u)return P::Ambiguous;
+    const auto type=n::invoke<uint32_t>(0x6A9E5CE5u,h),display=peer_display(h);
+    if(!type||type==0xffffffffu||display>4u)return P::Ambiguous;
     if(type!=it->second.first)return P::Foreign;
     if(display!=2)return it->second.second?P::Ambiguous:P::Foreign;
     int colour=-1;n::invoke(0x59B425DAu,h,&colour);
@@ -2017,14 +2025,17 @@ void llmp_native_tick() {
     uint32_t interior=0xffffffffu;n::invoke(0x028227F7u,me,&interior);peer_outdoors=interior==0;
   }
   const bool peer_hud=connected&&menu.active()&&peer_outdoors;
-  if(blip_natives&&proof_ready())peer_map.tick(client.peers,peer_hud,now,
+  // The ported player code draws its own single marker per player.
+  if(blip_natives&&proof_ready())peer_map.tick(client.peers,peer_hud&&!upstream_players_enabled(),now,
     [&](const Pose& p)->uint32_t{int handle=0;n::invoke(0x3E7D3074,p.x,p.y,p.z,&handle);if(handle<=0)return 0;
       const uint32_t h=uint32_t(handle);
       if(n::invoke<bool>(0x590A6FF4u,h)){
         const auto type=n::invoke<uint32_t>(0x6A9E5CE5u,h);
         if(type&&type!=0xffffffffu){
           peer_marker_types[h]={type,true};
-          n::invoke(0x3ACC1794,h,2);n::invoke(0x6A90123D,h,6);n::invoke(0x1D8800E3u,h,6);n::invoke(0x2ED90276,h,false);
+          // No sprite: 6 is BLIP_PLAYER, the local player's own arrow. Neither
+          // upstream project nor our Mac adapter gives it to another player.
+          n::invoke(0x3ACC1794,h,2);n::invoke(0x1D8800E3u,h,6);n::invoke(0x2ED90276,h,false);
         }
       }
       // Return the raw allocation even if its style/ownership proof fails;
@@ -2100,7 +2111,9 @@ void llmp_native_tick() {
   std::vector<uint32_t> car_needed;
   const auto vehicle_here=[&](uint32_t hash){return hash&&n::IsModelInCdimage(hash)&&(car_id(hash)<=car_models.size()||(n::handler(0x6EA92FD5u)&&n::invoke<bool>(0x6EA92FD5u,hash)));};
   const auto need_car=[&](uint32_t hash){if(std::find(car_needed.begin(),car_needed.end(),hash)==car_needed.end())car_needed.push_back(hash);if(std::find(car_requested.begin(),car_requested.end(),hash)==car_requested.end())car_requested.push_back(hash);};
+  if(upstream_players_enabled())llmp_upstream_players().tick(client.peers,client.identity(),connected&&menu.active()&&valid(own)&&n::DoesCharExist(me),local_car,now,[&](uint64_t id){return client.world_entity(id);});
   for(size_t i=0;i<avatars.size();++i){auto& a=avatars[i];const auto& r=client.peers[i];
+    if(upstream_players_enabled()){llmp_upstream_players().view(a,r);continue;}
     if(a.ped_retire.active&&!remove(a))continue;
     if(a.car_retire.active){if(!release_car(a))continue;if(a.ped&&n::handler(0x71184DA3u)&&n::IsCharInAnyCar(a.ped)&&!remove(a))continue;}
     const auto* meta=client.world_entity(r.id);
@@ -2653,6 +2666,7 @@ void llmp_native_tick() {
   if(cars_ready){
     for(size_t i=0;i<avatars.size();++i){
       auto& a=avatars[i];const auto& r=client.peers[i];
+      if(upstream_players_enabled())break; // seats are the port's
       if(!a.id||a.id!=r.id||!ours(a)||!r.goal.seat||!remote_pose_fresh(r.seen,now)||!n::handler(0x71184DA3u))continue;
       auto target_for=[&]()->n::Vehicle{
         if(r.goal.owner==client.identity()&&local_car&&driving(own)&&own.car==r.goal.car&&(!r.goal.vehicle||r.goal.vehicle==own.vehicle)&&n::DoesVehicleExist(local_car)&&n::GetCarModel(local_car)==car_hash(r.goal.car)&&

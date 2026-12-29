@@ -33,6 +33,7 @@ def main(repo):
 #include "llmp_host_world.h"
 #include <cstdio>
 using namespace llmp_native;
+static bool upstream_players_enabled(){return false;}
 using namespace std::chrono_literals;
 namespace logstub { void info(const char*){} }
 namespace n {

@@ -16,6 +16,7 @@
 #include <atomic>
 #include <cerrno>
 #include <cstring>
+#include <ctime>
 #include <fcntl.h>
 #include <poll.h>
 #include <string>
@@ -87,7 +88,13 @@ public:
         }
         ::close(dir);
         if(got!=ssize_t(llct1::preview_descriptor_size))return {};
+#ifdef __APPLE__
+        // Named explicitly: steady_clock may count sleep here, and the launcher
+        // (DispatchTime) does not. The two would drift apart after every nap.
+        const auto now=::clock_gettime_nsec_np(CLOCK_UPTIME_RAW)/1000000u;
+#else
         const auto now=std::chrono::duration_cast<std::chrono::milliseconds>(Clock::now().time_since_epoch()).count();
+#endif
         try {
             auto value=llct1::decode_preview_descriptor(std::span<const uint8_t>(raw.data(),llct1::preview_descriptor_size),uint64_t(now));
             if(value&&pid_t(value->launcher_pid)==launcher)return value;

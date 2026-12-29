@@ -1190,7 +1190,7 @@ void LLMPNativeFrame(bool trainer_toggle,bool phone_network=false) {
     const bool peer_marker_natives=LLMPPeerRadarProofReady()&&natives::Find(*g_c,0x3E7D3074u)&&
       natives::Find(*g_c,0x3D91564Eu)&&natives::Find(*g_c,0x3ACC1794u)&&
       natives::Find(*g_c,0x1D8800E3u)&&natives::Find(*g_c,0x2ED90276u);
-    if(peer_marker_natives)LLMPPeerRadar().tick(client.peers,peer_hud,now,LLMPPeerRadarCreate,
+    if(peer_marker_natives)LLMPPeerRadar().tick(client.peers,peer_hud&&!upstream_players_enabled(),now,LLMPPeerRadarCreate,
       [&](uint32_t h,const Pose& p){N(0x3D91564E,{h,Bits(p.x),Bits(p.y),Bits(p.z)});return LLMPPeerRadarReadback(h,p)==PeerMarkerProof::Owned;},
       LLMPPeerRadarRemove,LLMPPeerRadarExists,LLMPPeerRadarMatches);
     else LLMPPeerRadarClear();
@@ -1269,7 +1269,9 @@ void LLMPNativeFrame(bool trainer_toggle,bool phone_network=false) {
     auto avatar_foot=[&](uint32_t h){return !B(IS_CHAR_IN_ANY_CAR,{h});};
     auto avatar_erase=[&](uint32_t h){Wr32(Out(4),h);N(erase,{Out(4)});};
     const auto vehicle_here=[&](uint32_t hash){return hash&&B(IS_MODEL_IN_CDIMAGE,{hash})&&(car_id(hash)<=car_models.size()||(natives::Find(*g_c,0x6EA92FD5u)&&B(0x6EA92FD5u,{hash})));};
+    if(upstream_players_enabled())LLMPUpstreamPlayers().tick(client.peers,client.identity(),connected&&menu.active()&&valid(own)&&g.ped&&B(exists,{g.ped}),int32_t(local_car),now,[&](uint64_t id){return client.world_entity(id);});
     for(size_t i=0;i<avatars.size();++i){auto& a=avatars[i];const auto& r=client.peers[i];
+      if(upstream_players_enabled()){LLMPUpstreamPlayers().view(a,r);continue;}
       if(a.ped_retire.active&&!remove(a))continue;
       if(a.car_retire.active){if(!release_car(a))continue;if(a.ped&&natives::Find(*g_c,uint32_t(IS_CHAR_IN_ANY_CAR))&&B(IS_CHAR_IN_ANY_CAR,{a.ped})&&!remove(a))continue;}
       const auto* meta=client.world_entity(r.id);
@@ -1856,6 +1858,7 @@ void LLMPNativeFrame(bool trainer_toggle,bool phone_network=false) {
     if(cars_ready){
       for(size_t i=0;i<avatars.size();++i){
         auto& a=avatars[i];const auto& r=client.peers[i];
+        if(upstream_players_enabled())break; // seats are the port's
         if(!a.id||a.id!=r.id||!ours(a)||!r.goal.seat||!remote_pose_fresh(r.seen,now))continue;
         uint32_t target=0;
         if(r.goal.owner==client.identity()&&local_car&&driving(own)&&own.car==r.goal.car&&(!r.goal.vehicle||r.goal.vehicle==own.vehicle)&&B(car_exists,{local_car})){

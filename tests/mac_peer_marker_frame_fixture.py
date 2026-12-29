@@ -37,8 +37,9 @@ def build(rev):
     frame = frame_source(rev)
     typed = 'LLMPPeerRadarTypes()' in frame
     matches = part(frame, ('std::unordered_map<uint32_t,std::pair<uint32_t,bool>>& LLMPPeerRadarTypes()' if 'std::pair<uint32_t,bool>>& LLMPPeerRadarTypes()' in frame else 'std::unordered_map<uint32_t,uint32_t>& LLMPPeerRadarTypes()') if typed else 'bool LLMPPeerRadarMatches(', 'void LLMPPeerRadarClear(')
-    radar_call = part(frame, 'LLMPPeerRadar().tick(client.peers,peer_hud,now,', ',LLMPPeerRadarMatches);')
-    radar_lambdas = radar_call[len('LLMPPeerRadar().tick(client.peers,peer_hud,now,'):]
+    head = next(h for h in ('LLMPPeerRadar().tick(client.peers,peer_hud&&!upstream_players_enabled(),now,', 'LLMPPeerRadar().tick(client.peers,peer_hud,now,') if h in frame)
+    radar_call = part(frame, head, ',LLMPPeerRadarMatches);')
+    radar_lambdas = radar_call[len(head):]
     read_coordinate = part(frame, 'auto read_coordinate=', '\n    if(mission_coordinates_enabled())')
     story = part(frame, 'auto create_story_marker=', 'auto update_story_marker=')
     return r'''

@@ -26,6 +26,7 @@ PURE=(
     'trainer_permission_policy_test','moving_traffic_test','ambient_motion_test','host_car_return_wire_test','host_car_return_client_test','host_car_return_native_test','community_frame_bridge_test','community_session_budget_test',
     'community_generation_replicas_test','community_pipe_codec_test','community_native_domain_test',
     'community_menu_test','mac_community_frame_test','native_host_world_test','native_mission_visual_continuity_test','native_entity_pool_test','ambient_nearest_test','host_world_publisher_test','qa_flags_test','guest_population_test','moving_scene_seat_placement_test','remote_vehicle_wire_test','traffic_drivers_test','traffic_passengers_test','host_ped_vitality_test','llv2_exact_replica_regression','environment_verified_age_test','ambient_ped_health_witness_test','ambient_ped_quarantine_test','ambient_ped_observation_hold_test','host_world_status_reorder_test','host_seat_roster_integrity_test',
+    'grandcoop_world_port_test','grandcoop_players_test','grandcoop_mac_host_test',
 )
 NETWORK=(
     "relay_shared_law_integration","relay_wanted_observation_integration",
@@ -90,11 +91,14 @@ def start_relay(relay,folder):
 
 def compile_fixture(compiler,source,exe,folder,log):
     is_cl=Path(compiler).stem.lower() in ('cl','clang-cl')
+    grand=(ROOT/'third_party/grandcoopiv/src/client',ROOT/'game-client/grandcoop') if source.stem.startswith('grandcoop_') or source.stem=='native_frame_compile' else ()
+    includes=[('/I' if is_cl else '-I')+str(p) for p in grand]
     if is_cl:
         args=[compiler,'/nologo','/std:c++20','/EHsc','/utf-8','/DNOMINMAX','/DWIN32_LEAN_AND_ME',
-              '/D_WIN32_WINNT=0x0A00',str(source),'/Fe:'+str(exe),'Ws2_32.lib']
+              '/D_WIN32_WINNT=0x0A00',*includes,str(source),'/Fe:'+str(exe),'Ws2_32.lib']
     else:
         args=[compiler,'-std=c++20','-pthread',str(source),'-o',str(exe)]
+        args[2:2]=includes
         if os.name=='nt':args+=['-lws2_32']
     subprocess.run(args,cwd=folder,stdout=log,stderr=subprocess.STDOUT,check=True,timeout=180)
 

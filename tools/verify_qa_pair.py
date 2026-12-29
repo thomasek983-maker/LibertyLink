@@ -111,13 +111,14 @@ def verify_pair(windows,mac,sha,root=ROOT):
             if name not in index:raise Refusal("Missing native Mac application/relay component.")
         if member_text(z,index,MAC_PROJECT+'NATIVE-MANIFEST')!=expected_manifest:
             raise Refusal("Embedded Mac native manifest differs from exact checkout.")
-        names=list(module.TOOLS)+[
+        names=list(module.TOOLS)+module.port_files(root)+[
             p.relative_to(root).as_posix() for p in (root/'game-adapters/liberty-pro-max').iterdir()
         ]
         for name in names:
             require_hash(member_digest(z,index,MAC_PROJECT+name),file_digest(root/name),"Mac bundled "+name)
-        bundled={name[len(MAC_PROJECT):] for name in index if name.startswith(MAC_PROJECT+'game-adapters/liberty-pro-max/')}
-        if bundled!={n for n in names if n.startswith('game-adapters/liberty-pro-max/')}:
+        sources=('game-adapters/liberty-pro-max',)+module.PORT
+        bundled={name[len(MAC_PROJECT):] for name in index if name.startswith(tuple(MAC_PROJECT+folder+'/' for folder in sources))}
+        if bundled!={n for n in names if n.startswith(tuple(folder+'/' for folder in sources))}:
             raise Refusal("Mac adapter archive contains an unexpected extra file.")
     return {"source":sha,"windows":win_hash,"macOS":mac_hash,"packagingVerified":True,"actualGameplayVerified":False}
 
@@ -130,7 +131,7 @@ def main():
     try:
         if subprocess.check_output(['git','rev-parse','HEAD'],cwd=ROOT,text=True).strip()!=args.source_sha:
             raise Refusal("Checkout is not the expected exact source commit.")
-        subprocess.run(['git','diff','--quiet','HEAD','--','tools','game-adapters','VERSION'],cwd=ROOT,check=True)
+        subprocess.run(['git','diff','--quiet','HEAD','--','tools','game-adapters','game-client/grandcoop','third_party/grandcoopiv','VERSION'],cwd=ROOT,check=True)
         print(json.dumps(verify_pair(args.windows_dir,args.mac_dir,args.source_sha),indent=2))
     except (Refusal,OSError,UnicodeError,zipfile.BadZipFile,ValueError,subprocess.CalledProcessError) as e:
         print(f"QA pair refused: {e}",file=sys.stderr);return 1

@@ -1638,8 +1638,8 @@ enum class AmbientPedRetirement:uint8_t {Gone,Hold,Resume};
 // local readback. Missing/expired source proof means observation only.
 struct AmbientPedSource {
  uint64_t self=0,inc=0,host=0;uint32_t epoch=0;
- std::optional<std::vector<uint64_t>> members;
- std::vector<uint64_t> current; // exact current complete age-qualified cut records
+ std::optional<std::vector<uint64_t>> members{};
+ std::vector<uint64_t> current{}; // exact current complete age-qualified cut records
  bool scope()const{return self&&inc&&host&&epoch;}
  bool same_session(const AmbientPedSource& o)const{return self==o.self&&inc==o.inc;}
  bool same_scope(const AmbientPedSource& o)const{return same_session(o)&&host==o.host&&epoch==o.epoch;}

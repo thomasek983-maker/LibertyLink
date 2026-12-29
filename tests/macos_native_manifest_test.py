@@ -20,7 +20,7 @@ with tempfile.TemporaryDirectory() as work:
     work = Path(work).resolve()
     project = work / "copy"
     project.mkdir()
-    for path in ("tools", "game-adapters/liberty-pro-max"):
+    for path in ("tools", "game-adapters/liberty-pro-max", "game-client/grandcoop", "third_party/grandcoopiv"):
         shutil.copytree(root / path, project / path, ignore=shutil.ignore_patterns("__pycache__"))
     shutil.copyfile(root / "VERSION", project / "VERSION")
     source = fingerprint(root)
@@ -38,6 +38,12 @@ with tempfile.TemporaryDirectory() as work:
     assert subprocess.run([sys.executable, str(script), str(project)], capture_output=True).returncode
     adapter.unlink()
     adapter.write_bytes(data)
+    ported = project / "third_party/grandcoopiv/src/client/ped_sync_helper.hpp"
+    data = ported.read_bytes()
+    ported.write_bytes(data + b"\n")
+    assert fingerprint(project) != source
+    ported.write_bytes(data)
+    assert fingerprint(project) == source
     patch = project / "tools/patch_trainer_permissions.py"
     patch.write_bytes(patch.read_bytes() + b"\n# synthetic change\n")
     assert fingerprint(project) != source

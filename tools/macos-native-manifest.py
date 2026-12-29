@@ -10,7 +10,7 @@ import sys
 TOOLS = ("tools/macos-native-manifest.py", "tools/build-native-mac.sh", "tools/macos-coremath-cache.py",
          "tools/install-native-mac.sh", "tools/fetch-mac-runtime.sh", "tools/patch_liberty_pro_max.py",
          "tools/patch_trainer_permissions.py", "tools/patch_mac_draw_guard.py",
-         "tools/patch_macos_save_audit.py", "tools/verify_upstream.py",
+         "tools/patch_macos_save_audit.py", "tools/verify_upstream.py", "tools/grandcoop_export.py",
          "tools/upstream-lock.json", "VERSION")
 REQUIRED = """llmp_chat.h llmp_community_frame.h llmp_community_frame.inc
 llmp_community_mailbox_pump.h llmp_community_scene_effect.h llmp_community_profile.h llmp_draw_guard.h
@@ -18,6 +18,19 @@ llmp_entity_pool.h llmp_traffic_passengers.h llmp_host_world.h llmp_host_car.h
 llmp_local_driver.h llmp_menu.h llmp_minigames.h llmp_native_frame.inc
 llmp_native_net.h llmp_online_menu.h llmp_save_path_audit.h llmp_social.h
 llmp_trainer_policy.h llmp_trainer_ui.h llmp_zombie.h""".split()
+
+# Compiled into the engine as well, at any depth.
+PORT = ("game-client/grandcoop", "third_party/grandcoopiv")
+
+
+def port_files(root):
+    names = []
+    for folder in PORT:
+        found = [p for p in (Path(root) / folder).rglob("*") if p.is_symlink() or not p.is_dir()]
+        if not found:
+            raise ValueError(f"Required ported source is missing: {folder}")
+        names += [p.relative_to(root).as_posix() for p in found]
+    return names
 
 
 def regular(root, name):
@@ -44,7 +57,7 @@ def manifest(root):
     entries = list(adapter.iterdir())
     if not set(REQUIRED).issubset({p.name for p in entries}):
         raise ValueError("Required Mac adapter source is missing")
-    files = list(TOOLS)
+    files = list(TOOLS) + port_files(root)
     for path in entries:
         if path.suffix not in (".h", ".inc") or not path.name.startswith("llmp_"):
             raise ValueError(f"Unexpected Mac adapter entry: {path.name}")

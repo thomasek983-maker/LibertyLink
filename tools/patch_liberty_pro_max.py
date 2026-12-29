@@ -7,6 +7,7 @@ TOOLS_DIR=Path(__file__).resolve().parent
 if str(TOOLS_DIR) not in sys.path:
     sys.path.insert(0,str(TOOLS_DIR))
 from verify_upstream import verify
+import grandcoop_export
 from patch_mac_draw_guard import transform as transform_mac_draw_guard
 from patch_trainer_permissions import transform as transform_trainer_permissions
 ROOT=TOOLS_DIR.parent
@@ -17,7 +18,7 @@ def once(s,a,b):
 def transform(s):
     for anchor in ['namespace recomp::gen {','uint32_t N(uint32_t hash, std::initializer_list<uint32_t> args)', 'uint32_t Out(int i)', 'void RunTrainer(Ctx& c)', 'void GtaivTrainerFrame(Ctx&)', 'if (!B(IS_PAUSE_MENU_ACTIVE, {})) Frame();']:
         if anchor not in s: raise ValueError('Missing hook/ABI: '+anchor)
-    s=once(s,'#include "script_natives.h"','#include "script_natives.h"\n#include "llmp_native_net.h"\n#include "llmp_host_world.h"\n#include "llmp_host_car.h"\n#include <functional>\n#include "llmp_menu.h"\n#include "llmp_trainer_ui.h"\n#include "llmp_zombie.h"\n#include "llmp_online_menu.h"\n#include "llmp_minigames.h"')
+    s=once(s,'#include "script_natives.h"','#include "script_natives.h"\n#include "llmp_native_net.h"\n#include "llmp_host_world.h"\n#include "grandcoopiv/client/players.hpp"\n#include "llmp_host_car.h"\n#include <functional>\n#include "llmp_menu.h"\n#include "llmp_trainer_ui.h"\n#include "llmp_zombie.h"\n#include "llmp_online_menu.h"\n#include "llmp_minigames.h"')
     s=once(s,'return on;','return on || llmp_native::enabled();')
     # Pinned 1.0.8.0 high_fps_fixes.cpp documents scrThread name at +0x70 (24 bytes).
     # Observe the current WAIT thread, never mutate its state or inspect scripts.
@@ -213,7 +214,7 @@ void f_00625750(Ctx& c) {''')
   if(handle)llmp_native::mission_route_observation().observe(script,handle,enabled,llmp_native::Clock::now(),llmp_native::mission_observation().launch_witness(),caller_thread);
 }
 void f_00625750(Ctx& c) {''')
-    s=once(s,'void Frame() {','#include "llmp_native_frame.inc"\n\nvoid Frame() {')
+    s=once(s,'void Frame() {','#include "grandcoopiv/client/mac_host.inc"\n#include "llmp_native_frame.inc"\n\nvoid Frame() {')
     # Read trainer and quick-key edges even when the multiplayer menu owns input.
     s=once(s,'void MenuFrame() {\n  if (Pressed(VK_F4)) OpenMenu(!g.menu);','void MenuFrame(bool toggle, bool allow) {\n  if (allow && toggle) OpenMenu(!g.menu);')
     s=once(s,'  if (!g.menu) return;\n\n  const int page','  if (!allow || !g.menu) return;\n\n  const int page')
@@ -382,6 +383,7 @@ def patch(repo,commit):
         if (repo/'src'/name).exists():raise ValueError('Adapter already exists')
     for name in ['llmp_native_net.h','llmp_entity_pool.h','llmp_traffic_passengers.h','llmp_host_world.h','llmp_host_car.h','llmp_chat.h','llmp_social.h','llmp_menu.h','llmp_zombie.h','llmp_online_menu.h','llmp_minigames.h','llmp_trainer_ui.h','llmp_trainer_policy.h','llmp_native_frame.inc','llmp_community_profile.h','llmp_community_frame.h','llmp_community_frame.inc','llmp_community_mailbox_pump.h','llmp_community_scene_effect.h']:
         (repo/'src'/name).write_text((ADAPTER/name).read_text())
+    grandcoop_export.export(repo/'src')
     manifest=repo/'manifest/gtaiv.manifest'
     data=manifest.read_text()
     if re.search(r'^replace\s+0*B57FC0\b',data,re.M|re.I):raise ValueError('SET_ROUTE already replaced')

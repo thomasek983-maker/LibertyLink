@@ -40,7 +40,7 @@ with tempfile.TemporaryDirectory() as work:
             z.writestr('LibertyLink.app/Contents/MacOS/LibertyLink',b'SwiftUI fixture')
             z.writestr(v.MAC_PROJECT+'bin/LibertyLink-Server',b'mac relay fixture')
             z.writestr(v.MAC_PROJECT+'NATIVE-MANIFEST',manifest)
-            names=list(m.TOOLS)+[p.relative_to(ROOT).as_posix() for p in (ROOT/'game-adapters/liberty-pro-max').iterdir()]
+            names=list(m.TOOLS)+m.port_files(ROOT)+[p.relative_to(ROOT).as_posix() for p in (ROOT/'game-adapters/liberty-pro-max').iterdir()]
             for name in names:z.writestr(v.MAC_PROJECT+name,b'corrupted' if tamper and name=='VERSION' else (ROOT/name).read_bytes())
         (mac/'SHA256SUMS.txt').write_text(inv(mz.name,mz.read_bytes()),encoding='ascii')
         (mac/'NATIVE-MANIFEST').write_text(manifest,encoding='ascii')

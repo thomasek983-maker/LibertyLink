@@ -32,6 +32,9 @@ int g_bank=0,g_line=0;constexpr int kLinesPerBank=64;
 void Rect(float,float,float,float,unsigned,unsigned,unsigned,unsigned){}
 void Text(float,float,const std::string&,float,unsigned,unsigned,unsigned){}
 enum:uint32_t {GET_CHAR_HEADING=1,IS_MODEL_IN_CDIMAGE,REQUEST_MODEL,HAS_MODEL_LOADED,MARK_MODEL_AS_NO_LONGER_NEEDED,SET_CHAR_INVINCIBLE,CREATE_CAR,SET_CAR_HEADING,WARP_CHAR_INTO_CAR,SET_CAR_CAN_BE_DAMAGED,IS_CHAR_IN_ANY_CAR,GET_CAR_CHAR_IS_USING,GET_PLAYER_CHAR=0x511454A9u};
+uint32_t g_strings=0;uint32_t PutString(uint32_t at,std::string_view,uint32_t){return at;}uint8_t fixture_guest[4096];void* GPtr(uint32_t){return fixture_guest;}
+#include "../game-client/grandcoop/players.hpp"
+#include "../game-client/grandcoop/mac_host.inc"
 #include "../game-adapters/liberty-pro-max/llmp_native_frame.inc"
 int main(){LLMPNativeFrame(false);LLMPNativeFrame(true);
  // A cutscene leaves every guest register as it was.
