@@ -31,7 +31,7 @@ test("integrated dashboard uses only explicit native LAN Play/Install and never 
   let active=false, installComplete=false, hosting=false, holdOldStatus=false, releaseOldStatus=null;
   const originalPath="C:\\Games\\GTAIV", unsupportedPath="C:\\Games\\Unsupported";
   const folderSelections=[unsupportedPath,originalPath];
-  w.__TAURI_INTERNALS__={invoke:async(name,args)=>{
+  const invokeFixture=async(name,args)=>{
     calls.push({name,args});
     switch(name){
       case "load_settings": return {language:"en",reducedMotion:true,gamePath:"C:\\Games\\GTAIV",host:"192.168.10.3",port:27890,bindIp:"192.168.10.2",nickname:"Player"};
@@ -55,19 +55,42 @@ test("integrated dashboard uses only explicit native LAN Play/Install and never 
       case "community_directory": return {registrationOpen:false,servers:[{id:"official-community",name:"LibertyLink Community",description:"Fixture data",mode:"Freeroam",persistent:true,campaign:false,equalPlayerAccess:true,playerOperators:false,privilegedTrainer:false,plannedActivities:["Jobs","Apartments","Garages","Racing","Minigames"],maxPlayers:4,online:true,players:1,joinable:true,reason:"Fixture"}]};
       default: throw Error("Unexpected native command "+name);
     }
+  };
+  const inFlight=new Set();
+  w.__TAURI_INTERNALS__={invoke(name,args){
+    const reply=invokeFixture(name,args);
+    inFlight.add(reply);
+    const done=()=>inFlight.delete(reply);
+    reply.then(done,done);
+    return reply;
   }};
+  async function settleFixture(){
+    // Drain real mock IPC promises and the queued React event-loop work before
+    // tearing down browser globals, including when an early assertion fails.
+    for(let turn=0;turn<20;turn++){
+      const count=calls.length;
+      await Promise.allSettled([...inFlight]);
+      await new Promise(resolve=>setImmediate(resolve));
+      if(!inFlight.size&&calls.length===count)return;
+    }
+    throw Error("Fixture IPC did not settle before DOM teardown");
+  }
   const button=name=>[...w.document.querySelectorAll("button")].find(b=>b.textContent.trim()===name);
   try {
     const script=w.document.querySelector('script[type="module"]').getAttribute("src");
     await import(new URL(script.replace(/^\//,""),dist));
     await waitFor(()=>w.document.querySelector(".server-browser-layout .server-row") && button("PLAY / JOIN LAN")  );
     assert.equal(button("PLAY / JOIN LAN").disabled,true,"install required cannot play");
-    assert.equal(button("COMMUNITY LOCKED").disabled,true);
+    assert.equal((await waitFor(()=>button("COMMUNITY BETA"))).disabled,false,"integrated bridge exposes beta details, not a game launch");
+    assert.ok(!calls.some(x=>x.name==="community_preview_join"),"navigation never initiates preview admission");
     assert.ok(calls.some(x=>x.name==="game_status" && x.args.gamePath==="C:\\Games\\GTAIV"),"startup checks the loaded path, not blank defaults");
     assert.ok(calls.some(x=>x.name==="discover_servers" && x.args.target==="192.168.10.3"),"startup discovers the saved target");
-    button("Account & details").click();
+    button("COMMUNITY BETA").click();
     await waitFor(()=>button("Gameplay not available yet"));
     assert.equal(button("Gameplay not available yet").disabled,true);
+    await waitFor(()=>button("Sign in")&&!button("Sign in").disabled);
+    assert.equal(button("JOIN COMMUNITY BETA"),undefined,"signed-out account must not offer a game entry");
+    assert.ok(!calls.some(x=>x.name==="community_preview_join"),"beta navigation and signed-out account never invoke native entry");
     assert.ok(!calls.some(x=>x.name==="lan_play"));
     button("Back to servers").click();
     (await waitFor(()=>button("Game Setup"))).click();
@@ -107,8 +130,13 @@ test("integrated dashboard uses only explicit native LAN Play/Install and never 
     assert.equal(button("GAME STARTING / ACTIVE").disabled,true);
     assert.equal(worldToggle().disabled,true,"active launch locks the next-start preference");
     assert.ok(!calls.some(x=>x.name==="connect_server"));
+    assert.ok(!calls.some(x=>x.name==="community_preview_join"),"LAN actions never invoke Community entry");
   } finally {
-    w.close();
-    for(const [name,descriptor] of previous){if(descriptor)Object.defineProperty(globalThis,name,descriptor);else delete globalThis[name];}
+    // Release the deliberately held mock response if an assertion interrupted it.
+    releaseOldStatus?.();
+    try { await settleFixture(); } finally {
+      w.close();
+      for(const [name,descriptor] of previous){if(descriptor)Object.defineProperty(globalThis,name,descriptor);else delete globalThis[name];}
+    }
   }
 });
