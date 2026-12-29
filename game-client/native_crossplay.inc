@@ -1093,6 +1093,19 @@ struct WindowsGuestCarContinuity {
  void defer_task(Clock::time_point now){quarantine=now+std::chrono::seconds(6);}
  bool can_start(Clock::time_point now)const{return quarantine==Clock::time_point{}||now>=quarantine;}
 };
+// The only exception to complete coverage is the existing detached LLV3
+// car itself, in a current exact complete cut. Never credit this to density,
+// receipts or new admissions. No other missing ped, car or roster is waived.
+static bool windows_entering_scene(const llmp_native::GuestPopulation& population,llmp_native::GuestPopulationProof proof,const llmp_native::WorldEntity& original){
+ using namespace llmp_native;
+ const auto prior=population.verdict(proof);
+ if(prior.block!=MirrorBlock::NotShown||prior.count!=1||!proof.cover||!original.id||original.kind!=WorldVehicle||original.flags||moving_traffic_record(original)||original.op==WorldDespawn||!valid_world(original))return false;
+ const auto& c=*proof.cover;if(!c.commit||c.region.commit!=c.commit||!c.region.inc||!c.region.epoch||c.region.host!=original.owner)return false;
+ const auto same=[&](const WorldEntity& e){return valid_world(e)&&e.op!=WorldDespawn&&e.id==original.id&&e.owner==original.owner&&e.kind==original.kind&&e.model==original.model&&e.flags==original.flags&&e.x==original.x&&e.y==original.y&&e.z==original.z&&e.heading==original.heading;};
+ const auto at=std::find_if(c.records.begin(),c.records.end(),same);
+ if(at==c.records.end()||std::count_if(c.records.begin(),c.records.end(),[&](const auto& e){return e.id==original.id;})!=1||std::any_of(proof.proven.begin(),proof.proven.end(),[&](const auto& e){return e.id==original.id;}))return false;
+ proof.proven.push_back(*at);return population.verdict(proof).block==MirrorBlock::None;
+}
 // END WINDOWS GUEST CAR CONTINUITY
 // The pause menu is open. If the engine still runs main's WAIT there, the
 // session stays; otherwise nothing calls this and it expires as before.
@@ -2625,35 +2638,45 @@ void llmp_native_tick() {
     };
   const auto car_return_ready=[&](){
     if(!me||!participation_ready||!guest_cleanup_ready||!menu.active()||menu.open()||trainer.shown||f4||mini.open()||f3||minigame_active()||scene_camera_observation().local_scene()||client.story_transition_pending())return false;
-    for(uint32_t h:{0x62E319C6u,0x511454A9u,0x46531797u,0x08274BA4u,0x12AE0E27u,0x6A6B4F18u,0x30CD2F1Fu,0x59EE3A11u,interior_scene,0x6C4568A7u,0x5DE43980u,0x4ECE1AD2u,0x2BC64736u})if(!n::handler(h))return false;
-    return n::GetPlayerId()==player&&n::GetPlayerChar(player)==me&&n::DoesCharExist(me)&&n::IsPlayerPlaying(player)&&!n::IsPlayerDead(player)&&!n::IsCharDead(me)&&n::invoke<bool>(0x30CD2F1Fu,player)&&LLMPMiniAccess(false,me)==MiniAccess::Ready&&!n::invoke<bool>(0x59EE3A11u)&&!n::invoke<bool>(0x2BC64736u)&&!(n::invoke<bool>(0x5DE43980u)&&!n::invoke<bool>(0x4ECE1AD2u))&&!n::invoke<bool>(interior_scene)&&!n::invoke<bool>(0x6C4568A7u)&&n::GetPlayerChar(player)==me;
+    for(uint32_t h:{0x62E319C6u,0x511454A9u,0x46531797u,0x08274BA4u,0x12AE0E27u,0x6A6B4F18u,0x30CD2F1Fu,interior_scene,0x6C4568A7u})if(!n::handler(h))return false;
+    return n::GetPlayerId()==player&&n::GetPlayerChar(player)==me&&n::DoesCharExist(me)&&n::IsPlayerPlaying(player)&&!n::IsPlayerDead(player)&&!n::IsCharDead(me)&&n::invoke<bool>(0x30CD2F1Fu,player)&&LLMPMiniAccess(false,me)==MiniAccess::Ready&&!n::invoke<bool>(interior_scene)&&!n::invoke<bool>(0x6C4568A7u)&&n::GetPlayerChar(player)==me;
   };
   static WindowsGuestCarContinuity guest_car_continuity;
-  const auto guest_scene_ready=[&](){return host_car_sync_enabled()&&cars_ready&&n::handler(0x5BF03315u)&&client.connected(Clock::now())&&car_return_ready();};
+  const auto guest_scene_ready=[&](){
+    const auto at=Clock::now();if(!host_car_sync_enabled()||!cars_ready||!n::handler(0x5BF03315u)||!client.connected(at)||!ambient_ped_guest||
+      !ambient_vehicle_guest_allowed(parked_allowed,client.identity(),client.story(at))||menu_reentry||!trainer_edges.window||trainer_edges.window!=LLMPTrainerFocusedWindow()||!car_return_ready())return false;
+    for(uint32_t h:{0x59EE3A11u,0x5DE43980u,0x4ECE1AD2u,0x2BC64736u})if(!n::handler(h))return false;
+    return !n::invoke<bool>(0x59EE3A11u)&&!n::invoke<bool>(0x2BC64736u)&&!(n::invoke<bool>(0x5DE43980u)&&!n::invoke<bool>(0x4ECE1AD2u))&&car_return_ready()&&trainer_edges.window==LLMPTrainerFocusedWindow();
+  };
   const bool guest_frame_ready=guest_car_continuity.frame(uint32_t(me),guest_scene_ready(),resumed_from_hold,guest_car.native_continuity_lost(),guest_car.state()!=GuestCarTake::State::Idle,now);
   const auto guest_native_ready=[&](){return guest_frame_ready&&guest_scene_ready();};
+  // LLV3 uses the already claimed network ID, never a fresh raw-handle lookup
+  // as proof. A different ID at the same handle is left entirely untouched.
+  const auto guest_claim_identity=[&](uint32_t h,uint64_t id,uint32_t model){const auto cut=guest_vehicle_cut();return guest_native_ready()&&parked_vehicle_raw_identity(h,model)&&guest_vehicle_unchanged(cut)&&guest_vehicle_allocations.matches_id(h,id,model,cut,now)&&guest_vehicle_unchanged(cut);};
+  const auto guest_claim_free=[&](uint32_t h,uint64_t id,uint32_t model){return guest_claim_identity(h,id,model)&&n::handler(0x71184DA3u)&&n::handler(0x21CC647Fu)&&h!=uint32_t(local_car)&&!(n::IsCharInAnyCar(me)&&uint32_t(n::StoreCarCharIsInNoSave(me))==h)&&parked_vehicle_occupancy(h)==AmbientVehicleOccupancy::Empty&&guest_claim_identity(h,id,model);};
+  const auto guest_borrowed_empty=[&](uint32_t h){const auto& e=guest_car.original_record();return guest_native_ready()&&(guest_car.return_selected()?guest_claim_free(h,e.id,e.model):borrowed_car_empty(h));};
   struct {std::function<bool(uint32_t,uint32_t)> identity,free;std::function<Pose(uint32_t)> position;std::function<void(uint32_t)> open,close,enter,forget,abandon,abandon_enter,abandon_unproven;} guest_car_native{
-    [&](uint32_t h,uint32_t model){return guest_native_ready()&&parked_vehicle_identity(h,model);},
-    [&](uint32_t h,uint32_t model){return guest_native_ready()&&parked_vehicle_free(h,model);},parked_vehicle_position,
-    [&](uint32_t h){const auto empty=[&](){return guest_native_ready()&&borrowed_car_empty(h);};if(!empty())return;n::FreezeCarPosition(h,false);if(!empty())return;n::SetCarCollision(h,true);if(!empty())return;n::SetCarCanBeDamaged(h,true);if(!empty())return;if(n::handler(0x6702757Cu))n::invoke(0x6702757Cu,n::Vehicle(h),1u);},
-    [&](uint32_t h){const auto empty=[&](){return guest_native_ready()&&borrowed_car_empty(h);};if(!empty())return;n::FreezeCarPosition(h,true);if(!empty())return;n::SetCarCollision(h,false);if(!empty())return;n::SetCarCanBeDamaged(h,false);},
-    [&](uint32_t h){if(!guest_native_ready()||!borrowed_car_empty(h)||!guest_native_ready())return;n::invoke(0x5BF03315u,me,n::Vehicle(h),6000u);},
+    [&](uint32_t h,uint32_t model){return guest_native_ready()&&(guest_car.return_selected()?guest_claim_identity(h,guest_car.original_record().id,model):parked_vehicle_identity(h,model));},
+    [&](uint32_t h,uint32_t model){return guest_native_ready()&&(guest_car.return_selected()?guest_claim_free(h,guest_car.original_record().id,model):parked_vehicle_free(h,model));},parked_vehicle_position,
+    [&](uint32_t h){const auto empty=[&](){return guest_borrowed_empty(h);};if(!empty())return;n::FreezeCarPosition(h,false);if(!empty())return;n::SetCarCollision(h,true);if(!empty())return;n::SetCarCanBeDamaged(h,true);if(!empty())return;if(n::handler(0x6702757Cu))n::invoke(0x6702757Cu,n::Vehicle(h),1u);},
+    [&](uint32_t h){const auto empty=[&](){return guest_borrowed_empty(h);};if(!empty())return;n::FreezeCarPosition(h,true);if(!empty())return;n::SetCarCollision(h,false);if(!empty())return;n::SetCarCanBeDamaged(h,false);},
+    [&](uint32_t h){if(!guest_native_ready()||!guest_borrowed_empty(h)||!guest_native_ready())return;n::invoke(0x5BF03315u,me,n::Vehicle(h),6000u);},
     [&](uint32_t h){AmbientVehicleReleaseGuard release{guest_vehicle_allocations,h};const auto empty=[&](){return guest_native_ready()&&parked_vehicle_free(h,guest_vehicle_allocations.model(h));};if(!empty())return;n::FreezeCarPosition(h,false);if(!empty())return;n::SetCarCollision(h,true);if(!empty())return;n::SetCarCanBeDamaged(h,true);if(!empty())return;if(n::handler(0x20C76FD1u)){n::Vehicle given=n::Vehicle(h);if(empty())n::invoke(0x20C76FD1u,&given);}},
-    [&](uint32_t h){guest_vehicle_allocations.abandon(h);},
+    [&](uint32_t h){if(!guest_car.return_selected())guest_vehicle_allocations.abandon(h);},
     // No audited exact TASK_ENTER_CAR_AS_DRIVER identity. Never ClearCharTasks
     // or refreeze a car after an uncertain enter intent; let its 6 s limit run.
-    [&](uint32_t h){guest_vehicle_allocations.abandon(h);guest_car_continuity.defer_task(now);},
-    [&](uint32_t h){guest_vehicle_allocations.abandon(h);}};
+    [&](uint32_t){guest_car_continuity.defer_task(now);},
+    [&](uint32_t){}};
   if(!guest_native_ready())guest_car.withdraw_native(client,guest_car_native,now);
   struct : decltype(guest_car_native) {
     std::function<bool(uint32_t,uint64_t,uint32_t)> return_identity;
     std::function<bool(uint32_t,uint64_t,uint64_t,uint32_t,const HostCarReturnBinding&)> return_rebind;
     std::function<bool(uint32_t,uint32_t,Pose,const HostCarReturnBinding&)> return_place;
   } guest_car_v3{guest_car_native,
-    [&](uint32_t h,uint64_t old_id,uint32_t model){const auto cut=guest_vehicle_cut();return guest_native_ready()&&guest_vehicle_allocations.matches_id(h,old_id,model,cut,now)&&parked_vehicle_raw_identity(h,model)&&guest_vehicle_unchanged(cut);},
-    [&](uint32_t h,uint64_t old_id,uint64_t new_id,uint32_t model,const HostCarReturnBinding& binding){const auto cut=guest_vehicle_cut();if(old_id!=binding.old_id||new_id!=binding.new_id||model!=binding.model||!guest_native_ready()||!client.host_car_return_record(binding,Clock::now())||!guest_vehicle_allocations.matches_id(h,old_id,model,cut,now)||!parked_vehicle_free(h,model)||!guest_vehicle_unchanged(cut)||guest_vehicle_allocations.blocked(new_id,h)||!client.host_car_return_record(binding,Clock::now())||!guest_native_ready()||!guest_vehicle_unchanged(cut))return false;const bool rebound=guest_vehicle_allocations.rebind(h,new_id,model,cut,now);if(rebound&&canonical_enabled)canonical_identity.note_return(h,EntityPoolReader::identity(cut),binding);return rebound;},
+    [&](uint32_t h,uint64_t old_id,uint32_t model){return guest_claim_identity(h,old_id,model);},
+    [&](uint32_t h,uint64_t old_id,uint64_t new_id,uint32_t model,const HostCarReturnBinding& binding){const auto cut=guest_vehicle_cut();if(old_id!=binding.old_id||new_id!=binding.new_id||model!=binding.model||!guest_native_ready()||!client.host_car_return_record(binding,Clock::now())||!guest_vehicle_allocations.matches_id(h,old_id,model,cut,now)||!guest_claim_free(h,old_id,model)||!guest_vehicle_unchanged(cut)||guest_vehicle_allocations.blocked(new_id,h)||!client.host_car_return_record(binding,Clock::now())||!guest_native_ready()||!guest_vehicle_unchanged(cut))return false;const bool rebound=guest_vehicle_allocations.rebind(h,new_id,model,cut,now);if(rebound&&canonical_enabled)canonical_identity.note_return(h,EntityPoolReader::identity(cut),binding);return rebound;},
     [&](uint32_t h,uint32_t model,Pose target,const HostCarReturnBinding& binding){
-      const auto safe=[&](){const auto current=client.host_car_return_record(binding,Clock::now());const auto cut=guest_vehicle_cut();return current&&guest_vehicle_allocations.matches_id(h,binding.new_id,model,cut,now)&&guest_vehicle_unchanged(cut)&&current->id==binding.new_id&&current->model==model&&current->x==target.x&&current->y==target.y&&current->z==target.z&&current->heading==target.h&&guest_native_ready()&&!n::IsCharInAnyCar(me)&&parked_vehicle_free(h,model);};
+      const auto safe=[&](){const auto current=client.host_car_return_record(binding,Clock::now());const auto cut=guest_vehicle_cut();return current&&guest_vehicle_allocations.matches_id(h,binding.new_id,model,cut,now)&&guest_vehicle_unchanged(cut)&&current->id==binding.new_id&&current->model==model&&current->x==target.x&&current->y==target.y&&current->z==target.z&&current->heading==target.h&&guest_native_ready()&&!n::IsCharInAnyCar(me)&&guest_claim_free(h,binding.new_id,model);};
       if(!safe())return false;
       n::SetCarCoordinatesNoOffset(h,{target.x,target.y,target.z});if(!safe())return false;
       n::invoke(0x75E40528,h,target.h);if(!safe())return false;
@@ -2748,7 +2771,7 @@ void llmp_native_tick() {
   }
   // Both features that touch the guest's own world need the same evidence:
   // the host's whole scene around this player, read back in this frame.
-  bool host_scene_complete=false;
+  bool host_scene_complete=false,entering_scene_complete=false;
   if(guest_population_enabled()||host_car_sync_enabled()||ambient_ped_guest){const auto host_state=client.story(now);GuestPopulationProof proof{};proof.own=own;
    proof.guest=ambient_ped_guest&&ambient_vehicle_guest_allowed(parked_allowed&&connected,client.identity(),parked_story);
    proof.playable=guest_cleanup_ready&&participation_ready&&LLMPMiniAccess(false,me)==MiniAccess::Ready;
@@ -2763,6 +2786,10 @@ void llmp_native_tick() {
    if(n::handler(0x12AA6D71u)){uint32_t level=0xffffffffu;n::invoke(0x12AA6D71u,player,&level);proof.wanted_clear=level==0;}
    if(const auto line=mirror_frame.observe(guest_population.verdict(proof),now,client.identity(),host_state.id,host_state.epoch))log::info("LLMP mirror rehearsal: {}",*line);
    const bool wanted=(guest_population_enabled()||host_car_sync_enabled())&&guest_population.wanted(proof,now);host_scene_complete=wanted&&guest_population.complete(proof);
+   // Detached-car allowance is local to the already accepted boarding task.
+   if(!host_scene_complete&&guest_native_ready()&&guest_car.entering_grant(client,now)&&!parked_visuals.uses(guest_car.handle())){
+     const auto& original=guest_car.original_record();if(guest_car_v3.return_identity(guest_car.handle(),original.id,original.model))entering_scene_complete=windows_entering_scene(guest_population,proof,original);
+   }
    population_frame.want=guest_population_enabled()&&wanted;}
   const auto replica_ped=[&](uint32_t h){return traffic_drivers.uses(h,now,traffic_driver_ops)||traffic_passengers.uses(h,now,traffic_passenger_ops)||ambient_peds.uses(h)||objective_visuals.uses_ped(h)||online_zombie_wave().owns(h)||std::any_of(avatars.begin(),avatars.end(),[&](const auto& a){return uint32_t(a.ped)==h;});};
   const auto replica_car=[&](uint32_t h){return guest_vehicle_allocations.protects_handle(h)||parked_visuals.uses(h)||objective_visuals.uses_vehicle(h)||std::any_of(avatars.begin(),avatars.end(),[&](const auto& a){return uint32_t(a.car)==h;});};
@@ -2931,7 +2958,7 @@ void llmp_native_tick() {
       // Whole-world proof admits a new claim (and an unaccepted grant), not
       // an already issued enter task or the exact identity/return cycle.
       const bool may_take=host_scene_complete&&ambient_vehicle_guest_allowed(parked_allowed&&connected,client.identity(),parked_story);
-      const bool continuing=guest_car.state()==GuestCarTake::State::Entering;
+      const bool continuing=entering_scene_complete&&guest_car.entering_grant(client,now)&&guest_native_ready();
       const bool key=guest_car_continuity.can_start(now)&&ride_pressed&&!own.seat&&!seat_intents.ped_pending(uint32_t(me),now);
       car_return_frame.guest_observed=true;const auto said=guest_car.tick(client,parked_visuals,guest_car_v3,may_take||continuing,key,uint32_t(local_car),local_car&&n::GetDriverOfCar(local_car)==me,own,now);
       const char* text=said==GuestCarTake::Notice::Granted?"LLMP: the host's car is yours, getting in":said==GuestCarTake::Notice::Refused?"LLMP: the host's car is not free":

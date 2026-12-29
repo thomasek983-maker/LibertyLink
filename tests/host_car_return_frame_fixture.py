@@ -24,6 +24,7 @@ unsigned N(unsigned h,std::initializer_list<unsigned> args){auto p=args.begin();
 namespace n {
  struct V{float x,y,z;};
  bool IsCharInAnyCar(int){return local_in_car;}
+ bool handler(unsigned){return true;} uint32_t StoreCarCharIsInNoSave(int){return local_in_car?77u:0u;}
  void SetCarCoordinatesNoOffset(uint32_t,V p){at.x=p.x;at.y=p.y;at.z=p.z;mutate();}
  void invoke(unsigned,uint32_t,float h){at.h=h;mutate();}
  void FreezeCarPosition(uint32_t,bool){mutate();}
@@ -37,7 +38,7 @@ int main(){
  const auto guest_vehicle_cut=[](){return cut();};
  const auto guest_vehicle_unchanged=[](const EntityPoolCut&){return pool_same;};
  const auto parked_vehicle_raw_identity=[](uint32_t h,uint32_t m){return alive&&identity&&h==77&&m==123;};
- const auto parked_vehicle_free=[&](uint32_t h,uint32_t m){return parked_vehicle_raw_identity(h,m)&&guest_vehicle_allocations.verify(h,m,cut(),now)&&!occupied;};
+ [[maybe_unused]] const auto parked_vehicle_free=[&](uint32_t h,uint32_t m){return parked_vehicle_raw_identity(h,m)&&guest_vehicle_allocations.verify(h,m,cut(),now)&&!occupied;};
  const auto parked_vehicle_position=[](uint32_t){return at;};
  const auto car_return_ready=[](){++gate_reads;return scene&&gate_reads!=fail_gate_at;};
  [[maybe_unused]] const auto guest_native_ready=car_return_ready;
@@ -66,7 +67,15 @@ for path in ('game-adapters/liberty-pro-max/llmp_native_frame.inc','game-client/
     # production allocation admission gate is not part of this fixture.
     last=text.index('if(parked_guest_allowed)',first) if 'if(parked_guest_allowed)' in text[first:] else text.index('const auto canonical_vehicle_empty=',first)
     with tempfile.TemporaryDirectory() as name:
-        cpp=Path(name)/'actual.cpp';exe=cpp.with_suffix('.exe');cpp.write_text(common+text[first:last]+tail)
+        cpp=Path(name)/'actual.cpp';exe=cpp.with_suffix('.exe')
+        claim=''
+        if path.startswith('game-client/'):
+            a=text.index('const auto guest_claim_identity=');b=text.index('const auto guest_borrowed_empty=',a)
+            claim='uint32_t local_car=0; const auto parked_vehicle_occupancy=[](uint32_t){return occupied?AmbientVehicleOccupancy::Occupied:AmbientVehicleOccupancy::Empty;};\n'+text[a:b]
+        extra=''
+        if path.startswith('game-client/'):
+            extra='reset();guest_vehicle_allocations.prune(cut(false));assert(guest_vehicle_allocations.birth(99,77,123,cut(false),cut(),now));assert(!guest_car_v3.return_rebind(77,10,12,123,binding)&&!guest_car_v3.return_place(77,123,target,binding)&&!writes&&guest_vehicle_allocations.matches_id(77,99,123,cut(),now));\n'
+        cpp.write_text(common+claim+text[first:last]+tail.replace('\n}', '\n'+extra+'}', 1))
         subprocess.run([os.environ.get('CXX','c++'),'-std=c++20','-Wall','-Wextra','-Werror','-Wno-unused-variable',
                         '-isystem',str(ROOT/'game-adapters/liberty-pro-max'),str(cpp),'-o',str(exe)],check=True)
         subprocess.run([str(exe)],check=True)

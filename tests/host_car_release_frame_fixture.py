@@ -30,6 +30,7 @@ namespace n {
  void SetCarCanBeDamaged(uint32_t,bool){mutate();}
  template<class... A>void invoke(unsigned,A...){mutate();}
  void ClearCharTasks(int){mutate();}
+ bool IsCharInAnyCar(int){return false;} uint32_t StoreCarCharIsInNoSave(int){return 0;}
 }
 EntityPoolCut cut(bool has=true){EntityPoolCut c;c.failure=PoolFailure::None;c.pool=100;c.objects=200;c.flags=300;c.count=4;c.entry=256;if(has)c.handles.push_back(77);return c;}
 int main(){
@@ -68,9 +69,10 @@ for path in ('game-adapters/liberty-pro-max/llmp_native_frame.inc','game-client/
         # The Windows native gate is established before the callbacks.
         start=text.index('struct {std::function<bool(uint32_t,uint32_t)> identity,free;',last)
         end=text.index('if(!guest_native_ready())guest_car.withdraw_native',start)
-        prefix='bool scene=true,quarantined=false; struct TaskHold {bool& blocked;void defer_task(Clock::time_point){blocked=true;}} guest_car_continuity{quarantined}; const auto guest_native_ready=[&](){return scene;};\n'
-        callbacks+=text[start:end]
-        extra='reset();scene=false;guest_car_native.forget(77);assert(!writes);scene=true;reset();guest_car_native.abandon_enter(77);assert(!writes&&quarantined);\n'
+        prefix='bool scene=true,quarantined=false; struct TaskHold {bool& blocked;void defer_task(Clock::time_point){blocked=true;}} guest_car_continuity{quarantined}; const auto guest_native_ready=[&](){return scene;}; uint32_t local_car=0; struct Claim {bool selected=false;WorldEntity e{};bool return_selected()const{return selected;}const WorldEntity& original_record()const{return e;}} guest_car; const auto guest_vehicle_cut=[](){return cut();}; const auto guest_vehicle_unchanged=[](const EntityPoolCut&){return true;}; const auto parked_vehicle_raw_identity=[](uint32_t h,uint32_t m){return alive&&identity&&h==77&&m==123;}; const auto parked_vehicle_occupancy=[](uint32_t){return occupied?AmbientVehicleOccupancy::Occupied:AmbientVehicleOccupancy::Empty;};\n'
+        claim_start=text.index('const auto guest_claim_identity=',last)
+        callbacks+=text[claim_start:end]
+        extra='reset();scene=false;guest_car_native.forget(77);assert(!writes);scene=true;reset();guest_car_native.abandon_enter(77);assert(!writes&&quarantined); reset();guest_car.selected=true;guest_car.e.id=10;guest_car.e.model=123;assert(guest_car_native.identity(77,123)); guest_vehicle_allocations.prune(cut(false));assert(guest_vehicle_allocations.birth(11,77,123,cut(false),cut(),now));assert(!guest_car_native.identity(77,123)&&!guest_car_native.free(77,123)); guest_car_native.open(77);guest_car_native.enter(77);guest_car_native.abandon(77);guest_car_native.abandon_enter(77);guest_car_native.abandon_unproven(77);assert(!writes&&guest_vehicle_allocations.matches_id(77,11,123,cut(),now));\n'
     cleanup=text[text.index('const auto replica_car='):].split('\n',1)[0]
     with tempfile.TemporaryDirectory() as name:
         cpp=Path(name)/'actual.cpp';exe=cpp.with_suffix('.exe')

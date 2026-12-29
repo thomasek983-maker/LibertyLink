@@ -66,6 +66,9 @@ public:
  // LLV3 support is per current negotiated claim, never a global enable.
  static constexpr bool legacy_return_supported=false;
  bool return_mode()const{return return_mode_&&!return_invalid_;}
+ bool return_selected()const{return return_mode_;}
+ const WorldEntity& original_record()const{return car_;}
+ template<class C> bool entering_grant(C& c,Clock::time_point now){const auto reply=answer(c,now);return state_==State::Entering&&return_mode()&&handle_&&scoped(c,now)&&(reply==host_car_granted||reply==host_car_taken)&&!older(now,std::chrono::milliseconds(7000));}
  void skipped(){if(return_mode_&&state_!=State::Idle)return_invalid_=true;}
  bool native_continuity_lost()const{return return_mode_&&return_invalid_&&state_!=State::Idle;}
  // Explicit native-scene interruption. No native read/write or guessed task
@@ -129,7 +132,15 @@ public:
    n.open(handle_);n.enter(handle_);to(State::Entering,now);poll();return Notice::Granted;}
   case State::Entering:{
    if(return_mode_&&!return_invalid_)observe_return(n,now);
-   if(local_car==handle_&&driving){if(return_mode_){if(!own.vehicle||(own.owner&&own.owner!=self_)||own.seat||car_hash(own.car)!=car_.model)return_invalid_=true;else instance_=own.vehicle;}if(!n.identity(handle_,car_.model)){n.abandon(handle_);handle_=0;to(State::Idle,now);return Notice::None;}to(State::Driving,now);poll();return Notice::None;}
+   // Windows strict adapter checks authority before even a matching wheel
+   // readback can promote the transaction or poll an old grant.
+   if constexpr(requires{n.abandon_enter(handle_);}){
+    if(return_mode_&&(!allowed||lost||return_invalid_||!scoped(client,now)||(reply!=host_car_granted&&reply!=host_car_taken)||older(now,std::chrono::milliseconds(7000)))){withdraw_native(client,n,now);return Notice::ReturnUnproven;}
+   }
+   if(local_car==handle_&&driving){
+    if(return_mode_){if(!own.vehicle||(own.owner&&own.owner!=self_)||own.seat||car_hash(own.car)!=car_.model)return_invalid_=true;else instance_=own.vehicle;}
+    if constexpr(requires{n.abandon_enter(handle_);}){if(return_mode_&&(return_invalid_||!n.identity(handle_,car_.model))){withdraw_native(client,n,now);return Notice::ReturnUnproven;}}
+    if(!n.identity(handle_,car_.model)){n.abandon(handle_);handle_=0;to(State::Idle,now);return Notice::None;}to(State::Driving,now);poll();return Notice::None;}
    const bool late=older(now,std::chrono::milliseconds(7000));
    if(allowed&&!lost&&!late&&(!return_mode_||!return_invalid_)&&n.identity(handle_,car_.model)){poll();return Notice::None;}
    // An adapter with no exact task witness must let the bounded enter task
@@ -147,9 +158,11 @@ public:
    }else n.abandon(handle_);
    handle_=0;to(State::Idle,now);return late?Notice::TimedOut:Notice::Refused;}}
   case State::Driving:{
+   if constexpr(requires{n.abandon_unproven(handle_);}){if(return_mode_&&(return_invalid_||lost||!scoped(client,now))){withdraw_native(client,n,now);return Notice::ReturnUnproven;}}
    if(!client.connected(now)){n.abandon(handle_);handle_=0;to(State::Idle,now);return Notice::None;} // the player keeps the car
    if(reply==host_car_taken||reply==6||reply==7)confirmed_=true;
    if(return_mode_&&!return_invalid_)observe_return(n,now);
+   if constexpr(requires{n.abandon_unproven(handle_);}){if(return_mode_&&(return_invalid_||(local_car==handle_&&(!driving||!instance_||own.vehicle!=instance_||(own.owner&&own.owner!=self_)||own.seat||car_hash(own.car)!=car_.model)))){withdraw_native(client,n,now);return Notice::ReturnUnproven;}}
    if(!confirmed_&&!older(now,std::chrono::milliseconds(5000)))poll();
    if(!n.identity(handle_,car_.model)){n.abandon(handle_);handle_=0;to(State::Idle,now);return Notice::None;}
    if(local_car==handle_){if(return_mode_&&(!driving||!instance_||own.vehicle!=instance_||(own.owner&&own.owner!=self_)||own.seat||car_hash(own.car)!=car_.model))return_invalid_=true;
