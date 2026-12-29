@@ -1,0 +1,774 @@
+# PRIVATE PROPOSAL - NOT APPROVED OR PUBLISHED.
+# Candidate source commit parent is frozen base; workflow-only commit parent is candidate.
+# Only a separately approved atomic initial branch push can run this one job.
+name: LibertyLink Windows exact 8a15dd10 UIA recheck (no game)
+on:
+  push:
+    branches:
+      - validation/lan-windows-8a15dd10
+permissions:
+  contents: read
+env:
+  SOURCE_BASE: 6c89e645d1c595f47fc5ae039092d9db2c894991
+  SOURCE_BASE_TREE: 68c87c54d3aebebb880e1bd0b3fb5bd7f36ac4ce
+  SOURCE_PATCH_BYTES: '12493'
+  SOURCE_TREE: 8a15dd1068cbf0a14f02dd99a2b538e0c49ada77
+  SOURCE_PATCH_SHA256: e7a3d2c2cc3b3d55ff74ddd04647207771ba55f94d517db2c095dba21dfa279b
+  LL_COMMUNITY_ORIGIN: disabled
+concurrency:
+  group: liberty-windows-8a15dd10
+  cancel-in-progress: false
+jobs:
+  exact-windows-only:
+    if: github.repository == 'thomasek983-maker/LibertyLink' && github.event_name == 'push' && github.ref == 'refs/heads/validation/lan-windows-8a15dd10' && github.actor == 'mrtnvltrs' && github.triggering_actor == 'mrtnvltrs' && github.event.repository.private == false && github.event.created == true && github.event.before == '0000000000000000000000000000000000000000' && github.event.deleted == false && github.event.forced == false && github.run_attempt == '1'
+    runs-on: windows-2025
+    timeout-minutes: 90
+    env:
+      DOTNET_CLI_TELEMETRY_OPTOUT: '1'
+      GOTOOLCHAIN: local
+      LIBERTYLINK_CMAKE_GENERATOR: Visual Studio 18 2026
+      CARGO_TERM_COLOR: always
+    steps:
+      - name: Require ephemeral GitHub-hosted Windows
+        shell: pwsh
+        run: |
+          if ($env:RUNNER_ENVIRONMENT -ne 'github-hosted' -or $env:RUNNER_OS -ne 'Windows') { throw 'Refusing non-ephemeral runner' }
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
+          ref: ${{ github.sha }}
+          fetch-depth: 3
+      - name: Require exact candidate and workflow-only parent chain
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          if ($env:RUNNER_ENVIRONMENT -ne 'github-hosted' -or $env:RUNNER_OS -ne 'Windows' -or $env:RUNNER_ARCH -ne 'X64') { throw 'Refusing other runner' }
+          if ((git rev-parse HEAD).Trim() -ne $env:GITHUB_SHA) { throw 'Wrong workflow commit' }
+          $row = (git rev-list --parents -n 1 HEAD).Trim().Split(' ')
+          if ($row.Count -ne 2) { throw 'Workflow commit must have exactly one parent' }
+          $source = $row[1]
+          if ($source -cnotmatch '^[0-9a-f]{40}$') { throw 'Invalid source commit identifier' }
+          $sr = (git rev-list --parents -n 1 $source).Trim().Split(' ')
+          if ($sr.Count -ne 2 -or $sr[1] -ne $env:SOURCE_BASE) { throw 'Candidate parent is not frozen base' }
+          if ((git rev-parse "${source}^{tree}").Trim() -ne $env:SOURCE_TREE) { throw 'Candidate tree mismatch' }
+          $delta = @(git diff --name-only $source HEAD)
+          if ($LASTEXITCODE -ne 0 -or $delta.Count -ne 1 -or $delta[0] -ne '.github/workflows/lan-windows-8a15dd10.yml') { throw 'Workflow-only commit changed other paths' }
+          $added = @(git diff --name-status --no-renames $source HEAD)
+          if ($LASTEXITCODE -ne 0 -or $added.Count -ne 1 -or $added[0] -cne "A`t.github/workflows/lan-windows-8a15dd10.yml") { throw 'Workflow must be a newly added file only' }
+          if ((git rev-parse "${env:SOURCE_BASE}^{tree}").Trim() -ne $env:SOURCE_BASE_TREE) { throw 'Frozen base tree mismatch' }
+          $actual = @(git diff --raw --no-abbrev --no-renames $env:SOURCE_BASE $source)
+          if ($LASTEXITCODE -ne 0 -or $actual.Count -ne 1) { throw 'Expected exactly 1 candidate path' }
+          $expected = @(
+            ':100644 100644 eac169e5eb7282f2da8141a04d2dc6f892435e3f 29775a6b3fb4a7c6b8aa6e127fc917edfa8386d6 M`ttests/windows_tauri_native_window.ps1'
+          ) | ForEach-Object { $_.Replace('`t', "`t") }
+          if (@(Compare-Object -ReferenceObject $expected -DifferenceObject $actual -CaseSensitive).Count -ne 0) { throw 'Candidate old/new blob, mode or path inventory mismatch' }
+          $env:LL_EXACT_CANDIDATE = $source
+          # Raw subprocess bytes, not PowerShell text redirection/CRLF.
+          python -c "import hashlib,os,subprocess,sys; b=subprocess.check_output(['git','-c','core.abbrev=40','diff','--binary','--no-ext-diff','--no-renames','--no-color','--src-prefix=a/','--dst-prefix=b/',os.environ['SOURCE_BASE'],os.environ['LL_EXACT_CANDIDATE']]); sys.exit(0 if len(b)==int(os.environ['SOURCE_PATCH_BYTES']) and hashlib.sha256(b).hexdigest()==os.environ['SOURCE_PATCH_SHA256'] else 'Exact private patch fingerprint mismatch')"
+          if ($LASTEXITCODE -ne 0) { throw 'Source patch fingerprint mismatch' }
+          $actual | Set-Content -Encoding ascii (Join-Path $env:RUNNER_TEMP 'll-8a15dd10-source-raw.txt')
+          # Confirm the ephemeral child checkout is clean before changing filters.
+          $initialClean = @(git status --porcelain=v1 --untracked-files=no --ignore-submodules=none)
+          if ($LASTEXITCODE -ne 0) { throw 'Git status failed before checkout normalization' }
+          if ($initialClean.Count -ne 0) { $initialClean | ForEach-Object { Write-Host $_ }; throw 'Initial exact workflow checkout is dirty' }
+          $childTree = (git rev-parse 'HEAD^{tree}').Trim()
+          if ($LASTEXITCODE -ne 0 -or (git write-tree).Trim() -ne $childTree -or $LASTEXITCODE -ne 0) { throw 'Initial workflow index tree mismatch' }
+          # Audit every regular tracked raw blob; permit only a proven CRLF/LF transformation.
+          # Any other change (including binary, symlink, non-UTF8 or nonregular mode) refuses.
+          $rawBlobAudit = @'
+          import hashlib, os, pathlib, subprocess, sys
+          phase = sys.argv[1]
+          if phase not in ('repair-eol', 'verify-only'):
+              raise SystemExit('Unknown exact tracked-byte check phase')
+          root = pathlib.Path.cwd().resolve()
+          rows = subprocess.check_output(['git', 'ls-files', '--stage', '-z']).split(b'\0')
+          repairs = []
+          count = 0
+
+          def oid(data):
+              return hashlib.sha1(b'blob ' + str(len(data)).encode('ascii') + b'\0' + data).hexdigest().encode('ascii')
+
+          for row in rows:
+              if not row:
+                  continue
+              meta, name = row.split(b'\t', 1)
+              mode, expected, stage = meta.split()
+              if mode != b'100644' or stage != b'0':
+                  raise SystemExit('Unexpected tracked index mode/stage')
+              path = root / os.fsdecode(name)
+              if path.is_symlink() or not path.is_file() or not path.resolve().is_relative_to(root):
+                  raise SystemExit('Tracked path missing or outside exact checkout')
+              raw = path.read_bytes()
+              count += 1
+              if oid(raw) == expected:
+                  continue
+              if phase == 'verify-only':
+                  raise SystemExit('Exact source raw blob mismatch after detach')
+              # Never reinterpret binary content as text, even if CRLF occurs in it.
+              if b'\0' in raw:
+                  raise SystemExit('Refusing binary tracked modification')
+              try:
+                  raw.decode('utf-8')
+              except UnicodeDecodeError:
+                  raise SystemExit('Refusing non-UTF8 tracked modification') from None
+              normalized = raw.replace(b'\r\n', b'\n')
+              if oid(normalized) == expected:
+                  exact = normalized
+              else:
+                  exact = subprocess.check_output(['git', 'cat-file', 'blob', expected.decode('ascii')])
+                  if b'\0' in exact:
+                      raise SystemExit('Refusing binary tracked modification')
+                  try:
+                      exact.decode('utf-8')
+                  except UnicodeDecodeError:
+                      raise SystemExit('Refusing non-UTF8 tracked modification') from None
+                  if oid(exact) != expected or exact.replace(b'\r\n', b'\n') != normalized:
+                      raise SystemExit('Refusing non-line-ending tracked modification')
+              repairs.append((path, raw, exact))
+          # Check every input before changing any; use only the already verified index blob.
+          for path, raw, exact in repairs:
+              if path.read_bytes() != raw:
+                  raise SystemExit('Tracked file changed during exact byte check')
+              path.write_bytes(exact)
+              if path.read_bytes() != exact:
+                  raise SystemExit('Tracked byte repair verification failed')
+          print(f'Exact tracked raw blobs {phase}: {count}; line-ending-only repairs: {len(repairs)}')
+          '@
+          # Two vendored upstream trees have exact byte/SHA-256 manifests.
+          # Avoid Windows CRLF conversion even for paths without .gitattributes.
+          git config --local core.autocrlf false
+          if ($LASTEXITCODE -ne 0) { throw 'Refusing checkout line-ending conversion' }
+          git config --local core.eol lf
+          if ($LASTEXITCODE -ne 0) { throw 'Exact checkout LF setting failed' }
+          # Changing filters makes the initial CRLF workflow appear locally edited.
+          # Refresh the already-verified child index BEFORE detaching from it.
+          python -X utf8 -c $rawBlobAudit repair-eol
+          if ($LASTEXITCODE -ne 0) { throw 'Exact raw child blob verification/repair failed' }
+          git checkout-index --force --all
+          if ($LASTEXITCODE -ne 0) { throw 'Exact child tracked-file checkout refresh failed' }
+          python -X utf8 -c $rawBlobAudit verify-only
+          if ($LASTEXITCODE -ne 0) { throw 'Exact raw child blob verification after refresh failed' }
+          # Rebuild stat metadata only from the same verified HEAD tree, without writing worktree files.
+          git read-tree HEAD
+          if ($LASTEXITCODE -ne 0 -or (git write-tree).Trim() -ne $childTree -or $LASTEXITCODE -ne 0) { throw 'Refusing changed child index tree' }
+          git update-index --refresh
+          if ($LASTEXITCODE -ne 0) { throw 'Exact child index stat refresh failed' }
+          $normalizedClean = @(git status --porcelain=v1 --untracked-files=no --ignore-submodules=none)
+          if ($LASTEXITCODE -ne 0) { throw 'Git status failed after child checkout normalization' }
+          if ($normalizedClean.Count -ne 0) { $normalizedClean | ForEach-Object { Write-Host $_ }; throw 'Normalized exact workflow checkout is dirty' }
+          git checkout --detach $source
+          if ($LASTEXITCODE -ne 0) { throw 'Detached exact source checkout failed' }
+          # Child checkout and source share most blobs; refresh all tracked files
+          # under the new line-ending setting rather than relying on checkout.
+          git checkout-index --force --all
+          if ($LASTEXITCODE -ne 0) { throw 'Exact track-file checkout refresh failed' }
+          python -X utf8 -c $rawBlobAudit verify-only
+          if ($LASTEXITCODE -ne 0) { throw 'Exact raw source blob verification failed after detach' }
+          git read-tree HEAD
+          if ($LASTEXITCODE -ne 0 -or (git write-tree).Trim() -ne $env:SOURCE_TREE -or $LASTEXITCODE -ne 0) { throw 'Refusing changed source index tree' }
+          git update-index --refresh
+          if ($LASTEXITCODE -ne 0) { throw 'Exact source index stat refresh failed' }
+          $clean = @(git status --porcelain=v1 --untracked-files=no --ignore-submodules=none)
+          if ($LASTEXITCODE -ne 0) { throw 'Git status failed after checkout' }
+          if ($clean.Count -ne 0) { $clean | ForEach-Object { Write-Host $_ }; throw 'Detached candidate tracked worktree is dirty' }
+          if ((git rev-parse 'HEAD^{tree}').Trim() -ne $env:SOURCE_TREE) { throw 'Detached tree mismatch' }
+          Add-Content -Path $env:GITHUB_ENV -Value "SOURCE_COMMIT=$source"
+          Add-Content -Path $env:GITHUB_ENV -Value "SOURCE_SHA=$source"
+          Write-Host "Candidate commit $source; candidate tree $env:SOURCE_TREE; workflow commit $env:GITHUB_SHA"
+      - name: Install fail-closed tracked-source check in ephemeral scratch
+        shell: pwsh
+        run: |
+          $guard = Join-Path $env:RUNNER_TEMP 'll-verify-source.ps1'
+          if (Test-Path -LiteralPath $guard) { throw 'Unexpected pre-existing tracked-source checker' }
+          @'
+          param([Parameter(Mandatory=$true)][string]$Phase)
+          $ErrorActionPreference = 'Stop'
+          $head = @(git -C $env:GITHUB_WORKSPACE rev-parse --verify HEAD)
+          if ($LASTEXITCODE -ne 0 -or $head.Count -ne 1 -or $head[0].Trim() -ne $env:SOURCE_COMMIT -or $env:SOURCE_SHA -ne $env:SOURCE_COMMIT) { throw "Exact source commit mismatch: $Phase" }
+          $tree = @(git -C $env:GITHUB_WORKSPACE rev-parse --verify 'HEAD^{tree}')
+          if ($LASTEXITCODE -ne 0 -or $tree.Count -ne 1 -or $tree[0].Trim() -ne $env:SOURCE_TREE) { throw "Exact source tree mismatch: $Phase" }
+          $tracked = @(git -C $env:GITHUB_WORKSPACE status --porcelain=v1 --untracked-files=no --ignore-submodules=none)
+          if ($LASTEXITCODE -ne 0) { throw "Tracked-source status failed: $Phase" }
+          if ($tracked.Count -ne 0) {
+            Write-Host "Tracked source paths changed: $Phase"
+            $tracked | ForEach-Object { Write-Host $_ }
+            throw "Refusing changed tracked source: $Phase"
+          }
+          Write-Host "Exact commit/tree and tracked source clean: $Phase"
+          '@ | Set-Content -LiteralPath $guard -Encoding utf8
+          & $guard 'initial detached checkout'
+      - name: Verify actual x86 MSVC 18 toolchain, no personal runner
+        shell: pwsh
+        run: |
+          $vswhere = Join-Path ${env:ProgramFiles(x86)} 'Microsoft Visual Studio/Installer/vswhere.exe'
+          $v = (& $vswhere -latest -products '*' -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationVersion).Trim()
+          if ($LASTEXITCODE -ne 0 -or $v -notmatch '^18\.') { throw 'The verified VS18 x86/x64 toolset is absent; stop rather than substituting' }
+          $vs = (& $vswhere -latest -products '*' -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath).Trim()
+          if (!(Test-Path (Join-Path $vs 'VC/Auxiliary/Build/vcvars32.bat'))) { throw 'No x86 toolchain' }
+          cmake --version
+          if ($LASTEXITCODE -ne 0 -or -not ((cmake --help) -match 'Visual Studio 18 2026')) { throw 'CMake lacks VS18 generator' }
+          Write-Host "VS: $v"
+      - uses: actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16
+        with:
+          go-version: '1.26.12'
+          cache: false
+      - uses: actions/setup-dotnet@26b0ec14cb23fa6904739307f278c14f94c95bf1
+        with:
+          dotnet-version: '8.0.416'
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
+        with:
+          node-version: '24.24.0'
+      - name: Verify tracked source after setup toolchains
+        shell: pwsh
+        run: |
+          if ((go version) -notmatch '^go version go1\.26\.12 windows/amd64$' -or (node --version) -ne 'v24.24.0' -or (rustc --version) -notmatch '^rustc 1\.100\.1 ') { throw 'Unexpected pinned Go, Node or Rust toolchain' }
+          & "$env:RUNNER_TEMP/ll-verify-source.ps1" 'setup toolchains'
+      - name: Actual Windows MSVC Win32 registered native and loopback regressions (including repaired zombie fixture)
+        shell: cmd
+        run: |
+          for /f "usebackq tokens=*" %%I in (`"%ProgramFiles(x86)%\Microsoft Visual Studio\Installer\vswhere.exe" -latest -products * -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath`) do set "VSROOT=%%I"
+          if not defined VSROOT exit /b 1
+          call "%VSROOT%\Common7\Tools\VsDevCmd.bat" -arch=x86 -host_arch=x64 || exit /b 1
+          python -X utf8 tests/run_native_regressions.py --compiler cl --jobs 2 --report "%RUNNER_TEMP%\ll-native-8a15dd10.json" --case native_frame_compile --case held_lease_receipts_test --case host_world_poll_window_test --case ambient_vehicle_observation_hold_test --case occupied_vehicle_priority_test --case zombie_mode_test --case minigame_menu_test --case online_minigame_view_test --case cops_target_cue_test --case local_driver_capture_test --case native_menu_test --case native_named_discovery_test --case native_menu_layout_test --case native_menu_layout_test_cs --case trainer_ui_layout_test --case trainer_ui_layout_test_cs --case online_menu_controller_test --case mac_draw_copy_guard_test --case trainer_permission_policy_test --case moving_traffic_test --case ambient_motion_test --case host_car_return_wire_test --case host_car_return_client_test --case host_car_return_native_test --case community_frame_bridge_test --case community_session_budget_test --case grandcoop_world_port_test --case grandcoop_players_test --case grandcoop_mac_host_test --case community_generation_replicas_test --case community_pipe_codec_test --case community_native_domain_test --case community_menu_test --case mac_community_frame_test --case native_host_world_test --case native_mission_visual_continuity_test --case native_entity_pool_test --case ambient_nearest_test --case host_world_publisher_test --case qa_flags_test --case guest_population_test --case moving_scene_seat_placement_test --case remote_vehicle_wire_test --case traffic_drivers_test --case traffic_passengers_test --case host_ped_vitality_test --case llv2_exact_replica_regression --case environment_verified_age_test --case ambient_ped_health_witness_test --case ambient_ped_quarantine_test --case ambient_ped_observation_hold_test --case host_world_status_reorder_test --case host_seat_roster_integrity_test --case relay_world_identity_projection_integration --case relay_shared_law_integration --case relay_wanted_observation_integration --case relay_mission_cue_integration --case relay_host_visual_ped_integration --case relay_mission_route_integration --case relay_mission_route_order_age_integration --case relay_mission_checkpoint_reorder_integration --case relay_mission_checkpoint_age_integration --case relay_mission_coordinates_integration --case relay_mission_coordinate_reorder_integration --case relay_mission_coordinate_age_integration --case relay_mission_result_integration --case relay_mission_result_expiry_integration --case relay_mission_actors_integration --case relay_mission_actor_reorder_integration --case relay_mission_candidate_actor_rejoin_integration --case relay_mission_actor_age_integration --case relay_mission_vehicle_seats_integration --case relay_mission_hits_integration --case relay_verified_mission_hits_integration --case online_modules_client_test --case host_permissions_client_test --case cops_robbers_client_test --case relay_scene_camera_integration --case relay_scene_camera_age_integration --case vip_convoy_client_test --case lan_chat_client_test --case lan_social_client_test --case relay_terminal_lifecycle_integration --case relay_host_terminal_reconnect_integration --case zombie_preview_client_test --case session_admin_client_test --case relay_expanded_mission_coverage_integration --case taxi_job_client_test --case f3_party_race_lifecycle --case lan_menu_connection_test --case online_minigame_config_relay_test --case relay_llv2_passenger_identity_integration_legacy --case relay_llv2_passenger_identity_integration_named --case relay_waypoint_lifecycle_integration --case relay_waypoint_verified_age_integration --case f10_permission_visibility_test --case f10_permission_visibility_test_cs --case relay_host_world_integration --case relay_host_ped_vitality_integration --case relay_host_ped_health_age_integration --case relay_host_world_cut_integration --case relay_host_world_close_traffic_integration --case relay_guest_replica_capacity_churn --case relay_ped_observation_hold_integration --case relay_vehicle_observation_hold_integration --case relay_host_car_handover_integration --case relay_host_car_return_integration --case relay_host_car_native_return_integration --case relay_host_car_identity_transfer_integration --case relay_host_car_return_slow_frame_integration --case relay_environment_late_join_integration --case relay_acl_restart_integration --case relay_acl_epoch_recovery_integration || exit /b 1
+      # Windows registry only; POSIX-only tests are not reported as Windows PASS.
+      - name: Verify tracked source after native regression suite
+        shell: pwsh
+        run: |
+          & "$env:RUNNER_TEMP/ll-verify-source.ps1" 'native regression suite'
+      - name: Verify offline donor boundary and actual Windows passenger-target 22 cases
+        shell: cmd
+        timeout-minutes: 8
+        run: |
+          for /f "usebackq tokens=*" %%I in (`"%ProgramFiles(x86)%\Microsoft Visual Studio\Installer\vswhere.exe" -latest -products * -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath`) do set "VSROOT=%%I"
+          if not defined VSROOT exit /b 1
+          call "%VSROOT%\Common7\Tools\VsDevCmd.bat" -arch=x86 -host_arch=x64 || exit /b 1
+          python -X utf8 -c "from tools.upstream_world_vendor import verify_vendor; verify_vendor(); print('Pinned native donor bytes PASS')" > "%RUNNER_TEMP%\ll-donor-8a15dd10.txt" 2>&1 || exit /b 1
+          python -X utf8 tools/grandcoop_export.py >> "%RUNNER_TEMP%\ll-donor-8a15dd10.txt" 2>&1 || exit /b 1
+          python -X utf8 tools/grandcoop_ownership_rules.py --check >> "%RUNNER_TEMP%\ll-donor-8a15dd10.txt" 2>&1 || exit /b 1
+          python -X utf8 tests/grandcoop_quarantine_test.py >> "%RUNNER_TEMP%\ll-donor-8a15dd10.txt" 2>&1 || exit /b 1
+          python -X utf8 tests/windows_passenger_target_fixture.py >> "%RUNNER_TEMP%\ll-donor-8a15dd10.txt" 2>&1 || exit /b 1
+          type "%RUNNER_TEMP%\ll-donor-8a15dd10.txt"
+          findstr /C:"Windows exact target/frame: 22/22 passed" "%RUNNER_TEMP%\ll-donor-8a15dd10.txt" >nul || exit /b 1
+      - name: Verify tracked source after offline donor and passenger fixture
+        shell: pwsh
+        run: |
+          & "$env:RUNNER_TEMP/ll-verify-source.ps1" 'offline donor and passenger fixture'
+      - name: Publish standalone development launcher internally
+        shell: pwsh
+        run: |
+          Set-Content -Encoding ascii global.json '{"sdk":{"version":"8.0.416","rollForward":"disable"}}'
+          dotnet publish desktop/windows/LibertyLink.csproj -c Release -r win-x64 --self-contained true -o "$env:RUNNER_TEMP/launcher" -p:DebugType=None
+          if ($LASTEXITCODE) { throw 'Launcher build failed' }
+          Get-FileHash "$env:RUNNER_TEMP/launcher/LibertyLink.exe" -Algorithm SHA256
+      - name: Verify tracked source after classic launcher
+        shell: pwsh
+        run: |
+          & "$env:RUNNER_TEMP/ll-verify-source.ps1" 'classic launcher'
+      - name: Windows game status and installation fixture
+        shell: pwsh
+        run: |
+          dotnet run --project tests/windows_install_fixture/Fixture.csproj -c Release
+          if ($LASTEXITCODE) { throw 'Windows installer fixture failed' }
+          dotnet run --project tests/windows_dashboard_bridge_fixture/Fixture.csproj -c Release
+          if ($LASTEXITCODE) { throw 'Dashboard bridge fixture failed' }
+      - name: Verify tracked source after Windows installation and dashboard fixtures
+        shell: pwsh
+        run: |
+          & "$env:RUNNER_TEMP/ll-verify-source.ps1" 'Windows installation and dashboard fixtures'
+      - name: Native x86 guest folder fixture and import preflight (no GTA)
+        shell: cmd
+        run: |
+          for /f "usebackq tokens=*" %%I in (`"%ProgramFiles(x86)%\Microsoft Visual Studio\Installer\vswhere.exe" -latest -products * -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath`) do set "VSROOT=%%I"
+          if not defined VSROOT exit /b 1
+          call "%VSROOT%\Common7\Tools\VsDevCmd.bat" -arch=x86 -host_arch=x64 || exit /b 1
+          pushd "%RUNNER_TEMP%"
+          cl /nologo /std:c++20 /EHsc /utf-8 /DNOMINMAX /DWIN32_LEAN_AND_ME /D_WIN32_WINNT=0x0A00 "%GITHUB_WORKSPACE%\tests\windows_guest_import_policy_test.cpp" /Fe:ll-guest-policy.exe || exit /b 1
+          ll-guest-policy.exe || exit /b 1
+          cl /nologo /std:c++20 /EHsc /utf-8 /DNOMINMAX /DWIN32_LEAN_AND_ME /D_WIN32_WINNT=0x0A00 "%GITHUB_WORKSPACE%\tests\windows_guest_folder_redirect_fixture.cpp" /Fe:ll-guest-folder.exe shell32.lib ole32.lib uuid.lib || exit /b 1
+          ll-guest-folder.exe || exit /b 1
+          cl /nologo /std:c++20 /EHsc /utf-8 /DNOMINMAX /DWIN32_LEAN_AND_ME /D_WIN32_WINNT=0x0A00 "%GITHUB_WORKSPACE%\tests\native_guest_guard_status_test.cpp" /Fe:ll-guest-guard.exe Ws2_32.lib || exit /b 1
+          ll-guest-guard.exe || exit /b 1
+          popd
+      - name: Verify tracked source after native guest guards
+        shell: pwsh
+        run: |
+          & "$env:RUNNER_TEMP/ll-verify-source.ps1" 'native guest guards'
+      - name: Real Windows synthetic guest and Community profile preflights
+        shell: pwsh
+        run: |
+          foreach ($project in @('tests/installer-config/ConfigTests.csproj','tests/windows_guest_session_fixture/Fixture.csproj','tests/windows_save_import_audit_fixture/Fixture.csproj','tests/windows_community_profile_fixture/Fixture.csproj')) {
+            dotnet run --project $project -c Release
+            if ($LASTEXITCODE) { throw "Synthetic profile/isolation fixture failed: $project" }
+          }
+      - name: Verify tracked source after synthetic profile preflights
+        shell: pwsh
+        run: |
+          & "$env:RUNNER_TEMP/ll-verify-source.ps1" 'synthetic profile preflights'
+      - name: Community server and managed helper compile and synthetic self-test (no live server)
+        shell: pwsh
+        timeout-minutes: 12
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $tmp=Join-Path $env:RUNNER_TEMP 'll-community-8a15dd10'
+          New-Item -ItemType Directory -Path $tmp | Out-Null
+          Push-Location community-server/transport
+          try {
+            go test -count=1 ./...
+            if ($LASTEXITCODE) { throw 'Community transport tests failed' }
+            go build -trimpath -o "$tmp/lct1.exe" .
+            if ($LASTEXITCODE) { throw 'Community relay helper compile failed' }
+          } finally { Pop-Location }
+          # Compile actual helper; self-test does not inspect a real game/profile or connect.
+          dotnet build tools/windows-community-acceptance/Acceptance.csproj -c Release -o "$tmp/acceptance"
+          if ($LASTEXITCODE) { throw 'Community acceptance helper build failed' }
+          dotnet "$tmp/acceptance/Acceptance.dll" --self-test
+          if ($LASTEXITCODE) { throw 'Synthetic Community acceptance helper failed' }
+          dotnet build tests/community_preview_managed_launcher/Fixture.csproj -c Release -o "$tmp/preview"
+          if ($LASTEXITCODE) { throw 'Managed preview fixture build failed' }
+          # The stock CID2 fixture csproj predates its GameInstall reference.
+          # Use a fixture-only imported target in runner scratch linking the exact production source.
+          # No stub, production source edit, native permission or official server connection.
+          $targets=Join-Path $tmp 'FixtureGameInstall.targets'
+          @'
+          <Project>
+            <ItemGroup Condition="'$(MSBuildProjectName)' == 'Fixture'">
+              <Compile Include="$(MSBuildProjectDirectory)/../../desktop/windows/GameInstall.cs" Link="GameInstall.cs" />
+              <Compile Include="$(MSBuildProjectDirectory)/../../desktop/windows/LauncherControls.cs" Link="LauncherControls.cs" />
+            </ItemGroup>
+          </Project>
+          '@ | Set-Content -LiteralPath $targets -Encoding utf8
+          dotnet build tests/community_native_domain_fixture/Fixture.csproj -c Release -o "$tmp/managed" "-p:CustomBeforeMicrosoftCommonTargets=$targets"
+          if ($LASTEXITCODE) { throw 'CID2 fixture with exact source link failed' }
+          Get-FileHash "$tmp/lct1.exe","$tmp/acceptance/Acceptance.dll","$tmp/preview/Fixture.dll","$tmp/managed/Fixture.dll" -Algorithm SHA256 | Format-Table -AutoSize
+      - name: Build actual native x86 named-pipe test child (no game)
+        shell: cmd
+        timeout-minutes: 5
+        run: |
+          for /f "usebackq tokens=*" %%I in (`"%ProgramFiles(x86)%\Microsoft Visual Studio\Installer\vswhere.exe" -latest -products * -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath`) do set "VSROOT=%%I"
+          if not defined VSROOT exit /b 1
+          call "%VSROOT%\Common7\Tools\VsDevCmd.bat" -arch=x86 -host_arch=x64 || exit /b 1
+          cd /d "%RUNNER_TEMP%\ll-community-8a15dd10" || exit /b 1
+          cl /nologo /std:c++20 /EHsc /utf-8 /DNOMINMAX /DWIN32_LEAN_AND_ME /D_WIN32_WINNT=0x0A00 "%GITHUB_WORKSPACE%\tests\community_native_domain_fixture\windows-native.cpp" /Fe:native-child.exe || exit /b 1
+      - name: Actual file-backed domain restart then Windows PID-bound pipe/TLS (no game or real account)
+        shell: pwsh
+        timeout-minutes: 6
+        run: |
+          $ErrorActionPreference = 'Stop'
+          if ($env:RUNNER_ENVIRONMENT -ne 'github-hosted' -or $env:RUNNER_OS -ne 'Windows') { throw 'Refusing non-ephemeral runner' }
+          $tmp=Join-Path $env:RUNNER_TEMP 'll-community-8a15dd10'
+          # The exact checked-in fixture creates a temporary loopback issuer/relay, random test identities and a throwaway certificate. It installs/removes only that certificate on this ephemeral runner; never use this on a personal runner.
+          python -X utf8 community-server/transport/verify-native-domain-ipc.py "$tmp/lct1.exe" "$tmp/managed/Fixture.dll" "$tmp/native-child.exe" --windows-pipe
+          if ($LASTEXITCODE) { throw 'Actual synthetic Windows named-pipe test failed' }
+          $artifacts=@('lct1.exe','acceptance/Acceptance.dll','preview/Fixture.dll','managed/Fixture.dll','native-child.exe','FixtureGameInstall.targets') | ForEach-Object {
+            $p=Join-Path $tmp $_
+            [ordered]@{path=$_;bytes=(Get-Item -LiteralPath $p).Length;sha256=(Get-FileHash -LiteralPath $p -Algorithm SHA256).Hash.ToLowerInvariant()}
+          }
+          [ordered]@{source_tree=$env:SOURCE_TREE;go_tests=$true;acceptance_self_test=$true;managed_preview_compiled=$true;named_pipe_disposable_tls=$true;mandatory_file_backed_tls_restart_persistence=$true;named_pipe_sqlite_fixture_storage=':memory:';legacy_fixture_project_scratch_import='actual production GameInstall.cs and LauncherControls.cs, no stub';artifacts=$artifacts;production_community_enabled=$false;actual_gameplay_verified=$false;live_server=$false;real_account=$false} | ConvertTo-Json -Depth 6 | Set-Content -Encoding utf8 "$tmp/community-smoke.json"
+      - name: Verify tracked source after Community synthetic smoke
+        shell: pwsh
+        run: |
+          & "$env:RUNNER_TEMP/ll-verify-source.ps1" 'Community synthetic smoke'
+      - name: Build actual native Win32 adapter with preverified pinned dependencies
+        timeout-minutes: 18
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          function CheckOutPinned([string]$path,[string]$repository,[string]$sha) {
+            if (Test-Path -LiteralPath $path) { throw "Nonfresh dependency checkout: $path" }
+            New-Item -ItemType Directory -Force $path | Out-Null
+            git -C $path init -q
+            if ($LASTEXITCODE -ne 0) { throw 'git init failed' }
+            git -C $path remote add origin $repository
+            if ($LASTEXITCODE -ne 0) { throw 'git remote failed' }
+            git -C $path fetch --no-tags --depth 1 origin $sha
+            if ($LASTEXITCODE -ne 0) { throw 'Pinned fetch failed' }
+            git -C $path checkout --detach FETCH_HEAD
+            if ($LASTEXITCODE -ne 0 -or (git -C $path rev-parse HEAD).Trim() -ne $sha -or (git -C $path status --porcelain)) { throw 'Pinned checkout mismatch' }
+          }
+          $lock = Get-Content tools/upstream-lock.json -Raw | ConvertFrom-Json
+          $vendor = Join-Path $PWD 'third-party/iv-coop'
+          $depRoot = Join-Path $env:RUNNER_TEMP 'f67-pinned-native-deps'
+          CheckOutPinned $vendor $lock.windows.repository $lock.windows.commit
+          CheckOutPinned (Join-Path $depRoot 'minhook') 'https://github.com/TsudaKageyu/minhook.git' '9fbd087432700d73fc571118d6a9697a36443d88'
+          CheckOutPinned (Join-Path $depRoot 'imgui') 'https://github.com/ocornut/imgui.git' '97428e8ac99e339ce05eee531cf55b77b29ea709'
+          CheckOutPinned (Join-Path $depRoot 'enet') 'https://github.com/lsalzman/enet.git' '2662c0de09e36f2a2030ccc2c528a3e4c9e8138a'
+          python tools/patch_engine.py $vendor
+          if ($LASTEXITCODE -ne 0) { throw 'Pinned source patch failed' }
+          $build = Join-Path $vendor 'build'
+          cmake -S $vendor -B $build -G 'Visual Studio 18 2026' -A Win32 -DIVCOOP_DEPLOY=OFF -DFETCHCONTENT_FULLY_DISCONNECTED=ON "-DFETCHCONTENT_SOURCE_DIR_MINHOOK=$(Join-Path $depRoot 'minhook')" "-DFETCHCONTENT_SOURCE_DIR_IMGUI=$(Join-Path $depRoot 'imgui')" "-DFETCHCONTENT_SOURCE_DIR_ENET=$(Join-Path $depRoot 'enet')"
+          if ($LASTEXITCODE -ne 0) { throw 'Native configure failed' }
+          cmake --build $build --config RelWithDebInfo --target iv-coop
+          if ($LASTEXITCODE -ne 0) { throw 'Native Win32 link failed' }
+          New-Item -ItemType Directory -Force dist/game-client | Out-Null
+          Copy-Item (Join-Path $build 'RelWithDebInfo/iv-coop.asi') dist/game-client/iv-coop.asi
+          Copy-Item (Join-Path $vendor 'LICENSE') dist/game-client/UPSTREAM-LICENSE.txt
+          Copy-Item LICENSE dist/game-client/LIBERTYLINK-GPL-3.0.txt
+          Copy-Item (Join-Path $vendor 'src/render/assets/OFL.txt') dist/game-client/FONT-OFL.txt
+          foreach ($dep in @('minhook','imgui','enet')) {
+            Get-ChildItem (Join-Path $depRoot $dep) -File | Where-Object Name -Match '^(license|copying)' | ForEach-Object { Copy-Item $_.FullName (Join-Path 'dist/game-client' ("$dep-src-" + $_.Name)) }
+          }
+          $asiHash = (Get-FileHash dist/game-client/iv-coop.asi -Algorithm SHA256).Hash.ToLowerInvariant()
+          Set-Content -Encoding ascii dist/game-client/SHA256SUMS.txt "$asiHash  iv-coop.asi"
+          & "$env:RUNNER_TEMP/ll-verify-source.ps1" 'native MSVC adapter'
+      - name: Assemble portable Windows package and pinned ASI loader
+        timeout-minutes: 8
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force dist-windows/portable/payload,release-win | Out-Null
+          Copy-Item "$env:RUNNER_TEMP/launcher/*" dist-windows/portable/
+          Copy-Item dist/game-client/* dist-windows/portable/payload/
+          Copy-Item VERSION dist-windows/portable/payload/LibertyLink-Version.txt
+          Copy-Item docs/THIRD-PARTY-NOTICES.md dist-windows/portable/
+          $manifest = Get-Content dist-windows/portable/payload/LibertyLink-Version.txt
+          if ($manifest -notcontains 'LibertyLink=0.5.0' -or $manifest -notcontains 'Protocol=LLN3') { throw 'Invalid native payload version' }
+          Push-Location dedicated-server
+          go test -count=1 ./...
+          if ($LASTEXITCODE) { throw 'LAN server tests failed' }
+          go build -trimpath -o ../dist-windows/portable/LibertyLink-Server.exe .
+          if ($LASTEXITCODE) { throw 'LAN server build failed' }
+          Pop-Location
+          dotnet run --project tests/windows_relay_lifetime_fixture/Fixture.csproj -c Release -- (Resolve-Path dist-windows/portable/LibertyLink-Server.exe).Path
+          if ($LASTEXITCODE) { throw 'Classic relay parent lifetime fixture failed' }
+          $loader = Join-Path $env:RUNNER_TEMP 'll-preview-loader.zip'
+          curl.exe --fail --location --show-error --retry 2 --max-time 180 --output $loader 'https://github.com/ThirteenAG/Ultimate-ASI-Loader/releases/download/v10.1.4/Ultimate-ASI-Loader-NoPDB.zip'
+          if ($LASTEXITCODE) { throw 'ASI loader download failed' }
+          if ((Get-FileHash $loader -Algorithm SHA256).Hash.ToLowerInvariant() -ne '3b4b3a491ae0a55cb9c2a4ad0106dc4126368a7efb2e02d39d4f7119fd129a0a') { throw 'ASI loader checksum mismatch' }
+          Expand-Archive $loader "$env:RUNNER_TEMP/ll-preview-loader"
+          $dlls = @(Get-ChildItem "$env:RUNNER_TEMP/ll-preview-loader" -Recurse -File -Filter dinput8.dll)
+          if ($dlls.Count -ne 1) { throw 'Expected one pinned ASI loader' }
+          Copy-Item $dlls[0].FullName dist-windows/portable/payload/dinput8.dll
+          $h = (Get-FileHash dist-windows/portable/payload/dinput8.dll -Algorithm SHA256).Hash.ToLowerInvariant()
+          Set-Content -Encoding ascii dist-windows/portable/payload/LOADER-SHA256.txt "$h  dinput8.dll"
+          Copy-Item desktop/windows/ASI-LOADER-LICENSE.txt dist-windows/portable/payload/
+          Copy-Item LICENSE dist-windows/portable/LICENSE
+      - name: Verify tracked source after portable package and relay
+        shell: pwsh
+        run: |
+          & "$env:RUNNER_TEMP/ll-verify-source.ps1" 'portable package and relay'
+      - name: Build local LAN relay resource
+        working-directory: dedicated-server
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force ../desktop/launcher/src-tauri/resources | Out-Null
+          go build -trimpath -o ../desktop/launcher/src-tauri/resources/LibertyLink-Server.exe .
+          if ($LASTEXITCODE) { throw 'LAN relay build failed' }
+      - name: Verify tracked source after relay resource
+        shell: pwsh
+        run: |
+          & "$env:RUNNER_TEMP/ll-verify-source.ps1" 'relay resource'
+      - name: Actual Rust-Go host readiness and port collision regressions
+        shell: pwsh
+        working-directory: desktop/launcher
+        run: |
+          rustc --edition=2021 --test src-tauri/src/lan_process.rs -o "$env:RUNNER_TEMP/lan-process-test.exe"
+          if ($LASTEXITCODE) { throw 'Host process fixture compile failed' }
+          $env:LL_TEST_RELAY=(Resolve-Path src-tauri/resources/LibertyLink-Server.exe).Path
+          & "$env:RUNNER_TEMP/lan-process-test.exe" --test-threads=1
+          if ($LASTEXITCODE) { throw 'Host process fixture failed' }
+      - name: Verify tracked source after Rust-Go readiness
+        shell: pwsh
+        run: |
+          & "$env:RUNNER_TEMP/ll-verify-source.ps1" 'Rust-Go readiness'
+      - name: Locked frontend and directory tests
+        working-directory: desktop/launcher
+        shell: pwsh
+        run: |
+          npm ci
+          if ($LASTEXITCODE) { throw 'npm ci failed' }
+          npm test
+          if ($LASTEXITCODE) { throw 'Frontend tests failed' }
+          rustc --version
+          cargo test --manifest-path src-tauri/community-directory/Cargo.toml --locked
+          if ($LASTEXITCODE) { throw 'Rust directory tests failed' }
+      - name: Verify tracked source after locked frontend and directory tests
+        shell: pwsh
+        run: |
+          & "$env:RUNNER_TEMP/ll-verify-source.ps1" 'locked frontend and directory tests'
+      - name: Native Tauri application build from unchanged manifest (no distribution)
+        working-directory: desktop/launcher
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          # CLI 2.13.1 rewrites empty dependency feature arrays into tracked Cargo.toml.
+          # For this exact config it activates no managed features; reproduce its
+          # frontend hook and locked release --bins --features tauri/custom-protocol directly.
+          # This retains the real Cargo tauri_build::build() and generate_context! path.
+          $hostInfo = @(rustc -vV)
+          if ($LASTEXITCODE -ne 0 -or $hostInfo -notcontains 'host: x86_64-pc-windows-msvc') { throw 'Unexpected native Rust host target' }
+          $env:TAURI_ENV_TARGET_TRIPLE = 'x86_64-pc-windows-msvc'
+          $env:TAURI_ENV_ARCH = 'x86_64'
+          $env:TAURI_ENV_PLATFORM = 'windows'
+          $env:TAURI_ENV_FAMILY = 'windows'
+          Remove-Item Env:TAURI_ENV_DEBUG -ErrorAction SilentlyContinue
+          npm run build
+          if ($LASTEXITCODE -ne 0) { throw 'Tauri production frontend hook failed' }
+          & "$env:RUNNER_TEMP/ll-verify-source.ps1" 'Tauri frontend hook'
+          # CLI applies these variables to its frontend hook, not to the Cargo subprocess.
+          foreach ($n in @('TAURI_ENV_TARGET_TRIPLE','TAURI_ENV_ARCH','TAURI_ENV_PLATFORM','TAURI_ENV_FAMILY')) { Remove-Item "Env:$n" }
+          Push-Location src-tauri
+          try {
+            cargo build --locked --release --bins --features tauri/custom-protocol
+            if ($LASTEXITCODE -ne 0) { throw 'Locked native Tauri build failed' }
+          } finally { Pop-Location }
+          & "$env:RUNNER_TEMP/ll-verify-source.ps1" 'Tauri direct Cargo build'
+          $dashboard = Get-Item src-tauri/target/release/libertylink-launcher.exe
+          if ($dashboard.VersionInfo.FileVersion -notmatch '^0\.5\.0(\.0)?$' -or $dashboard.VersionInfo.ProductVersion -notmatch '^0\.5\.0(\.0)?$') { throw 'Dashboard native version mismatch' }
+          $resource = Get-Item src-tauri/target/release/resources/LibertyLink-Server.exe
+          if ((Get-FileHash $resource.FullName -Algorithm SHA256).Hash -ne (Get-FileHash src-tauri/resources/LibertyLink-Server.exe -Algorithm SHA256).Hash) { throw 'Tauri copied relay resource mismatch' }
+      - name: Verify tracked source after Tauri build
+        shell: pwsh
+        run: |
+          & "$env:RUNNER_TEMP/ll-verify-source.ps1" 'Tauri build'
+      - name: Verify combined native package and Tauri bridge probe (no game)
+        shell: pwsh
+        run: |
+          if ((git rev-parse HEAD) -ne $env:SOURCE_SHA -or (git rev-parse 'HEAD^{tree}') -ne $env:SOURCE_TREE) { throw 'Unexpected source commit' }
+          & ./desktop/windows/integrate-dashboard.ps1 -PortableDirectory dist-windows/portable -DashboardExecutable desktop/launcher/src-tauri/target/release/libertylink-launcher.exe
+          if (!(Test-Path dist-windows/portable/LibertyLink-Dashboard.exe) -or !(Test-Path dist-windows/portable/LibertyLink-LAN-Bridge.txt)) { throw 'Primary dashboard package missing' }
+          Get-FileHash dist-windows/portable/LibertyLink-Dashboard.exe -Algorithm SHA256
+          Set-Content -Encoding ascii dist-windows/portable/QA-SOURCE.txt "$env:SOURCE_SHA"
+          Set-Content -Encoding ascii dist-windows/portable/QA-TREE.txt "$env:SOURCE_TREE"
+          Set-Content -Encoding ascii dist-windows/portable/QA-PATCH-SHA256.txt "$env:SOURCE_PATCH_SHA256"
+          Copy-Item docs/QA-CS.md dist-windows/portable/
+          Set-Content -Encoding ascii dist-windows/portable/START-HERE.txt @'
+          LIBERTYLINK LAN TEST BUILD; EXPERIMENTAL
+          Back up your saves first. Start LibertyLink-Dashboard.exe.
+          Use only a Mac package built from this same candidate tree; none is built by this job.
+          Community helper/transport fixture is synthetic only; live Community gameplay is unverified. Community origin is disabled for CI.
+          No actual game or story-save isolation is certified. All experimental gameplay safeguards remain unchanged.
+          Two-player gameplay of this exact build has not been verified yet.
+          '@
+          python -X utf8 tests/windows_qa_installer_contract.py
+          if ($LASTEXITCODE) { throw 'Installer contract failed' }
+          & ./tools/windows-qa-installer.ps1 -SourceSHA $env:SOURCE_SHA
+          Get-Content dist-windows/portable/LibertyLink-LAN-Bridge.txt
+          New-Item -ItemType Directory -Force qa-output | Out-Null
+          Copy-Item dist-windows/LibertyLink-Setup.exe qa-output/
+          Copy-Item dist-windows/portable/QA-SOURCE.txt qa-output/
+          Copy-Item dist-windows/portable/QA-PATCH-SHA256.txt qa-output/
+          Copy-Item -LiteralPath (Join-Path $env:RUNNER_TEMP 'll-8a15dd10-source-raw.txt') -Destination qa-output/SOURCE-BLOB-DELTA.txt
+          Copy-Item -LiteralPath (Join-Path $env:RUNNER_TEMP 'll-native-8a15dd10.json') -Destination qa-output/NATIVE-REGRESSION-REPORT.json
+          Copy-Item -LiteralPath (Join-Path $env:RUNNER_TEMP 'll-donor-8a15dd10.txt') -Destination qa-output/OFFLINE-DONOR-PASSENGER-REPORT.txt
+          Copy-Item dist-windows/portable/LibertyLink-LAN-Bridge.txt qa-output/
+          Copy-Item -LiteralPath (Join-Path $env:RUNNER_TEMP 'll-community-8a15dd10/community-smoke.json') -Destination qa-output/COMMUNITY-SYNTHETIC-SMOKE.json
+          Set-Content -Encoding ascii qa-output/QA-TREE.txt $env:SOURCE_TREE
+          Compress-Archive dist-windows/portable/* qa-output/LibertyLink-Windows-LAN.zip
+          $lines=Get-ChildItem qa-output/*.exe,qa-output/*.zip,qa-output/QA-SOURCE.txt,qa-output/QA-TREE.txt,qa-output/LibertyLink-LAN-Bridge.txt | ForEach-Object { "$((Get-FileHash $_.FullName -Algorithm SHA256).Hash.ToLowerInvariant())  $($_.Name)" }
+          Set-Content -Encoding ascii qa-output/SHA256SUMS.txt $lines
+          Get-Content qa-output/SHA256SUMS.txt
+      - name: Verify tracked source after integration and installer smoke
+        shell: pwsh
+        run: |
+          & "$env:RUNNER_TEMP/ll-verify-source.ps1" 'integration and installer smoke'
+      - name: Actual ephemeral Windows WebView2 window (no GTA, no UI activation)
+        shell: powershell
+        run: |
+          $stage=Join-Path $env:RUNNER_TEMP ('ll-window-' + [guid]::NewGuid().ToString('N'))
+          New-Item -ItemType Directory -Path $stage | Out-Null
+          try {
+            Copy-Item dist-windows/portable/* $stage -Recurse
+            & ./tests/windows_tauri_native_window.ps1 -PortableDirectory $stage -SourceSHA $env:SOURCE_SHA -RequireInitiallyVisibleLan
+          } finally {
+            # Remove only this fresh CI copy, never any user profile or artifact directory.
+            for ($attempt=0; $attempt -lt 12 -and (Test-Path -LiteralPath $stage); $attempt++) {
+              try { Remove-Item -LiteralPath $stage -Recurse -Force -ErrorAction Stop } catch { Start-Sleep -Milliseconds 500 }
+            }
+            if (Test-Path -LiteralPath $stage) { Write-Warning 'The isolated WebView2 test profile is still transiently locked; hosted runner teardown handles it. Package artifacts contain no test profile.' }
+          }
+      - name: Verify tracked source after WebView2 window smoke
+        shell: pwsh
+        run: |
+          & "$env:RUNNER_TEMP/ll-verify-source.ps1" 'WebView2 window smoke'
+      - name: Verify executable architectures and emit independent build receipt
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          function PEMachine([string]$path) {
+            $f = [IO.File]::OpenRead((Resolve-Path -LiteralPath $path))
+            try {
+              $b = [IO.BinaryReader]::new($f)
+              if ($b.ReadUInt16() -ne 0x5a4d -or $f.Length -lt 64) { throw "Not MZ: $path" }
+              $f.Position = 0x3c
+              $off = $b.ReadUInt32()
+              if ($off -gt ($f.Length - 6)) { throw "Invalid PE header: $path" }
+              $f.Position = $off
+              if ($b.ReadUInt32() -ne 0x4550) { throw "Not PE: $path" }
+              return ('0x{0:x4}' -f $b.ReadUInt16())
+            } finally { $f.Dispose() }
+          }
+          $expect = @{ 'payload/iv-coop.asi'='0x014c'; 'payload/dinput8.dll'='0x014c'; 'LibertyLink.exe'='0x8664'; 'LibertyLink-Dashboard.exe'='0x8664'; 'LibertyLink-Server.exe'='0x8664' }
+          foreach ($p in $expect.Keys) {
+            if ((PEMachine "dist-windows/portable/$p") -ne $expect[$p]) { throw "PE machine mismatch: $p" }
+          }
+          $base = (Resolve-Path dist-windows/portable).Path
+          $inventory = @(Get-ChildItem -LiteralPath $base -File -Recurse | Sort-Object FullName | ForEach-Object {
+            $rel = [IO.Path]::GetRelativePath($base,$_.FullName).Replace('\','/')
+            if ($_.Extension -notin @('.exe','.dll','.asi','.txt','.md','.json','') -or $rel -match '(?i)(GTAIV\.exe|\.rpf$|\.asi\.pdb$|\.sav$|(^|/)SGTA|(^|/)Profiles/)') { throw "Unexpected/game content: $rel" }
+            $knownBinaries = @('LibertyLink.exe','LibertyLink-Dashboard.exe','LibertyLink-Server.exe','payload/iv-coop.asi','payload/dinput8.dll','D3DCompiler_47_cor3.dll','PenImc_cor3.dll','PresentationNative_cor3.dll','vcruntime140_cor3.dll','wpfgfx_cor3.dll')
+            if ($_.Extension -in @('.exe','.dll','.asi') -and $rel -notin $knownBinaries) { throw "Unexpected binary: $rel" }
+            if ($_.Extension -eq '' -and $_.Name -notmatch '^(?:(?:enet|minhook|imgui)-src-)?(?:LICENSE|COPYING)') { throw "Unexpected extensionless content: $rel" }
+            [ordered]@{ path=$rel; bytes=$_.Length; sha256=(Get-FileHash -LiteralPath $_.FullName -Algorithm SHA256).Hash.ToLowerInvariant() }
+          })
+          $donorReport=Get-Content qa-output/OFFLINE-DONOR-PASSENGER-REPORT.txt -Raw
+          if ($donorReport -notmatch 'Windows exact target/frame: 22/22 passed' -or $donorReport -notmatch 'GrandCoopIV pin PASS' -or $donorReport -notmatch 'Pinned native donor bytes PASS' -or $donorReport -notmatch '124 ownership rules current' -or $donorReport -notmatch 'strictly offline') { throw 'Donor/passenger evidence missing' }
+          $nativeReport = Get-Content qa-output/NATIVE-REGRESSION-REPORT.json -Raw | ConvertFrom-Json
+          if ($nativeReport.total -ne 113 -or $nativeReport.passed -ne 113 -or $nativeReport.actualGameplayVerified -ne $false -or @($nativeReport.cases | Where-Object { $_.passed -ne $true }).Count -ne 0) { throw 'Unexpected native regression evidence' }
+          $expectedCases = @(
+            'native_frame_compile'
+            'held_lease_receipts_test'
+            'host_world_poll_window_test'
+            'ambient_vehicle_observation_hold_test'
+            'occupied_vehicle_priority_test'
+            'zombie_mode_test'
+            'minigame_menu_test'
+            'online_minigame_view_test'
+            'cops_target_cue_test'
+            'local_driver_capture_test'
+            'native_menu_test'
+            'native_named_discovery_test'
+            'native_menu_layout_test'
+            'native_menu_layout_test_cs'
+            'trainer_ui_layout_test'
+            'trainer_ui_layout_test_cs'
+            'online_menu_controller_test'
+            'mac_draw_copy_guard_test'
+            'trainer_permission_policy_test'
+            'moving_traffic_test'
+            'ambient_motion_test'
+            'host_car_return_wire_test'
+            'host_car_return_client_test'
+            'host_car_return_native_test'
+            'community_frame_bridge_test'
+            'community_session_budget_test'
+            'grandcoop_world_port_test'
+            'grandcoop_players_test'
+            'grandcoop_mac_host_test'
+            'community_generation_replicas_test'
+            'community_pipe_codec_test'
+            'community_native_domain_test'
+            'community_menu_test'
+            'mac_community_frame_test'
+            'native_host_world_test'
+            'native_mission_visual_continuity_test'
+            'native_entity_pool_test'
+            'ambient_nearest_test'
+            'host_world_publisher_test'
+            'qa_flags_test'
+            'guest_population_test'
+            'moving_scene_seat_placement_test'
+            'remote_vehicle_wire_test'
+            'traffic_drivers_test'
+            'traffic_passengers_test'
+            'host_ped_vitality_test'
+            'llv2_exact_replica_regression'
+            'environment_verified_age_test'
+            'ambient_ped_health_witness_test'
+            'ambient_ped_quarantine_test'
+            'ambient_ped_observation_hold_test'
+            'host_world_status_reorder_test'
+            'host_seat_roster_integrity_test'
+            'relay_world_identity_projection_integration'
+            'relay_shared_law_integration'
+            'relay_wanted_observation_integration'
+            'relay_mission_cue_integration'
+            'relay_host_visual_ped_integration'
+            'relay_mission_route_integration'
+            'relay_mission_route_order_age_integration'
+            'relay_mission_checkpoint_reorder_integration'
+            'relay_mission_checkpoint_age_integration'
+            'relay_mission_coordinates_integration'
+            'relay_mission_coordinate_reorder_integration'
+            'relay_mission_coordinate_age_integration'
+            'relay_mission_result_integration'
+            'relay_mission_result_expiry_integration'
+            'relay_mission_actors_integration'
+            'relay_mission_actor_reorder_integration'
+            'relay_mission_candidate_actor_rejoin_integration'
+            'relay_mission_actor_age_integration'
+            'relay_mission_vehicle_seats_integration'
+            'relay_mission_hits_integration'
+            'relay_verified_mission_hits_integration'
+            'online_modules_client_test'
+            'host_permissions_client_test'
+            'cops_robbers_client_test'
+            'relay_scene_camera_integration'
+            'relay_scene_camera_age_integration'
+            'vip_convoy_client_test'
+            'lan_chat_client_test'
+            'lan_social_client_test'
+            'relay_terminal_lifecycle_integration'
+            'relay_host_terminal_reconnect_integration'
+            'zombie_preview_client_test'
+            'session_admin_client_test'
+            'relay_expanded_mission_coverage_integration'
+            'taxi_job_client_test'
+            'f3_party_race_lifecycle'
+            'lan_menu_connection_test'
+            'online_minigame_config_relay_test'
+            'relay_llv2_passenger_identity_integration_legacy'
+            'relay_llv2_passenger_identity_integration_named'
+            'relay_waypoint_lifecycle_integration'
+            'relay_waypoint_verified_age_integration'
+            'f10_permission_visibility_test'
+            'f10_permission_visibility_test_cs'
+            'relay_host_world_integration'
+            'relay_host_ped_vitality_integration'
+            'relay_host_ped_health_age_integration'
+            'relay_host_world_cut_integration'
+            'relay_host_world_close_traffic_integration'
+            'relay_guest_replica_capacity_churn'
+            'relay_ped_observation_hold_integration'
+            'relay_vehicle_observation_hold_integration'
+            'relay_host_car_handover_integration'
+            'relay_host_car_return_integration'
+            'relay_host_car_native_return_integration'
+            'relay_host_car_identity_transfer_integration'
+            'relay_host_car_return_slow_frame_integration'
+            'relay_environment_late_join_integration'
+            'relay_acl_restart_integration'
+            'relay_acl_epoch_recovery_integration'
+          )
+          if (@(Compare-Object -ReferenceObject $expectedCases -DifferenceObject @($nativeReport.cases.name) -CaseSensitive).Count -ne 0) { throw 'Native fixture names mismatch' }
+          $portable = Get-Item qa-output/LibertyLink-Windows-LAN.zip
+          $installer = Get-Item qa-output/LibertyLink-Setup.exe
+          $receipt = [ordered]@{
+            source_commit=$env:SOURCE_SHA; source_tree=$env:SOURCE_TREE; frozen_base=$env:SOURCE_BASE; frozen_base_tree=$env:SOURCE_BASE_TREE; source_patch_sha256=$env:SOURCE_PATCH_SHA256; source_patch_bytes=[int]$env:SOURCE_PATCH_BYTES
+            native_fixture_report_sha256=(Get-FileHash qa-output/NATIVE-REGRESSION-REPORT.json -Algorithm SHA256).Hash.ToLowerInvariant()
+            offline_donor_passenger_report_sha256=(Get-FileHash qa-output/OFFLINE-DONOR-PASSENGER-REPORT.txt -Algorithm SHA256).Hash.ToLowerInvariant(); passenger_target_cases=22; donor_gameplay_verified=$false;
+            community_smoke_sha256=(Get-FileHash qa-output/COMMUNITY-SYNTHETIC-SMOKE.json -Algorithm SHA256).Hash.ToLowerInvariant(); community_native_gameplay_verified=$false;
+            source_blob_delta_sha256=(Get-FileHash qa-output/SOURCE-BLOB-DELTA.txt -Algorithm SHA256).Hash.ToLowerInvariant()
+            workflow_commit=$env:GITHUB_SHA; run_id=$env:GITHUB_RUN_ID; run_attempt=$env:GITHUB_RUN_ATTEMPT; runner_environment=$env:RUNNER_ENVIRONMENT; runner_os=$env:RUNNER_OS; runner_arch=$env:RUNNER_ARCH
+            go=((& go version) -join ' '); dotnet=((& dotnet --version) -join ' '); rust=((& rustc --version) -join ' '); node=((& node --version) -join ' '); cmake=((& cmake --version) -join ' ')
+            portable_inventory=$inventory; expected_pe_machines=$expect
+            portable_zip=[ordered]@{bytes=$portable.Length;sha256=(Get-FileHash $portable.FullName -Algorithm SHA256).Hash.ToLowerInvariant()}
+            installer=[ordered]@{bytes=$installer.Length;sha256=(Get-FileHash $installer.FullName -Algorithm SHA256).Hash.ToLowerInvariant();pe_machine=(PEMachine $installer.FullName)}
+            gameplay_verified=$false; no_release=$true
+          }
+          $receipt | ConvertTo-Json -Depth 8 | Set-Content -Encoding utf8 qa-output/BUILD-RECEIPT.json
+          python -X utf8 -c "import hashlib,json,zipfile; r=json.load(open('qa-output/BUILD-RECEIPT.json',encoding='utf-8-sig')); expected={x['path']:(x['bytes'],x['sha256']) for x in r['portable_inventory']}; z=zipfile.ZipFile('qa-output/LibertyLink-Windows-LAN.zip'); files=[i for i in z.infolist() if not i.is_dir()]; actual={i.filename.replace(chr(92),'/'):(i.file_size,hashlib.sha256(z.read(i)).hexdigest()) for i in files}; assert z.testzip() is None and len(files)==len(actual) and actual==expected, 'ZIP member inventory/hash mismatch'"
+          if ($LASTEXITCODE) { throw 'Independent ZIP inventory/hash verification failed' }
+          $inventory | ForEach-Object { "$($_.sha256)  $($_.path)" } | Set-Content -Encoding ascii qa-output/PORTABLE-SHA256SUMS.txt
+          Get-ChildItem qa-output -File | Where-Object Name -ne 'SHA256SUMS.txt' | Sort-Object Name | ForEach-Object { "$((Get-FileHash $_.FullName -Algorithm SHA256).Hash.ToLowerInvariant())  $($_.Name)" } | Set-Content -Encoding ascii qa-output/SHA256SUMS.txt
+          # Independent final gate is inline, not dependent on the scratch checker.
+          $head = @(git -C $env:GITHUB_WORKSPACE rev-parse --verify HEAD)
+          if ($LASTEXITCODE -ne 0 -or $head.Count -ne 1 -or $head[0].Trim() -ne $env:SOURCE_COMMIT -or $env:SOURCE_SHA -ne $env:SOURCE_COMMIT) { throw 'Final source commit mismatch' }
+          $tree = @(git -C $env:GITHUB_WORKSPACE rev-parse --verify 'HEAD^{tree}')
+          if ($LASTEXITCODE -ne 0 -or $tree.Count -ne 1 -or $tree[0].Trim() -ne $env:SOURCE_TREE) { throw 'Final source tree mismatch' }
+          $tracked = @(git -C $env:GITHUB_WORKSPACE status --porcelain=v1 --untracked-files=no --ignore-submodules=none)
+          if ($LASTEXITCODE -ne 0) { throw 'Final tracked-source status failed' }
+          if ($tracked.Count -ne 0) {
+            $tracked | ForEach-Object { Write-Host $_ }
+            throw 'Final tracked candidate changed'
+          }
+      - name: Report tracked-source paths on failed job
+        if: ${{ failure() && !cancelled() && env.SOURCE_SHA != '' }}
+        shell: pwsh
+        run: |
+          & "$env:RUNNER_TEMP/ll-verify-source.ps1" 'failed job diagnostic'
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: LibertyLink-Windows-LAN-8a15dd10
+          path: qa-output/
+          retention-days: 7
+          compression-level: 0
+          if-no-files-found: error
