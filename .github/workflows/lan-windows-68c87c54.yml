@@ -1,0 +1,877 @@
+# PRIVATE PROPOSAL - NOT APPROVED OR PUBLISHED.
+# Candidate source commit parent is frozen base; workflow-only commit parent is candidate.
+# Only a separately approved atomic initial branch push can run this one job.
+name: LibertyLink Windows exact 68c87c54 (no game)
+on:
+  push:
+    branches:
+      - validation/lan-windows-68c87c54
+permissions:
+  contents: read
+env:
+  SOURCE_BASE: d34309ae7fcf73b28573bd3175863a90664e1b82
+  SOURCE_BASE_TREE: 253a5318a46be0ae10f05509eb60760e9a9da880
+  SOURCE_PATCH_BYTES: '1381223'
+  SOURCE_TREE: 68c87c54d3aebebb880e1bd0b3fb5bd7f36ac4ce
+  SOURCE_PATCH_SHA256: 0f6756a86aed5cf02ad7f75980ba6b04ce2efc3dab1a5b49c5c5a53eb983d6ba
+  LL_COMMUNITY_ORIGIN: disabled
+concurrency:
+  group: liberty-windows-68c87c54
+  cancel-in-progress: false
+jobs:
+  exact-windows-only:
+    if: github.repository == 'thomasek983-maker/LibertyLink' && github.event_name == 'push' && github.ref == 'refs/heads/validation/lan-windows-68c87c54' && github.actor == 'mrtnvltrs' && github.triggering_actor == 'mrtnvltrs' && github.event.repository.private == false && github.event.created == true && github.event.before == '0000000000000000000000000000000000000000' && github.event.deleted == false && github.event.forced == false && github.run_attempt == '1'
+    runs-on: windows-2025
+    timeout-minutes: 90
+    env:
+      DOTNET_CLI_TELEMETRY_OPTOUT: '1'
+      GOTOOLCHAIN: local
+      LIBERTYLINK_CMAKE_GENERATOR: Visual Studio 18 2026
+      CARGO_TERM_COLOR: always
+    steps:
+      - name: Require ephemeral GitHub-hosted Windows
+        shell: pwsh
+        run: |
+          if ($env:RUNNER_ENVIRONMENT -ne 'github-hosted' -or $env:RUNNER_OS -ne 'Windows') { throw 'Refusing non-ephemeral runner' }
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
+          ref: ${{ github.sha }}
+          fetch-depth: 3
+      - name: Require exact candidate and workflow-only parent chain
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          if ($env:RUNNER_ENVIRONMENT -ne 'github-hosted' -or $env:RUNNER_OS -ne 'Windows' -or $env:RUNNER_ARCH -ne 'X64') { throw 'Refusing other runner' }
+          if ((git rev-parse HEAD).Trim() -ne $env:GITHUB_SHA) { throw 'Wrong workflow commit' }
+          $row = (git rev-list --parents -n 1 HEAD).Trim().Split(' ')
+          if ($row.Count -ne 2) { throw 'Workflow commit must have exactly one parent' }
+          $source = $row[1]
+          if ($source -cnotmatch '^[0-9a-f]{40}$') { throw 'Invalid source commit identifier' }
+          $sr = (git rev-list --parents -n 1 $source).Trim().Split(' ')
+          if ($sr.Count -ne 2 -or $sr[1] -ne $env:SOURCE_BASE) { throw 'Candidate parent is not frozen base' }
+          if ((git rev-parse "${source}^{tree}").Trim() -ne $env:SOURCE_TREE) { throw 'Candidate tree mismatch' }
+          $delta = @(git diff --name-only $source HEAD)
+          if ($LASTEXITCODE -ne 0 -or $delta.Count -ne 1 -or $delta[0] -ne '.github/workflows/lan-windows-68c87c54.yml') { throw 'Workflow-only commit changed other paths' }
+          $added = @(git diff --name-status --no-renames $source HEAD)
+          if ($LASTEXITCODE -ne 0 -or $added.Count -ne 1 -or $added[0] -cne "A`t.github/workflows/lan-windows-68c87c54.yml") { throw 'Workflow must be a newly added file only' }
+          if ((git rev-parse "${env:SOURCE_BASE}^{tree}").Trim() -ne $env:SOURCE_BASE_TREE) { throw 'Frozen base tree mismatch' }
+          $actual = @(git diff --raw --no-abbrev --no-renames $env:SOURCE_BASE $source)
+          if ($LASTEXITCODE -ne 0 -or $actual.Count -ne 193) { throw 'Expected exactly 193 candidate paths' }
+          $expected = @(
+            ':000000 100644 0000000000000000000000000000000000000000 04d0525ff44d9ee56d69d6dcad25fa27583baae4 A`t.gitattributes'
+            ':100644 100644 2ce6d175c2d684733bf9246a2665d67f2cff906a 2f96d5a22938662eaab7bab8a3a962a156e687a1 M`tcommunity-server/transport/NATIVE-DOMAIN-IPC.md'
+            ':100644 100644 ce890c27843996f1bbd05a3db053533c52e2f065 736c55a59813d581aa254945ad178404e0a96041 M`tcommunity-server/transport/verify-native-domain-ipc.py'
+            ':100644 100644 4f9ad5feb35256945632d5efb24c05df949c5a51 ae0114bc1e8d879c572858ddb10e48ce5ce5f491 M`tcommunity-server/transport/verify-preview-session.py'
+            ':100644 100644 5c156b99525d0442b581f790388720164e96659f e659b1daf04e954c6e906d7ea5355127186c76cd M`tcommunity-server/transport/verify_domain.py'
+            ':100644 100644 c1ffb0c6f07e1056c0fcabb0c704ac6f7f39bad2 3dd954f6a723057d4874ea7978425a301614068d M`tdesktop/launcher/tests/community-ui.test.mjs'
+            ':100644 100644 9e40145f4b2271323afc73237d4ec1af24b46a24 1b3bb35ea7987a68ce810b1b487033b93751dd9a M`tdesktop/launcher/tests/dashboard-lan-ui.test.mjs'
+            ':000000 100644 0000000000000000000000000000000000000000 ff661373f773e15f12e1235598397b5d0367b246 A`tdocs/COMMUNITY-MAC-JOIN-OFFLINE-QA.md'
+            ':000000 100644 0000000000000000000000000000000000000000 5d3d468417e20e69b1c8b42a16ae352e9d50c9b5 A`tdocs/GRANDCOOP-PORT.md'
+            ':000000 100644 0000000000000000000000000000000000000000 203cde86c5fb4d7c3d6c1f3989a73e2308bc896f A`tdocs/LOCAL-DONOR-LIFETIME-BOUNDARY.md'
+            ':100644 100644 b1e74a1d4cd49106be79c74a1db983c6b9484d33 a6a386666b1fac96e384738988e07a0f5cad824f M`tdocs/THIRD-PARTY-NOTICES.md'
+            ':000000 100644 0000000000000000000000000000000000000000 6bcebc6616a742ea9b45e2c78d9ed597b83c4444 A`tdocs/mac-birth-readiness-observer.md'
+            ':000000 100644 0000000000000000000000000000000000000000 8e95ff344d40bec8b8dc0de644e27db869197e63 A`tdocs/radar-native-birth-observer.md'
+            ':000000 100644 0000000000000000000000000000000000000000 304cb161815aef81cdd9094cd6350b57e5afe2fb A`tdocs/third-party/DanOSG-iv-coop-MIT.txt'
+            ':000000 100644 0000000000000000000000000000000000000000 3d355e0b7a237bf8cc6f5e33855b6de9ba18f24e A`tdocs/upstream-native-world-mirror-pilot.md'
+            ':100644 100644 9eb1f3c85846db777b39ae67ff9c955ad270a694 c6801bfb4c95d320103fccd07da6f44187039765 M`tgame-adapters/liberty-pro-max/llmp_community_preview.h'
+            ':100644 100644 b1a87573d8076247b347a6d67677e730df67f1a5 c1a18c6ab68b7411321c58d1c9847ff90590c1ca M`tgame-adapters/liberty-pro-max/llmp_host_car.h'
+            ':000000 100644 0000000000000000000000000000000000000000 32db432ce0e1c72516d390bb393f2ee4ae5e559b A`tgame-adapters/liberty-pro-max/llmp_mac_birth_readiness_config.h'
+            ':100644 100644 1dd8cd000595fa152eb09c483070c2ad4573e14f cf1672e4b2e78a18b038bd2480dbce85733f7af5 M`tgame-adapters/liberty-pro-max/llmp_native_frame.inc'
+            ':100644 100644 0a4e10f7a6bd4a631246d60e869e9a3d0cf8c1ed 12c62b1918a382d0816dba7946d1de940302fdbe M`tgame-adapters/liberty-pro-max/llmp_native_net.h'
+            ':000000 100644 0000000000000000000000000000000000000000 67889244c6c5759797ac0bfaa63371d4e1ec1c97 A`tgame-adapters/liberty-pro-max/llmp_upstream_world_mirror.h'
+            ':000000 100644 0000000000000000000000000000000000000000 a85285e0fe2250d30b6bfbda42fe4d0d49a00837 A`tgame-adapters/upstream/ivcoop/LICENSE'
+            ':000000 100644 0000000000000000000000000000000000000000 2c5f61c312b97edbb5e914c9b6c874a333daea18 A`tgame-adapters/upstream/ivcoop/PROVENANCE.json'
+            ':000000 100644 0000000000000000000000000000000000000000 caa42148150febd6c71f5fd827aa99d1f1c76a60 A`tgame-adapters/upstream/ivcoop/src/common/protocol/invite_code.cpp'
+            ':000000 100644 0000000000000000000000000000000000000000 5dec155ec29b3149a60fbbce81ea5dd4f9e182a2 A`tgame-adapters/upstream/ivcoop/src/common/protocol/invite_code.hpp'
+            ':000000 100644 0000000000000000000000000000000000000000 30711033f7fdb07b4783567434d482b21a2732af A`tgame-adapters/upstream/ivcoop/src/common/protocol/messages.cpp'
+            ':000000 100644 0000000000000000000000000000000000000000 ac945885d35e21e88154b122ecaa989aec438cd2 A`tgame-adapters/upstream/ivcoop/src/common/protocol/messages.hpp'
+            ':000000 100644 0000000000000000000000000000000000000000 7b85304ce583e9e8d059056c59363824f7491c71 A`tgame-adapters/upstream/ivcoop/src/common/protocol/packet_types.hpp'
+            ':000000 100644 0000000000000000000000000000000000000000 c54dd156e72cf7312ec4562d2d2fb6a22e4f114a A`tgame-adapters/upstream/ivcoop/src/common/protocol/serializer.cpp'
+            ':000000 100644 0000000000000000000000000000000000000000 36b3db0ca01af2d0e77fe5b5c63524151f7aa6bf A`tgame-adapters/upstream/ivcoop/src/common/protocol/serializer.hpp'
+            ':000000 100644 0000000000000000000000000000000000000000 7c86c1d5ba2690343e151b3c50f6ec934cdf2c2f A`tgame-adapters/upstream/ivcoop/src/common/types.hpp'
+            ':000000 100644 0000000000000000000000000000000000000000 b2f68a8fd0aebc95bc1bebcba54e1bf5fb526911 A`tgame-adapters/upstream/ivcoop/src/features/player_sync/player_sync_service.cpp'
+            ':000000 100644 0000000000000000000000000000000000000000 4ed99fb159a18eca25343390638328e69e505f1d A`tgame-adapters/upstream/ivcoop/src/features/player_sync/player_sync_service.hpp'
+            ':000000 100644 0000000000000000000000000000000000000000 1b1d4215c71e1cd0e9d396249df938a847709d3b A`tgame-adapters/upstream/ivcoop/src/features/session/session_service.cpp'
+            ':000000 100644 0000000000000000000000000000000000000000 c7a0266bcec884e738f29048c9dd49596f017f71 A`tgame-adapters/upstream/ivcoop/src/features/session/session_service.hpp'
+            ':000000 100644 0000000000000000000000000000000000000000 262ecddd18345c17f7005d20eb9b8843ec7518d7 A`tgame-adapters/upstream/ivcoop/src/features/vehicle_sync/vehicle_sync_service.cpp'
+            ':000000 100644 0000000000000000000000000000000000000000 d5d7f0de8146bd2dc2b63e96d5c0e9bf22dedded A`tgame-adapters/upstream/ivcoop/src/features/vehicle_sync/vehicle_sync_service.hpp'
+            ':000000 100644 0000000000000000000000000000000000000000 d467a72af4f0cd4adf25c3239c0dd9ba4a5f533f A`tgame-adapters/upstream/ivcoop/src/features/world_sync/world_sync_service.cpp'
+            ':000000 100644 0000000000000000000000000000000000000000 052a89d93d1c43598e4d17ca8a14b1e7d23b00ca A`tgame-adapters/upstream/ivcoop/src/features/world_sync/world_sync_service.hpp'
+            ':000000 100644 0000000000000000000000000000000000000000 eae287fde876ffae312cf8643d9e5e6face37c17 A`tgame-adapters/upstream/ivcoop/src/net/snapshot_buffer.cpp'
+            ':000000 100644 0000000000000000000000000000000000000000 ebd7551acd50d27904278aef6107d2e3eac37975 A`tgame-adapters/upstream/ivcoop/src/net/snapshot_buffer.hpp'
+            ':000000 100644 0000000000000000000000000000000000000000 36469353fe9bae6c9b5c0e867e38a9859bc1aa72 A`tgame-client/grandcoop/char_studio.hpp'
+            ':000000 100644 0000000000000000000000000000000000000000 4da50fffb16fcd21fe37dde7ae6f339b950d5a89 A`tgame-client/grandcoop/deep_telemetry.hpp'
+            ':000000 100644 0000000000000000000000000000000000000000 e265cfbcfc7bb4f18162cbd37373f076726225df A`tgame-client/grandcoop/iv_hooks.hpp'
+            ':000000 100644 0000000000000000000000000000000000000000 b1c314d56745346e609589d675876dc3786afb5f A`tgame-client/grandcoop/mac_host.inc'
+            ':000000 100644 0000000000000000000000000000000000000000 71e71c8b2ccfca5f5863045915a808cca7e28314 A`tgame-client/grandcoop/mission_vehicle_seats.hpp'
+            ':000000 100644 0000000000000000000000000000000000000000 a1e62b1be2f8e61e062756c11cfad2ae2958f9e2 A`tgame-client/grandcoop/net_client.hpp'
+            ':000000 100644 0000000000000000000000000000000000000000 53d47ba83e5d131ca3b2f46e87da83aef84fefbf A`tgame-client/grandcoop/ownership_rules.inc'
+            ':000000 100644 0000000000000000000000000000000000000000 68a635008ad7c3e6e35b3c3f15e7c7daa1fd1217 A`tgame-client/grandcoop/player_damage_filter.hpp'
+            ':000000 100644 0000000000000000000000000000000000000000 21cc6fb507afea1fcf4abfdeea1fc52ff8a0e32c A`tgame-client/grandcoop/player_damage_sync.hpp'
+            ':000000 100644 0000000000000000000000000000000000000000 d062fde9769481c041e4ce9a9c35c45b91d07512 A`tgame-client/grandcoop/players.hpp'
+            ':000000 100644 0000000000000000000000000000000000000000 636002ffbf0b0ab5b9dc7aadd51b6c34c19ff817 A`tgame-client/grandcoop/remote_protagonist.hpp'
+            ':000000 100644 0000000000000000000000000000000000000000 1f959ceb6098eaa65d25aa0fdd3fde3ded290a28 A`tgame-client/grandcoop/script_attack_orders.hpp'
+            ':000000 100644 0000000000000000000000000000000000000000 2035b698a85f3c07643148dacf85240088ff863e A`tgame-client/grandcoop/script_native_hook.hpp'
+            ':000000 100644 0000000000000000000000000000000000000000 81d3d48e1a07d09498c8cb21754531cb5bb180fe A`tgame-client/grandcoop/script_route.hpp'
+            ':000000 100644 0000000000000000000000000000000000000000 bb75e2052dd1f512eb1d39ea556c996ffa58934f A`tgame-client/grandcoop/session.hpp'
+            ':000000 100644 0000000000000000000000000000000000000000 3f35f49381a57b7583fc21de6e917c1b11b25826 A`tgame-client/grandcoop/vehicle_controls.hpp'
+            ':000000 100644 0000000000000000000000000000000000000000 05f064a291374a91f5e438ef5796bde3b7789208 A`tgame-client/grandcoop/windows_host.inc'
+            ':100644 100644 2caa052f081f042f9e83465f7199e682f2ef02a9 889d1f2ee2d1938e2f3aea8d59fdd5a5f70d4ca1 M`tgame-client/native_crossplay.inc'
+            ':000000 100644 0000000000000000000000000000000000000000 a96561888248030cb0928a0dad52c1e42f0dc39b A`ttests/community_preview_scene_continuity_test.cpp'
+            ':100644 100644 e102ee57566bb38a7c9a0dade29f65b26df9ffa9 294d743d5672910db677cc010017b7c1efb64b57 M`ttests/community_preview_session_fixture/build.py'
+            ':100644 100644 2c22a6afca7314ba236b59ea9c54f9edbc2a03c2 f555401dc4d95d3d8ab3f9eb0534a4628debb774 M`ttests/community_preview_session_fixture/mac.cpp'
+            ':000000 100644 0000000000000000000000000000000000000000 6f04bdf9028f007f426677b4dd2439f4cb2460d6 A`ttests/community_preview_session_fixture/mac_join.cpp'
+            ':000000 100644 0000000000000000000000000000000000000000 d4fec897745b0b65639a0cd976acbea184e6e7cc A`ttests/community_preview_session_fixture/mac_join_gate.h'
+            ':000000 100644 0000000000000000000000000000000000000000 1dbef177e45effa063c547780921d454eff97191 A`ttests/grandcoop_fake_engine.h'
+            ':000000 100644 0000000000000000000000000000000000000000 12bccf1d6ca980f67d78d7ae2fad5792ee289c45 A`ttests/grandcoop_mac_host_test.cpp'
+            ':000000 100644 0000000000000000000000000000000000000000 906cfcec636eb97d8c2cc6ec5aba55db97e0df5b A`ttests/grandcoop_players_test.cpp'
+            ':000000 100644 0000000000000000000000000000000000000000 f2e4acc96035c639d1f1079be22079c25abb7d9d A`ttests/grandcoop_quarantine_test.py'
+            ':000000 100644 0000000000000000000000000000000000000000 5df12eed231eff87155e78d67ebb895134fae88e A`ttests/grandcoop_upstream_tests.py'
+            ':000000 100644 0000000000000000000000000000000000000000 48f86596af619f7b71ab13866f84b000608ffbe8 A`ttests/grandcoop_world_port_test.cpp'
+            ':100644 100644 4f87818afb009c20391130e6f2cc3d8df338ba74 3ad719354619dfaf3fad0e74f97b1cd9e84f9670 M`ttests/host_world_poll_window_test.cpp'
+            ':100644 100644 c2c60a34fcf760b937ae167d62321ad1af95d02e c1e30e2cbfece1bde4041afed38a3e8cd90a34ae M`ttests/mac_attached_radar_frame_fixture.py'
+            ':000000 100644 0000000000000000000000000000000000000000 37e4af825d031742b2cbd6fe91f81e7f4162d81c A`ttests/mac_birth_readiness_frame_fixture.py'
+            ':000000 100644 0000000000000000000000000000000000000000 a9364ba8340e75300d43b49065a459087f90354b A`ttests/mac_birth_readiness_wait_fixture.py'
+            ':000000 100644 0000000000000000000000000000000000000000 f19e837fef8e0592eaaab7e889ddae348e87dc06 A`ttests/mac_community_join_gate.py'
+            ':000000 100644 0000000000000000000000000000000000000000 eeb4fc1efc10f32cc082a53b64a2d9eead660b60 A`ttests/mac_community_join_pure_refusals.py'
+            ':100644 100644 28cf4aef6bc1b4ef40c270ad3fe8b335ab031123 213a02c3f8572a38a8e15b94d4c044b8f22bdd17 M`ttests/native_entity_pool_test.cpp'
+            ':100644 100644 29c06f35f19957768944309a837b1c538281b353 5688eccaf09c2495656c040fb290ec195d9ad669 M`ttests/native_frame_compile.cpp'
+            ':000000 100644 0000000000000000000000000000000000000000 4ae3e12745b1e44a0b1564c7812e06f9a0010171 A`ttests/radar_native_observer_fixture.py'
+            ':000000 100644 0000000000000000000000000000000000000000 fdfe6d9c9c84e9bca1871c4eac1b3918d7971c1f A`ttests/relay_world_cadence_probe.cpp'
+            ':100644 100644 800606aaa1205b7cb4366c4cd228c29c3145ac18 9e47746984f0faa73151ce741a2fc910d28b8005 M`ttests/run_native_regressions.py'
+            ':000000 100644 0000000000000000000000000000000000000000 29fc9d2242e71a4a37997fedcc15dcc9bee77144 A`ttests/upstream_native_world_bridge_fixture.cpp'
+            ':000000 100644 0000000000000000000000000000000000000000 4956d7a47d05f9c381ff7b6e4e4c419ead052668 A`ttests/upstream_native_world_relay_test.cpp'
+            ':000000 100644 0000000000000000000000000000000000000000 41ea14ac6d49b176125e04c005bda58e1ffab7bc A`ttests/windows_passenger_target_fixture.py'
+            ':000000 100644 0000000000000000000000000000000000000000 f647ccb70397d187f58c22187d8e7f7194b1d831 A`tthird_party/grandcoopiv/LICENSE'
+            ':000000 100644 0000000000000000000000000000000000000000 5a0e5647e5390734303f6925dd383c4fe8571283 A`tthird_party/grandcoopiv/SHA256SUMS'
+            ':000000 100644 0000000000000000000000000000000000000000 af6ad1e93c8cffde9945257590df2556f6913728 A`tthird_party/grandcoopiv/UPSTREAM.md'
+            ':000000 100644 0000000000000000000000000000000000000000 ce9797f0b599103751e457082bb789a6ae499233 A`tthird_party/grandcoopiv/src/client/avatar_model_hold.hpp'
+            ':000000 100644 0000000000000000000000000000000000000000 b9363a9ddc3630d56709594be8c018b17b38556d A`tthird_party/grandcoopiv/src/client/iv_natives.hpp'
+            ':000000 100644 0000000000000000000000000000000000000000 99fa3254ac380b19af16191b9e9fc82d0f6f43df A`tthird_party/grandcoopiv/src/client/ped_sync_helper.hpp'
+            ':000000 100644 0000000000000000000000000000000000000000 cb3719521d79f95abf7a09b0d4f960919b61a402 A`tthird_party/grandcoopiv/src/client/remote_player_sync.hpp'
+            ':000000 100644 0000000000000000000000000000000000000000 9ddc14831bec7b11e029d20a673930cefb0ac239 A`tthird_party/grandcoopiv/src/client/vehicle_damage_sync.hpp'
+            ':000000 100644 0000000000000000000000000000000000000000 0e6aa0e3462330d056d6288d5f54a1ef5a42acf0 A`tthird_party/grandcoopiv/src/client/vehicle_dents_sync.hpp'
+            ':000000 100644 0000000000000000000000000000000000000000 44be472967ca87aa484fbb45005871f592e9ebcd A`tthird_party/grandcoopiv/src/client/vehicle_extras_sync.hpp'
+            ':000000 100644 0000000000000000000000000000000000000000 6be1999caf892ab7a02735a12e05b91e04f6ed89 A`tthird_party/grandcoopiv/src/client/vehicle_playback.hpp'
+            ':000000 100644 0000000000000000000000000000000000000000 076a50550171e54709903304001525d3525f6641 A`tthird_party/grandcoopiv/src/client/vehicle_sync_helper.hpp'
+            ':000000 100644 0000000000000000000000000000000000000000 ef420bff55cc98d8f3bec0d40d7fc4fbfe37e640 A`tthird_party/grandcoopiv/src/client/vehicle_sync_state.hpp'
+            ':000000 100644 0000000000000000000000000000000000000000 2c17a4917c85cad5baecff7a7c07d40ad33ceeeb A`tthird_party/grandcoopiv/src/client/weapon_anim_sync.hpp'
+            ':000000 100644 0000000000000000000000000000000000000000 faccd92548b099e42afadcb3e7cc901f84fff9ed A`tthird_party/grandcoopiv/src/client/world_env_helpers.hpp'
+            ':000000 100644 0000000000000000000000000000000000000000 b8267563061cae418c4826ca9b1d9200b2bf3af5 A`tthird_party/grandcoopiv/src/client/world_sync_ext.hpp'
+            ':000000 100644 0000000000000000000000000000000000000000 9a6d6fc418328a7e867532e5006fc8399a70d964 A`tthird_party/grandcoopiv/src/shared/anim_audit_policy.hpp'
+            ':000000 100644 0000000000000000000000000000000000000000 1072a07614372de99d70ad59e8c079f278d5b0a5 A`tthird_party/grandcoopiv/src/shared/bowling_policy.hpp'
+            ':000000 100644 0000000000000000000000000000000000000000 87daf0c10b997172f74b588deaf33d75ec216e90 A`tthird_party/grandcoopiv/src/shared/bug_report_input_policy.hpp'
+            ':000000 100644 0000000000000000000000000000000000000000 5c910943cc592f442a2a0ddde722d1cd407ffe0a A`tthird_party/grandcoopiv/src/shared/car_entry_policy.hpp'
+            ':000000 100644 0000000000000000000000000000000000000000 6c8cdec318d6029a9c0498a6da954826dfb6e512 A`tthird_party/grandcoopiv/src/shared/conversation_policy.hpp'
+            ':000000 100644 0000000000000000000000000000000000000000 fcde342a577306319206b0bdadf91c5ce891c256 A`tthird_party/grandcoopiv/src/shared/cutscene_policy.hpp'
+            ':000000 100644 0000000000000000000000000000000000000000 ad3aa816b992e5e8cdcec8bb78616ff593fe06c0 A`tthird_party/grandcoopiv/src/shared/deferred_gameplay_packets.hpp'
+            ':000000 100644 0000000000000000000000000000000000000000 af9a8a39747ac3efeef189e5a2c3a3ede917576b A`tthird_party/grandcoopiv/src/shared/exe_sites.hpp'
+            ':000000 100644 0000000000000000000000000000000000000000 d1cce6ab67977e0a28f80dad63f88957e170220d A`tthird_party/grandcoopiv/src/shared/first_person_policy.hpp'
+            ':000000 100644 0000000000000000000000000000000000000000 560e72de3e1377b1ed1c5e9b447586ec6d519864 A`tthird_party/grandcoopiv/src/shared/gone_peds_policy.hpp'
+            ':000000 100644 0000000000000000000000000000000000000000 d7ff432ba05de7ec3d385449ff67b6e634c1124d A`tthird_party/grandcoopiv/src/shared/host_text_policy.hpp'
+            ':000000 100644 0000000000000000000000000000000000000000 5ec424f83ba93d93de6351db94619ab6766f4798 A`tthird_party/grandcoopiv/src/shared/keep_awake_key_policy.hpp'
+            ':000000 100644 0000000000000000000000000000000000000000 caeffe59eba00143f7f99d1596bba9518197464d A`tthird_party/grandcoopiv/src/shared/landmark_interior.hpp'
+            ':000000 100644 0000000000000000000000000000000000000000 c5af8f2a644c3ddbf4ff235dcdde3fd8bdea2d50 A`tthird_party/grandcoopiv/src/shared/late_text_policy.hpp'
+            ':000000 100644 0000000000000000000000000000000000000000 4264b2a67110d997d36b4609e66cfe0701d817b7 A`tthird_party/grandcoopiv/src/shared/loader_api.hpp'
+            ':000000 100644 0000000000000000000000000000000000000000 8d14488242ad05a72d86d1ce509c217b9242221d A`tthird_party/grandcoopiv/src/shared/loader_update.hpp'
+            ':000000 100644 0000000000000000000000000000000000000000 b2dda97986084b0221bd877f92fd35f0c203c333 A`tthird_party/grandcoopiv/src/shared/loadout_codec.hpp'
+            ':000000 100644 0000000000000000000000000000000000000000 50e8386331c1e7a44aba6aad15118aa7ef15dd07 A`tthird_party/grandcoopiv/src/shared/log_relay_policy.hpp'
+            ':000000 100644 0000000000000000000000000000000000000000 99db3c9f4c40fe262042094bb96e915c3b922080 A`tthird_party/grandcoopiv/src/shared/low_health_report_policy.hpp'
+            ':000000 100644 0000000000000000000000000000000000000000 aa6e2086f61372c9185ef3b45e615f47629de2e4 A`tthird_party/grandcoopiv/src/shared/manifest_attempts.hpp'
+            ':000000 100644 0000000000000000000000000000000000000000 1ab728254703a0d5c5de39bd5c519847bc53eb12 A`tthird_party/grandcoopiv/src/shared/mission_blip_policy.hpp'
+            ':000000 100644 0000000000000000000000000000000000000000 9bad4ef6cde9fc894695f6547023868cfefe2518 A`tthird_party/grandcoopiv/src/shared/mission_combat_objectives.hpp'
+            ':000000 100644 0000000000000000000000000000000000000000 4a712afd57fe641ee3aab9d23a2380fd1bced3b7 A`tthird_party/grandcoopiv/src/shared/mission_fade_policy.hpp'
+            ':000000 100644 0000000000000000000000000000000000000000 be5ec21d8cc100b99475183178dbb3cf00a67a79 A`tthird_party/grandcoopiv/src/shared/mission_ped_outfit.hpp'
+            ':000000 100644 0000000000000000000000000000000000000000 21588afb6d281924b0ea48eb5255af1f8dd1d740 A`tthird_party/grandcoopiv/src/shared/mission_seat_policy.hpp'
+            ':000000 100644 0000000000000000000000000000000000000000 5ad7144764cf96207f9bbf41eb9eda7086ca97fc A`tthird_party/grandcoopiv/src/shared/mission_start_guard_policy.hpp'
+            ':000000 100644 0000000000000000000000000000000000000000 bdfd393b9c507b680749b7435a9f2bd4739f69f1 A`tthird_party/grandcoopiv/src/shared/mission_warp_policy.hpp'
+            ':000000 100644 0000000000000000000000000000000000000000 ec14f8cbe2d8973e5bf4e609c253d9fba1797c56 A`tthird_party/grandcoopiv/src/shared/ped_combat_policy.hpp'
+            ':000000 100644 0000000000000000000000000000000000000000 38152e99bea51233f97ce1c9bc5354f33f427343 A`tthird_party/grandcoopiv/src/shared/ped_regroup_policy.hpp'
+            ':000000 100644 0000000000000000000000000000000000000000 dd1c9d49ec70db24d6f64c075108e87d5abbfff4 A`tthird_party/grandcoopiv/src/shared/ped_room_policy.hpp'
+            ':000000 100644 0000000000000000000000000000000000000000 ced01f5b365f462e98c06d6376269948dd8f3050 A`tthird_party/grandcoopiv/src/shared/ped_sit_policy.hpp'
+            ':000000 100644 0000000000000000000000000000000000000000 e6516233b02996daea8b0a8218d069358e55b22c A`tthird_party/grandcoopiv/src/shared/persist_policy.hpp'
+            ':000000 100644 0000000000000000000000000000000000000000 5402196877e6a49905766f642092211252aab63e A`tthird_party/grandcoopiv/src/shared/place_double_policy.hpp'
+            ':000000 100644 0000000000000000000000000000000000000000 d3a4f11797e5f3f1ef9404ffb3788c74d6c3fa64 A`tthird_party/grandcoopiv/src/shared/player_damage_policy.hpp'
+            ':000000 100644 0000000000000000000000000000000000000000 10641b21658dba62c05929e155ebffd5a990fac8 A`tthird_party/grandcoopiv/src/shared/playtest_aim_policy.hpp'
+            ':000000 100644 0000000000000000000000000000000000000000 aa5cabc281ffc12ec3278934f0aa41fa4a68a887 A`tthird_party/grandcoopiv/src/shared/playtest_drive_policy.hpp'
+            ':000000 100644 0000000000000000000000000000000000000000 c7195fc8d28cd379d06fa3cdd98851e19527d89e A`tthird_party/grandcoopiv/src/shared/playtest_follow_policy.hpp'
+            ':000000 100644 0000000000000000000000000000000000000000 1b0eadd90efeff1dbe2cd072c892ca9ed0d3ee75 A`tthird_party/grandcoopiv/src/shared/playtest_jump_policy.hpp'
+            ':000000 100644 0000000000000000000000000000000000000000 6b64774ac97faae9cfa9dcafbba12787ac48f88e A`tthird_party/grandcoopiv/src/shared/playtest_script_policy.hpp'
+            ':000000 100644 0000000000000000000000000000000000000000 256cc65879e4605c4e4637252ff00fcde09390bc A`tthird_party/grandcoopiv/src/shared/protocol.hpp'
+            ':000000 100644 0000000000000000000000000000000000000000 e3da1e4431380866eff31e78592fb5618c46288d A`tthird_party/grandcoopiv/src/shared/reconnect_policy.hpp'
+            ':000000 100644 0000000000000000000000000000000000000000 fa3c5ee63192a8429b9163e48af3cca49c3c6ea7 A`tthird_party/grandcoopiv/src/shared/reinforcement_policy.hpp'
+            ':000000 100644 0000000000000000000000000000000000000000 c61f8cd52bc03f8bec9290e4f9b4eedddee03268 A`tthird_party/grandcoopiv/src/shared/reload_policy.hpp'
+            ':000000 100644 0000000000000000000000000000000000000000 c33231e3b7ad8f9488dbec5763fadd0c61bbbeeb A`tthird_party/grandcoopiv/src/shared/remote_anim_policy.hpp'
+            ':000000 100644 0000000000000000000000000000000000000000 fdf0c94a94a677d4f71257812962341ba9cb4550 A`tthird_party/grandcoopiv/src/shared/remote_catchup_policy.hpp'
+            ':000000 100644 0000000000000000000000000000000000000000 574dae9873e5ede6c767749a8b300f0e96e1976f A`tthird_party/grandcoopiv/src/shared/remote_fall_policy.hpp'
+            ':000000 100644 0000000000000000000000000000000000000000 3273ea66d476a3091357e9925d33e8944c56bf94 A`tthird_party/grandcoopiv/src/shared/remote_protagonist_policy.hpp'
+            ':000000 100644 0000000000000000000000000000000000000000 1a556a08a3ec518f28c9ea7ac77df356c48355bc A`tthird_party/grandcoopiv/src/shared/remote_roster_policy.hpp'
+            ':000000 100644 0000000000000000000000000000000000000000 4db53b57b8cf8e1d411279273677174d5ae9a505 A`tthird_party/grandcoopiv/src/shared/ride_along_policy.hpp'
+            ':000000 100644 0000000000000000000000000000000000000000 4109ba832b0028d58fc9e0aea9ac30e510003db0 A`tthird_party/grandcoopiv/src/shared/room_share_policy.hpp'
+            ':000000 100644 0000000000000000000000000000000000000000 e2e3d0bd20816caa2e0966826468a9c42a3d50eb A`tthird_party/grandcoopiv/src/shared/scene_room_policy.hpp'
+            ':000000 100644 0000000000000000000000000000000000000000 b904c5fdcf71898c7a8d647cea438eb0f447fe47 A`tthird_party/grandcoopiv/src/shared/script_effect_policy.hpp'
+            ':000000 100644 0000000000000000000000000000000000000000 14f57a2474db6846e29a2e231f16dbafb7e40477 A`tthird_party/grandcoopiv/src/shared/scripted_camera_policy.hpp'
+            ':000000 100644 0000000000000000000000000000000000000000 2775b64727d5ce717896fbf4070f10d4d8ed9e31 A`tthird_party/grandcoopiv/src/shared/seat_swap_policy.hpp'
+            ':000000 100644 0000000000000000000000000000000000000000 6c43f885e296f48842bc77bbc2be403bb71b4cf6 A`tthird_party/grandcoopiv/src/shared/swap_footing_policy.hpp'
+            ':000000 100644 0000000000000000000000000000000000000000 ccc105c1ab061b7f26f8979224aa3f484fcc253a A`tthird_party/grandcoopiv/src/shared/sync_policies.hpp'
+            ':000000 100644 0000000000000000000000000000000000000000 69fd0f25d3514300e7bc9ffc787afd6d64c1b530 A`tthird_party/grandcoopiv/src/shared/vehicle_authority_policy.hpp'
+            ':000000 100644 0000000000000000000000000000000000000000 606e54f640c4db5f8c76e0df997ab86cd34d56a7 A`tthird_party/grandcoopiv/src/shared/vehicle_cleanup_policy.hpp'
+            ':000000 100644 0000000000000000000000000000000000000000 3de454a8ad2852bacef50cd1aa4ef67904430c81 A`tthird_party/grandcoopiv/src/shared/vehicle_controls_policy.hpp'
+            ':000000 100644 0000000000000000000000000000000000000000 80202b9d6da8acc5676b769f8e6b1b3ff45b1561 A`tthird_party/grandcoopiv/src/shared/vehicle_dents_policy.hpp'
+            ':000000 100644 0000000000000000000000000000000000000000 5e351d2bccc3a21acf45ce268e0fc211b56b354a A`tthird_party/grandcoopiv/src/shared/vehicle_extras_policy.hpp'
+            ':000000 100644 0000000000000000000000000000000000000000 c2f9737b0d310e2e920ff2da0ebd81607a9ee957 A`tthird_party/grandcoopiv/src/shared/vehicle_playback.hpp'
+            ':000000 100644 0000000000000000000000000000000000000000 86759ec67dc4d6fa4f6c920f7ad0a1b42b1febe8 A`tthird_party/grandcoopiv/src/shared/vehicle_seat_policy.hpp'
+            ':000000 100644 0000000000000000000000000000000000000000 4c4a963b354f007dbbbe23cfb27ba7f83044a46c A`tthird_party/grandcoopiv/src/shared/wanted_policy.hpp'
+            ':000000 100644 0000000000000000000000000000000000000000 3b38a153ddd3d08f5b1a621f1db373553599ea72 A`tthird_party/grandcoopiv/src/shared/weapon_loadout_policy.hpp'
+            ':000000 100644 0000000000000000000000000000000000000000 22fb5d2987b1a0326b50845e732d237079058362 A`tthird_party/grandcoopiv/tests/reload_peer_cases.hpp'
+            ':000000 100644 0000000000000000000000000000000000000000 c6b5401ab67fa15a1386817cfd1b23f1ae7e6715 A`tthird_party/grandcoopiv/tests/session_policy_cases.hpp'
+            ':000000 100644 0000000000000000000000000000000000000000 067f261c0dc74680a7ca4c4359d75d8952bea595 A`tthird_party/grandcoopiv/tests/test_anim_audit.cpp'
+            ':000000 100644 0000000000000000000000000000000000000000 68a9b73a1144acb8e105f673f7b3fb40f488b941 A`tthird_party/grandcoopiv/tests/test_car_entry.cpp'
+            ':000000 100644 0000000000000000000000000000000000000000 2a497968edb1aff510ea9c80b7a186339e598391 A`tthird_party/grandcoopiv/tests/test_gone_peds.cpp'
+            ':000000 100644 0000000000000000000000000000000000000000 53b25595f71c776b019f13f3c19d95d6587c6931 A`tthird_party/grandcoopiv/tests/test_ped_injury.cpp'
+            ':000000 100644 0000000000000000000000000000000000000000 18e991874f5c5108312bec271cf7b1dc5a0b95c9 A`tthird_party/grandcoopiv/tests/test_ped_regroup.cpp'
+            ':000000 100644 0000000000000000000000000000000000000000 a854f152ec123c816a40c4ad151498ceb46abf69 A`tthird_party/grandcoopiv/tests/test_ped_room.cpp'
+            ':000000 100644 0000000000000000000000000000000000000000 b981728aff69083d4aa2595a1c6791023ade5705 A`tthird_party/grandcoopiv/tests/test_ped_sit.cpp'
+            ':000000 100644 0000000000000000000000000000000000000000 947f44ff26b3585e4c07a070af7a89788b855815 A`tthird_party/grandcoopiv/tests/test_protagonist_walk.cpp'
+            ':000000 100644 0000000000000000000000000000000000000000 4ab799f15427f051df9f7c239607f524768a3030 A`tthird_party/grandcoopiv/tests/test_remote_catchup.cpp'
+            ':000000 100644 0000000000000000000000000000000000000000 4f9b4c58ebceb8f62e463d8e2b69ffd76ae23be9 A`tthird_party/grandcoopiv/tests/test_remote_fall.cpp'
+            ':000000 100644 0000000000000000000000000000000000000000 e7e462071680dba6a6198895f670c4043ba72397 A`tthird_party/grandcoopiv/tests/test_ride_along.cpp'
+            ':000000 100644 0000000000000000000000000000000000000000 113f41a5ebd95e327cc7e923fed01deff4f2be5a A`tthird_party/grandcoopiv/tests/test_seat_swap.cpp'
+            ':000000 100644 0000000000000000000000000000000000000000 ed2ac68f0fa08eedd768e21c554481623d267d47 A`tthird_party/grandcoopiv/tests/test_story_seats.cpp'
+            ':000000 100644 0000000000000000000000000000000000000000 3a4b63b7692c49f82e322cb4d8481d980637966c A`tthird_party/grandcoopiv/tests/test_sync_policies.cpp'
+            ':000000 100644 0000000000000000000000000000000000000000 7079f249a28825ecec8829cb10f129b4cd2f9e45 A`tthird_party/grandcoopiv/tests/test_vehicle_authority.cpp'
+            ':000000 100644 0000000000000000000000000000000000000000 9f46a4460cad9cbf33687a0ffbd02246e941ea9c A`tthird_party/grandcoopiv/tests/test_vehicle_cleanup.cpp'
+            ':000000 100644 0000000000000000000000000000000000000000 5f0b04e3794435f0e481a23208b6a8b412ffdc6c A`tthird_party/grandcoopiv/tests/test_vehicle_controls.cpp'
+            ':000000 100644 0000000000000000000000000000000000000000 08d7ba54c150f5d550731541721c10fd7f425c25 A`tthird_party/grandcoopiv/tests/test_vehicle_dents.cpp'
+            ':000000 100644 0000000000000000000000000000000000000000 2617fa2048b23b1f67db8690137b2acc8d006f54 A`tthird_party/grandcoopiv/tests/test_vehicle_extras.cpp'
+            ':000000 100644 0000000000000000000000000000000000000000 1efb72f4f9d0591bf56b063c938af071c8e84f44 A`tthird_party/grandcoopiv/tests/test_vehicle_playback.cpp'
+            ':000000 100644 0000000000000000000000000000000000000000 1d65c600b9c922adc9c2b10e227c6273f100560f A`tthird_party/grandcoopiv/tests/vehicle_policy_cases.hpp'
+            ':000000 100644 0000000000000000000000000000000000000000 ef0fee690c692ea185ac41742ed5bc091c9cf979 A`ttools/grandcoop_export.py'
+            ':000000 100644 0000000000000000000000000000000000000000 39c5c42bc7fdcb49ed61c60ba2a988ae462112e2 A`ttools/grandcoop_ownership_rules.py'
+            ':100644 100644 6fb25bc25784601845624901424bf042a38eb5e6 4b6a68e795cb3b701c2e59a5b769f1e5f493b97c M`ttools/patch_engine.py'
+            ':100644 100644 c9d7b2689fb4b8deaac106cbf229ecb4bfa038c5 fcbef718fc0745a159ac19da075553f5cf5da71f M`ttools/patch_liberty_pro_max.py'
+            ':000000 100644 0000000000000000000000000000000000000000 101deaf60705f98e69407adb7ead017b2fa892da A`ttools/upstream_world_vendor.py'
+          ) | ForEach-Object { $_.Replace('`t', "`t") }
+          if (@(Compare-Object -ReferenceObject $expected -DifferenceObject $actual -CaseSensitive).Count -ne 0) { throw 'Candidate old/new blob, mode or path inventory mismatch' }
+          $env:LL_EXACT_CANDIDATE = $source
+          # Raw subprocess bytes, not PowerShell text redirection/CRLF.
+          python -c "import hashlib,os,subprocess,sys; b=subprocess.check_output(['git','-c','core.abbrev=40','diff','--binary','--no-ext-diff','--no-renames','--no-color','--src-prefix=a/','--dst-prefix=b/',os.environ['SOURCE_BASE'],os.environ['LL_EXACT_CANDIDATE']]); sys.exit(0 if len(b)==int(os.environ['SOURCE_PATCH_BYTES']) and hashlib.sha256(b).hexdigest()==os.environ['SOURCE_PATCH_SHA256'] else 'Exact private patch fingerprint mismatch')"
+          if ($LASTEXITCODE -ne 0) { throw 'Source patch fingerprint mismatch' }
+          $actual | Set-Content -Encoding ascii (Join-Path $env:RUNNER_TEMP 'll-68c87c54-source-raw.txt')
+          # Two vendored upstream trees have exact byte/SHA-256 manifests.
+          # Avoid Windows CRLF conversion even for paths without .gitattributes.
+          git config --local core.autocrlf false
+          if ($LASTEXITCODE -ne 0) { throw 'Refusing checkout line-ending conversion' }
+          git config --local core.eol lf
+          if ($LASTEXITCODE -ne 0) { throw 'Exact checkout LF setting failed' }
+          git checkout --detach $source
+          if ($LASTEXITCODE -ne 0) { throw 'Detached exact source checkout failed' }
+          # Child checkout and source share most blobs; refresh all tracked files
+          # under the new line-ending setting rather than relying on checkout.
+          git checkout-index --force --all
+          if ($LASTEXITCODE -ne 0) { throw 'Exact track-file checkout refresh failed' }
+          $clean = @(git status --porcelain=v1 --untracked-files=no --ignore-submodules=none)
+          if ($LASTEXITCODE -ne 0) { throw 'Git status failed after checkout' }
+          if ($clean.Count -ne 0) { $clean | ForEach-Object { Write-Host $_ }; throw 'Detached candidate tracked worktree is dirty' }
+          if ((git rev-parse 'HEAD^{tree}').Trim() -ne $env:SOURCE_TREE) { throw 'Detached tree mismatch' }
+          Add-Content -Path $env:GITHUB_ENV -Value "SOURCE_COMMIT=$source"
+          Add-Content -Path $env:GITHUB_ENV -Value "SOURCE_SHA=$source"
+          Write-Host "Candidate commit $source; candidate tree $env:SOURCE_TREE; workflow commit $env:GITHUB_SHA"
+      - name: Install fail-closed tracked-source check in ephemeral scratch
+        shell: pwsh
+        run: |
+          $guard = Join-Path $env:RUNNER_TEMP 'll-verify-source.ps1'
+          if (Test-Path -LiteralPath $guard) { throw 'Unexpected pre-existing tracked-source checker' }
+          @'
+          param([Parameter(Mandatory=$true)][string]$Phase)
+          $ErrorActionPreference = 'Stop'
+          $head = @(git -C $env:GITHUB_WORKSPACE rev-parse --verify HEAD)
+          if ($LASTEXITCODE -ne 0 -or $head.Count -ne 1 -or $head[0].Trim() -ne $env:SOURCE_COMMIT -or $env:SOURCE_SHA -ne $env:SOURCE_COMMIT) { throw "Exact source commit mismatch: $Phase" }
+          $tree = @(git -C $env:GITHUB_WORKSPACE rev-parse --verify 'HEAD^{tree}')
+          if ($LASTEXITCODE -ne 0 -or $tree.Count -ne 1 -or $tree[0].Trim() -ne $env:SOURCE_TREE) { throw "Exact source tree mismatch: $Phase" }
+          $tracked = @(git -C $env:GITHUB_WORKSPACE status --porcelain=v1 --untracked-files=no --ignore-submodules=none)
+          if ($LASTEXITCODE -ne 0) { throw "Tracked-source status failed: $Phase" }
+          if ($tracked.Count -ne 0) {
+            Write-Host "Tracked source paths changed: $Phase"
+            $tracked | ForEach-Object { Write-Host $_ }
+            throw "Refusing changed tracked source: $Phase"
+          }
+          Write-Host "Exact commit/tree and tracked source clean: $Phase"
+          '@ | Set-Content -LiteralPath $guard -Encoding utf8
+          & $guard 'initial detached checkout'
+      - name: Verify actual x86 MSVC 18 toolchain, no personal runner
+        shell: pwsh
+        run: |
+          $vswhere = Join-Path ${env:ProgramFiles(x86)} 'Microsoft Visual Studio/Installer/vswhere.exe'
+          $v = (& $vswhere -latest -products '*' -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationVersion).Trim()
+          if ($LASTEXITCODE -ne 0 -or $v -notmatch '^18\.') { throw 'The verified VS18 x86/x64 toolset is absent; stop rather than substituting' }
+          $vs = (& $vswhere -latest -products '*' -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath).Trim()
+          if (!(Test-Path (Join-Path $vs 'VC/Auxiliary/Build/vcvars32.bat'))) { throw 'No x86 toolchain' }
+          cmake --version
+          if ($LASTEXITCODE -ne 0 -or -not ((cmake --help) -match 'Visual Studio 18 2026')) { throw 'CMake lacks VS18 generator' }
+          Write-Host "VS: $v"
+      - uses: actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16
+        with:
+          go-version: '1.26.12'
+          cache: false
+      - uses: actions/setup-dotnet@26b0ec14cb23fa6904739307f278c14f94c95bf1
+        with:
+          dotnet-version: '8.0.416'
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
+        with:
+          node-version: '24.24.0'
+      - name: Verify tracked source after setup toolchains
+        shell: pwsh
+        run: |
+          if ((go version) -notmatch '^go version go1\.26\.12 windows/amd64$' -or (node --version) -ne 'v24.24.0' -or (rustc --version) -notmatch '^rustc 1\.100\.1 ') { throw 'Unexpected pinned Go, Node or Rust toolchain' }
+          & "$env:RUNNER_TEMP/ll-verify-source.ps1" 'setup toolchains'
+      - name: Actual Windows MSVC Win32 registered native and loopback regressions (including repaired zombie fixture)
+        shell: cmd
+        run: |
+          for /f "usebackq tokens=*" %%I in (`"%ProgramFiles(x86)%\Microsoft Visual Studio\Installer\vswhere.exe" -latest -products * -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath`) do set "VSROOT=%%I"
+          if not defined VSROOT exit /b 1
+          call "%VSROOT%\Common7\Tools\VsDevCmd.bat" -arch=x86 -host_arch=x64 || exit /b 1
+          python -X utf8 tests/run_native_regressions.py --compiler cl --jobs 2 --report "%RUNNER_TEMP%\ll-native-68c87c54.json" --case native_frame_compile --case held_lease_receipts_test --case host_world_poll_window_test --case ambient_vehicle_observation_hold_test --case occupied_vehicle_priority_test --case zombie_mode_test --case minigame_menu_test --case online_minigame_view_test --case cops_target_cue_test --case local_driver_capture_test --case native_menu_test --case native_named_discovery_test --case native_menu_layout_test --case native_menu_layout_test_cs --case trainer_ui_layout_test --case trainer_ui_layout_test_cs --case online_menu_controller_test --case mac_draw_copy_guard_test --case trainer_permission_policy_test --case moving_traffic_test --case ambient_motion_test --case host_car_return_wire_test --case host_car_return_client_test --case host_car_return_native_test --case community_frame_bridge_test --case community_session_budget_test --case grandcoop_world_port_test --case grandcoop_players_test --case grandcoop_mac_host_test --case community_generation_replicas_test --case community_pipe_codec_test --case community_native_domain_test --case community_menu_test --case mac_community_frame_test --case native_host_world_test --case native_mission_visual_continuity_test --case native_entity_pool_test --case ambient_nearest_test --case host_world_publisher_test --case qa_flags_test --case guest_population_test --case moving_scene_seat_placement_test --case remote_vehicle_wire_test --case traffic_drivers_test --case traffic_passengers_test --case host_ped_vitality_test --case llv2_exact_replica_regression --case environment_verified_age_test --case ambient_ped_health_witness_test --case ambient_ped_quarantine_test --case ambient_ped_observation_hold_test --case host_world_status_reorder_test --case host_seat_roster_integrity_test --case relay_world_identity_projection_integration --case relay_shared_law_integration --case relay_wanted_observation_integration --case relay_mission_cue_integration --case relay_host_visual_ped_integration --case relay_mission_route_integration --case relay_mission_route_order_age_integration --case relay_mission_checkpoint_reorder_integration --case relay_mission_checkpoint_age_integration --case relay_mission_coordinates_integration --case relay_mission_coordinate_reorder_integration --case relay_mission_coordinate_age_integration --case relay_mission_result_integration --case relay_mission_result_expiry_integration --case relay_mission_actors_integration --case relay_mission_actor_reorder_integration --case relay_mission_candidate_actor_rejoin_integration --case relay_mission_actor_age_integration --case relay_mission_vehicle_seats_integration --case relay_mission_hits_integration --case relay_verified_mission_hits_integration --case online_modules_client_test --case host_permissions_client_test --case cops_robbers_client_test --case relay_scene_camera_integration --case relay_scene_camera_age_integration --case vip_convoy_client_test --case lan_chat_client_test --case lan_social_client_test --case relay_terminal_lifecycle_integration --case relay_host_terminal_reconnect_integration --case zombie_preview_client_test --case session_admin_client_test --case relay_expanded_mission_coverage_integration --case taxi_job_client_test --case f3_party_race_lifecycle --case lan_menu_connection_test --case online_minigame_config_relay_test --case relay_llv2_passenger_identity_integration_legacy --case relay_llv2_passenger_identity_integration_named --case relay_waypoint_lifecycle_integration --case relay_waypoint_verified_age_integration --case f10_permission_visibility_test --case f10_permission_visibility_test_cs --case relay_host_world_integration --case relay_host_ped_vitality_integration --case relay_host_ped_health_age_integration --case relay_host_world_cut_integration --case relay_host_world_close_traffic_integration --case relay_guest_replica_capacity_churn --case relay_ped_observation_hold_integration --case relay_vehicle_observation_hold_integration --case relay_host_car_handover_integration --case relay_host_car_return_integration --case relay_host_car_native_return_integration --case relay_host_car_identity_transfer_integration --case relay_host_car_return_slow_frame_integration --case relay_environment_late_join_integration --case relay_acl_restart_integration --case relay_acl_epoch_recovery_integration || exit /b 1
+      # Windows registry only; POSIX-only tests are not reported as Windows PASS.
+      - name: Verify tracked source after native regression suite
+        shell: pwsh
+        run: |
+          & "$env:RUNNER_TEMP/ll-verify-source.ps1" 'native regression suite'
+      - name: Verify offline donor boundary and actual Windows passenger-target 22 cases
+        shell: cmd
+        timeout-minutes: 8
+        run: |
+          for /f "usebackq tokens=*" %%I in (`"%ProgramFiles(x86)%\Microsoft Visual Studio\Installer\vswhere.exe" -latest -products * -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath`) do set "VSROOT=%%I"
+          if not defined VSROOT exit /b 1
+          call "%VSROOT%\Common7\Tools\VsDevCmd.bat" -arch=x86 -host_arch=x64 || exit /b 1
+          python -X utf8 -c "from tools.upstream_world_vendor import verify_vendor; verify_vendor(); print('Pinned native donor bytes PASS')" > "%RUNNER_TEMP%\ll-donor-68c87c54.txt" 2>&1 || exit /b 1
+          python -X utf8 tools/grandcoop_export.py >> "%RUNNER_TEMP%\ll-donor-68c87c54.txt" 2>&1 || exit /b 1
+          python -X utf8 tools/grandcoop_ownership_rules.py --check >> "%RUNNER_TEMP%\ll-donor-68c87c54.txt" 2>&1 || exit /b 1
+          python -X utf8 tests/grandcoop_quarantine_test.py >> "%RUNNER_TEMP%\ll-donor-68c87c54.txt" 2>&1 || exit /b 1
+          python -X utf8 tests/windows_passenger_target_fixture.py >> "%RUNNER_TEMP%\ll-donor-68c87c54.txt" 2>&1 || exit /b 1
+          type "%RUNNER_TEMP%\ll-donor-68c87c54.txt"
+          findstr /C:"Windows exact target/frame: 22/22 passed" "%RUNNER_TEMP%\ll-donor-68c87c54.txt" >nul || exit /b 1
+      - name: Verify tracked source after offline donor and passenger fixture
+        shell: pwsh
+        run: |
+          & "$env:RUNNER_TEMP/ll-verify-source.ps1" 'offline donor and passenger fixture'
+      - name: Publish standalone development launcher internally
+        shell: pwsh
+        run: |
+          Set-Content -Encoding ascii global.json '{"sdk":{"version":"8.0.416","rollForward":"disable"}}'
+          dotnet publish desktop/windows/LibertyLink.csproj -c Release -r win-x64 --self-contained true -o "$env:RUNNER_TEMP/launcher" -p:DebugType=None
+          if ($LASTEXITCODE) { throw 'Launcher build failed' }
+          Get-FileHash "$env:RUNNER_TEMP/launcher/LibertyLink.exe" -Algorithm SHA256
+      - name: Verify tracked source after classic launcher
+        shell: pwsh
+        run: |
+          & "$env:RUNNER_TEMP/ll-verify-source.ps1" 'classic launcher'
+      - name: Windows game status and installation fixture
+        shell: pwsh
+        run: |
+          dotnet run --project tests/windows_install_fixture/Fixture.csproj -c Release
+          if ($LASTEXITCODE) { throw 'Windows installer fixture failed' }
+          dotnet run --project tests/windows_dashboard_bridge_fixture/Fixture.csproj -c Release
+          if ($LASTEXITCODE) { throw 'Dashboard bridge fixture failed' }
+      - name: Verify tracked source after Windows installation and dashboard fixtures
+        shell: pwsh
+        run: |
+          & "$env:RUNNER_TEMP/ll-verify-source.ps1" 'Windows installation and dashboard fixtures'
+      - name: Native x86 guest folder fixture and import preflight (no GTA)
+        shell: cmd
+        run: |
+          for /f "usebackq tokens=*" %%I in (`"%ProgramFiles(x86)%\Microsoft Visual Studio\Installer\vswhere.exe" -latest -products * -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath`) do set "VSROOT=%%I"
+          if not defined VSROOT exit /b 1
+          call "%VSROOT%\Common7\Tools\VsDevCmd.bat" -arch=x86 -host_arch=x64 || exit /b 1
+          pushd "%RUNNER_TEMP%"
+          cl /nologo /std:c++20 /EHsc /utf-8 /DNOMINMAX /DWIN32_LEAN_AND_ME /D_WIN32_WINNT=0x0A00 "%GITHUB_WORKSPACE%\tests\windows_guest_import_policy_test.cpp" /Fe:ll-guest-policy.exe || exit /b 1
+          ll-guest-policy.exe || exit /b 1
+          cl /nologo /std:c++20 /EHsc /utf-8 /DNOMINMAX /DWIN32_LEAN_AND_ME /D_WIN32_WINNT=0x0A00 "%GITHUB_WORKSPACE%\tests\windows_guest_folder_redirect_fixture.cpp" /Fe:ll-guest-folder.exe shell32.lib ole32.lib uuid.lib || exit /b 1
+          ll-guest-folder.exe || exit /b 1
+          cl /nologo /std:c++20 /EHsc /utf-8 /DNOMINMAX /DWIN32_LEAN_AND_ME /D_WIN32_WINNT=0x0A00 "%GITHUB_WORKSPACE%\tests\native_guest_guard_status_test.cpp" /Fe:ll-guest-guard.exe Ws2_32.lib || exit /b 1
+          ll-guest-guard.exe || exit /b 1
+          popd
+      - name: Verify tracked source after native guest guards
+        shell: pwsh
+        run: |
+          & "$env:RUNNER_TEMP/ll-verify-source.ps1" 'native guest guards'
+      - name: Real Windows synthetic guest and Community profile preflights
+        shell: pwsh
+        run: |
+          foreach ($project in @('tests/installer-config/ConfigTests.csproj','tests/windows_guest_session_fixture/Fixture.csproj','tests/windows_save_import_audit_fixture/Fixture.csproj','tests/windows_community_profile_fixture/Fixture.csproj')) {
+            dotnet run --project $project -c Release
+            if ($LASTEXITCODE) { throw "Synthetic profile/isolation fixture failed: $project" }
+          }
+      - name: Verify tracked source after synthetic profile preflights
+        shell: pwsh
+        run: |
+          & "$env:RUNNER_TEMP/ll-verify-source.ps1" 'synthetic profile preflights'
+      - name: Community server and managed helper compile and synthetic self-test (no live server)
+        shell: pwsh
+        timeout-minutes: 12
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $tmp=Join-Path $env:RUNNER_TEMP 'll-community-68c87c54'
+          New-Item -ItemType Directory -Path $tmp | Out-Null
+          Push-Location community-server/transport
+          try {
+            go test -count=1 ./...
+            if ($LASTEXITCODE) { throw 'Community transport tests failed' }
+            go build -trimpath -o "$tmp/lct1.exe" .
+            if ($LASTEXITCODE) { throw 'Community relay helper compile failed' }
+          } finally { Pop-Location }
+          # Compile actual helper; self-test does not inspect a real game/profile or connect.
+          dotnet build tools/windows-community-acceptance/Acceptance.csproj -c Release -o "$tmp/acceptance"
+          if ($LASTEXITCODE) { throw 'Community acceptance helper build failed' }
+          dotnet "$tmp/acceptance/Acceptance.dll" --self-test
+          if ($LASTEXITCODE) { throw 'Synthetic Community acceptance helper failed' }
+          dotnet build tests/community_preview_managed_launcher/Fixture.csproj -c Release -o "$tmp/preview"
+          if ($LASTEXITCODE) { throw 'Managed preview fixture build failed' }
+          # The stock CID2 fixture csproj predates its GameInstall reference.
+          # Use a fixture-only imported target in runner scratch linking the exact production source.
+          # No stub, production source edit, native permission or official server connection.
+          $targets=Join-Path $tmp 'FixtureGameInstall.targets'
+          @'
+          <Project>
+            <ItemGroup Condition="'$(MSBuildProjectName)' == 'Fixture'">
+              <Compile Include="$(MSBuildProjectDirectory)/../../desktop/windows/GameInstall.cs" Link="GameInstall.cs" />
+              <Compile Include="$(MSBuildProjectDirectory)/../../desktop/windows/LauncherControls.cs" Link="LauncherControls.cs" />
+            </ItemGroup>
+          </Project>
+          '@ | Set-Content -LiteralPath $targets -Encoding utf8
+          dotnet build tests/community_native_domain_fixture/Fixture.csproj -c Release -o "$tmp/managed" "-p:CustomBeforeMicrosoftCommonTargets=$targets"
+          if ($LASTEXITCODE) { throw 'CID2 fixture with exact source link failed' }
+          Get-FileHash "$tmp/lct1.exe","$tmp/acceptance/Acceptance.dll","$tmp/preview/Fixture.dll","$tmp/managed/Fixture.dll" -Algorithm SHA256 | Format-Table -AutoSize
+      - name: Build actual native x86 named-pipe test child (no game)
+        shell: cmd
+        timeout-minutes: 5
+        run: |
+          for /f "usebackq tokens=*" %%I in (`"%ProgramFiles(x86)%\Microsoft Visual Studio\Installer\vswhere.exe" -latest -products * -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath`) do set "VSROOT=%%I"
+          if not defined VSROOT exit /b 1
+          call "%VSROOT%\Common7\Tools\VsDevCmd.bat" -arch=x86 -host_arch=x64 || exit /b 1
+          cd /d "%RUNNER_TEMP%\ll-community-68c87c54" || exit /b 1
+          cl /nologo /std:c++20 /EHsc /utf-8 /DNOMINMAX /DWIN32_LEAN_AND_ME /D_WIN32_WINNT=0x0A00 "%GITHUB_WORKSPACE%\tests\community_native_domain_fixture\windows-native.cpp" /Fe:native-child.exe || exit /b 1
+      - name: Actual file-backed domain restart then Windows PID-bound pipe/TLS (no game or real account)
+        shell: pwsh
+        timeout-minutes: 6
+        run: |
+          $ErrorActionPreference = 'Stop'
+          if ($env:RUNNER_ENVIRONMENT -ne 'github-hosted' -or $env:RUNNER_OS -ne 'Windows') { throw 'Refusing non-ephemeral runner' }
+          $tmp=Join-Path $env:RUNNER_TEMP 'll-community-68c87c54'
+          # The exact checked-in fixture creates a temporary loopback issuer/relay, random test identities and a throwaway certificate. It installs/removes only that certificate on this ephemeral runner; never use this on a personal runner.
+          python -X utf8 community-server/transport/verify-native-domain-ipc.py "$tmp/lct1.exe" "$tmp/managed/Fixture.dll" "$tmp/native-child.exe" --windows-pipe
+          if ($LASTEXITCODE) { throw 'Actual synthetic Windows named-pipe test failed' }
+          $artifacts=@('lct1.exe','acceptance/Acceptance.dll','preview/Fixture.dll','managed/Fixture.dll','native-child.exe','FixtureGameInstall.targets') | ForEach-Object {
+            $p=Join-Path $tmp $_
+            [ordered]@{path=$_;bytes=(Get-Item -LiteralPath $p).Length;sha256=(Get-FileHash -LiteralPath $p -Algorithm SHA256).Hash.ToLowerInvariant()}
+          }
+          [ordered]@{source_tree=$env:SOURCE_TREE;go_tests=$true;acceptance_self_test=$true;managed_preview_compiled=$true;named_pipe_disposable_tls=$true;mandatory_file_backed_tls_restart_persistence=$true;named_pipe_sqlite_fixture_storage=':memory:';legacy_fixture_project_scratch_import='actual production GameInstall.cs and LauncherControls.cs, no stub';artifacts=$artifacts;production_community_enabled=$false;actual_gameplay_verified=$false;live_server=$false;real_account=$false} | ConvertTo-Json -Depth 6 | Set-Content -Encoding utf8 "$tmp/community-smoke.json"
+      - name: Verify tracked source after Community synthetic smoke
+        shell: pwsh
+        run: |
+          & "$env:RUNNER_TEMP/ll-verify-source.ps1" 'Community synthetic smoke'
+      - name: Build actual native Win32 adapter with preverified pinned dependencies
+        timeout-minutes: 18
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          function CheckOutPinned([string]$path,[string]$repository,[string]$sha) {
+            if (Test-Path -LiteralPath $path) { throw "Nonfresh dependency checkout: $path" }
+            New-Item -ItemType Directory -Force $path | Out-Null
+            git -C $path init -q
+            if ($LASTEXITCODE -ne 0) { throw 'git init failed' }
+            git -C $path remote add origin $repository
+            if ($LASTEXITCODE -ne 0) { throw 'git remote failed' }
+            git -C $path fetch --no-tags --depth 1 origin $sha
+            if ($LASTEXITCODE -ne 0) { throw 'Pinned fetch failed' }
+            git -C $path checkout --detach FETCH_HEAD
+            if ($LASTEXITCODE -ne 0 -or (git -C $path rev-parse HEAD).Trim() -ne $sha -or (git -C $path status --porcelain)) { throw 'Pinned checkout mismatch' }
+          }
+          $lock = Get-Content tools/upstream-lock.json -Raw | ConvertFrom-Json
+          $vendor = Join-Path $PWD 'third-party/iv-coop'
+          $depRoot = Join-Path $env:RUNNER_TEMP 'f67-pinned-native-deps'
+          CheckOutPinned $vendor $lock.windows.repository $lock.windows.commit
+          CheckOutPinned (Join-Path $depRoot 'minhook') 'https://github.com/TsudaKageyu/minhook.git' '9fbd087432700d73fc571118d6a9697a36443d88'
+          CheckOutPinned (Join-Path $depRoot 'imgui') 'https://github.com/ocornut/imgui.git' '97428e8ac99e339ce05eee531cf55b77b29ea709'
+          CheckOutPinned (Join-Path $depRoot 'enet') 'https://github.com/lsalzman/enet.git' '2662c0de09e36f2a2030ccc2c528a3e4c9e8138a'
+          python tools/patch_engine.py $vendor
+          if ($LASTEXITCODE -ne 0) { throw 'Pinned source patch failed' }
+          $build = Join-Path $vendor 'build'
+          cmake -S $vendor -B $build -G 'Visual Studio 18 2026' -A Win32 -DIVCOOP_DEPLOY=OFF -DFETCHCONTENT_FULLY_DISCONNECTED=ON "-DFETCHCONTENT_SOURCE_DIR_MINHOOK=$(Join-Path $depRoot 'minhook')" "-DFETCHCONTENT_SOURCE_DIR_IMGUI=$(Join-Path $depRoot 'imgui')" "-DFETCHCONTENT_SOURCE_DIR_ENET=$(Join-Path $depRoot 'enet')"
+          if ($LASTEXITCODE -ne 0) { throw 'Native configure failed' }
+          cmake --build $build --config RelWithDebInfo --target iv-coop
+          if ($LASTEXITCODE -ne 0) { throw 'Native Win32 link failed' }
+          New-Item -ItemType Directory -Force dist/game-client | Out-Null
+          Copy-Item (Join-Path $build 'RelWithDebInfo/iv-coop.asi') dist/game-client/iv-coop.asi
+          Copy-Item (Join-Path $vendor 'LICENSE') dist/game-client/UPSTREAM-LICENSE.txt
+          Copy-Item LICENSE dist/game-client/LIBERTYLINK-GPL-3.0.txt
+          Copy-Item (Join-Path $vendor 'src/render/assets/OFL.txt') dist/game-client/FONT-OFL.txt
+          foreach ($dep in @('minhook','imgui','enet')) {
+            Get-ChildItem (Join-Path $depRoot $dep) -File | Where-Object Name -Match '^(license|copying)' | ForEach-Object { Copy-Item $_.FullName (Join-Path 'dist/game-client' ("$dep-src-" + $_.Name)) }
+          }
+          $asiHash = (Get-FileHash dist/game-client/iv-coop.asi -Algorithm SHA256).Hash.ToLowerInvariant()
+          Set-Content -Encoding ascii dist/game-client/SHA256SUMS.txt "$asiHash  iv-coop.asi"
+          & "$env:RUNNER_TEMP/ll-verify-source.ps1" 'native MSVC adapter'
+      - name: Assemble portable Windows package and pinned ASI loader
+        timeout-minutes: 8
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force dist-windows/portable/payload,release-win | Out-Null
+          Copy-Item "$env:RUNNER_TEMP/launcher/*" dist-windows/portable/
+          Copy-Item dist/game-client/* dist-windows/portable/payload/
+          Copy-Item VERSION dist-windows/portable/payload/LibertyLink-Version.txt
+          Copy-Item docs/THIRD-PARTY-NOTICES.md dist-windows/portable/
+          $manifest = Get-Content dist-windows/portable/payload/LibertyLink-Version.txt
+          if ($manifest -notcontains 'LibertyLink=0.5.0' -or $manifest -notcontains 'Protocol=LLN3') { throw 'Invalid native payload version' }
+          Push-Location dedicated-server
+          go test -count=1 ./...
+          if ($LASTEXITCODE) { throw 'LAN server tests failed' }
+          go build -trimpath -o ../dist-windows/portable/LibertyLink-Server.exe .
+          if ($LASTEXITCODE) { throw 'LAN server build failed' }
+          Pop-Location
+          dotnet run --project tests/windows_relay_lifetime_fixture/Fixture.csproj -c Release -- (Resolve-Path dist-windows/portable/LibertyLink-Server.exe).Path
+          if ($LASTEXITCODE) { throw 'Classic relay parent lifetime fixture failed' }
+          $loader = Join-Path $env:RUNNER_TEMP 'll-preview-loader.zip'
+          curl.exe --fail --location --show-error --retry 2 --max-time 180 --output $loader 'https://github.com/ThirteenAG/Ultimate-ASI-Loader/releases/download/v10.1.4/Ultimate-ASI-Loader-NoPDB.zip'
+          if ($LASTEXITCODE) { throw 'ASI loader download failed' }
+          if ((Get-FileHash $loader -Algorithm SHA256).Hash.ToLowerInvariant() -ne '3b4b3a491ae0a55cb9c2a4ad0106dc4126368a7efb2e02d39d4f7119fd129a0a') { throw 'ASI loader checksum mismatch' }
+          Expand-Archive $loader "$env:RUNNER_TEMP/ll-preview-loader"
+          $dlls = @(Get-ChildItem "$env:RUNNER_TEMP/ll-preview-loader" -Recurse -File -Filter dinput8.dll)
+          if ($dlls.Count -ne 1) { throw 'Expected one pinned ASI loader' }
+          Copy-Item $dlls[0].FullName dist-windows/portable/payload/dinput8.dll
+          $h = (Get-FileHash dist-windows/portable/payload/dinput8.dll -Algorithm SHA256).Hash.ToLowerInvariant()
+          Set-Content -Encoding ascii dist-windows/portable/payload/LOADER-SHA256.txt "$h  dinput8.dll"
+          Copy-Item desktop/windows/ASI-LOADER-LICENSE.txt dist-windows/portable/payload/
+          Copy-Item LICENSE dist-windows/portable/LICENSE
+      - name: Verify tracked source after portable package and relay
+        shell: pwsh
+        run: |
+          & "$env:RUNNER_TEMP/ll-verify-source.ps1" 'portable package and relay'
+      - name: Build local LAN relay resource
+        working-directory: dedicated-server
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force ../desktop/launcher/src-tauri/resources | Out-Null
+          go build -trimpath -o ../desktop/launcher/src-tauri/resources/LibertyLink-Server.exe .
+          if ($LASTEXITCODE) { throw 'LAN relay build failed' }
+      - name: Verify tracked source after relay resource
+        shell: pwsh
+        run: |
+          & "$env:RUNNER_TEMP/ll-verify-source.ps1" 'relay resource'
+      - name: Actual Rust-Go host readiness and port collision regressions
+        shell: pwsh
+        working-directory: desktop/launcher
+        run: |
+          rustc --edition=2021 --test src-tauri/src/lan_process.rs -o "$env:RUNNER_TEMP/lan-process-test.exe"
+          if ($LASTEXITCODE) { throw 'Host process fixture compile failed' }
+          $env:LL_TEST_RELAY=(Resolve-Path src-tauri/resources/LibertyLink-Server.exe).Path
+          & "$env:RUNNER_TEMP/lan-process-test.exe" --test-threads=1
+          if ($LASTEXITCODE) { throw 'Host process fixture failed' }
+      - name: Verify tracked source after Rust-Go readiness
+        shell: pwsh
+        run: |
+          & "$env:RUNNER_TEMP/ll-verify-source.ps1" 'Rust-Go readiness'
+      - name: Locked frontend and directory tests
+        working-directory: desktop/launcher
+        shell: pwsh
+        run: |
+          npm ci
+          if ($LASTEXITCODE) { throw 'npm ci failed' }
+          npm test
+          if ($LASTEXITCODE) { throw 'Frontend tests failed' }
+          rustc --version
+          cargo test --manifest-path src-tauri/community-directory/Cargo.toml --locked
+          if ($LASTEXITCODE) { throw 'Rust directory tests failed' }
+      - name: Verify tracked source after locked frontend and directory tests
+        shell: pwsh
+        run: |
+          & "$env:RUNNER_TEMP/ll-verify-source.ps1" 'locked frontend and directory tests'
+      - name: Native Tauri application build from unchanged manifest (no distribution)
+        working-directory: desktop/launcher
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          # CLI 2.13.1 rewrites empty dependency feature arrays into tracked Cargo.toml.
+          # For this exact config it activates no managed features; reproduce its
+          # frontend hook and locked release --bins --features tauri/custom-protocol directly.
+          # This retains the real Cargo tauri_build::build() and generate_context! path.
+          $hostInfo = @(rustc -vV)
+          if ($LASTEXITCODE -ne 0 -or $hostInfo -notcontains 'host: x86_64-pc-windows-msvc') { throw 'Unexpected native Rust host target' }
+          $env:TAURI_ENV_TARGET_TRIPLE = 'x86_64-pc-windows-msvc'
+          $env:TAURI_ENV_ARCH = 'x86_64'
+          $env:TAURI_ENV_PLATFORM = 'windows'
+          $env:TAURI_ENV_FAMILY = 'windows'
+          Remove-Item Env:TAURI_ENV_DEBUG -ErrorAction SilentlyContinue
+          npm run build
+          if ($LASTEXITCODE -ne 0) { throw 'Tauri production frontend hook failed' }
+          & "$env:RUNNER_TEMP/ll-verify-source.ps1" 'Tauri frontend hook'
+          # CLI applies these variables to its frontend hook, not to the Cargo subprocess.
+          foreach ($n in @('TAURI_ENV_TARGET_TRIPLE','TAURI_ENV_ARCH','TAURI_ENV_PLATFORM','TAURI_ENV_FAMILY')) { Remove-Item "Env:$n" }
+          Push-Location src-tauri
+          try {
+            cargo build --locked --release --bins --features tauri/custom-protocol
+            if ($LASTEXITCODE -ne 0) { throw 'Locked native Tauri build failed' }
+          } finally { Pop-Location }
+          & "$env:RUNNER_TEMP/ll-verify-source.ps1" 'Tauri direct Cargo build'
+          $dashboard = Get-Item src-tauri/target/release/libertylink-launcher.exe
+          if ($dashboard.VersionInfo.FileVersion -notmatch '^0\.5\.0(\.0)?$' -or $dashboard.VersionInfo.ProductVersion -notmatch '^0\.5\.0(\.0)?$') { throw 'Dashboard native version mismatch' }
+          $resource = Get-Item src-tauri/target/release/resources/LibertyLink-Server.exe
+          if ((Get-FileHash $resource.FullName -Algorithm SHA256).Hash -ne (Get-FileHash src-tauri/resources/LibertyLink-Server.exe -Algorithm SHA256).Hash) { throw 'Tauri copied relay resource mismatch' }
+      - name: Verify tracked source after Tauri build
+        shell: pwsh
+        run: |
+          & "$env:RUNNER_TEMP/ll-verify-source.ps1" 'Tauri build'
+      - name: Verify combined native package and Tauri bridge probe (no game)
+        shell: pwsh
+        run: |
+          if ((git rev-parse HEAD) -ne $env:SOURCE_SHA -or (git rev-parse 'HEAD^{tree}') -ne $env:SOURCE_TREE) { throw 'Unexpected source commit' }
+          & ./desktop/windows/integrate-dashboard.ps1 -PortableDirectory dist-windows/portable -DashboardExecutable desktop/launcher/src-tauri/target/release/libertylink-launcher.exe
+          if (!(Test-Path dist-windows/portable/LibertyLink-Dashboard.exe) -or !(Test-Path dist-windows/portable/LibertyLink-LAN-Bridge.txt)) { throw 'Primary dashboard package missing' }
+          Get-FileHash dist-windows/portable/LibertyLink-Dashboard.exe -Algorithm SHA256
+          Set-Content -Encoding ascii dist-windows/portable/QA-SOURCE.txt "$env:SOURCE_SHA"
+          Set-Content -Encoding ascii dist-windows/portable/QA-TREE.txt "$env:SOURCE_TREE"
+          Set-Content -Encoding ascii dist-windows/portable/QA-PATCH-SHA256.txt "$env:SOURCE_PATCH_SHA256"
+          Copy-Item docs/QA-CS.md dist-windows/portable/
+          Set-Content -Encoding ascii dist-windows/portable/START-HERE.txt @'
+          LIBERTYLINK LAN TEST BUILD; EXPERIMENTAL
+          Back up your saves first. Start LibertyLink-Dashboard.exe.
+          Use only a Mac package built from this same candidate tree; none is built by this job.
+          Community helper/transport fixture is synthetic only; live Community gameplay is unverified. Community origin is disabled for CI.
+          No actual game or story-save isolation is certified. All experimental gameplay safeguards remain unchanged.
+          Two-player gameplay of this exact build has not been verified yet.
+          '@
+          python -X utf8 tests/windows_qa_installer_contract.py
+          if ($LASTEXITCODE) { throw 'Installer contract failed' }
+          & ./tools/windows-qa-installer.ps1 -SourceSHA $env:SOURCE_SHA
+          Get-Content dist-windows/portable/LibertyLink-LAN-Bridge.txt
+          New-Item -ItemType Directory -Force qa-output | Out-Null
+          Copy-Item dist-windows/LibertyLink-Setup.exe qa-output/
+          Copy-Item dist-windows/portable/QA-SOURCE.txt qa-output/
+          Copy-Item dist-windows/portable/QA-PATCH-SHA256.txt qa-output/
+          Copy-Item -LiteralPath (Join-Path $env:RUNNER_TEMP 'll-68c87c54-source-raw.txt') -Destination qa-output/SOURCE-BLOB-DELTA.txt
+          Copy-Item -LiteralPath (Join-Path $env:RUNNER_TEMP 'll-native-68c87c54.json') -Destination qa-output/NATIVE-REGRESSION-REPORT.json
+          Copy-Item -LiteralPath (Join-Path $env:RUNNER_TEMP 'll-donor-68c87c54.txt') -Destination qa-output/OFFLINE-DONOR-PASSENGER-REPORT.txt
+          Copy-Item dist-windows/portable/LibertyLink-LAN-Bridge.txt qa-output/
+          Copy-Item -LiteralPath (Join-Path $env:RUNNER_TEMP 'll-community-68c87c54/community-smoke.json') -Destination qa-output/COMMUNITY-SYNTHETIC-SMOKE.json
+          Set-Content -Encoding ascii qa-output/QA-TREE.txt $env:SOURCE_TREE
+          Compress-Archive dist-windows/portable/* qa-output/LibertyLink-Windows-LAN.zip
+          $lines=Get-ChildItem qa-output/*.exe,qa-output/*.zip,qa-output/QA-SOURCE.txt,qa-output/QA-TREE.txt,qa-output/LibertyLink-LAN-Bridge.txt | ForEach-Object { "$((Get-FileHash $_.FullName -Algorithm SHA256).Hash.ToLowerInvariant())  $($_.Name)" }
+          Set-Content -Encoding ascii qa-output/SHA256SUMS.txt $lines
+          Get-Content qa-output/SHA256SUMS.txt
+      - name: Verify tracked source after integration and installer smoke
+        shell: pwsh
+        run: |
+          & "$env:RUNNER_TEMP/ll-verify-source.ps1" 'integration and installer smoke'
+      - name: Actual ephemeral Windows WebView2 window (no GTA, no UI activation)
+        shell: powershell
+        run: |
+          $stage=Join-Path $env:RUNNER_TEMP ('ll-window-' + [guid]::NewGuid().ToString('N'))
+          New-Item -ItemType Directory -Path $stage | Out-Null
+          try {
+            Copy-Item dist-windows/portable/* $stage -Recurse
+            & ./tests/windows_tauri_native_window.ps1 -PortableDirectory $stage -SourceSHA $env:SOURCE_SHA -RequireInitiallyVisibleLan
+          } finally {
+            # Remove only this fresh CI copy, never any user profile or artifact directory.
+            for ($attempt=0; $attempt -lt 12 -and (Test-Path -LiteralPath $stage); $attempt++) {
+              try { Remove-Item -LiteralPath $stage -Recurse -Force -ErrorAction Stop } catch { Start-Sleep -Milliseconds 500 }
+            }
+            if (Test-Path -LiteralPath $stage) { Write-Warning 'The isolated WebView2 test profile is still transiently locked; hosted runner teardown handles it. Package artifacts contain no test profile.' }
+          }
+      - name: Verify tracked source after WebView2 window smoke
+        shell: pwsh
+        run: |
+          & "$env:RUNNER_TEMP/ll-verify-source.ps1" 'WebView2 window smoke'
+      - name: Verify executable architectures and emit independent build receipt
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          function PEMachine([string]$path) {
+            $f = [IO.File]::OpenRead((Resolve-Path -LiteralPath $path))
+            try {
+              $b = [IO.BinaryReader]::new($f)
+              if ($b.ReadUInt16() -ne 0x5a4d -or $f.Length -lt 64) { throw "Not MZ: $path" }
+              $f.Position = 0x3c
+              $off = $b.ReadUInt32()
+              if ($off -gt ($f.Length - 6)) { throw "Invalid PE header: $path" }
+              $f.Position = $off
+              if ($b.ReadUInt32() -ne 0x4550) { throw "Not PE: $path" }
+              return ('0x{0:x4}' -f $b.ReadUInt16())
+            } finally { $f.Dispose() }
+          }
+          $expect = @{ 'payload/iv-coop.asi'='0x014c'; 'payload/dinput8.dll'='0x014c'; 'LibertyLink.exe'='0x8664'; 'LibertyLink-Dashboard.exe'='0x8664'; 'LibertyLink-Server.exe'='0x8664' }
+          foreach ($p in $expect.Keys) {
+            if ((PEMachine "dist-windows/portable/$p") -ne $expect[$p]) { throw "PE machine mismatch: $p" }
+          }
+          $base = (Resolve-Path dist-windows/portable).Path
+          $inventory = @(Get-ChildItem -LiteralPath $base -File -Recurse | Sort-Object FullName | ForEach-Object {
+            $rel = [IO.Path]::GetRelativePath($base,$_.FullName).Replace('\','/')
+            if ($_.Extension -notin @('.exe','.dll','.asi','.txt','.md','.json','') -or $rel -match '(?i)(GTAIV\.exe|\.rpf$|\.asi\.pdb$|\.sav$|(^|/)SGTA|(^|/)Profiles/)') { throw "Unexpected/game content: $rel" }
+            $knownBinaries = @('LibertyLink.exe','LibertyLink-Dashboard.exe','LibertyLink-Server.exe','payload/iv-coop.asi','payload/dinput8.dll','D3DCompiler_47_cor3.dll','PenImc_cor3.dll','PresentationNative_cor3.dll','vcruntime140_cor3.dll','wpfgfx_cor3.dll')
+            if ($_.Extension -in @('.exe','.dll','.asi') -and $rel -notin $knownBinaries) { throw "Unexpected binary: $rel" }
+            if ($_.Extension -eq '' -and $_.Name -notmatch '^(?:(?:enet|minhook|imgui)-src-)?(?:LICENSE|COPYING)') { throw "Unexpected extensionless content: $rel" }
+            [ordered]@{ path=$rel; bytes=$_.Length; sha256=(Get-FileHash -LiteralPath $_.FullName -Algorithm SHA256).Hash.ToLowerInvariant() }
+          })
+          $donorReport=Get-Content qa-output/OFFLINE-DONOR-PASSENGER-REPORT.txt -Raw
+          if ($donorReport -notmatch 'Windows exact target/frame: 22/22 passed' -or $donorReport -notmatch 'GrandCoopIV pin PASS' -or $donorReport -notmatch 'Pinned native donor bytes PASS' -or $donorReport -notmatch '124 ownership rules current' -or $donorReport -notmatch 'strictly offline') { throw 'Donor/passenger evidence missing' }
+          $nativeReport = Get-Content qa-output/NATIVE-REGRESSION-REPORT.json -Raw | ConvertFrom-Json
+          if ($nativeReport.total -ne 113 -or $nativeReport.passed -ne 113 -or $nativeReport.actualGameplayVerified -ne $false -or @($nativeReport.cases | Where-Object { $_.passed -ne $true }).Count -ne 0) { throw 'Unexpected native regression evidence' }
+          $expectedCases = @(
+            'native_frame_compile'
+            'held_lease_receipts_test'
+            'host_world_poll_window_test'
+            'ambient_vehicle_observation_hold_test'
+            'occupied_vehicle_priority_test'
+            'zombie_mode_test'
+            'minigame_menu_test'
+            'online_minigame_view_test'
+            'cops_target_cue_test'
+            'local_driver_capture_test'
+            'native_menu_test'
+            'native_named_discovery_test'
+            'native_menu_layout_test'
+            'native_menu_layout_test_cs'
+            'trainer_ui_layout_test'
+            'trainer_ui_layout_test_cs'
+            'online_menu_controller_test'
+            'mac_draw_copy_guard_test'
+            'trainer_permission_policy_test'
+            'moving_traffic_test'
+            'ambient_motion_test'
+            'host_car_return_wire_test'
+            'host_car_return_client_test'
+            'host_car_return_native_test'
+            'community_frame_bridge_test'
+            'community_session_budget_test'
+            'grandcoop_world_port_test'
+            'grandcoop_players_test'
+            'grandcoop_mac_host_test'
+            'community_generation_replicas_test'
+            'community_pipe_codec_test'
+            'community_native_domain_test'
+            'community_menu_test'
+            'mac_community_frame_test'
+            'native_host_world_test'
+            'native_mission_visual_continuity_test'
+            'native_entity_pool_test'
+            'ambient_nearest_test'
+            'host_world_publisher_test'
+            'qa_flags_test'
+            'guest_population_test'
+            'moving_scene_seat_placement_test'
+            'remote_vehicle_wire_test'
+            'traffic_drivers_test'
+            'traffic_passengers_test'
+            'host_ped_vitality_test'
+            'llv2_exact_replica_regression'
+            'environment_verified_age_test'
+            'ambient_ped_health_witness_test'
+            'ambient_ped_quarantine_test'
+            'ambient_ped_observation_hold_test'
+            'host_world_status_reorder_test'
+            'host_seat_roster_integrity_test'
+            'relay_world_identity_projection_integration'
+            'relay_shared_law_integration'
+            'relay_wanted_observation_integration'
+            'relay_mission_cue_integration'
+            'relay_host_visual_ped_integration'
+            'relay_mission_route_integration'
+            'relay_mission_route_order_age_integration'
+            'relay_mission_checkpoint_reorder_integration'
+            'relay_mission_checkpoint_age_integration'
+            'relay_mission_coordinates_integration'
+            'relay_mission_coordinate_reorder_integration'
+            'relay_mission_coordinate_age_integration'
+            'relay_mission_result_integration'
+            'relay_mission_result_expiry_integration'
+            'relay_mission_actors_integration'
+            'relay_mission_actor_reorder_integration'
+            'relay_mission_candidate_actor_rejoin_integration'
+            'relay_mission_actor_age_integration'
+            'relay_mission_vehicle_seats_integration'
+            'relay_mission_hits_integration'
+            'relay_verified_mission_hits_integration'
+            'online_modules_client_test'
+            'host_permissions_client_test'
+            'cops_robbers_client_test'
+            'relay_scene_camera_integration'
+            'relay_scene_camera_age_integration'
+            'vip_convoy_client_test'
+            'lan_chat_client_test'
+            'lan_social_client_test'
+            'relay_terminal_lifecycle_integration'
+            'relay_host_terminal_reconnect_integration'
+            'zombie_preview_client_test'
+            'session_admin_client_test'
+            'relay_expanded_mission_coverage_integration'
+            'taxi_job_client_test'
+            'f3_party_race_lifecycle'
+            'lan_menu_connection_test'
+            'online_minigame_config_relay_test'
+            'relay_llv2_passenger_identity_integration_legacy'
+            'relay_llv2_passenger_identity_integration_named'
+            'relay_waypoint_lifecycle_integration'
+            'relay_waypoint_verified_age_integration'
+            'f10_permission_visibility_test'
+            'f10_permission_visibility_test_cs'
+            'relay_host_world_integration'
+            'relay_host_ped_vitality_integration'
+            'relay_host_ped_health_age_integration'
+            'relay_host_world_cut_integration'
+            'relay_host_world_close_traffic_integration'
+            'relay_guest_replica_capacity_churn'
+            'relay_ped_observation_hold_integration'
+            'relay_vehicle_observation_hold_integration'
+            'relay_host_car_handover_integration'
+            'relay_host_car_return_integration'
+            'relay_host_car_native_return_integration'
+            'relay_host_car_identity_transfer_integration'
+            'relay_host_car_return_slow_frame_integration'
+            'relay_environment_late_join_integration'
+            'relay_acl_restart_integration'
+            'relay_acl_epoch_recovery_integration'
+          )
+          if (@(Compare-Object -ReferenceObject $expectedCases -DifferenceObject @($nativeReport.cases.name) -CaseSensitive).Count -ne 0) { throw 'Native fixture names mismatch' }
+          $portable = Get-Item qa-output/LibertyLink-Windows-LAN.zip
+          $installer = Get-Item qa-output/LibertyLink-Setup.exe
+          $receipt = [ordered]@{
+            source_commit=$env:SOURCE_SHA; source_tree=$env:SOURCE_TREE; frozen_base=$env:SOURCE_BASE; frozen_base_tree=$env:SOURCE_BASE_TREE; source_patch_sha256=$env:SOURCE_PATCH_SHA256; source_patch_bytes=[int]$env:SOURCE_PATCH_BYTES
+            native_fixture_report_sha256=(Get-FileHash qa-output/NATIVE-REGRESSION-REPORT.json -Algorithm SHA256).Hash.ToLowerInvariant()
+            offline_donor_passenger_report_sha256=(Get-FileHash qa-output/OFFLINE-DONOR-PASSENGER-REPORT.txt -Algorithm SHA256).Hash.ToLowerInvariant(); passenger_target_cases=22; donor_gameplay_verified=$false;
+            community_smoke_sha256=(Get-FileHash qa-output/COMMUNITY-SYNTHETIC-SMOKE.json -Algorithm SHA256).Hash.ToLowerInvariant(); community_native_gameplay_verified=$false;
+            source_blob_delta_sha256=(Get-FileHash qa-output/SOURCE-BLOB-DELTA.txt -Algorithm SHA256).Hash.ToLowerInvariant()
+            workflow_commit=$env:GITHUB_SHA; run_id=$env:GITHUB_RUN_ID; run_attempt=$env:GITHUB_RUN_ATTEMPT; runner_environment=$env:RUNNER_ENVIRONMENT; runner_os=$env:RUNNER_OS; runner_arch=$env:RUNNER_ARCH
+            go=((& go version) -join ' '); dotnet=((& dotnet --version) -join ' '); rust=((& rustc --version) -join ' '); node=((& node --version) -join ' '); cmake=((& cmake --version) -join ' ')
+            portable_inventory=$inventory; expected_pe_machines=$expect
+            portable_zip=[ordered]@{bytes=$portable.Length;sha256=(Get-FileHash $portable.FullName -Algorithm SHA256).Hash.ToLowerInvariant()}
+            installer=[ordered]@{bytes=$installer.Length;sha256=(Get-FileHash $installer.FullName -Algorithm SHA256).Hash.ToLowerInvariant();pe_machine=(PEMachine $installer.FullName)}
+            gameplay_verified=$false; no_release=$true
+          }
+          $receipt | ConvertTo-Json -Depth 8 | Set-Content -Encoding utf8 qa-output/BUILD-RECEIPT.json
+          python -X utf8 -c "import hashlib,json,zipfile; r=json.load(open('qa-output/BUILD-RECEIPT.json',encoding='utf-8-sig')); expected={x['path']:(x['bytes'],x['sha256']) for x in r['portable_inventory']}; z=zipfile.ZipFile('qa-output/LibertyLink-Windows-LAN.zip'); files=[i for i in z.infolist() if not i.is_dir()]; actual={i.filename.replace(chr(92),'/'):(i.file_size,hashlib.sha256(z.read(i)).hexdigest()) for i in files}; assert z.testzip() is None and len(files)==len(actual) and actual==expected, 'ZIP member inventory/hash mismatch'"
+          if ($LASTEXITCODE) { throw 'Independent ZIP inventory/hash verification failed' }
+          $inventory | ForEach-Object { "$($_.sha256)  $($_.path)" } | Set-Content -Encoding ascii qa-output/PORTABLE-SHA256SUMS.txt
+          Get-ChildItem qa-output -File | Where-Object Name -ne 'SHA256SUMS.txt' | Sort-Object Name | ForEach-Object { "$((Get-FileHash $_.FullName -Algorithm SHA256).Hash.ToLowerInvariant())  $($_.Name)" } | Set-Content -Encoding ascii qa-output/SHA256SUMS.txt
+          # Independent final gate is inline, not dependent on the scratch checker.
+          $head = @(git -C $env:GITHUB_WORKSPACE rev-parse --verify HEAD)
+          if ($LASTEXITCODE -ne 0 -or $head.Count -ne 1 -or $head[0].Trim() -ne $env:SOURCE_COMMIT -or $env:SOURCE_SHA -ne $env:SOURCE_COMMIT) { throw 'Final source commit mismatch' }
+          $tree = @(git -C $env:GITHUB_WORKSPACE rev-parse --verify 'HEAD^{tree}')
+          if ($LASTEXITCODE -ne 0 -or $tree.Count -ne 1 -or $tree[0].Trim() -ne $env:SOURCE_TREE) { throw 'Final source tree mismatch' }
+          $tracked = @(git -C $env:GITHUB_WORKSPACE status --porcelain=v1 --untracked-files=no --ignore-submodules=none)
+          if ($LASTEXITCODE -ne 0) { throw 'Final tracked-source status failed' }
+          if ($tracked.Count -ne 0) {
+            $tracked | ForEach-Object { Write-Host $_ }
+            throw 'Final tracked candidate changed'
+          }
+      - name: Report tracked-source paths on failed job
+        if: ${{ failure() && !cancelled() && env.SOURCE_SHA != '' }}
+        shell: pwsh
+        run: |
+          & "$env:RUNNER_TEMP/ll-verify-source.ps1" 'failed job diagnostic'
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: LibertyLink-Windows-LAN-68c87c54
+          path: qa-output/
+          retention-days: 7
+          compression-level: 0
+          if-no-files-found: error
