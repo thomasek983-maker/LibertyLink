@@ -50,7 +50,12 @@ private:
    last_proof_=now;return true;
   }else{return_invalid_=true;return false;}
  }
- template<class Native> void leave(Native& n){if(handle_){if(n.free(handle_,car_.model))n.forget(handle_);else n.abandon(handle_);}handle_=0;state_=State::Idle;}
+ template<class Native> void leave(Native& n){if(handle_){
+  // Optional stricter adapter: unproven return is metadata-only. The ordinary
+  // native handle, model and current emptiness cannot prove continuity.
+  if constexpr(requires{n.abandon_unproven(handle_);}){if(return_mode_)n.abandon_unproven(handle_);else if(n.free(handle_,car_.model))n.forget(handle_);else n.abandon(handle_);}
+  else if(n.free(handle_,car_.model))n.forget(handle_);else n.abandon(handle_);
+ }handle_=0;state_=State::Idle;}
 
  void to(State s,Clock::time_point now){state_=s;since_=now;}
  bool older(Clock::time_point now,std::chrono::milliseconds d)const{return now<since_||now-since_>d;}
@@ -62,6 +67,15 @@ public:
  static constexpr bool legacy_return_supported=false;
  bool return_mode()const{return return_mode_&&!return_invalid_;}
  void skipped(){if(return_mode_&&state_!=State::Idle)return_invalid_=true;}
+ bool native_continuity_lost()const{return return_mode_&&return_invalid_&&state_!=State::Idle;}
+ // Explicit native-scene interruption. No native read/write or guessed task
+ // cancellation; the optional Windows adapter owns only metadata retirement.
+ template<class C,class Native> void withdraw_native(C& c,Native& n,Clock::time_point now){
+  if(state_==State::Idle)return;
+  if((state_==State::Asking||state_==State::Entering)&&return_mode_&&scoped(c,now))send(c,host_car_give_up,now);
+  if(handle_){if(state_==State::Entering){if constexpr(requires{n.abandon_enter(handle_);})n.abandon_enter(handle_);else n.abandon(handle_);}else n.abandon(handle_);}
+  upstream_forget_driver(c);handle_=0;return_invalid_=true;to(State::Idle,now);pending_notice_=Notice::ReturnUnproven;
+ }
  bool defer_new_parked(uint32_t local_car,Clock::time_point now)const{
   return return_mode_&&!return_invalid_&&((state_==State::Returning&&!local_car&&now>=since_&&now-since_<=std::chrono::seconds(5))||(state_==State::Driving&&!local_car&&local_car!=handle_));
  }
@@ -103,7 +117,9 @@ public:
    car_=*e;handle_=0;confirmed_=false;select_mode(client,now);seq_=client.next_host_car_seq();sent_={};to(State::Asking,now);poll();return Notice::Asked;}
   case State::Asking:{
    const bool late=older(now,std::chrono::milliseconds(2500));
-   if(!allowed||local_car||lost||late||(return_mode_&&return_invalid_)){send(client,host_car_give_up,now);to(State::Idle,now);return late?Notice::TimedOut:Notice::Refused;}
+   if(!allowed||local_car||lost||late||(return_mode_&&return_invalid_)){
+    if constexpr(requires{n.abandon_enter(handle_);}){if(!return_mode_||scoped(client,now))send(client,host_car_give_up,now);}else send(client,host_car_give_up,now);
+    to(State::Idle,now);return late?Notice::TimedOut:Notice::Refused;}
    if(reply!=host_car_granted){poll();return Notice::None;}
    handle_=visuals.detach(car_.id);
    if(!handle_||!n.free(handle_,car_.model)){
@@ -116,6 +132,11 @@ public:
    if(local_car==handle_&&driving){if(return_mode_){if(!own.vehicle||(own.owner&&own.owner!=self_)||own.seat||car_hash(own.car)!=car_.model)return_invalid_=true;else instance_=own.vehicle;}if(!n.identity(handle_,car_.model)){n.abandon(handle_);handle_=0;to(State::Idle,now);return Notice::None;}to(State::Driving,now);poll();return Notice::None;}
    const bool late=older(now,std::chrono::milliseconds(7000));
    if(allowed&&!lost&&!late&&(!return_mode_||!return_invalid_)&&n.identity(handle_,car_.model)){poll();return Notice::None;}
+   // An adapter with no exact task witness must let the bounded enter task
+   // expire by itself; never clear arbitrary current tasks or refreeze its car.
+   if constexpr(requires{n.abandon_enter(handle_);}){
+    n.abandon_enter(handle_);if(!return_mode_||scoped(client,now))send(client,host_car_give_up,now);handle_=0;to(State::Idle,now);return late?Notice::TimedOut:Notice::Refused;
+   }else{
    n.stop();send(client,host_car_give_up,now);
    // Back under the host's record, exactly as before, or left to the game.
    if(n.free(handle_,car_.model)){
@@ -124,7 +145,7 @@ public:
      if(visuals.attach(car_.id,handle_,at))n.close(handle_);else n.forget(handle_);
     }else n.abandon(handle_);
    }else n.abandon(handle_);
-   handle_=0;to(State::Idle,now);return late?Notice::TimedOut:Notice::Refused;}
+   handle_=0;to(State::Idle,now);return late?Notice::TimedOut:Notice::Refused;}}
   case State::Driving:{
    if(!client.connected(now)){n.abandon(handle_);handle_=0;to(State::Idle,now);return Notice::None;} // the player keeps the car
    if(reply==host_car_taken||reply==6||reply==7)confirmed_=true;

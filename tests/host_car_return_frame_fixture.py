@@ -40,6 +40,7 @@ int main(){
  const auto parked_vehicle_free=[&](uint32_t h,uint32_t m){return parked_vehicle_raw_identity(h,m)&&guest_vehicle_allocations.verify(h,m,cut(),now)&&!occupied;};
  const auto parked_vehicle_position=[](uint32_t){return at;};
  const auto car_return_ready=[](){++gate_reads;return scene&&gate_reads!=fail_gate_at;};
+ [[maybe_unused]] const auto guest_native_ready=car_return_ready;
  struct Base{} guest_car_native;
  const bool canonical_enabled=false; struct CanonicalStub{void note_return(uint32_t,EntityPoolLayout,const HostCarReturnBinding&){} } canonical_identity;
  HostCarReturnBinding binding{};binding.old_id=10;binding.new_id=12;binding.model=123;

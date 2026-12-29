@@ -61,10 +61,20 @@ for path in ('game-adapters/liberty-pro-max/llmp_native_frame.inc','game-client/
     text=(ROOT/path).read_text()
     first=text.index('const auto borrowed_car_empty=')
     last=text.index('const auto car_return_ready=',first)
+    callbacks=text[first:last]
+    prefix=''
+    extra=''
+    if path.startswith('game-client/'):
+        # The Windows native gate is established before the callbacks.
+        start=text.index('struct {std::function<bool(uint32_t,uint32_t)> identity,free;',last)
+        end=text.index('if(!guest_native_ready())guest_car.withdraw_native',start)
+        prefix='bool scene=true,quarantined=false; struct TaskHold {bool& blocked;void defer_task(Clock::time_point){blocked=true;}} guest_car_continuity{quarantined}; const auto guest_native_ready=[&](){return scene;};\n'
+        callbacks+=text[start:end]
+        extra='reset();scene=false;guest_car_native.forget(77);assert(!writes);scene=true;reset();guest_car_native.abandon_enter(77);assert(!writes&&quarantined);\n'
     cleanup=text[text.index('const auto replica_car='):].split('\n',1)[0]
     with tempfile.TemporaryDirectory() as name:
         cpp=Path(name)/'actual.cpp';exe=cpp.with_suffix('.exe')
-        cpp.write_text(common+text[first:last]+cleanup+tail)
+        cpp.write_text(common+prefix+callbacks+cleanup+tail.replace('\n}', '\n'+extra+'}', 1))
         subprocess.run([os.environ.get('CXX','c++'),'-std=c++20','-Wall','-Wextra','-Werror','-Wno-unused-variable',
                         '-isystem',str(ROOT/'game-adapters/liberty-pro-max'),str(cpp),'-o',str(exe)],check=True)
         subprocess.run([str(exe)],check=True)
