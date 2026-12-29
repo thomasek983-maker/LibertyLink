@@ -4377,7 +4377,19 @@ public:
    if(!packet.empty())(void)send(fd,reinterpret_cast<const char*>(packet.data()),static_cast<int>(packet.size()),0);
   }
   if(connected(now)&&(nickname_sent==Clock::time_point{}||now-nickname_sent>=seconds(1))){auto b=nickname_packet(own,nickname_);(void)send(fd,reinterpret_cast<const char*>(b.data()),static_cast<int>(b.size()),0);nickname_sent=now;}
-  if(connected(now)&&relay_incarnation_.value()&&(host_world_polled_==Clock::time_point{}||now-host_world_polled_>=milliseconds(250))){
+  // A complete, independently bound newer host snapshot may have arrived
+  // between the regular status polls. Ask for its current authoritative age
+  // promptly, never adopt it without the existing exact status/age gates.
+  // Limit extra polls to one per 75ms and only for a live guest.
+  bool host_cut_advanced=false;
+  if(connected(now)&&relay_incarnation_.value()&&host_world_polled_!=Clock::time_point{}&&now>=host_world_polled_&&now-host_world_polled_>=milliseconds(75)){
+   const auto o=host_world_status(now);
+   if(o.observation&&o.host!=own&&(ambient_ped_sync_enabled()||ambient_vehicle_sync_enabled()||moving_traffic_sync_enabled())){
+    const auto b=newest_bound_snapshot(o,now);
+    host_cut_advanced=b.first&&int32_t(b.second->commit-o.committed)>0;
+   }
+  }
+  if(connected(now)&&relay_incarnation_.value()&&(host_cut_advanced||host_world_polled_==Clock::time_point{}||now-host_world_polled_>=milliseconds(250))){
    const auto inc=relay_incarnation_.value();const auto h=story(now);const auto request=++host_world_request_;
    auto poll=[&](bool vitality,bool aged){const auto b=host_world_poll(own,inc,request,vitality,aged);return send(fd,reinterpret_cast<const char*>(b.data()),static_cast<int>(b.size()),0)==static_cast<int>(b.size());};
    bool sent=poll(false,false);if(host_ped_vitality_enabled())sent=poll(true,false)||sent;
