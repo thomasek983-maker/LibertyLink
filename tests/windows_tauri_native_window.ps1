@@ -4,9 +4,38 @@ param([Parameter(Mandatory)][string]$PortableDirectory,
       [Parameter(Mandatory)][ValidatePattern('^[0-9a-f]{40}$')][string]$SourceSHA,
       [switch]$RequireInitiallyVisibleLan)
 $ErrorActionPreference = 'Stop'
+# Pure gate: accepts only fixed accessibility observations from the current real
+# PID-owned WebView document. The actual controls are never invoked.
+function Get-LibertyLinkInitialSurfaceEvidence {
+    param([object[]]$Controls)
+    $buttons = @($Controls | Where-Object Kind -eq 'Button')
+    $status = @($Controls | Where-Object Kind -eq 'Status')
+    $beta = @($buttons | Where-Object Name -eq 'COMMUNITY BETA')
+    $details = @($buttons | Where-Object { $_.Name -in @('Account & details','Účet a detaily') })
+    $serverNav = @($buttons | Where-Object { $_.Name -in @('Servery','Servers') -and $_.Visible -and $_.Enabled })
+    $lan = @($buttons | Where-Object { $_.Name -in @('HRÁT / PŘIPOJIT LAN','PLAY / JOIN LAN') })
+    $join = @($buttons | Where-Object { $_.Name -in @('JOIN COMMUNITY BETA','PŘIPOJIT COMMUNITY BETA') })
+    $gameplay = @($buttons | Where-Object { $_.Name -in @('Gameplay not available yet','Hraní zatím nedostupné') -and $_.Enabled })
+    $bridgeUnavailable = @($buttons | Where-Object { $_.Name -in @('SPUŠTĚNÍ UZAMČENO','LAUNCH LOCKED','KOMUNITA UZAMČENA','COMMUNITY LOCKED') }).Count -gt 0
+    $nonjoinable = @($status | Where-Object { $_.Visible -and $_.Name -in @('NOT JOINABLE','NEPŘIPOJITELNÝ','JOIN UNKNOWN','PŘIPOJENÍ NEZNÁMÉ') }).Count -gt 0
+    $positiveJoinStatus = @($status | Where-Object { $_.Name -in @('JOINABLE','PŘIPOJITELNÝ') }).Count -gt 0
+    $blockedGameplay = @($status | Where-Object { $_.Visible -and $_.Name -in @('Community gameplay is not available in this client.','Komunitní hraní zatím není v tomto klientu dostupné.') }).Count -gt 0
+    $missingGameStatus = @($status | Where-Object { $_.Visible -and $_.Name -in @('Nejprve vyber složku GTA IV.','Choose your GTA IV folder first.') }).Count -gt 0
+    $communityNav = $beta.Count -eq 1 -and $beta[0].Visible -and $beta[0].Enabled
+    $detailsNav = $details.Count -eq 1 -and $details[0].Visible -and $details[0].Enabled
+    $lanLocked = $lan.Count -eq 1 -and $lan[0].Visible -and -not $lan[0].Enabled
+    $lanAnyEnabled = @($lan | Where-Object Enabled).Count -gt 0
+    $safeCommunity = $communityNav -and $detailsNav -and $serverNav.Count -gt 0 -and $nonjoinable -and $blockedGameplay -and -not $positiveJoinStatus -and $join.Count -eq 0 -and $gameplay.Count -eq 0 -and -not $bridgeUnavailable
+    return [pscustomobject]@{
+        CommunityNav=$communityNav; DetailsNav=$detailsNav; ServerNav=($serverNav.Count -gt 0); Nonjoinable=$nonjoinable; BlockedGameplay=$blockedGameplay; PositiveJoinStatus=$positiveJoinStatus;
+        JoinPresent=($join.Count -gt 0); GameplayEnabled=($gameplay.Count -gt 0); BridgeUnavailable=$bridgeUnavailable; MissingGameStatus=$missingGameStatus;
+        LanCount=$lan.Count; LanLocked=$lanLocked; LanAnyEnabled=$lanAnyEnabled; SafeCommunity=$safeCommunity; Success=($safeCommunity -and $missingGameStatus -and $lanLocked -and -not $lanAnyEnabled)
+    }
+}
 if ($env:RUNNER_ENVIRONMENT -ne 'github-hosted' -or $env:GITHUB_ACTIONS -ne 'true') {
     throw 'This smoke test is restricted to ephemeral hosted CI, not a personal desktop.'
 }
+if ($env:LL_COMMUNITY_ORIGIN -cne 'disabled') { throw 'Refusing any real Community directory in native window smoke' }
 if (-not [Environment]::UserInteractive -or (Get-Process -Id $PID).SessionId -eq 0) {
     throw 'No interactive desktop session available; native window smoke unverified.'
 }
@@ -30,8 +59,6 @@ $proc = $null
 $success = $false
 $diagnosed = $false
 $lastState = ''
-$witnessCommunity = $false
-$witnessWindow = [IntPtr]::Zero
 try {
     $proc = Start-Process -FilePath $exe -WorkingDirectory $root -PassThru
     $timer = [Diagnostics.Stopwatch]::StartNew()
@@ -50,49 +77,50 @@ try {
                 Start-Sleep -Seconds 1
                 continue
             }
-            if ($witnessWindow -ne $proc.MainWindowHandle) {
-                $witnessWindow = $proc.MainWindowHandle
-                $witnessCommunity = $false
-            }
             $doc = $window.FindFirst([Windows.Automation.TreeScope]::Descendants,
                 [Windows.Automation.PropertyCondition]::new([Windows.Automation.AutomationElement]::ControlTypeProperty,$docType))
             if ($null -eq $doc) { Start-Sleep -Seconds 1; continue }
             $buttons = $doc.FindAll([Windows.Automation.TreeScope]::Descendants,
                 [Windows.Automation.PropertyCondition]::new([Windows.Automation.AutomationElement]::ControlTypeProperty,$buttonType))
-            $communityLocked = $false
-            $lanLocked = $false
-            $serverNavigation = $false
-            $lanPresent = $false
-            $lanOffscreen = $false
-            $lanEnabled = $false
-            $bridgeUnavailable = $false
+            $controls = @()
             $lanActual = $null
             foreach ($button in $buttons) {
                 $v = $button.Current
                 $name = ($v.Name -replace '\s+',' ').Trim()
-                if ($name -in @('HRÁT / PŘIPOJIT LAN','PLAY / JOIN LAN')) {
-                    $lanPresent = $true
-                    $lanOffscreen = $v.IsOffscreen
-                    $lanEnabled = $v.IsEnabled
-                    $lanActual = $button
-                    # A disabled accessible control can be initially below the
-                    # viewport. Scroll the actual control, never invoke it.
-                    if (-not $RequireInitiallyVisibleLan -and $v.IsOffscreen -and $communityLocked -and $serverNavigation -and -not $v.IsEnabled) {
-                        $pattern = $null
-                        if ($button.TryGetCurrentPattern([Windows.Automation.ScrollItemPattern]::Pattern,[ref]$pattern)) {
-                            $pattern.ScrollIntoView()
-                            Write-Host 'Native UIA scrolled disabled missing-game LAN control into view'
-                        }
-                    }
+                $visible = -not ($v.IsOffscreen -or $v.BoundingRectangle.IsEmpty -or $v.BoundingRectangle.Width -le 0 -or $v.BoundingRectangle.Height -le 0)
+                # Record only fixed allowlisted names; no arbitrary UI or account text.
+                if ($name -in @('COMMUNITY BETA','Account & details','Účet a detaily','Servery','Servers','KOMUNITA UZAMČENA','COMMUNITY LOCKED','SPUŠTĚNÍ UZAMČENO','LAUNCH LOCKED',
+                        'HRÁT / PŘIPOJIT LAN','PLAY / JOIN LAN','JOIN COMMUNITY BETA','PŘIPOJIT COMMUNITY BETA','Gameplay not available yet','Hraní zatím nedostupné')) {
+                    $controls += [pscustomobject]@{Kind='Button';Name=$name;Enabled=$v.IsEnabled;Visible=$visible}
                 }
-                if ($name -in @('SPUŠTĚNÍ UZAMČENO','LAUNCH LOCKED')) { $bridgeUnavailable = $true }
-                # Require actual non-offscreen accessible widget bounds; never print arbitrary accessible text.
-                if ($v.IsOffscreen -or $v.BoundingRectangle.IsEmpty -or $v.BoundingRectangle.Width -le 0 -or $v.BoundingRectangle.Height -le 0) { continue }
-                if ($name -in @('KOMUNITA UZAMČENA','COMMUNITY LOCKED') -and -not $v.IsEnabled) { $communityLocked = $true }
-                if ($name -in @('HRÁT / PŘIPOJIT LAN','PLAY / JOIN LAN') -and -not $v.IsEnabled) { $lanLocked = $true }
-                if ($name -in @('Servery','Servers') -and $v.IsEnabled) { $serverNavigation = $true }
+                if ($name -in @('HRÁT / PŘIPOJIT LAN','PLAY / JOIN LAN')) { $lanActual = $button }
             }
-            $state = "Native window and WebView document observed; communityLocked=$communityLocked missingGameLanGate=$lanLocked serverNav=$serverNavigation lanPresent=$lanPresent lanOffscreen=$lanOffscreen lanEnabled=$lanEnabled bridgeUnavailable=$bridgeUnavailable"
+            # Directory is unavailable deliberately in hosted CI. Require both the
+            # fixed nonjoinable status and explicit unavailable-gameplay message,
+            # as well as the visible enabled navigation/detail pair. No join or
+            # gameplay button can be enabled, including offscreen controls.
+            foreach ($label in @('NOT JOINABLE','NEPŘIPOJITELNÝ','JOIN UNKNOWN','PŘIPOJENÍ NEZNÁMÉ','JOINABLE','PŘIPOJITELNÝ',
+                    'Community gameplay is not available in this client.','Komunitní hraní zatím není v tomto klientu dostupné.',
+                    'Nejprve vyber složku GTA IV.','Choose your GTA IV folder first.')) {
+                $elements = $doc.FindAll([Windows.Automation.TreeScope]::Descendants,
+                    [Windows.Automation.PropertyCondition]::new([Windows.Automation.AutomationElement]::NameProperty,$label))
+                foreach ($element in $elements) {
+                    $v = $element.Current
+                    $visible = -not ($v.IsOffscreen -or $v.BoundingRectangle.IsEmpty -or $v.BoundingRectangle.Width -le 0 -or $v.BoundingRectangle.Height -le 0)
+                    $controls += [pscustomobject]@{Kind='Status';Name=$label;Enabled=$v.IsEnabled;Visible=$visible}
+                }
+            }
+            $evidence = Get-LibertyLinkInitialSurfaceEvidence -Controls $controls
+            # A disabled accessible LAN control can be below the viewport. Only
+            # retain the old optional scrolling path; never invoke any control.
+            if (-not $RequireInitiallyVisibleLan -and $evidence.SafeCommunity -and $evidence.LanCount -eq 1 -and -not $evidence.LanAnyEnabled -and -not $evidence.LanLocked -and $null -ne $lanActual -and $lanActual.Current.IsOffscreen) {
+                $pattern = $null
+                if ($lanActual.TryGetCurrentPattern([Windows.Automation.ScrollItemPattern]::Pattern,[ref]$pattern)) {
+                    $pattern.ScrollIntoView()
+                    Write-Host 'Native UIA scrolled disabled missing-game LAN control into view'
+                }
+            }
+            $state = "Native PID-owned WebView document observed; communityNav=$($evidence.CommunityNav) detailsNav=$($evidence.DetailsNav) serverNav=$($evidence.ServerNav) nonjoinable=$($evidence.Nonjoinable) blockedGameplay=$($evidence.BlockedGameplay) positiveJoin=$($evidence.PositiveJoinStatus) joinPresent=$($evidence.JoinPresent) gameplayEnabled=$($evidence.GameplayEnabled) missingGameStatus=$($evidence.MissingGameStatus) lanCount=$($evidence.LanCount) missingGameLanGate=$($evidence.LanLocked) lanEnabled=$($evidence.LanAnyEnabled) bridgeUnavailable=$($evidence.BridgeUnavailable)"
             if ($state -ne $lastState) {
                 Write-Host $state
                 $lastState = $state
@@ -109,8 +137,8 @@ try {
                     }
                 }
             }
-            if ($communityLocked) { $witnessCommunity = $true }
-            if ($witnessCommunity -and $lanLocked -and $serverNavigation -and -not $bridgeUnavailable) { $success = $true; break }
+            # All evidence must come from this same current document snapshot.
+            if ($evidence.Success) { $success = $true; break }
         } catch [Windows.Automation.ElementNotAvailableException] {
             # WebView2 accessibility tree can be replaced during React startup.
         }
@@ -130,4 +158,4 @@ try {
 }
 if (-not $success) { throw 'Native launcher smoke failed' }
 Write-Host ('Verified source: ' + $SourceSHA + '; initially visible LAN required: ' + $RequireInitiallyVisibleLan.IsPresent)
-Write-Host 'NATIVE_DASHBOARD_UIA_PASS: actual PID-owned LibertyLink HWND, WebView2 document, three visible controls, Community and missing-game LAN disabled, dashboard reaped. No gameplay or screenshot verification.'
+Write-Host 'NATIVE_DASHBOARD_UIA_PASS: actual PID-owned LibertyLink HWND, current WebView2 document, Community beta navigation/details and server navigation visible, directory nonjoinable and gameplay unavailable, no Community join/enabled gameplay control, missing-game LAN disabled, dashboard reaped. No UI activation, gameplay or screenshot verification.'
