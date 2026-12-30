@@ -106,7 +106,7 @@
     controls();
     if (session&&!value) {accountVerified=false;setStatus(accountStatus,lang('Directory verification is pending; this account has not been rechecked.','Ověřování služby probíhá; tento účet ještě nebyl znovu ověřen.'));}
     if (!session&&!authBusy&&!logoutBusy) {
-      if (!value) setStatus(accountStatus,lang('Public accounts unavailable. Hosting setup is pending.','Veřejné účty nejsou dostupné. Čeká se na hosting.'));
+      if (!value) setStatus(accountStatus,origin?lang('Account service could not be verified. Refresh to try again.','Službu účtů se nepodařilo ověřit. Zkus obnovit seznam.'):lang('Website account access is not configured. In a compatible desktop client, open Servers → LibertyLink Community → Account and details.','Přístup k účtům na webu není nakonfigurovaný. V kompatibilním desktopovém klientu otevři Servery → LibertyLink Community → Účet a detaily.'));
       else if (!registrationOpen) setStatus(accountStatus,lang('Registration is closed. Existing accounts can sign in.','Registrace je uzavřena. Stávající účty se mohou přihlásit.'));
       else setStatus(accountStatus,lang('Register or sign in to your account.','Zaregistruj se nebo se přihlas.'));
     }
@@ -116,7 +116,7 @@
     results.replaceChildren();accountVerified=false;setReady(false);
     if (!origin) {
       results.append(row({name:'LibertyLink Community',description:lang('Official community project; gameplay not yet verified','Oficiální komunitní projekt; hra zatím nebyla ověřena')}));
-      setStatus(serverStatus,lang('No public LibertyLink servers are confirmed online.','Žádný veřejný LibertyLink server není potvrzen online.'));
+      setStatus(serverStatus,lang('Website directory is not configured; no live gameplay status is verified.','Webový seznam není nakonfigurovaný; živý stav hraní není ověřený.'));
       return;
     }
     setStatus(serverStatus,lang('Checking the configured directory…','Ověřuji nakonfigurovaný seznam…'));
