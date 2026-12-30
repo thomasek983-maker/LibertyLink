@@ -2677,6 +2677,12 @@ void llmp_native_tick() {
     [&](uint32_t){guest_car_continuity.defer_task(now);},
     [&](uint32_t){}};
   if(!guest_native_ready())guest_car.withdraw_native(client,guest_car_native,now);
+  // The return offer is frame-local and one-shot. Do not bind the new ID
+  // until placement and final native readback succeed. On failure the
+  // original detached record stays protected by the ledger; readmit retires
+  // the failed new visual via abandoned/ACK false, without touching raw cars.
+  struct PendingGuestCarReturn {uint32_t handle;HostCarReturnBinding binding;EntityPoolLayout pool;Clock::time_point frame;};
+  std::optional<PendingGuestCarReturn> pending_guest_car_return;
   struct : decltype(guest_car_native) {
     std::function<bool(uint32_t,uint64_t,uint32_t)> return_identity;
     std::function<bool(uint32_t,uint64_t,uint64_t,uint32_t,const HostCarReturnBinding&)> return_rebind;
@@ -2684,22 +2690,31 @@ void llmp_native_tick() {
   } guest_car_v3{guest_car_native,
     [&](uint32_t h,uint64_t old_id,uint32_t model){return guest_claim_identity(h,old_id,model);},
     [&](uint32_t h,uint64_t old_id,uint64_t new_id,uint32_t model,const HostCarReturnBinding& binding){
+      pending_guest_car_return.reset();
       const auto cut=guest_vehicle_cut();
-      if(old_id!=binding.old_id||new_id!=binding.new_id||model!=binding.model||!guest_native_ready()||!client.host_car_return_record(binding,Clock::now())||
+      if(!new_id||new_id==old_id||old_id!=binding.old_id||new_id!=binding.new_id||model!=binding.model||!guest_native_ready()||!client.host_car_return_record(binding,Clock::now())||
          !guest_vehicle_allocations.peek_id(h,old_id,model,cut,now)||!guest_claim_free(h,old_id,model,false)||!guest_vehicle_unchanged(cut)||guest_vehicle_allocations.blocked(new_id,h)||
          !client.host_car_return_record(binding,Clock::now())||!guest_native_ready()||!guest_vehicle_unchanged(cut))return false;
-      const bool rebound=guest_vehicle_allocations.rebind_id(h,old_id,new_id,model,cut,now);
-      if(rebound&&canonical_enabled)canonical_identity.note_return(h,EntityPoolReader::identity(cut),binding);return rebound;
+      pending_guest_car_return=PendingGuestCarReturn{h,binding,EntityPoolReader::identity(cut),now};
+      return true;
     },
     [&](uint32_t h,uint32_t model,Pose target,const HostCarReturnBinding& binding){
+      const auto pending=pending_guest_car_return;
+      pending_guest_car_return.reset();
+      if(!pending||pending->handle!=h||pending->frame!=now||model!=binding.model||!same_car_return(pending->binding,binding)||pending->binding.cut!=binding.cut||pending->binding.state!=binding.state)return false;
       const auto record_matches=[&](){const auto current=client.host_car_return_record(binding,Clock::now());
         return current&&current->id==binding.new_id&&current->model==model&&current->x==target.x&&current->y==target.y&&current->z==target.z&&current->heading==target.h;};
-      // In-flight checks are pure. A failed placement (including the final
-      // readback/cut) never refreshes this binding merely for attempting work.
-      const auto safe=[&](bool refresh=false){const auto cut=guest_vehicle_cut();
-        if(!record_matches()||!guest_vehicle_allocations.peek_id(h,binding.new_id,model,cut,now)||!guest_native_ready()||n::IsCharInAnyCar(me)||
-           !guest_claim_free(h,binding.new_id,model,false)||!record_matches()||!guest_native_ready()||!guest_vehicle_unchanged(cut))return false;
-        return !refresh||guest_vehicle_allocations.refresh_id(h,binding.new_id,model,cut,now);};
+      // In-flight checks stay on the original exact ID and never renew it.
+      // No new ID or canonical return entry exists on a failed placement,
+      // including a partial native write or a failed final readback/cut.
+      const auto safe=[&](bool commit=false){const auto cut=guest_vehicle_cut();
+        if(EntityPoolReader::identity(cut)!=pending->pool||!record_matches()||!guest_vehicle_allocations.peek_id(h,binding.old_id,model,cut,now)||!guest_native_ready()||n::IsCharInAnyCar(me)||
+           !guest_claim_free(h,binding.old_id,model,false)||guest_vehicle_allocations.blocked(binding.new_id,h)||!record_matches()||!guest_native_ready()||!guest_vehicle_unchanged(cut))return false;
+        if(!commit)return true;
+        if(!guest_vehicle_allocations.rebind_id(h,binding.old_id,binding.new_id,model,cut,now))return false;
+        if(canonical_enabled){canonical_identity.note_return(h,EntityPoolReader::identity(cut),binding);}
+        return true;
+      };
       if(!safe())return false;
       n::SetCarCoordinatesNoOffset(h,{target.x,target.y,target.z});if(!safe())return false;
       n::invoke(0x75E40528,h,target.h);if(!safe())return false;
