@@ -77,7 +77,13 @@ for path in ('game-adapters/liberty-pro-max/llmp_native_frame.inc','game-client/
     with tempfile.TemporaryDirectory() as name:
         cpp=Path(name)/'actual.cpp';exe=cpp.with_suffix('.exe')
         cpp.write_text(common+prefix+callbacks+cleanup+tail.replace('\n}', '\n'+extra+'}', 1))
-        subprocess.run([os.environ.get('CXX','c++'),'-std=c++20','-Wall','-Wextra','-Werror','-Wno-unused-variable',
-                        '-isystem',str(ROOT/'game-adapters/liberty-pro-max'),str(cpp),'-o',str(exe)],check=True)
+        compiler=os.environ.get('CXX','c++')
+        inc=ROOT/'game-adapters/liberty-pro-max'
+        if Path(compiler).stem.lower()=='cl':
+            subprocess.run([compiler,'/nologo','/std:c++20','/EHsc','/DNOMINMAX','/DWIN32_LEAN_AND_MEAN',
+                            '/I'+str(inc),'/Fe:'+str(exe),'/Fo:'+str(cpp.with_suffix('.obj')),str(cpp),'ws2_32.lib'],check=True,cwd=name)
+        else:
+            subprocess.run([compiler,'-std=c++20','-Wall','-Wextra','-Werror','-Wno-unused-variable',
+                            '-isystem',str(inc),str(cpp),'-o',str(exe)],check=True)
         subprocess.run([str(exe)],check=True)
     print(path+': actual release/reattach/enter occupancy rechecks and cleanup exclusion PASS')

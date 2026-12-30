@@ -2652,8 +2652,17 @@ void llmp_native_tick() {
   const auto guest_native_ready=[&](){return guest_frame_ready&&guest_scene_ready();};
   // LLV3 uses the already claimed network ID, never a fresh raw-handle lookup
   // as proof. A different ID at the same handle is left entirely untouched.
-  const auto guest_claim_identity=[&](uint32_t h,uint64_t id,uint32_t model){const auto cut=guest_vehicle_cut();return guest_native_ready()&&parked_vehicle_raw_identity(h,model)&&guest_vehicle_unchanged(cut)&&guest_vehicle_allocations.matches_id(h,id,model,cut,now)&&guest_vehicle_unchanged(cut);};
-  const auto guest_claim_free=[&](uint32_t h,uint64_t id,uint32_t model){return guest_claim_identity(h,id,model)&&n::handler(0x71184DA3u)&&n::handler(0x21CC647Fu)&&h!=uint32_t(local_car)&&!(n::IsCharInAnyCar(me)&&uint32_t(n::StoreCarCharIsInNoSave(me))==h)&&parked_vehicle_occupancy(h)==AmbientVehicleOccupancy::Empty&&guest_claim_identity(h,id,model);};
+  const auto guest_claim_identity=[&](uint32_t h,uint64_t id,uint32_t model,bool refresh=true){
+    const auto cut=guest_vehicle_cut();
+    if(!guest_vehicle_allocations.peek_id(h,id,model,cut,now)||!guest_native_ready()||!parked_vehicle_raw_identity(h,model)||!guest_native_ready()||!guest_vehicle_unchanged(cut))return false;
+    return !refresh||guest_vehicle_allocations.refresh_id(h,id,model,cut,now);
+  };
+  const auto guest_claim_free=[&](uint32_t h,uint64_t id,uint32_t model,bool refresh=true){
+    const auto cut=guest_vehicle_cut();
+    if(!guest_vehicle_allocations.peek_id(h,id,model,cut,now)||!guest_claim_identity(h,id,model,false)||!n::handler(0x71184DA3u)||!n::handler(0x21CC647Fu)||h==uint32_t(local_car)||
+       (n::IsCharInAnyCar(me)&&uint32_t(n::StoreCarCharIsInNoSave(me))==h)||parked_vehicle_occupancy(h)!=AmbientVehicleOccupancy::Empty||!guest_claim_identity(h,id,model,false)||!guest_vehicle_unchanged(cut))return false;
+    return !refresh||guest_vehicle_allocations.refresh_id(h,id,model,cut,now);
+  };
   const auto guest_borrowed_empty=[&](uint32_t h){const auto& e=guest_car.original_record();return guest_native_ready()&&(guest_car.return_selected()?guest_claim_free(h,e.id,e.model):borrowed_car_empty(h));};
   struct {std::function<bool(uint32_t,uint32_t)> identity,free;std::function<Pose(uint32_t)> position;std::function<void(uint32_t)> open,close,enter,forget,abandon,abandon_enter,abandon_unproven;} guest_car_native{
     [&](uint32_t h,uint32_t model){return guest_native_ready()&&(guest_car.return_selected()?guest_claim_identity(h,guest_car.original_record().id,model):parked_vehicle_identity(h,model));},
@@ -2674,16 +2683,30 @@ void llmp_native_tick() {
     std::function<bool(uint32_t,uint32_t,Pose,const HostCarReturnBinding&)> return_place;
   } guest_car_v3{guest_car_native,
     [&](uint32_t h,uint64_t old_id,uint32_t model){return guest_claim_identity(h,old_id,model);},
-    [&](uint32_t h,uint64_t old_id,uint64_t new_id,uint32_t model,const HostCarReturnBinding& binding){const auto cut=guest_vehicle_cut();if(old_id!=binding.old_id||new_id!=binding.new_id||model!=binding.model||!guest_native_ready()||!client.host_car_return_record(binding,Clock::now())||!guest_vehicle_allocations.matches_id(h,old_id,model,cut,now)||!guest_claim_free(h,old_id,model)||!guest_vehicle_unchanged(cut)||guest_vehicle_allocations.blocked(new_id,h)||!client.host_car_return_record(binding,Clock::now())||!guest_native_ready()||!guest_vehicle_unchanged(cut))return false;const bool rebound=guest_vehicle_allocations.rebind(h,new_id,model,cut,now);if(rebound&&canonical_enabled)canonical_identity.note_return(h,EntityPoolReader::identity(cut),binding);return rebound;},
+    [&](uint32_t h,uint64_t old_id,uint64_t new_id,uint32_t model,const HostCarReturnBinding& binding){
+      const auto cut=guest_vehicle_cut();
+      if(old_id!=binding.old_id||new_id!=binding.new_id||model!=binding.model||!guest_native_ready()||!client.host_car_return_record(binding,Clock::now())||
+         !guest_vehicle_allocations.peek_id(h,old_id,model,cut,now)||!guest_claim_free(h,old_id,model,false)||!guest_vehicle_unchanged(cut)||guest_vehicle_allocations.blocked(new_id,h)||
+         !client.host_car_return_record(binding,Clock::now())||!guest_native_ready()||!guest_vehicle_unchanged(cut))return false;
+      const bool rebound=guest_vehicle_allocations.rebind_id(h,old_id,new_id,model,cut,now);
+      if(rebound&&canonical_enabled)canonical_identity.note_return(h,EntityPoolReader::identity(cut),binding);return rebound;
+    },
     [&](uint32_t h,uint32_t model,Pose target,const HostCarReturnBinding& binding){
-      const auto safe=[&](){const auto current=client.host_car_return_record(binding,Clock::now());const auto cut=guest_vehicle_cut();return current&&guest_vehicle_allocations.matches_id(h,binding.new_id,model,cut,now)&&guest_vehicle_unchanged(cut)&&current->id==binding.new_id&&current->model==model&&current->x==target.x&&current->y==target.y&&current->z==target.z&&current->heading==target.h&&guest_native_ready()&&!n::IsCharInAnyCar(me)&&guest_claim_free(h,binding.new_id,model);};
+      const auto record_matches=[&](){const auto current=client.host_car_return_record(binding,Clock::now());
+        return current&&current->id==binding.new_id&&current->model==model&&current->x==target.x&&current->y==target.y&&current->z==target.z&&current->heading==target.h;};
+      // In-flight checks are pure. A failed placement (including the final
+      // readback/cut) never refreshes this binding merely for attempting work.
+      const auto safe=[&](bool refresh=false){const auto cut=guest_vehicle_cut();
+        if(!record_matches()||!guest_vehicle_allocations.peek_id(h,binding.new_id,model,cut,now)||!guest_native_ready()||n::IsCharInAnyCar(me)||
+           !guest_claim_free(h,binding.new_id,model,false)||!record_matches()||!guest_native_ready()||!guest_vehicle_unchanged(cut))return false;
+        return !refresh||guest_vehicle_allocations.refresh_id(h,binding.new_id,model,cut,now);};
       if(!safe())return false;
       n::SetCarCoordinatesNoOffset(h,{target.x,target.y,target.z});if(!safe())return false;
       n::invoke(0x75E40528,h,target.h);if(!safe())return false;
       n::FreezeCarPosition(h,true);if(!safe())return false;
       n::SetCarCollision(h,false);if(!safe())return false;
       n::SetCarCanBeDamaged(h,false);
-      return safe()&&AmbientVehicleWitness::allocation_matches(target,parked_vehicle_position(h))&&safe();
+      return safe()&&AmbientVehicleWitness::allocation_matches(target,parked_vehicle_position(h))&&safe(true);
     }};
   const auto canonical_vehicle_empty=[&](uint32_t h){const auto count=raw_seats(n::Vehicle(h));if(count>8)return false;for(uint8_t seat=0;seat<=count;++seat){const auto who=traffic_seat_read(h,seat);if(!who||*who)return false;}return raw_seats(n::Vehicle(h))==count;};
   // Existing mirror handle becomes the new projection, directly adapted MIT

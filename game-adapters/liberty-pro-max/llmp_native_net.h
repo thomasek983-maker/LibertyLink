@@ -1553,6 +1553,19 @@ public:
   if(e.lost||!model||model!=e.model||!cut.complete()||e.pool!=EntityPoolReader::identity(cut)||!cut.contains(h)||e.verified==Clock::time_point{}||now<e.verified||now-e.verified>continuity){e.lost=true;return false;}
   e.verified=now;return true;
  }
+ // Read-only exact claim check: even a failed observation must not renew or
+ // mark lost another allocation. Commit only after native scene/cut checks.
+ bool peek_id(uint32_t h,uint64_t id,uint32_t model,const EntityPoolCut& cut,Clock::time_point now)const{
+  const auto it=entries_.find(h);if(!id||it==entries_.end())return false;const auto& e=it->second;
+  return e.id==id&&!e.lost&&model&&model==e.model&&cut.complete()&&e.pool==EntityPoolReader::identity(cut)&&cut.contains(h)&&e.verified!=Clock::time_point{}&&now>=e.verified&&now-e.verified<=continuity;
+ }
+ bool refresh_id(uint32_t h,uint64_t id,uint32_t model,const EntityPoolCut& cut,Clock::time_point now){
+  if(!peek_id(h,id,model,cut,now))return false;entries_.at(h).verified=now;return true;
+ }
+ bool rebind_id(uint32_t h,uint64_t old_id,uint64_t new_id,uint32_t model,const EntityPoolCut& cut,Clock::time_point now){
+  if(!new_id||new_id==old_id||blocked(new_id,h)||!peek_id(h,old_id,model,cut,now))return false;
+  auto& e=entries_.at(h);e.id=new_id;e.verified=now;return true;
+ }
  bool matches_id(uint32_t h,uint64_t id,uint32_t model,const EntityPoolCut& cut,Clock::time_point now){const auto it=entries_.find(h);return id&&it!=entries_.end()&&it->second.id==id&&verify(h,model,cut,now);}
  bool rebind(uint32_t h,uint64_t id,uint32_t model,const EntityPoolCut& cut,Clock::time_point now){
   if(!id||blocked(id,h)||!verify(h,model,cut,now))return false;entries_.at(h).id=id;return true;
