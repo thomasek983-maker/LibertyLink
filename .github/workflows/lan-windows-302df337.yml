@@ -1,0 +1,479 @@
+# PRIVATE PROPOSAL - NOT APPROVED OR PUBLISHED.
+# Atomic initial validation branch only; source commit directly on frozen base, workflow commit directly on source.
+# One hosted default native build, synthetic QA fixture compiles only; no binary upload or game.
+name: LibertyLink Windows exact 302df337 narrow native (no game)
+on:
+  push:
+    branches:
+      - validation/lan-windows-302df337
+permissions:
+  contents: read
+env:
+  SOURCE_BASE: 76d6a761716e1441886900239ea25694f8d8f0a7
+  SOURCE_BASE_TREE: d0cf1ecdb8ae169cfbe4e45f055e5fb459b70111
+  SOURCE_PATCH_BYTES: '95702'
+  SOURCE_TREE: 302df33752cd61547e6de79e119a60b0f630ac1a
+  SOURCE_PATCH_SHA256: 2253e629acb444bb8b783befcb1c90f7963b9f67f0ec3f391d8bb79bc9d99a9f
+  LL_COMMUNITY_ORIGIN: disabled
+concurrency:
+  group: liberty-windows-302df337
+  cancel-in-progress: false
+jobs:
+  exact-windows-only:
+    if: github.repository == 'thomasek983-maker/LibertyLink' && github.event_name == 'push' && github.ref == 'refs/heads/validation/lan-windows-302df337' && github.actor == 'mrtnvltrs' && github.triggering_actor == 'mrtnvltrs' && github.event.repository.private == false && github.event.created == true && github.event.before == '0000000000000000000000000000000000000000' && github.event.deleted == false && github.event.forced == false && github.run_attempt == '1'
+    runs-on: windows-2025
+    timeout-minutes: 50
+    env:
+      PYTHONUTF8: '1'
+      PYTHONDONTWRITEBYTECODE: '1'
+    steps:
+      - name: Require ephemeral GitHub-hosted Windows
+        shell: pwsh
+        run: |
+          if ($env:RUNNER_ENVIRONMENT -ne 'github-hosted' -or $env:RUNNER_OS -ne 'Windows') { throw 'Refusing non-ephemeral runner' }
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
+          ref: ${{ github.sha }}
+          fetch-depth: 3
+      - name: Require exact candidate and workflow-only parent chain
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          if ($env:RUNNER_ENVIRONMENT -ne 'github-hosted' -or $env:RUNNER_OS -ne 'Windows' -or $env:RUNNER_ARCH -ne 'X64') { throw 'Refusing other runner' }
+          python -X utf8 -c "import sys; assert sys.version_info >= (3, 10), sys.version"
+          if ($LASTEXITCODE -ne 0) { throw 'Expected hosted Python 3.10+' }
+          if ((git rev-parse HEAD).Trim() -ne $env:GITHUB_SHA) { throw 'Wrong workflow commit' }
+          $row = (git rev-list --parents -n 1 HEAD).Trim().Split(' ')
+          if ($row.Count -ne 2) { throw 'Workflow commit must have exactly one parent' }
+          $source = $row[1]
+          if ($source -cnotmatch '^[0-9a-f]{40}$') { throw 'Invalid source commit identifier' }
+          $sr = (git rev-list --parents -n 1 $source).Trim().Split(' ')
+          if ($sr.Count -ne 2 -or $sr[1] -ne $env:SOURCE_BASE) { throw 'Candidate parent is not frozen base' }
+          if ((git rev-parse "${source}^{tree}").Trim() -ne $env:SOURCE_TREE) { throw 'Candidate tree mismatch' }
+          $delta = @(git diff --name-only $source HEAD)
+          if ($LASTEXITCODE -ne 0 -or $delta.Count -ne 1 -or $delta[0] -ne '.github/workflows/lan-windows-302df337.yml') { throw 'Workflow-only commit changed other paths' }
+          $added = @(git diff --name-status --no-renames $source HEAD)
+          if ($LASTEXITCODE -ne 0 -or $added.Count -ne 1 -or $added[0] -cne "A`t.github/workflows/lan-windows-302df337.yml") { throw 'Workflow must be a newly added file only' }
+          if ((git rev-parse "${env:SOURCE_BASE}^{tree}").Trim() -ne $env:SOURCE_BASE_TREE) { throw 'Frozen base tree mismatch' }
+          $actual = @(git diff --raw --no-abbrev --no-renames $env:SOURCE_BASE $source)
+          if ($LASTEXITCODE -ne 0 -or $actual.Count -ne 12) { throw 'Expected exactly 12 candidate paths' }
+          $expected = @(
+            ':100644 100644 c376ad7269d01a6a2b83c2c28d7327baf2614026 f6fa559747ba420afbb768843dbcbf386dbfcb60 M`tgame-adapters/liberty-pro-max/llmp_host_car.h'
+            ':100644 100644 4216755d0de06f68a4068250c9496b8314483907 8a90f4128b04b4eaa3a977a8750d707d44f60f2c M`tgame-adapters/liberty-pro-max/llmp_menu.h'
+            ':100644 100644 cf1672e4b2e78a18b038bd2480dbce85733f7af5 7f52e9fd54142edc9704d38374b6ab7f37218c8b M`tgame-adapters/liberty-pro-max/llmp_native_frame.inc'
+            ':100644 100644 356f2ad243c05cbe90ea5dfe7c7dbe3018b989d7 d1eca8094692aeb9e7556ceef8ecf5399f427f98 M`tgame-adapters/liberty-pro-max/llmp_native_net.h'
+            ':100644 100644 61980ea223ab9b2220727f695da24488027d6eec 1b235cec6d6b83357ec0fac3bba784fab2c4e569 M`tgame-client/native_crossplay.inc'
+            ':100644 100644 503e60cfbe26e82c7d2df0a117bef827a56d8e86 09b1bd1b8d156db787029fcb43f1719bd5361992 M`ttests/host_car_return_frame_fixture.py'
+            ':100644 100644 1e964893eecb447981d24bd03adfa8a4eae1e7af 1c8217b7708e9e70dec64f670a55c42a8acf9923 M`ttests/mac_guest_vehicle_crash_gate_fixture.py'
+            ':000000 100644 0000000000000000000000000000000000000000 87c61b849477d5f8bc85105f162d2477851a664f A`ttests/qa_entity_hooks_fixture.py'
+            ':000000 100644 0000000000000000000000000000000000000000 2d26221a1c552980f6aab4f8d10f4c8d2e6d8904 A`ttests/qa_entity_seat_evidence.h'
+            ':000000 100644 0000000000000000000000000000000000000000 c5ce1ecef4ea25a7ff997b2185c355018a655916 A`ttests/qa_entity_seat_evidence_plan.md'
+            ':000000 100644 0000000000000000000000000000000000000000 c8f7ee519f8c7687c1e9c8189315a3a400076909 A`ttests/qa_entity_seat_evidence_test.cpp'
+            ':000000 100644 0000000000000000000000000000000000000000 ed17bf4a5ea678cffd5a0d24ce2f438f09761c8b A`ttests/qa_entity_trace_budget_test.cpp'
+          ) | ForEach-Object { $_.Replace('`t', "`t") }
+          if (@(Compare-Object -ReferenceObject $expected -DifferenceObject $actual -CaseSensitive).Count -ne 0) { throw 'Candidate old/new blob, mode or path inventory mismatch' }
+          $env:LL_EXACT_CANDIDATE = $source
+          # Raw subprocess bytes, not PowerShell text redirection/CRLF.
+          python -c "import hashlib,os,subprocess,sys; b=subprocess.check_output(['git','-c','core.abbrev=40','diff','--binary','--no-ext-diff','--no-renames','--no-color','--src-prefix=a/','--dst-prefix=b/',os.environ['SOURCE_BASE'],os.environ['LL_EXACT_CANDIDATE']]); sys.exit(0 if len(b)==int(os.environ['SOURCE_PATCH_BYTES']) and hashlib.sha256(b).hexdigest()==os.environ['SOURCE_PATCH_SHA256'] else 'Exact private patch fingerprint mismatch')"
+          if ($LASTEXITCODE -ne 0) { throw 'Source patch fingerprint mismatch' }
+          $actual | Set-Content -Encoding ascii (Join-Path $env:RUNNER_TEMP 'll-302df337-source-raw.txt')
+          # Confirm the ephemeral child checkout is clean before changing filters.
+          $initialClean = @(git status --porcelain=v1 --untracked-files=no --ignore-submodules=none)
+          if ($LASTEXITCODE -ne 0) { throw 'Git status failed before checkout normalization' }
+          if ($initialClean.Count -ne 0) { $initialClean | ForEach-Object { Write-Host $_ }; throw 'Initial exact workflow checkout is dirty' }
+          $childTree = (git rev-parse 'HEAD^{tree}').Trim()
+          if ($LASTEXITCODE -ne 0 -or (git write-tree).Trim() -ne $childTree -or $LASTEXITCODE -ne 0) { throw 'Initial workflow index tree mismatch' }
+          # Audit every regular tracked raw blob; permit only a proven CRLF/LF transformation.
+          # Any other change (including binary, symlink, non-UTF8 or nonregular mode) refuses.
+          $rawBlobAudit = @'
+          import hashlib, os, pathlib, subprocess, sys
+          phase, expected_count = sys.argv[1:]
+          expected_count = int(expected_count)
+          if phase not in ('repair-eol', 'verify-only'):
+              raise SystemExit('Unknown exact tracked-byte check phase')
+          root = pathlib.Path.cwd().resolve()
+          rows = subprocess.check_output(['git', 'ls-files', '--stage', '-z']).split(b'\0')
+          repairs = []
+          count = 0
+
+          def oid(data):
+              return hashlib.sha1(b'blob ' + str(len(data)).encode('ascii') + b'\0' + data).hexdigest().encode('ascii')
+
+          for row in rows:
+              if not row:
+                  continue
+              meta, name = row.split(b'\t', 1)
+              mode, expected, stage = meta.split()
+              if mode != b'100644' or stage != b'0':
+                  raise SystemExit('Unexpected tracked index mode/stage')
+              path = root / os.fsdecode(name)
+              if path.is_symlink() or not path.is_file() or not path.resolve().is_relative_to(root):
+                  raise SystemExit('Tracked path missing or outside exact checkout')
+              raw = path.read_bytes()
+              count += 1
+              if oid(raw) == expected:
+                  continue
+              if phase == 'verify-only':
+                  raise SystemExit('Exact source raw blob mismatch after detach')
+              # Never reinterpret binary content as text, even if CRLF occurs in it.
+              if b'\0' in raw:
+                  raise SystemExit('Refusing binary tracked modification')
+              try:
+                  raw.decode('utf-8')
+              except UnicodeDecodeError:
+                  raise SystemExit('Refusing non-UTF8 tracked modification') from None
+              normalized = raw.replace(b'\r\n', b'\n')
+              if oid(normalized) == expected:
+                  exact = normalized
+              else:
+                  exact = subprocess.check_output(['git', 'cat-file', 'blob', expected.decode('ascii')])
+                  if b'\0' in exact:
+                      raise SystemExit('Refusing binary tracked modification')
+                  try:
+                      exact.decode('utf-8')
+                  except UnicodeDecodeError:
+                      raise SystemExit('Refusing non-UTF8 tracked modification') from None
+                  if oid(exact) != expected or exact.replace(b'\r\n', b'\n') != normalized:
+                      raise SystemExit('Refusing non-line-ending tracked modification')
+              repairs.append((path, raw, exact))
+          if count != expected_count:
+              raise SystemExit('Exact tracked path count mismatch')
+          # Check every input before changing any; use only the already verified index blob.
+          for path, raw, exact in repairs:
+              if path.read_bytes() != raw:
+                  raise SystemExit('Tracked file changed during exact byte check')
+              path.write_bytes(exact)
+              if path.read_bytes() != exact:
+                  raise SystemExit('Tracked byte repair verification failed')
+          print(f'Exact tracked raw blobs {phase}: {count}; line-ending-only repairs: {len(repairs)}')
+          '@
+          # Two vendored upstream trees have exact byte/SHA-256 manifests.
+          # Avoid Windows CRLF conversion even for paths without .gitattributes.
+          git config --local core.autocrlf false
+          if ($LASTEXITCODE -ne 0) { throw 'Refusing checkout line-ending conversion' }
+          git config --local core.eol lf
+          if ($LASTEXITCODE -ne 0) { throw 'Exact checkout LF setting failed' }
+          # Changing filters makes the initial CRLF workflow appear locally edited.
+          # Refresh the already-verified child index BEFORE detaching from it.
+          python -X utf8 -c $rawBlobAudit repair-eol 990
+          if ($LASTEXITCODE -ne 0) { throw 'Exact raw child blob verification/repair failed' }
+          git checkout-index --force --all
+          if ($LASTEXITCODE -ne 0) { throw 'Exact child tracked-file checkout refresh failed' }
+          python -X utf8 -c $rawBlobAudit verify-only 990
+          if ($LASTEXITCODE -ne 0) { throw 'Exact raw child blob verification after refresh failed' }
+          # Rebuild stat metadata only from the same verified HEAD tree, without writing worktree files.
+          git read-tree HEAD
+          if ($LASTEXITCODE -ne 0 -or (git write-tree).Trim() -ne $childTree -or $LASTEXITCODE -ne 0) { throw 'Refusing changed child index tree' }
+          git update-index --refresh
+          if ($LASTEXITCODE -ne 0) { throw 'Exact child index stat refresh failed' }
+          $normalizedClean = @(git status --porcelain=v1 --untracked-files=no --ignore-submodules=none)
+          if ($LASTEXITCODE -ne 0) { throw 'Git status failed after child checkout normalization' }
+          if ($normalizedClean.Count -ne 0) { $normalizedClean | ForEach-Object { Write-Host $_ }; throw 'Normalized exact workflow checkout is dirty' }
+          git checkout --detach $source
+          if ($LASTEXITCODE -ne 0) { throw 'Detached exact source checkout failed' }
+          # Child checkout and source share most blobs; refresh all tracked files
+          # under the new line-ending setting rather than relying on checkout.
+          git checkout-index --force --all
+          if ($LASTEXITCODE -ne 0) { throw 'Exact track-file checkout refresh failed' }
+          python -X utf8 -c $rawBlobAudit verify-only 989
+          if ($LASTEXITCODE -ne 0) { throw 'Exact raw source blob verification failed after detach' }
+          git read-tree HEAD
+          if ($LASTEXITCODE -ne 0 -or (git write-tree).Trim() -ne $env:SOURCE_TREE -or $LASTEXITCODE -ne 0) { throw 'Refusing changed source index tree' }
+          git update-index --refresh
+          if ($LASTEXITCODE -ne 0) { throw 'Exact source index stat refresh failed' }
+          $clean = @(git status --porcelain=v1 --untracked-files=no --ignore-submodules=none)
+          if ($LASTEXITCODE -ne 0) { throw 'Git status failed after checkout' }
+          if ($clean.Count -ne 0) { $clean | ForEach-Object { Write-Host $_ }; throw 'Detached candidate tracked worktree is dirty' }
+          if ((git rev-parse 'HEAD^{tree}').Trim() -ne $env:SOURCE_TREE) { throw 'Detached tree mismatch' }
+          $rawPath = Join-Path $env:RUNNER_TEMP 'll-302df337-raw-audit.py'
+          if (Test-Path -LiteralPath $rawPath) { throw 'Unexpected pre-existing raw audit' }
+          $rawBlobAudit | Set-Content -LiteralPath $rawPath -Encoding utf8
+          Add-Content -Path $env:GITHUB_ENV -Value "SOURCE_COMMIT=$source"
+          Add-Content -Path $env:GITHUB_ENV -Value "SOURCE_SHA=$source"
+          Write-Host "Candidate commit $source; candidate tree $env:SOURCE_TREE; workflow commit $env:GITHUB_SHA"
+      - name: Install fail-closed tracked-source check in ephemeral scratch
+        shell: pwsh
+        run: |
+          $guard = Join-Path $env:RUNNER_TEMP 'll-verify-source.ps1'
+          if (Test-Path -LiteralPath $guard) { throw 'Unexpected pre-existing tracked-source checker' }
+          @'
+          param([Parameter(Mandatory=$true)][string]$Phase)
+          $ErrorActionPreference = 'Stop'
+          $head = @(git -C $env:GITHUB_WORKSPACE rev-parse --verify HEAD)
+          if ($LASTEXITCODE -ne 0 -or $head.Count -ne 1 -or $head[0].Trim() -ne $env:SOURCE_COMMIT -or $env:SOURCE_SHA -ne $env:SOURCE_COMMIT) { throw "Exact source commit mismatch: $Phase" }
+          $tree = @(git -C $env:GITHUB_WORKSPACE rev-parse --verify 'HEAD^{tree}')
+          if ($LASTEXITCODE -ne 0 -or $tree.Count -ne 1 -or $tree[0].Trim() -ne $env:SOURCE_TREE) { throw "Exact source tree mismatch: $Phase" }
+          $tracked = @(git -C $env:GITHUB_WORKSPACE status --porcelain=v1 --untracked-files=no --ignore-submodules=none)
+          if ($LASTEXITCODE -ne 0) { throw "Tracked-source status failed: $Phase" }
+          if ($tracked.Count -ne 0) {
+            Write-Host "Tracked source paths changed: $Phase"
+            $tracked | ForEach-Object { Write-Host $_ }
+            throw "Refusing changed tracked source: $Phase"
+          }
+          Push-Location $env:GITHUB_WORKSPACE
+          try {
+            if ((git write-tree).Trim() -ne $env:SOURCE_TREE -or $LASTEXITCODE -ne 0) { throw "Exact source index mismatch: $Phase" }
+            python -X utf8 "$env:RUNNER_TEMP/ll-302df337-raw-audit.py" verify-only 989
+            if ($LASTEXITCODE -ne 0) { throw "Raw source mismatch: $Phase" }
+          } finally { Pop-Location }
+          Write-Host "Exact commit/tree and tracked source clean: $Phase"
+          '@ | Set-Content -LiteralPath $guard -Encoding utf8
+          & $guard 'initial detached checkout'
+
+      - name: Require actual VS18 and Win32 generator (no toolchain substitution)
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $vswhere = Join-Path ${env:ProgramFiles(x86)} 'Microsoft Visual Studio/Installer/vswhere.exe'
+          if (!(Test-Path -LiteralPath $vswhere -PathType Leaf)) { throw 'VS installer not present' }
+          $v = (& $vswhere -latest -products '*' -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationVersion).Trim()
+          if ($LASTEXITCODE -ne 0 -or $v -notmatch '^18\.[0-9.]+$') { throw 'The verified VS18 x86/x64 toolset is absent; stop rather than substituting' }
+          $vs = (& $vswhere -latest -products '*' -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath).Trim()
+          if ($LASTEXITCODE -ne 0 -or !(Test-Path -LiteralPath (Join-Path $vs 'VC/Auxiliary/Build/vcvars32.bat'))) { throw 'No x86 toolchain' }
+          cmake --version
+          if ($LASTEXITCODE -ne 0 -or -not ((cmake --help) -match 'Visual Studio 18 2026')) { throw 'CMake lacks VS18 generator' }
+          python --version
+          if ($LASTEXITCODE -ne 0) { throw 'Hosted Python unavailable' }
+          git --version
+          if ($LASTEXITCODE -ne 0) { throw 'Hosted Git unavailable' }
+          Add-Content -Path $env:GITHUB_ENV -Value "LL_VS_VERSION=$v"
+          Write-Host "VS: $v"
+          & "$env:RUNNER_TEMP/ll-verify-source.ps1" 'toolchain gate'
+      - name: Prepare explicit no-relay synthetic fixture runner
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $runner = Join-Path $env:RUNNER_TEMP 'll-fixtures-302df337.py'
+          if (Test-Path -LiteralPath $runner) { throw 'Unexpected previous synthetic fixture runner' }
+          @'
+          # Only named pure and exact-source fixtures; no server or game.
+          import hashlib, json, os, pathlib, re, runpy, shutil, struct, subprocess, sys
+          root = pathlib.Path(os.environ['GITHUB_WORKSPACE']).resolve()
+          temp = pathlib.Path(os.environ['RUNNER_TEMP']).resolve()
+          work = temp / 'll-302df337-fixture-work'
+          work.mkdir(exist_ok=False)
+          # Avoid external/personal project configuration. The fixture harness
+          # deliberately opts its own synthetic process into needed test flags.
+          for k in tuple(os.environ):
+              if k.startswith('LLMP_') or k.upper() in ('CL', '_CL_', 'CXXFLAGS'):
+                  os.environ.pop(k)
+          os.environ['LL_COMMUNITY_ORIGIN'] = 'disabled'
+          os.environ['CXX'] = 'cl'
+          os.environ['PYTHONDONTWRITEBYTECODE'] = '1'
+          if os.name != 'nt' or os.environ.get('VSCMD_ARG_TGT_ARCH') != 'x86' or not re.fullmatch(r'[0-9.]+',os.environ.get('VCToolsVersion','')):
+              raise SystemExit('Not actual MSVC x86 developer environment')
+          compiler = shutil.which('cl')
+          if not compiler or pathlib.Path(compiler).stem.lower() != 'cl':
+              raise SystemExit('Actual MSVC cl unavailable')
+          results = []
+          def run(name, args, markers=(), exact=None, cwd=root):
+              p = subprocess.run([str(x) for x in args], cwd=cwd,
+                                 stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+                                 check=False, timeout=240, encoding='utf-8', errors='replace')
+              print(p.stdout, end='', flush=True)
+              log = work / (name + '.txt')
+              log.write_text(p.stdout, encoding='utf-8')
+              if p.returncode or any(m not in p.stdout for m in markers) or (exact is not None and exact(p.stdout) is not True):
+                  raise SystemExit(name + ' failed, missing evidence or unexpected case count')
+              results.append({'name':name,'passed':True,'log_sha256':hashlib.sha256(log.read_bytes()).hexdigest()})
+          probe = work / 'win32-probe.cpp'
+          obj = work / 'win32-probe.obj'
+          probe.write_text('static_assert(sizeof(void*) == 4); int fixture_symbol = 1;\n', encoding='ascii')
+          run('msvc-x86-probe', [compiler,'/nologo','/std:c++20','/Bv','/c',str(probe),'/Fo:'+str(obj)], cwd=work)
+          if struct.unpack_from('<H',obj.read_bytes())[0] != 0x014c:
+              raise SystemExit('MSVC probe not x86 COFF')
+          cases = (
+              'native_frame_compile','host_car_return_wire_test',
+              'host_car_return_native_test','held_lease_receipts_test','host_world_poll_window_test',
+              'native_host_world_test','host_seat_roster_integrity_test','guest_population_test',
+              'ambient_vehicle_observation_hold_test','occupied_vehicle_priority_test',
+              'remote_vehicle_wire_test','traffic_drivers_test','traffic_passengers_test',
+              'moving_scene_seat_placement_test',
+          )
+          # Use the exact registered result contract, but do not call the general
+          # runner main or its mandatory Go/relay branch. Even the special
+          # discovery-only Go harness is explicitly excluded.
+          reg = runpy.run_path(str(root/'tests/run_native_regressions.py'))
+          pure = set(reg['PURE'])
+          nonpure = set(reg['NETWORK']) | set(reg['RESTART']) | set(reg['FAULT']) | {'native_named_discovery_test'}
+          if len(cases) != len(set(cases)) or not set(cases) <= pure or set(cases) & nonpure:
+              raise SystemExit('Unexpected registered fixture classification')
+          case_root = work / 'registered'
+          case_root.mkdir()
+          pure_results = []
+          for case in cases:
+              result = reg['test_fixture'](case,compiler,work/'NO-RELAY.exe',case_root)
+              if result.get('name') != case or result.get('passed') is not True:
+                  print(json.dumps(result),flush=True)
+                  raise SystemExit('Registered pure fixture failure: '+case)
+              pure_results.append(result)
+              print('PASS registered pure',case,flush=True)
+          run('pinned-world-donor', [sys.executable,'-X','utf8','-c',"from tools.upstream_world_vendor import verify_vendor; verify_vendor(); print('Pinned native donor bytes PASS')"], ('Pinned native donor bytes PASS',))
+          run('grandcoop-pin',[sys.executable,'-X','utf8','tools/grandcoop_export.py'],('GrandCoopIV pin PASS',))
+          run('grandcoop-rules',[sys.executable,'-X','utf8','tools/grandcoop_ownership_rules.py','--check'],('124 ownership rules current',))
+          run('grandcoop-quarantine',[sys.executable,'-X','utf8','tests/grandcoop_quarantine_test.py'],('strictly offline',))
+          run('return-frame',[sys.executable,'-X','utf8','tests/host_car_return_frame_fixture.py'],(
+              'game-adapters/liberty-pro-max/llmp_native_frame.inc: actual LLV3 wrong/missing binding and occupancy rechecks before every write PASS',
+              'game-client/native_crossplay.inc: actual LLV3 wrong/missing binding and occupancy rechecks before every write PASS',
+          ), exact=lambda s: s.count('staged readmit variant=') == 8)
+          run('release-frame',[sys.executable,'-X','utf8','tests/host_car_release_frame_fixture.py'],(
+              'game-adapters/liberty-pro-max/llmp_native_frame.inc: actual release/reattach/enter occupancy rechecks and cleanup exclusion PASS',
+              'game-client/native_crossplay.inc: actual release/reattach/enter occupancy rechecks and cleanup exclusion PASS',
+          ))
+          run('windows-guest-gate',[sys.executable,'-X','utf8','tests/windows_guest_car_scene_fixture.py'],('Windows LLV3 gate: 39/39 cases PASS',))
+          run('windows-passenger-target',[sys.executable,'-X','utf8','tests/windows_passenger_target_fixture.py'],('Windows exact target/frame: 22/22 passed',))
+          hooks = tuple(name+' '+mode+':' for name in ('roster','mac-frame','windows-frame','receipt','seat') for mode in ('default','QA'))
+          run('qa-source-hooks',[sys.executable,'-X','utf8','tests/qa_entity_hooks_fixture.py'],hooks,
+              exact=lambda s: sum('PASS' in l and any(l.startswith(h) for h in hooks) for l in s.splitlines()) == 10)
+          # QA-only native synthetic fixtures, no actual game or ASI loaded.
+          # The evidence and budget headers declare the opt-in locally; the
+          # whole inert frame is compiled separately with the QA macro.
+          def compile_and_run(name, source, flags, markers=()):
+              folder = work / name
+              folder.mkdir()
+              exe = folder / 'test.exe'
+              run(name+'-compile',[compiler,'/nologo','/std:c++20','/EHsc','/utf-8','/DNOMINMAX','/DWIN32_LEAN_AND_ME',
+                  '/D_WIN32_WINNT=0x0A00','/permissive-',*flags,'/I'+str(root/'game-adapters/liberty-pro-max'),
+                  '/Fe:'+str(exe),'/Fo:'+str(folder/'test.obj'),str(root/source),'ws2_32.lib'],cwd=folder)
+              run(name+'-execute',[exe],markers,cwd=folder)
+              expect = name == 'inert-frame-qa'
+              if expect and b'LLMP QA' not in exe.read_bytes():
+                  raise SystemExit('Opt-in QA diagnostic strings absent')
+          compile_and_run('qa-evidence','tests/qa_entity_seat_evidence_test.cpp',[],('QA readback/receipt separation', 'PASS'))
+          compile_and_run('qa-budget','tests/qa_entity_trace_budget_test.cpp',[],('independent quotas and 256 total cap PASS',))
+          compile_and_run('inert-frame-qa','tests/native_frame_compile.cpp',['/DLLMP_QA_ENTITY_EVIDENCE'])
+          if b'LLMP QA' in (case_root/'native_frame_compile'/'native_frame_compile.exe').read_bytes():
+              raise SystemExit('Default inert frame contains opt-in QA diagnostic strings')
+          report = {'source':os.environ['SOURCE_COMMIT'],'tree':os.environ['SOURCE_TREE'],
+                    'vs':os.environ['LL_VS_VERSION'],'vc_tools':os.environ.get('VCToolsVersion','unknown'),
+                    'target_arch':'x86','actual_gameplay_verified':False,'native_qa_asi_built':False,
+                    'registered_pure':pure_results,'source_fixtures':results,
+                    'no_relay_or_server':True,'qa_source_hook_modes':10}
+          if len(pure_results)!=14 or len(results)!=16:
+              raise SystemExit('Unexpected fixture receipt inventory')
+          (temp/'ll-302df337-fixture-receipt.json').write_text(json.dumps(report,indent=2)+'\n',encoding='utf-8')
+          print('Explicit registered pure fixtures: 14/14 PASS; actual QA source hook modes: 10/10 PASS; game not tested',flush=True)
+          '@ | Set-Content -LiteralPath $runner -Encoding utf8
+      - name: Actual MSVC x86 return, release, guest, passenger and QA fixtures
+        shell: cmd
+        timeout-minutes: 18
+        run: |
+          for /f "usebackq tokens=*" %%I in (`"%ProgramFiles(x86)%\Microsoft Visual Studio\Installer\vswhere.exe" -latest -products * -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath`) do set "VSROOT=%%I"
+          if not defined VSROOT exit /b 1
+          call "%VSROOT%\Common7\Tools\VsDevCmd.bat" -arch=x86 -host_arch=x64 || exit /b 1
+          python -X utf8 "%RUNNER_TEMP%\ll-fixtures-302df337.py" || exit /b 1
+      - name: Verify unchanged source after fixture suite
+        shell: pwsh
+        run: |
+          & "$env:RUNNER_TEMP/ll-verify-source.ps1" 'synthetic native suite'
+      - name: Build actual default Win32 ASI from pinned dependencies, no game or deploy
+        timeout-minutes: 18
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          function CheckOutPinned([string]$path,[string]$repository,[string]$sha) {
+            if (Test-Path -LiteralPath $path) { throw "Nonfresh dependency checkout: $path" }
+            New-Item -ItemType Directory -Force $path | Out-Null
+            git -C $path init -q
+            if ($LASTEXITCODE -ne 0) { throw 'git init failed' }
+            git -C $path config --local core.autocrlf false
+            if ($LASTEXITCODE -ne 0) { throw 'Pinned local LF setting failed' }
+            git -C $path config --local core.eol lf
+            if ($LASTEXITCODE -ne 0) { throw 'Pinned local LF setting failed' }
+            git -C $path remote add origin $repository
+            if ($LASTEXITCODE -ne 0) { throw 'git remote failed' }
+            git -C $path fetch --no-tags --depth 1 origin $sha
+            if ($LASTEXITCODE -ne 0) { throw 'Pinned fetch failed' }
+            git -C $path checkout --detach FETCH_HEAD
+            if ($LASTEXITCODE -ne 0 -or (git -C $path rev-parse HEAD).Trim() -ne $sha -or (git -C $path status --porcelain)) { throw 'Pinned checkout mismatch' }
+          }
+          $lock = Get-Content tools/upstream-lock.json -Raw | ConvertFrom-Json
+          if ($lock.windows.repository -cne 'https://github.com/DanOSG/iv-coop.git' -or $lock.windows.commit -cne 'c81bc1e01d70d6a92242d4b91237d253c4058317') { throw 'Unexpected Windows upstream pin' }
+          $depRoot = Join-Path $env:RUNNER_TEMP 'll-302df337-native-deps'
+          if (Test-Path -LiteralPath $depRoot) { throw 'Nonfresh dependency root' }
+          $vendor = Join-Path $depRoot 'iv-coop'
+          CheckOutPinned $vendor $lock.windows.repository $lock.windows.commit
+          CheckOutPinned (Join-Path $depRoot 'minhook') 'https://github.com/TsudaKageyu/minhook.git' '9fbd087432700d73fc571118d6a9697a36443d88'
+          CheckOutPinned (Join-Path $depRoot 'imgui') 'https://github.com/ocornut/imgui.git' '97428e8ac99e339ce05eee531cf55b77b29ea709'
+          CheckOutPinned (Join-Path $depRoot 'enet') 'https://github.com/lsalzman/enet.git' '2662c0de09e36f2a2030ccc2c528a3e4c9e8138a'
+          python -X utf8 tools/patch_engine.py $vendor
+          if ($LASTEXITCODE -ne 0) { throw 'Pinned source patch failed' }
+          $build = Join-Path $vendor 'build'
+          $noGame = Join-Path $depRoot 'NO-GAME-INSTALLED'
+          if (Test-Path -LiteralPath $noGame) { throw 'Unexpected game path' }
+          foreach ($n in @('CL','_CL_','CXXFLAGS','CFLAGS')) { Remove-Item -LiteralPath ("Env:"+$n) -ErrorAction SilentlyContinue }
+          cmake -S $vendor -B $build -G 'Visual Studio 18 2026' -A Win32 -DIVCOOP_DEPLOY=OFF "-DIVCOOP_GAME_DIR=$noGame" -DFETCHCONTENT_FULLY_DISCONNECTED=ON "-DFETCHCONTENT_SOURCE_DIR_MINHOOK=$(Join-Path $depRoot 'minhook')" "-DFETCHCONTENT_SOURCE_DIR_IMGUI=$(Join-Path $depRoot 'imgui')" "-DFETCHCONTENT_SOURCE_DIR_ENET=$(Join-Path $depRoot 'enet')"
+          if ($LASTEXITCODE -ne 0) { throw 'Native configure failed' }
+          $cache = Get-Content -LiteralPath (Join-Path $build 'CMakeCache.txt')
+          foreach ($expected in @('IVCOOP_DEPLOY:BOOL=OFF','FETCHCONTENT_FULLY_DISCONNECTED:BOOL=ON','CMAKE_GENERATOR:INTERNAL=Visual Studio 18 2026','CMAKE_GENERATOR_PLATFORM:INTERNAL=Win32')) {
+            if ($cache -cnotcontains $expected) { throw "Native configure guard missing: $expected" }
+          }
+          $projects = @(Get-ChildItem -LiteralPath $build -Filter '*.vcxproj' -File -Recurse)
+          if (@($projects | Where-Object { $_.BaseName -eq 'iv-coop' }).Count -ne 1) { throw 'Missing or ambiguous ASI CMake target project' }
+          if (@($projects | Select-String -SimpleMatch 'LLMP_QA_ENTITY_EVIDENCE').Count -ne 0) { throw 'Unexpected QA macro in actual default project' }
+          cmake --build $build --config RelWithDebInfo --target iv-coop
+          if ($LASTEXITCODE -ne 0) { throw 'Native Win32 link failed' }
+          if (Test-Path -LiteralPath $noGame) { throw 'Native build touched forbidden synthetic game path' }
+          $asi = Join-Path $build 'RelWithDebInfo/iv-coop.asi'
+          if (!(Test-Path -LiteralPath $asi -PathType Leaf)) { throw 'Native ASI missing' }
+          Add-Content -Path $env:GITHUB_ENV -Value "LL_ASI_PATH=$asi"
+          Add-Content -Path $env:GITHUB_ENV -Value "LL_NATIVE_VENDOR=$vendor"
+          & "$env:RUNNER_TEMP/ll-verify-source.ps1" 'native default MSVC ASI'
+      - name: Verify PE32 DLL headers and record validation receipt (no upload)
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $verify = Join-Path $env:RUNNER_TEMP 'll-302df337-receipt.py'
+          if (Test-Path -LiteralPath $verify) { throw 'Unexpected previous receipt verifier' }
+          @'
+          import hashlib, json, os, pathlib, struct
+          temp = pathlib.Path(os.environ['RUNNER_TEMP']).resolve()
+          asi = pathlib.Path(os.environ['LL_ASI_PATH']).resolve()
+          vendor = pathlib.Path(os.environ['LL_NATIVE_VENDOR']).resolve()
+          if asi != vendor/'build/RelWithDebInfo/iv-coop.asi' or not vendor.is_relative_to(temp) or not asi.is_file():
+              raise SystemExit('Unexpected ASI path')
+          # Read bytes only (no loading or launching executable code).
+          b = asi.read_bytes()
+          if len(b) < 64 or b[:2] != b'MZ':
+              raise SystemExit('Invalid DOS header')
+          off, = struct.unpack_from('<I', b, 0x3c)
+          if off < 64 or off+26 > len(b) or b[off:off+4] != b'PE\0\0':
+              raise SystemExit('Invalid PE header')
+          machine = struct.unpack_from('<H',b,off+4)[0]
+          opt_size = struct.unpack_from('<H',b,off+20)[0]
+          chars = struct.unpack_from('<H',b,off+22)[0]
+          magic = struct.unpack_from('<H',b,off+24)[0]
+          if machine != 0x014c or opt_size < 2 or off+24+opt_size > len(b) or magic != 0x010b or not chars&0x2000:
+              raise SystemExit('Native ASI is not an x86 PE32 DLL')
+          if b'LLMP QA player-seat' in b or b'LLMP QA receipt-sent' in b:
+              raise SystemExit('QA evidence logging found in default ASI')
+          f = temp/'ll-302df337-fixture-receipt.json'
+          fixtures = json.loads(f.read_text(encoding='utf-8'))
+          if fixtures['source'] != os.environ['SOURCE_COMMIT'] or fixtures['tree'] != os.environ['SOURCE_TREE'] or fixtures['actual_gameplay_verified'] or fixtures['native_qa_asi_built'] or len(fixtures['registered_pure']) != 14 or len(fixtures['source_fixtures']) != 16 or fixtures['qa_source_hook_modes'] != 10 or not fixtures['no_relay_or_server']:
+              raise SystemExit('Synthetic fixture receipt scope mismatch')
+          if not all(x['passed'] is True for x in fixtures['registered_pure']+fixtures['source_fixtures']):
+              raise SystemExit('Synthetic fixture receipt has nonPASS case')
+          digest = hashlib.sha256(b).hexdigest()
+          content = {'workflow_commit':os.environ['GITHUB_SHA'],'source_commit':os.environ['SOURCE_COMMIT'],
+              'source_tree':os.environ['SOURCE_TREE'],'source_raw_diff_sha256':os.environ['SOURCE_PATCH_SHA256'],
+              'visual_studio':fixtures['vs'],'vc_tools':fixtures['vc_tools'],'cmake_generator':'Visual Studio 18 2026, Win32',
+              'native_default_asi':{'bytes':len(b),'sha256':digest,'coff_machine':'0x014c','optional_magic':'0x010b','dll':True},
+              'native_qa_asi_built':False,'qa_mode_scope':'synthetic fixture compiles only',
+              'pins':{'iv-coop':'c81bc1e01d70d6a92242d4b91237d253c4058317','minhook':'9fbd087432700d73fc571118d6a9697a36443d88','imgui':'97428e8ac99e339ce05eee531cf55b77b29ea709','enet':'2662c0de09e36f2a2030ccc2c528a3e4c9e8138a'},
+              'fixture_receipt_sha256':hashlib.sha256(f.read_bytes()).hexdigest(),
+              'fixture_receipt':fixtures,'actual_gameplay_verified':False,'no_binary_upload':True}
+          # Writing to step summary is build evidence only, not a release or binary.
+          report=json.dumps(content,indent=2)
+          (temp/'ll-302df337-native-receipt.json').write_text(report+'\n',encoding='utf-8')
+          print(report,flush=True)
+          with pathlib.Path(os.environ['GITHUB_STEP_SUMMARY']).open('a', encoding='utf-8') as out:
+              out.write('## Exact source native compile/link only (no game)\n')
+              out.write('Source/tree, toolchain, synthetic fixture results and PE32 SHA-256 are in the job log.\n')
+              out.write('Default ASI SHA-256: '+digest+'\n')
+              out.write('QA integration: synthetic source fixtures only. No actual gameplay, Community, QA ASI link, binary upload or release.\n')
+          '@ | Set-Content -LiteralPath $verify -Encoding utf8
+          & "$env:RUNNER_TEMP/ll-verify-source.ps1" 'pre-receipt exact source'
+          python -X utf8 $verify
+          if ($LASTEXITCODE -ne 0) { throw 'PE32 or native receipt verification failed' }
+          & "$env:RUNNER_TEMP/ll-verify-source.ps1" 'final exact source'
