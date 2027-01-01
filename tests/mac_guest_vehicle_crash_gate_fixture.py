@@ -14,7 +14,7 @@ if anchor in text:
     gate=text[text.index(anchor):text.index('    if(parked_guest_requested)',text.index(anchor))]
     assert 'if(parked_guest_allowed)\n    if(car_natives)parked_visuals.tick' in text
     assert 'proof.guest=ambient_ped_guest&&parked_guest_allowed;' in text
-    assert 'const bool may_take=host_scene_complete&&parked_guest_allowed;' in text
+    assert 'const bool may_take=parked_guest_allowed&&(host_scene_complete||(guest_car_entry_gap&&car_return_ready()));' in text
     invoke='if(parked_guest_allowed&&car_natives)++attempts;'
 else:
     # Extract the exact shipped pre-fix tick admission argument.

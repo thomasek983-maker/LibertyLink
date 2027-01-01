@@ -103,6 +103,27 @@ public:
    return {applied?h:0,!applied};
   }else return {};
  }
+ // An already-granted LLV3 entry deliberately detaches its original parked
+ // replica before the host cut withdraws that record. Only forgive that one
+ // missing visual in the entry gate; never credit it to the scene/receipt or
+ // relax a new request, LLV1, a missing cut, another entity or seat proof.
+ template<class C> bool entering_detached_scene_gap(C& client,const GuestPopulationProof& proof,const GuestPopulation& population,Clock::time_point now)const{
+  if(state_!=State::Entering||!return_mode()||!handle_||!scoped(client,now)||
+     last_proof_==Clock::time_point{}||now<last_proof_||now-last_proof_>std::chrono::milliseconds(250)||!proof.cover)return false;
+  const auto& cut=*proof.cover;const auto& region=cut.region;
+  if(!cut.commit||region.commit!=cut.commit||region.host!=host_||region.inc!=inc_||region.epoch!=epoch_||region.flags!=host_world_all||
+     region.seen==Clock::time_point{}||now<region.seen||now-region.seen>std::chrono::seconds(1))return false;
+  const auto verdict=population.verdict(proof);
+  if(verdict.block!=MirrorBlock::NotShown||verdict.count!=1||!population.seats_complete(proof))return false;
+  const auto old=std::find_if(cut.records.begin(),cut.records.end(),[&](const WorldEntity& e){return e.id==car_.id;});
+  if(old==cut.records.end()||std::count_if(cut.records.begin(),cut.records.end(),[&](const WorldEntity& e){return e.id==car_.id;})!=1||
+     old->owner!=host_||old->kind!=WorldVehicle||old->model!=car_.model||old->flags||old->op!=WorldSpawn||!valid_world(*old))return false;
+  // Re-evaluate the exact proof without this one record, on a private copy.
+  // The actual proof, density, cleaner and network receipt stay unchanged.
+  auto entry=proof;
+  entry.cover->records.erase(entry.cover->records.begin()+(old-cut.records.begin()));
+  return population.complete(entry);
+ }
  State state()const{return state_;}
  uint32_t handle()const{return handle_;}
  // local_car: the car the player sits in now (0 on foot); driving: at its wheel.

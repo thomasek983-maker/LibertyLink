@@ -930,6 +930,158 @@ struct HostIdentityRoster{uint64_t inc=0,host=0;uint32_t epoch=0,commit=0;uint16
 };
 // Guest: the newest host cut it holds completely, with the region it covers.
 struct HostWorldCoverage{uint32_t commit=0;uint16_t flags=0;HostWorldRegion region{};std::vector<WorldEntity> records;};
+#ifdef LLMP_QA_ENTITY_EVIDENCE
+// Explicitly compiled QA only: no code or state in ordinary builds.
+namespace qa {
+struct Scope {uint64_t incarnation=0,host=0;uint32_t epoch=0,commit=0;};
+inline bool valid_scope(Scope s){return s.incarnation&&s.host&&s.epoch&&s.commit;}
+struct IdEvidence {Scope scope;size_t offered=0,verified=0;uint64_t offered_hash=0,verified_hash=0;std::array<uint64_t,4> missing{};size_t missing_count=0;};
+// Sorted IDs, explicit little-endian bytes. Non-cryptographic correlation only.
+inline uint64_t digest(const std::vector<uint64_t>& sorted){uint64_t h=14695981039346656037ull;for(uint64_t id:sorted)for(unsigned j=0;j<8;++j){h^=uint8_t(id>>(8*j));h*=1099511628211ull;}return h;}
+inline bool normalize(std::vector<uint64_t>& ids){if(ids.size()>host_world_max)return false;std::sort(ids.begin(),ids.end());return (ids.empty()||ids.front()!=0)&&std::adjacent_find(ids.begin(),ids.end())==ids.end();}
+inline std::optional<IdEvidence> summarize(Scope scope,std::vector<uint64_t> offered,std::vector<uint64_t> verified){
+ if(!valid_scope(scope)||!normalize(offered)||!normalize(verified)||!std::includes(offered.begin(),offered.end(),verified.begin(),verified.end()))return {};
+ IdEvidence e{scope,offered.size(),verified.size(),digest(offered),digest(verified)};
+ for(auto id:offered)if(!std::binary_search(verified.begin(),verified.end(),id)){if(e.missing_count<e.missing.size())e.missing[e.missing_count]=id;++e.missing_count;}
+ return e;
+}
+// Caller supplies a *current complete* coverage obtained from Client and the
+// exact vectors from verified_records(), not raw/merely allocated handles.
+// Matches guest_world_readback's predicate, intentionally NOT the ACK predicate.
+inline std::optional<IdEvidence> readback(bool membership,const std::optional<HostWorldCoverage>& c,const std::vector<WorldEntity>& peds,const std::vector<WorldEntity>& cars){
+ if(!membership||!c||c->commit!=c->region.commit||c->flags!=host_world_all||c->region.flags!=host_world_all||c->records.size()>host_world_max||peds.size()>host_world_max||cars.size()>host_world_max)return {};
+ const Scope s{c->region.inc,c->region.host,c->region.epoch,c->commit};
+ if(!valid_scope(s))return {};
+ std::vector<uint64_t> offered,verified;
+ for(const auto& r:c->records){
+  if(r.owner!=s.host||(r.kind!=WorldPed&&r.kind!=WorldVehicle))return {};
+  offered.push_back(r.id);const auto& got=r.kind==WorldPed?peds:cars;
+  if(std::any_of(got.begin(),got.end(),[&](const WorldEntity& e){return e.id==r.id&&e.owner==r.owner&&e.kind==r.kind&&e.model==r.model&&e.flags==r.flags&&e.x==r.x&&e.y==r.y&&e.z==r.z;}))verified.push_back(r.id);
+ }
+ return summarize(s,std::move(offered),std::move(verified));
+}
+inline std::string scope_line(Scope s){return " inc="+std::to_string(s.incarnation)+" host="+std::to_string(s.host)+" epoch="+std::to_string(s.epoch)+" commit="+std::to_string(s.commit);}
+// The caller names the evidence stage; no implicit equivalence of ACK IDs and readback IDs.
+enum class Stage {Readback,ReceiptSent};
+inline std::string line(Stage stage,const std::optional<IdEvidence>& e){
+ std::string out=stage==Stage::Readback?"LLMP QA readback":"LLMP QA receipt-sent";
+ if(!e)return out+" unavailable";
+ out+=scope_line(e->scope)+" offered="+std::to_string(e->offered)+" matched="+std::to_string(e->verified)+" offered_hash="+std::to_string(e->offered_hash)+" matched_hash="+std::to_string(e->verified_hash)+" missing="+std::to_string(e->missing_count)+" first_missing=";
+ for(size_t i=0;i<std::min(e->missing_count,e->missing.size());++i){if(i)out+=",";out+=std::to_string(e->missing[i]);}
+ return out+" drawing=unverified";
+}
+// Only call after successful existing send(), with exact packet snapshot/seq.
+inline std::string receipt_line(uint32_t snapshot,uint32_t ack_seq,const std::optional<IdEvidence>& evidence){
+ if(!snapshot||!ack_seq||!evidence)return "LLMP QA receipt-sent unavailable";
+ return line(Stage::ReceiptSent,evidence)+" snapshot="+std::to_string(snapshot)+" ack_seq="+std::to_string(ack_seq);
+}
+// Ambient NPC roster is LLW2, NOT a player-passenger LLN3 claim.
+inline std::string host_seat_line(Scope s,const std::optional<HostSeat>& row){
+ if(!valid_scope(s))return "LLMP QA host-seat scope-unavailable";
+ std::string out="LLMP QA host-seat roster-received (sample)"+scope_line(s);
+ if(!row||!valid_host_seat(*row))return out+" observation=unknown";
+ return out+" vehicle="+std::to_string(row->vehicle)+" serial="+std::to_string(row->serial)+" model="+std::to_string(row->model)+" seat="+std::to_string(row->seat)+" state="+std::to_string(row->state)+" native-seat=unverified";
+}
+enum class SeatEvent{ClaimSent,EchoAccepted,EchoRevoked,OnFootSent,OnFootEcho,Held,Disconnect};
+inline const char* seat_event_name(SeatEvent e){switch(e){case SeatEvent::ClaimSent:return "claim-sent";case SeatEvent::EchoAccepted:return "echo-accepted";case SeatEvent::EchoRevoked:return "echo-revoked";case SeatEvent::OnFootSent:return "on-foot-sent";case SeatEvent::OnFootEcho:return "on-foot-echo";case SeatEvent::Held:return "held";case SeatEvent::Disconnect:return "disconnect";}return "unknown";}
+// Pose contains coordinates: intentionally permit only the numeric seat tuple.
+// peer is an ephemeral gameplay identity, never an address, nickname or account.
+// Event supplied by already-executed existing branch; does not decide acceptance.
+inline bool echo_event(SeatEvent e){return e==SeatEvent::EchoAccepted||e==SeatEvent::EchoRevoked||e==SeatEvent::OnFootEcho;}
+// LLN3 seat generation is scoped by incarnation/host/epoch; LLW2 commit is
+// merely an observed world cut, and can be absent or change within that epoch.
+inline bool seat_scope_known(Scope s){return s.incarnation&&s.host&&s.epoch;}
+inline bool same_seat_scope(Scope a,Scope b){return seat_scope_known(a)&&seat_scope_known(b)&&a.incarnation==b.incarnation&&a.host==b.host&&a.epoch==b.epoch;}
+inline std::string seat_scope_line(const char* label,Scope s){const std::string k=" "+std::string(label)+"_";return k+"inc="+std::to_string(s.incarnation)+k+"host="+std::to_string(s.host)+k+"epoch="+std::to_string(s.epoch)+k+"cut="+std::to_string(s.commit);}
+inline std::string seat_tuple_line(uint64_t peer,uint32_t seq,Pose p){return " peer="+std::to_string(peer)+" pose_seq="+std::to_string(seq)+" owner="+std::to_string(p.owner)+" car_kind="+std::to_string(p.car)+" instance="+std::to_string(p.vehicle)+" seat="+std::to_string(p.seat)+" native-seat=unverified relay-reset=unverified";}
+inline std::string player_seat_line(Scope s,uint64_t peer,uint32_t seq,SeatEvent event,Pose p){
+ if(echo_event(event))return "LLMP QA player-seat event=unknown-echo reason=missing-send-witness native-seat=unverified relay-reset=unverified";
+ const bool sent=event==SeatEvent::ClaimSent||event==SeatEvent::OnFootSent;
+ std::string out="LLMP QA player-seat event="+std::string(seat_event_name(event));
+ if(!seat_scope_known(s))out+=" scope=unavailable";out+=seat_scope_line(sent?"send":"observe",s);
+ return out+seat_tuple_line(peer,seq,p);
+}
+enum class EchoClass:uint8_t {NotEcho,Current,Historical,Unknown};
+struct EchoEvidence{EchoClass state=EchoClass::Unknown;bool stale=false,scope_changed=false;std::optional<int64_t> age_ms{};};
+inline EchoEvidence classify_echo(Scope sent,Scope observed,Clock::time_point at,Clock::time_point now){
+ EchoEvidence e{};
+ if(at!=Clock::time_point{}&&now>=at){e.age_ms=std::chrono::ceil<std::chrono::milliseconds>(now-at).count();e.stale=!remote_pose_fresh(at,now);}
+ const bool known=seat_scope_known(sent)&&seat_scope_known(observed);
+ e.scope_changed=known&&!same_seat_scope(sent,observed);
+ if(!known||!e.age_ms)return e;
+ e.state=e.stale||e.scope_changed?EchoClass::Historical:EchoClass::Current;return e;
+}
+inline std::string player_echo_line(Scope sent,Scope observed,Clock::time_point at,Clock::time_point now,uint64_t peer,uint32_t seq,SeatEvent event,Pose p){
+ const auto e=classify_echo(sent,observed,at,now);const bool current=echo_event(event)&&e.state==EchoClass::Current;
+ std::string out="LLMP QA player-seat event="+std::string(current?seat_event_name(event):e.state==EchoClass::Historical?"historical-echo":"unknown-echo");
+ if(!current)out+=" kind="+std::string(seat_event_name(event));
+ out+=" evidence="+std::string(current?"current":e.state==EchoClass::Historical?"historical":"unknown");
+ if(e.stale)out+=" stale=1";if(e.scope_changed)out+=" scope-changed=1";
+ out+=seat_scope_line("send",sent)+seat_scope_line("observe",observed)+" age_ms="+(e.age_ms?std::to_string(*e.age_ms):std::string("unknown"));
+ return out+seat_tuple_line(peer,seq,p);
+}
+// Optional QA-only log budget. One process-local instance, never exported or reset
+// on reconnect. A capped run reports incomplete evidence; not a runtime gate.
+struct Budget {unsigned remaining=256;bool take(){if(!remaining)return false;--remaining;return true;}};
+
+// Local sink installed only by the explicit QA build. Never part of normal builds.
+// Independent category quotas keep roster/receipt traffic from starving player events.
+enum class Channel:size_t {Readback,Receipt,Roster,Player};
+using Sink=void(*)(const std::string&);
+struct SeatKey {
+ uint64_t incarnation=0,host=0,peer=0,owner=0;uint32_t epoch=0,kind=0,instance=0,seat=0;SeatEvent event{};
+ // A historical/unknown echo must never suppress later fresh same-seat proof.
+ uint64_t send_inc=0,send_host=0;uint32_t send_epoch=0;EchoClass echo_class=EchoClass::NotEcho;bool stale=false,scope_changed=false;
+ friend bool operator==(const SeatKey&,const SeatKey&)=default;
+};
+struct Trace {
+ std::mutex mutex;Sink sink=nullptr;std::array<unsigned,4> remaining{64,96,32,64};
+ Clock::time_point last_receipt{},last_roster{};std::optional<SeatKey> sent_key,echo_key,life_key;
+};
+inline Trace& trace(){static Trace t;return t;}
+inline void install_sink(Sink sink) noexcept {try{auto& t=trace();std::lock_guard lock(t.mutex);t.sink=sink;}catch(...) {}}
+inline Sink reserve(Channel channel,Clock::time_point now={},const SeatKey* key=nullptr,bool roster_continuation=false) noexcept {
+ try{auto& t=trace();std::lock_guard lock(t.mutex);auto& left=t.remaining[size_t(channel)];if(!t.sink||!left)return nullptr;
+  if(channel==Channel::Receipt){if(t.last_receipt!=Clock::time_point{}&&(now<t.last_receipt||now-t.last_receipt<std::chrono::seconds(1)))return nullptr;t.last_receipt=now;}
+  if(channel==Channel::Roster&&!roster_continuation){if(t.last_roster!=Clock::time_point{}&&(now<t.last_roster||now-t.last_roster<std::chrono::seconds(5)))return nullptr;t.last_roster=now;}
+  if(key){auto& prev=(key->event==SeatEvent::ClaimSent||key->event==SeatEvent::OnFootSent)?t.sent_key:(key->event==SeatEvent::Held||key->event==SeatEvent::Disconnect)?t.life_key:t.echo_key;
+   if(prev&&*prev==*key)return nullptr;prev=*key;
+   if(key->event==SeatEvent::ClaimSent)t.echo_key.reset();
+   if(key->event==SeatEvent::Held||key->event==SeatEvent::Disconnect){t.sent_key.reset();t.echo_key.reset();}
+   else t.life_key.reset();
+  }
+  --left;return t.sink;
+ }catch(...) {return nullptr;}
+}
+inline void emit_readback(bool member,const std::optional<HostWorldCoverage>& c,const std::vector<WorldEntity>& peds,const std::vector<WorldEntity>& cars) noexcept {
+ if(const auto sink=reserve(Channel::Readback)){try{sink(line(Stage::Readback,readback(member,c,peds,cars)));}catch(...) {}}
+}
+inline void emit_receipt(Scope scope,uint32_t snapshot,uint32_t ack_seq,const std::vector<uint64_t>& offered,const std::vector<uint64_t>& ids,Clock::time_point now) noexcept {
+ if(const auto sink=reserve(Channel::Receipt,now)){try{sink(receipt_line(snapshot,ack_seq,summarize(scope,offered,ids)));}catch(...) {}}
+}
+inline void emit_roster(const HostSeatRoster& r,Clock::time_point now) noexcept {
+ if(!r.complete())return;const auto first=reserve(Channel::Roster,now);if(!first)return;
+ try{const Scope s{r.inc,r.host,r.epoch,r.commit};size_t count=0;for(const auto& part:r.parts)for(const auto& row:part){if(count==4)return;
+   const auto sink=count?reserve(Channel::Roster,now,nullptr,true):first;if(!sink)return;sink(host_seat_line(s,row));++count;}
+  if(!count)first("LLMP QA host-seat roster-received empty"+scope_line(s)+" native-seat=unverified");
+ }catch(...) {}
+}
+inline bool named_claim(Pose p){return p.car&&p.owner&&p.seat&&p.vehicle;}
+inline bool foot_tuple(Pose p){return !p.car&&!p.owner&&!p.seat&&!p.vehicle;}
+inline void emit_player(Scope s,uint64_t peer,uint32_t seq,SeatEvent event,Pose p) noexcept {
+ if(echo_event(event))return; // echo requires original successful-send scope and timestamp
+ const SeatKey key{s.incarnation,s.host,peer,p.owner,s.epoch,p.car,p.vehicle,p.seat,event};
+ if(const auto sink=reserve(Channel::Player,{},&key)){try{sink(player_seat_line(s,peer,seq,event,p));}catch(...) {}}
+}
+inline void emit_echo(Scope sent,Scope observed,Clock::time_point at,Clock::time_point now,uint64_t peer,uint32_t seq,SeatEvent event,Pose p) noexcept {
+ if(!echo_event(event))return;
+ const auto e=classify_echo(sent,observed,at,now);
+ const SeatKey key{observed.incarnation,observed.host,peer,p.owner,observed.epoch,p.car,p.vehicle,p.seat,event,sent.incarnation,sent.host,sent.epoch,e.state,e.stale,e.scope_changed};
+ if(const auto sink=reserve(Channel::Player,{},&key)){try{sink(player_echo_line(sent,observed,at,now,peer,seq,event,p));}catch(...) {}}
+}
+}
+#endif
+
 // LLW2 guest receipt: what a guest holds of the host's current cut. Only the
 // host receives the relay's collected receipts; they never authorize deletion.
 inline constexpr size_t host_world_ack_size=52,host_world_binding_size=48,host_world_receipt_header=28,host_world_receipt_record=18,host_world_receipt_max=8;
@@ -962,7 +1114,7 @@ inline bool parse_host_world_binding(const uint8_t* b,size_t n,uint64_t own,Host
  out=std::move(v);return true;
 }
 // F10 is a local readback/transport diagnostic, not screen rendering proof.
-struct SharedWorldStatus {bool enabled=false,host=false,guest=false,confirmed=false,thinned=false,current_cut=false,omitted=false;const char* cut="idle";uint32_t sent_peds=0,sent_cars=0,offered=0,shown=0,drivers=0,passengers=0;Clock::time_point at{};};
+struct SharedWorldStatus {bool enabled=false,host=false,guest=false,confirmed=false,thinned=false,current_cut=false,omitted=false;const char* cut="idle";uint32_t sent_peds=0,sent_cars=0,offered=0,shown=0,drivers=0,passengers=0;Clock::time_point at{};bool previous_frame=false;};
 // Transport membership can be held while the latest region/cut is unavailable.
 // Count only exact records from current complete coverage which were read back
 // this frame. A native tick skipped for unavailable car natives supplies none.
@@ -977,6 +1129,16 @@ inline void guest_world_readback(SharedWorldStatus& w,bool membership,const std:
  }
 }
 inline SharedWorldStatus& shared_world_status(){static SharedWorldStatus s;return s;}
+// Mac menu runs before this frame's scene and readback checks. It may show
+// the previous completed frame only as historical, never as current proof.
+// Early exits expire the entire local diagnostic (no native callbacks).
+struct MacSharedWorldStatusFrame {
+ SharedWorldStatus& status;bool completed=false;
+ explicit MacSharedWorldStatusFrame(SharedWorldStatus& w):status(w){status.previous_frame=true;}
+ MacSharedWorldStatusFrame(const MacSharedWorldStatusFrame&)=delete;
+ void complete(){status.previous_frame=false;completed=true;}
+ ~MacSharedWorldStatusFrame(){if(!completed){const bool enabled=status.enabled;status={};status.enabled=enabled;}}
+};
 // LLV1: hand-over of a parked host car to one guest; see llmp_host_car.h and
 // dedicated-server/host_car_claim.go.
 inline constexpr uint8_t host_car_ask=1,host_car_give_up=2;
@@ -3502,6 +3664,9 @@ public:
 
 class Client {
  Socket fd=invalid;uint64_t own=0;
+#ifdef LLMP_QA_ENTITY_EVIDENCE
+ qa::Scope qa_scope(Clock::time_point now)const noexcept {const auto o=host_world_status(now);if(o.observation)return {o.incarnation,o.host,o.epoch,o.committed};const auto h=story(now);return {relay_incarnation_.value(),h.id,h.epoch,0};}
+#endif
  llmp_chat::Session chat_;
  llmp_social::Session social_;
 #ifdef _WIN32
@@ -3594,7 +3759,12 @@ class Client {
  struct LocalTrack {uint64_t id=0;uint8_t kind=0,missed=0;uint32_t handle=0;bool seen=false;WorldEntity last{};};
  std::unordered_map<uint64_t,LocalTrack> local_tracks;
  uint32_t local_entity_sequence=1;
- struct Sent {uint32_t seq=0;Clock::time_point at{};Pose named_ride{};};
+ struct Sent {uint32_t seq=0;Clock::time_point at{};Pose named_ride{};
+#ifdef LLMP_QA_ENTITY_EVIDENCE
+  bool qa_foot=false; // only the matching successfully sent pose, never reset authority
+  qa::Scope qa_sent_scope{}; // actual send-time observation; existing `at` is the send timestamp
+#endif
+ };
  Pose acknowledged_ride_{}; // actual named seat claim on a successfully sent packet
  static bool same_named_ride(Pose a,Pose b){return a.car&&a.owner&&a.seat&&a.vehicle&&a.car==b.car&&a.owner==b.owner&&a.seat==b.seat&&a.vehicle==b.vehicle;}
  std::array<Sent,64> history{};
@@ -4001,6 +4171,9 @@ class Client {
  const std::string& nickname()const{return nickname_;}
  std::string peer_nickname(uint64_t id,Clock::time_point now=Clock::now())const{for(const auto& p:peers)if(p.id==id)return fresh_peer_name(p,now);return {};}
  void disconnect(){
+#ifdef LLMP_QA_ENTITY_EVIDENCE
+  if(own)qa::emit_player(qa_scope(Clock::now()),own,ack_seq,qa::SeatEvent::Disconnect,acknowledged);
+#endif
   if(fd!=invalid){
    if(own&&chat_.ever_registered()){
     const auto packet=llmp_chat::make(llmp_chat::Type::Leave,own);
@@ -4216,7 +4389,12 @@ public:
   if(!++host_world_ack_seq_)++host_world_ack_seq_; // fresh per send; the relay refuses replays
   const auto b=host_world_ack(own,o.incarnation,o.host,o.epoch,host_world_ack_seq_,best->seq,bound->commit,ids,uint16_t(bound->ids.size()));if(b.empty())return false;
   if(send(fd,reinterpret_cast<const char*>(b.data()),static_cast<int>(b.size()),0)!=static_cast<int>(b.size()))return false;
-  host_world_acked_=now;return true;
+  host_world_acked_=now;
+#ifdef LLMP_QA_ENTITY_EVIDENCE
+  // Existing ACK was sent successfully; these are its exact bound snapshot IDs.
+  qa::emit_receipt({o.incarnation,o.host,o.epoch,bound->commit},best->seq,host_world_ack_seq_,bound->ids,ids,now);
+#endif
+  return true;
  }
  // Host: fresh receipts for its own current epoch, else empty.
  std::vector<HostWorldReceipt> host_world_receipts(Clock::time_point now=Clock::now())const{
@@ -4363,7 +4541,11 @@ public:
   // A queued receipt can still be fresh by its send time even when the last
   // processed ACK has expired. Inspect it before deciding the link is lost.
   if(!connected(now)&&!(holding_&&lease_receipts_.pending(own,relay_incarnation_.value(),seq,now)))return;
-  observe_mission_participation(false,now);if(!holding_){held_pose_barrier_valid_=true;held_pose_barrier_=seq;acknowledged_ride_={};acknowledged_at=seat_revoked_at={};const auto o=host_world_status(now);if(o.observation)host_identity_barrier_={o.incarnation,o.host,o.epoch,o.committed,{}};host_identity_in_={};host_identity_transfers_={};host_identity_out_.clear();}holding_=true;
+  observe_mission_participation(false,now);if(!holding_){
+#ifdef LLMP_QA_ENTITY_EVIDENCE
+   qa::emit_player(qa_scope(now),own,ack_seq,qa::SeatEvent::Held,acknowledged);
+#endif
+   held_pose_barrier_valid_=true;held_pose_barrier_=seq;acknowledged_ride_={};acknowledged_at=seat_revoked_at={};const auto o=host_world_status(now);if(o.observation)host_identity_barrier_={o.incarnation,o.host,o.epoch,o.committed,{}};host_identity_in_={};host_identity_transfers_={};host_identity_out_.clear();}holding_=true;
   tick({std::nanf(""),0,0,0},now);
   if(fd==invalid||!own||kicked_||!connected(now))return;
   const auto inc=relay_incarnation_.value();
@@ -4394,7 +4576,14 @@ public:
    const bool named=vehicle_identity_ready(now);std::array<uint8_t,identified_pose_size> b{};std::copy(legacy.begin(),legacy.end(),b.begin());
    if(named){std::memcpy(b.data(),"LLN3UP01",8);host_world_put32(b.data()+legacy.size(),p.car?p.vehicle:0);}
    const auto size=static_cast<int>(named?b.size():legacy.size());
+#ifdef LLMP_QA_ENTITY_EVIDENCE
+   if(send(fd,reinterpret_cast<const char*>(b.data()),size,0)==size){const auto qa_sent_scope=qa_scope(now);history[seq%history.size()]={seq,now,named&&p.seat&&p.vehicle?p:Pose{},qa::foot_tuple(p),qa_sent_scope};
+    if(named&&qa::named_claim(p))qa::emit_player(qa_sent_scope,own,seq,qa::SeatEvent::ClaimSent,p);
+    else if(qa::foot_tuple(p))qa::emit_player(qa_sent_scope,own,seq,qa::SeatEvent::OnFootSent,p);
+   }
+#else
    if(send(fd,reinterpret_cast<const char*>(b.data()),size,0)==size)history[seq%history.size()]={seq,now,named&&p.seat&&p.vehicle?p:Pose{}};
+#endif
    sent=now;}
   if(!holding_){
   // Only an acknowledged LLN3 gameplay identity may negotiate chat. This
@@ -4436,7 +4625,11 @@ public:
    if(n>=static_cast<decltype(n)>(host_identity_header)&&!std::memcmp(data.data(),"LLW3IDDN",8)){HostIdentityPart v{};const auto h=story(now);if(host_identity_supported(now)&&parse_host_identity(data.data(),size_t(n),own,v)&&v.inc==relay_incarnation_.value()&&v.host==h.id&&v.epoch==h.epoch&&!h.active)host_identity_in_.accept(std::move(v),now);continue;}
    if(n>=static_cast<decltype(n)>(host_seat_down_header)&&!std::memcmp(data.data(),"LLW2SD00",8)){
     HostSeatPart p{};if(connected(now)&&parse_host_seats(data.data(),size_t(n),own,p)&&p.inc==relay_incarnation_.value()){
+#ifdef LLMP_QA_ENTITY_EVIDENCE
+     const auto h=story(now);if(h.id==p.host&&h.epoch==p.epoch&&!h.active){auto& roster=host_seat_rosters_[p.commit%host_seat_rosters_.size()];if(accept_host_seat_part(roster,std::move(p),now)&&roster.complete())qa::emit_roster(roster,now);}
+#else
      const auto h=story(now);if(h.id==p.host&&h.epoch==p.epoch&&!h.active)accept_host_seat_part(host_seat_rosters_[p.commit%host_seat_rosters_.size()],std::move(p),now);
+#endif
     }continue;
    }
    if(n==static_cast<decltype(n)>(crime_down_size)&&!std::memcmp(data.data(),"LLPC",4)){
@@ -4612,8 +4805,18 @@ public:
     // Contact/seat information belongs to the actual sent sequence, not when
     // its answer is drained; the named claim is separately retained for denial.
     const bool sent_stamp=stamp.seq==q&&stamp.at!=Clock::time_point{}&&now>=stamp.at&&int32_t(q-seq)<=0;
-    if(sent_stamp&&(ack==Clock::time_point{}||int32_t(q-ack_seq)>0)){ack=stamp.at;ack_seq=q;held_pose_barrier_valid_=false;acknowledged=next;acknowledged_ride_=named&&(passenger_revocation(stamp.named_ride,next)||(same_named_ride(stamp.named_ride,next)&&fbits(stamp.named_ride.x)==fbits(next.x)&&fbits(stamp.named_ride.y)==fbits(next.y)&&fbits(stamp.named_ride.z)==fbits(next.z)&&fbits(stamp.named_ride.h)==fbits(next.h)))?stamp.named_ride:Pose{};acknowledged_at=stamp.at;seat_revoked_at={};rtt=static_cast<int>(duration_cast<milliseconds>(now-stamp.at).count());}
-    else if(sent_stamp&&ack!=Clock::time_point{}&&q==ack_seq&&acknowledged_at==stamp.at&&remote_pose_fresh(stamp.at,now)&&(!acknowledged_ride_.vehicle||named)&&passenger_revocation(acknowledged,next)){acknowledged=next;seat_revoked_at=now;}continue;}
+    if(sent_stamp&&(ack==Clock::time_point{}||int32_t(q-ack_seq)>0)){ack=stamp.at;ack_seq=q;held_pose_barrier_valid_=false;acknowledged=next;acknowledged_ride_=named&&(passenger_revocation(stamp.named_ride,next)||(same_named_ride(stamp.named_ride,next)&&fbits(stamp.named_ride.x)==fbits(next.x)&&fbits(stamp.named_ride.y)==fbits(next.y)&&fbits(stamp.named_ride.z)==fbits(next.z)&&fbits(stamp.named_ride.h)==fbits(next.h)))?stamp.named_ride:Pose{};acknowledged_at=stamp.at;seat_revoked_at={};rtt=static_cast<int>(duration_cast<milliseconds>(now-stamp.at).count());
+#ifdef LLMP_QA_ENTITY_EVIDENCE
+     if(named&&same_named_ride(acknowledged_ride_,next))qa::emit_echo(stamp.qa_sent_scope,qa_scope(now),stamp.at,now,own,q,qa::SeatEvent::EchoAccepted,next);
+     else if(named&&passenger_revocation(acknowledged_ride_,next))qa::emit_echo(stamp.qa_sent_scope,qa_scope(now),stamp.at,now,own,q,qa::SeatEvent::EchoRevoked,acknowledged_ride_);
+     else if(stamp.qa_foot&&qa::foot_tuple(next))qa::emit_echo(stamp.qa_sent_scope,qa_scope(now),stamp.at,now,own,q,qa::SeatEvent::OnFootEcho,next); // exact foot pose echo, not proof of relay reset latch
+#endif
+    }
+    else if(sent_stamp&&ack!=Clock::time_point{}&&q==ack_seq&&acknowledged_at==stamp.at&&remote_pose_fresh(stamp.at,now)&&(!acknowledged_ride_.vehicle||named)&&passenger_revocation(acknowledged,next)){
+#ifdef LLMP_QA_ENTITY_EVIDENCE
+     qa::emit_echo(stamp.qa_sent_scope,qa_scope(now),stamp.at,now,own,q,qa::SeatEvent::EchoRevoked,acknowledged);
+#endif
+     acknowledged=next;seat_revoked_at=now;}continue;}
    if(kick_confirmed(id(b),now))continue;
    Remote* q=nullptr;for(auto& x:peers)if(x.id==id(b)){q=&x;break;}if(!q)for(auto& x:peers)if(!x.id){q=&x;break;}if(!q)continue;
    auto nseq=get32(b,16);auto next=pose(b);if(next.car)next.vehicle=vehicle;

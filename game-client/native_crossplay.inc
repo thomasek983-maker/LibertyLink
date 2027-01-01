@@ -1149,6 +1149,9 @@ void llmp_native_tick() {
   static unsigned playable_frames=0;
   static Menu menu;
   static Client client;session_client()=&client;
+#ifdef LLMP_QA_ENTITY_EVIDENCE
+  qa::install_sink([](const std::string& line){log::info("{}",line);});
+#endif
   static PeerPlayerMarkers peer_map;
   static bool peer_radar_pending=false;
   auto proof_ready=[](){return n::available()&&n::handler(0x590A6FF4u)&&n::handler(0x59B425DAu)&&n::handler(0x4C1E75DBu)&&n::handler(0x7BBF3625u)&&n::handler(0x6A9E5CE5u)&&n::handler(0x1B731C3Fu);};
@@ -3012,9 +3015,21 @@ void llmp_native_tick() {
   {auto& w=shared_world_status();const auto h=client.story(now);w.at=now;w.enabled=host_world_cut_enabled()&&(ambient_ped_sync_enabled()||ambient_vehicle_sync_enabled());
    w.host=connected&&h.id&&h.id==client.identity();w.guest=connected&&h.id&&!w.host;w.thinned=guest_population.thinned();
    const auto& sent=host_world.stats();w.cut=host_cut_name(sent.last);w.sent_peds=sent.peds;w.sent_cars=sent.cars;w.confirmed=w.host&&sent.confirmed;w.current_cut=w.omitted=false;w.offered=w.shown=0;
-   if(w.guest)guest_world_readback(w,client.host_world_members(now).has_value(),client.host_world_coverage(now),ambient_peds.verified_records(),car_natives?parked_visuals.verified_records():std::vector<WorldEntity>{});w.drivers=uint32_t(traffic_drivers.count());w.passengers=uint32_t(traffic_passengers.count());
+#ifdef LLMP_QA_ENTITY_EVIDENCE
+     const bool qa_members=w.guest&&client.host_world_members(now).has_value();
+     const auto qa_cover=w.guest?client.host_world_coverage(now):std::optional<HostWorldCoverage>{};
+     const auto qa_peds=w.guest?ambient_peds.verified_records():std::vector<WorldEntity>{};
+     const auto qa_cars=w.guest&&car_natives?parked_visuals.verified_records():std::vector<WorldEntity>{};
+     if(w.guest)guest_world_readback(w,qa_members,qa_cover,qa_peds,qa_cars);w.drivers=uint32_t(traffic_drivers.count());w.passengers=uint32_t(traffic_passengers.count());
+#else
+     if(w.guest)guest_world_readback(w,client.host_world_members(now).has_value(),client.host_world_coverage(now),ambient_peds.verified_records(),car_natives?parked_visuals.verified_records():std::vector<WorldEntity>{});w.drivers=uint32_t(traffic_drivers.count());w.passengers=uint32_t(traffic_passengers.count());
+#endif
    // One line per change of role/confirmation and every 15 s, so a sent log
    // reports host-cut readback only, not a proof of rendered visuals.
    static Clock::time_point world_logged{};static int world_key=-1;const int key=w.enabled|w.host<<1|w.guest<<2|w.confirmed<<3|w.thinned<<4|w.current_cut<<5|(w.omitted||w.shown<w.offered)<<6;
-   if(world_logged==Clock::time_point{}||(key!=world_key&&now-world_logged>=std::chrono::seconds(1))||now-world_logged>=std::chrono::seconds(15)){world_logged=now;world_key=key;const auto text=shared_world_detail(w,connected,now,false);log::info("LLMP shared world: {} [cut {}, sent {}+{}, readback {}/{}, drivers {} passengers {}]",text,w.cut,w.sent_peds,w.sent_cars,w.shown,w.offered,w.drivers,w.passengers);}}
+   if(world_logged==Clock::time_point{}||(key!=world_key&&now-world_logged>=std::chrono::seconds(1))||now-world_logged>=std::chrono::seconds(15)){world_logged=now;world_key=key;const auto text=shared_world_detail(w,connected,now,false);log::info("LLMP shared world: {} [cut {}, sent {}+{}, readback {}/{}, drivers {} passengers {}]",text,w.cut,w.sent_peds,w.sent_cars,w.shown,w.offered,w.drivers,w.passengers);
+#ifdef LLMP_QA_ENTITY_EVIDENCE
+     if(w.guest)qa::emit_readback(qa_members,qa_cover,qa_peds,qa_cars);
+#endif
+     }}
 }

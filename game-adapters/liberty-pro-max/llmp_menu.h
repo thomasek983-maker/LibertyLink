@@ -14,6 +14,8 @@ inline std::string shared_world_detail(const SharedWorldStatus& w,bool connected
  char t[96]{};
  if(!w.enabled)return cs?"VYPNUTO v launcheru":"OFF in the launcher";
  if(!connected||w.at==Clock::time_point{}||now<w.at||now-w.at>std::chrono::seconds(3))return cs?"Ceka na hru a relaci":"Waiting for the game and a session";
+ // Previous completed frame, not presence/current authority in this frame.
+ if(w.previous_frame){auto prior=w;prior.previous_frame=false;return std::string(cs?"Minuly snimek: ":"Last frame: ")+shared_world_detail(prior,connected,now,cs);}
  if(w.host){
   if(!w.confirmed)std::snprintf(t,sizeof t,cs?"HOSTITEL / nepotvrzeno (%s)":"HOST / not confirmed (%s)",w.cut);
   else std::snprintf(t,sizeof t,cs?"HOSTITEL / relay OK, %u lidi, %u aut":"HOST / relay ack, %u peds, %u cars",w.sent_peds,w.sent_cars);
